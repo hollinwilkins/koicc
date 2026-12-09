@@ -41,7 +41,7 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 ## Status
 
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
-M4 (device language) and M5 (pointers, bytes, atomics).
+M4 (device language), M5 (pointers, bytes, atomics) and M6 (math library).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -71,6 +71,14 @@ What works:
   `cwua_atomic_fetch_min/max_explicit`; byte and 16-bit atomic loads and
   stores.
 - Workgroup memory (`__workgroup__`) and barriers.
+- `<cwua/math.h>`: `cwua_sinf`, `cwua_expf`, `cwua_powf`, `cwua_erff`,
+  `cwua_tgammaf` and the rest of C's float math, with the same documented
+  error bounds on CPU and GPU (≤ 1 ULP for sqrt and division, ≤ 2 ULP for
+  exp, log, pow and trig over the full range, ≤ 4 ULP for the others),
+  measured on every test configuration. `cwua_fast_*` variants use WGSL's
+  built-ins. In device code, `<math.h>` functions whose results match
+  exactly (`fabsf`, `floorf`, `ldexpf`, ...) keep their C names; the others
+  are compile errors naming the `cwua_` replacement.
 - Errors in the generated WGSL (for example a barrier in non-uniform
   control flow) are found at build time and reported at the C line.
 - The runtime: contexts (your own `WGPUDevice` or `cwua_init_default`),
@@ -79,9 +87,9 @@ What works:
 
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
-Not yet: math functions. Not supported: pointers to struct fields, null
-pointers, pointer casts, pointers stored in memory or returned, and orders
-other than relaxed for atomics. Anything unsupported is a compile error,
+Not supported: pointers to struct fields, null pointers, pointer casts,
+pointers stored in memory or returned, and orders other than relaxed for
+atomics. Not yet: graphics (M7). Anything unsupported is a compile error,
 never silently mistranslated.
 
 Half precision (`cwua_half`) needs the GPU's shader-f16 feature, and host

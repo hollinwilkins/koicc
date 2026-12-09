@@ -50,7 +50,8 @@ LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
 
 
 def directives(src):
-    """`// cwua-test: expect-fail <text>` lines at the top of a test file."""
+    """`// cwua-test: <key> <value>` lines at the top of a test file:
+    expect-fail <text>, ldflags <flags>."""
     d = {}
     with open(src) as f:
         for line in f:
@@ -77,7 +78,9 @@ def cmd_run(a):
     if a.plugin_clang:
         env["CWUA_PLUGIN_CLANG"] = a.plugin_clang
     cc = [os.path.join(a.bin, "cwuacc"), "-std=c11", "-O2", "-Wall", "-Werror"]
-    expect_fail = directives(a.src[0]).get("expect-fail")
+    d = directives(a.src[0])
+    expect_fail = d.get("expect-fail")
+    ldflags = d.get("ldflags", "").split()
     if a.wasm:
         # Emscripten build run in node with Dawn's `webgpu` package. The
         # adapter is chosen by node's Vulkan drivers, not CWUA_ADAPTER.
@@ -86,7 +89,7 @@ def cmd_run(a):
         cc += ["-sEXIT_RUNTIME", "-sENVIRONMENT=node", "-sALLOW_MEMORY_GROWTH", "-sEXPORTED_RUNTIME_METHODS=ENV"]
         if a.wasm == "asyncify":
             cc.append("-sASYNCIFY")
-        sh(cc + a.src + ["-o", exe], env=env)
+        sh(cc + a.src + ldflags + ["-o", exe], env=env)
         env = adapter_env(env, "")
         if a.adapter == "cpu":
             env["VK_DRIVER_FILES"] = LAVAPIPE_ICD
@@ -97,7 +100,7 @@ def cmd_run(a):
         run_program([node, "--experimental-wasm-jspi", run_mjs, exe], env, expect_fail)
     else:
         exe = os.path.join(work, "prog")
-        sh(cc + a.src + ["-o", exe], env=env)
+        sh(cc + a.src + ldflags + ["-o", exe], env=env)
         env = adapter_env(env, a.adapter)
         env["CWUA_DUMP_WGSL"] = dump
         run_program([exe], env, expect_fail)
