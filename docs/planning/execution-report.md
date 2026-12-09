@@ -279,3 +279,8 @@ discovered.
     - The recursion check could blame a function that wasn't recursive.
     - `cwuacc` passed `-l`/`-L`/`-Wl,` to per-file compiles. GCC ignores them, but emcc's Clang rejects them under `-Werror`.
 11. **Tests** (Claude): `run/math.c` (the measurement above; the runner gained a `// cwua-test: ldflags -lm` directive for the reference functions) and `diag/math.c` (the `<math.h>` rules).
+12. **Serialized context teardown and test timeouts** (Claude): `run.threads.gpu` hung CI on PR #6. It hung in about 40% of runs on the RTX 2080 and never on lavapipe.
+    - Stack traces showed a deadlock inside the NVIDIA 620.x driver. One thread's `vkDestroyDevice` joins a driver thread that is waiting on a worker thread that is exiting (thread-local destructors in libEGL_nvidia) while other threads block on the Vulkan loader lock.
+    - `cwua_context_destroy` now holds a process-wide lock around Vulkan instance and device teardown. That gave 0 hangs in 120 runs.
+    - The lock doesn't stop a user's own threads from exiting during teardown, so a narrower variant of this driver race may remain. Worth revisiting on a newer driver.
+    - Every ctest test now defaults to a 300 s timeout, so a hang fails CI instead of blocking it.
