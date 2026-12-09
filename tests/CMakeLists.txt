@@ -117,3 +117,12 @@ if(CWUA_BUILD_PLUGIN AND CWUA_SYSTEM_CLANG21)
             --plugin-clang ${CWUA_SYSTEM_CLANG21} ${CMAKE_CURRENT_SOURCE_DIR}/run/saxpy.c)
   set_tests_properties(plugin.saxpy PROPERTIES LABELS plugin)
 endif()
+
+# Default per-test timeout so a hang fails CI instead of blocking it.
+get_property(all_tests DIRECTORY PROPERTY TESTS)
+foreach(t ${all_tests})
+  get_test_property(${t} TIMEOUT tmo)
+  if(NOT tmo)
+    set_tests_properties(${t} PROPERTIES TIMEOUT 300)
+  endif()
+endforeach()

@@ -232,6 +232,13 @@ bool emccLinkOnly(const std::string &a) {
 
 // Preprocessor and language flags the device pass must also see so it parses
 // the file exactly as the host pass does.
+// Linker inputs and options: not passed to per-file compiles (Clang-based
+// compilers warn about them with -c).
+bool linkOnly(const std::string &a) {
+  return startsWith(a, "-l") || startsWith(a, "-L") || startsWith(a, "-Wl,") || a == "-Xlinker" || a == "-static" ||
+         a == "-shared" || a == "-rdynamic" || a == "-nostdlib" || a == "-nodefaultlibs" || a == "-nostartfiles";
+}
+
 bool forDevicePass(const std::string &a) {
   static const char *const exact[] = {
       "-include", "-imacros", "-isystem", "-idirafter", "-iquote", "-iprefix", "-iwithprefix",
@@ -431,7 +438,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   } else host.insert(host.end(), {"-idirafter", cfg.webgpuInclude});
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
-    if (tc.emcc && emccLinkOnly(a)) {
+    if ((tc.emcc && emccLinkOnly(a)) || linkOnly(a)) {
       if (takesValue(a)) ++i;
       continue;
     }
@@ -447,7 +454,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
     bool val = takesValue(a);
-    if ((tc.emcc && emccLinkOnly(a)) || notForStub(a) || isDepFlag(a) || a == "-x" || startsWith(a, "-W") || a == "-pedantic" ||
+    if ((tc.emcc && emccLinkOnly(a)) || linkOnly(a) || notForStub(a) || isDepFlag(a) || a == "-x" || startsWith(a, "-W") || a == "-pedantic" ||
         a == "-pedantic-errors" || a == "-Xcwua") {
       if (val) ++i;
       continue;

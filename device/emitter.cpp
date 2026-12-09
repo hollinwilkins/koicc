@@ -131,6 +131,9 @@ public:
   std::map<std::string, Layout> StructLayout;
   std::map<const VarDecl *, std::string> GlobalName;
   std::set<std::string> StubTypeDone;
+  // static device functions called by emitted code; others are not emitted
+  // (headers such as cwua/math.h define many)
+  std::set<const FunctionDecl *> NeededStatic;
 
   // per-function state
   std::set<std::string> CurDeps;
@@ -1457,7 +1460,10 @@ public:
       // before we get here). float -> double happens around a double operand
       // that is reported itself; a double operation caused by an unsuffixed
       // constant is reported once, at the constant.
-      if (!ToDouble && !hasDoubleLiteral(S)) err(L, "'double' is not supported in device code (WebGPU has no 64-bit floats)");
+      auto *SC = dyn_cast<CallExpr>(skipParens(S));
+      bool LibmResult = SC && SC->getDirectCallee() && !onDevice(kindOf(SC->getDirectCallee())); // reported at the call
+      if (!ToDouble && !hasDoubleLiteral(S) && !LibmResult)
+        err(L, "'double' is not supported in device code (WebGPU has no 64-bit floats)");
       return expr(S);
     }
     default:
@@ -1481,6 +1487,8 @@ public:
     std::string Intr;
     bool IsIntr = hasAnnotation(FD, NIntrinsic, &Intr);
     if (!onDevice(K) && !IsIntr) {
+      std::string R;
+      if (libmCall(C, FD, R)) return R;
       if (FD->getBuiltinID())
         err(L, "'" + FD->getName().str() + "' is not supported in device code");
       else
@@ -1543,6 +1551,7 @@ public:
     std::string Args;
     for (size_t i = 0; i < A.size(); ++i) Args += (i ? ", " : "") + A[i];
     CallGraph[CurFn].insert(FD->getCanonicalDecl());
+    if (FD->getFormalLinkage() != Linkage::External) NeededStatic.insert(FD->getCanonicalDecl());
     std::string N = fnName(FD);
     CurDeps.insert(N);
     if (FD->getFormalLinkage() == Linkage::External) Out.UsedExtern.insert(FD->getName().str());
@@ -1553,6 +1562,84 @@ public:
     }
     return N + "(" + Args + ")";
   }
+  // <math.h> in device code: functions whose C and WGSL semantics match for
+  // finite values map to WGSL built-ins; the others are errors naming the
+  // cwua/math.h replacement. Returns false if FD is not a math function.
+  bool libmCall(const CallExpr *C, const FunctionDecl *FD, std::string &R) {
+    SourceLocation L = C->getExprLoc();
+    std::string N = FD->getName().str();
+    if (N.compare(0, 10, "__builtin_") == 0) N = N.substr(10);
+    static const std::map<std::string, std::string> Exact = {
+        {"fabsf", "abs"},     {"floorf", "floor"}, {"ceilf", "ceil"}, {"truncf", "trunc"},
+        {"rintf", "round"},   {"nearbyintf", "round"}, {"fminf", "min"}, {"fmaxf", "max"},
+        {"ldexpf", "ldexp"},  {"frexpf", ""},        {"modff", ""},     {"copysignf", ""},
+        {"abs", "abs"},
+    };
+    static const std::set<std::string> Cwua = {
+        "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh",
+        "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "pow", "cbrt", "hypot", "fmod",
+        "remainder", "round", "erf", "erfc", "tgamma", "lgamma", "nextafter", "fdim", "sincos"};
+    static const std::set<std::string> Classify = {"isnan", "isinf", "isfinite", "signbit"};
+    std::string Base = N;
+    bool F = !Base.empty() && Base.back() == 'f' && Base != "modf" && Base != "erf";
+    if (F || Base == "erff" || Base == "modff") Base.pop_back();
+    if (auto It = Exact.find(N); It != Exact.end()) {
+      std::vector<std::string> A;
+      for (unsigned i = 0; i < C->getNumArgs(); ++i) {
+        const Expr *Arg = C->getArg(i);
+        if (Arg->getType()->isPointerType()) continue;
+        std::string V = expr(Arg);
+        if (C->getNumArgs() > 1 && Arg->HasSideEffects(Ctx)) V = letTmp(V);
+        A.push_back(V);
+      }
+      if (N == "copysignf") { // bit operations: exact, unlike any built-in
+        R = "bitcast<f32>((bitcast<u32>(" + A[0] + ") & 0x7fffffffu) | (bitcast<u32>(" + A[1] +
+            ") & 0x80000000u))";
+        return true;
+      }
+      if (N == "frexpf" || N == "modff") { // value and an out-parameter
+        Ptr P;
+        std::string Off;
+        if (!ptrExpr(C->getArg(1), P, Off)) {
+          R = "0.0f";
+          return true;
+        }
+        std::string T = tmp();
+        pre("let " + T + " = " + (N == "frexpf" ? "frexp(" : "modf(") + A[0] + ");");
+        pre(elemRef(P, Off) + " = " + T + (N == "frexpf" ? ".exp;" : ".whole;"));
+        R = T + ".fract";
+        return true;
+      }
+      R = It->second + "(";
+      for (size_t i = 0; i < A.size(); ++i) R += (i ? ", " : "") + A[i];
+      R += ")";
+      return true;
+    }
+    if (Exact.count(Base + "f") && !F) {
+      err(L, "'" + N + "' operates on double, which is not supported in device code; use '" + Base + "f'");
+      R = "0.0f";
+      return true;
+    }
+    if (Cwua.count(Base)) {
+      err(L, "'" + N + "' has different accuracy on the GPU; use 'cwua_" + Base +
+                 "f' from <cwua/math.h> (or 'cwua_fast_" + Base + "f' where WGSL's accuracy is enough)");
+      R = "0.0f";
+      return true;
+    }
+    if (Classify.count(Base)) {
+      err(L, "'" + Base + "' is not supported in device code; use 'cwua_" + Base +
+                 "f' from <cwua/math.h> (WebGPU may assume that NaN and infinity do not occur)");
+      R = "false";
+      return true;
+    }
+    if (Base == "fma") {
+      err(L, "'" + N + "' is not supported in device code: WebGPU has no guaranteed fused multiply-add");
+      R = "0.0f";
+      return true;
+    }
+    return false;
+  }
+
   static bool isTemplate(const FunctionDecl *FD) {
     for (auto *P : FD->parameters())
       if (P->getType()->isPointerType()) return true;
@@ -2097,17 +2184,15 @@ public:
   // WGSL forbids recursion; find cycles in this file's device call graph.
   void checkRecursion() {
     std::map<const FunctionDecl *, int> State;
-    std::function<bool(const FunctionDecl *)> Dfs = [&](const FunctionDecl *F) {
+    std::function<void(const FunctionDecl *)> Dfs = [&](const FunctionDecl *F) {
       State[F] = 1;
       for (auto *C : CallGraph[F]) {
-        if (State[C] == 1) {
+        if (State[C] == 1) // each cycle is reported once, at the function closing it
           err(C->getLocation(), "recursion is not supported in device code ('" + C->getName().str() + "')");
-          return true;
-        }
-        if (State[C] == 0 && Dfs(C)) return true;
+        else if (State[C] == 0)
+          Dfs(C);
       }
       State[F] = 2;
-      return false;
     };
     for (auto &Entry : CallGraph)
       if (State[Entry.first] == 0) Dfs(Entry.first);
@@ -2372,6 +2457,7 @@ public:
     T.TuHash = hex8(llvm::xxh3_64bits(Real.str()));
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
+    std::vector<const FunctionDecl *> Deferred; // static device functions, emitted if called
     for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
       if (auto *VD = dyn_cast<VarDecl>(D); VD && hasAnnotation(VD, NWorkgroup) && VD->hasInit())
         Em.err(VD->getLocation(), "__workgroup__ variables cannot have an initializer (they start as zero)");
@@ -2380,7 +2466,18 @@ public:
       Kind K = kindOf(FD);
       if (onHost(K)) HC.TraverseDecl(FD);
       if (K == KCompute) Em.kernel(FD);
+      else if (onDevice(K) && FD->getFormalLinkage() != Linkage::External) Deferred.push_back(FD);
       else if (onDevice(K)) Em.deviceFn(FD);
+    }
+    std::set<const FunctionDecl *> Done;
+    for (bool More = true; More;) {
+      More = false;
+      for (auto *FD : Deferred)
+        if (!Done.count(FD) && Em.NeededStatic.count(FD->getCanonicalDecl())) {
+          Done.insert(FD);
+          Em.deviceFn(FD);
+          More = true;
+        }
     }
     Em.checkRecursion();
     if (CI.getDiagnostics().hasErrorOccurred()) return;

@@ -6,7 +6,7 @@ typedef struct { int a; float b[4]; } S;
 __workgroup__ int wg_scalar;
 __workgroup__ float wg_floats[8];
 __device__ static int takes(const int *p) { return *p; }
-__device__ static int *ret_ptr(int *p) { return p; }            // expected-error {{pointers cannot be stored in arrays, structs or returned}}
+__device__ int *ret_ptr(int *p) { return p; }                   // expected-error {{pointers cannot be stored in arrays, structs or returned}}
 
 __compute__ cwua_workgroup_size(1, 1, 1)
 void k_bad(int *buf, float *fb, S *sb, unsigned char *bytes, short *halfs, _Atomic int *at,

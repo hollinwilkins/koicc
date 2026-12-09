@@ -400,12 +400,19 @@ cwua_result cwua_context_create(WGPUDevice device, cwua_context **out) {
 
 WGPUDevice cwua_context_get_device(cwua_context *c) { return c ? c->device : NULL; }
 
+/* Serializes instance/device teardown across contexts. The NVIDIA Vulkan
+ * driver (620.x) can deadlock when vkDestroyDevice runs concurrently on
+ * several threads while Vulkan-using threads exit; serializing teardown
+ * avoids it at negligible cost. */
+static pthread_mutex_t teardown_lock = PTHREAD_MUTEX_INITIALIZER;
+
 void cwua_context_destroy(cwua_context *c) {
   if (!c) return;
   cwua_context *prev = tls_ctx;
   tls_ctx = c;
   cwua_device_synchronize();
   tls_ctx = prev == c ? NULL : prev;
+  pthread_mutex_lock(&teardown_lock);
   pthread_mutex_lock(&c->lock);
   c->destroying = 1;
   rt_release_pipelines(c);
@@ -419,6 +426,7 @@ void cwua_context_destroy(cwua_context *c) {
   wgpuInstanceRelease(c->instance);
   release_va(c);
   pthread_mutex_unlock(&c->lock);
+  pthread_mutex_unlock(&teardown_lock);
   pthread_mutex_destroy(&c->lock);
   free(c);
 }
