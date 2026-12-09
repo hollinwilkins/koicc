@@ -51,9 +51,9 @@ __device__ int consts(int x) {
   return a + b + c + d + (int)e;
 }
 __device__ int small_types(int x) {
-  char c = (char)x;                                                // expected-error 2 {{'char' is not supported as a value type}}
-  short s = (short)x;                                              // expected-error 2 {{'short' is not supported as a value type}}
-  return c + s;                                                    // expected-error {{'char' is not supported}} expected-error {{'short' is not supported}}
+  char c = (char)x;                                                // expected-error {{local variables of type 'char' are not supported}}
+  short s = (short)x;                                              // expected-error {{local variables of type 'short' are not supported}}
+  return c + s;                                                    // expected-error {{'char' values are not supported}} expected-error {{'short' values are not supported}}
 }
 __device__ int globals(void) {
   static int counter;                                              // expected-error {{static local variables are not supported}}
@@ -62,8 +62,7 @@ __device__ int globals(void) {
 __host__ __device__ int both_wg(void) { return wg_shared; }        // expected-error {{cannot be used in host code}} expected-error {{cannot be used in a __host__ __device__ function}}
 __device__ int vararg(int n, ...) { return n; }                    // expected-error {{variadic functions}}
 __device__ int misc(int x) {
-  const char *s = "text";                                          // expected-error {{pointers are only supported as kernel parameters}} expected-error {{strings are not supported}}
-  int *p = &x;                                                     // expected-error {{pointers are only supported as kernel parameters}} expected-error {{taking the address}}
+  const char *s = "text";                                          // expected-error {{strings are not supported}}
   int y = ({ x + 1; });                                            // expected-error {{statement expressions}}
   int z = x ?: 3;                                                  // expected-error {{'BinaryConditionalOperator' is not supported}}
   long long w = 0;                                                 // expected-error 2 {{64-bit integer type}}

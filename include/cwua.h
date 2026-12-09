@@ -85,6 +85,32 @@ static inline void cwua_workgroup_barrier(void) {}
 static inline void cwua_storage_barrier(void) {}
 #endif
 
+/* ------------------------------------------------------------- atomics */
+/* Device code uses C11 atomics from <stdatomic.h> on _Atomic int, unsigned
+ * (any operation) and _Atomic unsigned char/short (load and store only),
+ * with memory_order_relaxed, through the atomic_*_explicit functions.
+ * C11 has no atomic min and max; these are WGSL's atomicMin/atomicMax:
+ *   cwua_atomic_fetch_min_explicit(obj, value, order)
+ *   cwua_atomic_fetch_max_explicit(obj, value, order) */
+#if defined(__clang__)
+#  define cwua_atomic_fetch_min_explicit(p, v, o) __c11_atomic_fetch_min(p, v, o)
+#  define cwua_atomic_fetch_max_explicit(p, v, o) __c11_atomic_fetch_max(p, v, o)
+#else /* host code with GCC: a compare-exchange loop */
+#  define CWUA__ATOMIC_MINMAX(p, v, o, cmp)                                                                   \
+    __extension__({                                                                                           \
+      __typeof__(p) cwua_p_ = (p);                                                                            \
+      __typeof__(atomic_load_explicit(cwua_p_, memory_order_relaxed)) cwua_v_ = (v),                          \
+                                                                       cwua_o_ = atomic_load_explicit(cwua_p_, \
+                                                                                         memory_order_relaxed); \
+      while (cwua_v_ cmp cwua_o_ &&                                                                           \
+             !atomic_compare_exchange_weak_explicit(cwua_p_, &cwua_o_, cwua_v_, o, memory_order_relaxed)) {   \
+      }                                                                                                       \
+      cwua_o_;                                                                                                \
+    })
+#  define cwua_atomic_fetch_min_explicit(p, v, o) CWUA__ATOMIC_MINMAX(p, v, o, <)
+#  define cwua_atomic_fetch_max_explicit(p, v, o) CWUA__ATOMIC_MINMAX(p, v, o, >)
+#endif
+
 /* ------------------------------------------------------------- results */
 typedef enum cwua_result {
   CWUA_SUCCESS = 0,

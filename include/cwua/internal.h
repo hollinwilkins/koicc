@@ -12,15 +12,32 @@
 extern "C" {
 #endif
 
-#define CWUA__ABI_VERSION 2
+#define CWUA__ABI_VERSION 3
 #define CWUA__MAX_BINDINGS 64 /* pointer parameters per kernel */
 
 /* Flags on items and kernels. */
 enum cwua__flags {
   CWUA__F16 = 1,              /* uses f16: needs `enable f16;` and the shader-f16 feature */
   CWUA__NO_IMMEDIATES = 2,    /* kernel: the argument block cannot be immediates (it has arrays) */
-  CWUA__UNIFORM_STD = 4       /* kernel: the argument block needs uniform_buffer_standard_layout */
+  CWUA__UNIFORM_STD = 4,      /* kernel: the argument block needs uniform_buffer_standard_layout */
+  CWUA__TEMPLATE = 8          /* item: a function with pointer parameters, instantiated per call (below) */
 };
+
+/* Function templates. A device function with pointer parameters is
+ * instantiated for each combination of storage its pointers refer to:
+ *   "fn $fn{H}$<params>) ..."   the head; H is 1 if <params> is not empty
+ *   "$pK$"                      the storage of pointer parameter K
+ *   "$aK$"                      that storage as a template argument
+ *   "$call{NAME|H|A0|A1...}$<args>)"  a call of template NAME, with the
+ *                               argument storages A0.. and its other args
+ * A template argument is a module-scope name (used directly), or
+ * "F:<type>:<expr>", function-local storage: the instance takes an extra
+ * leading parameter pk_K: ptr<function, <type>>, uses (*pk_K) as its
+ * storage, and the call passes &(<expr>). Instances are named
+ * NAME_<8 hex digits of the FNV-1a hash of the argument kinds>, where a
+ * kind is the argument itself for module-scope names and "F:<type>" for
+ * local storage, joined with '|'. Kernel bodies use "$bK$" for the storage
+ * of pointer parameter K, replaced by the binding. */
 
 /* A named piece of WGSL (a struct, function, constant or workgroup variable)
  * and the names it depends on. */

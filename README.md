@@ -40,8 +40,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 ## Status
 
-Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm) and
-M4 (device language).
+Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
+M4 (device language) and M5 (pointers, bytes, atomics).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -57,6 +57,19 @@ What works:
   operations as typed functions and generic macros (`cwua_dot(a, b)`).
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
+- Pointers in device code: pointer variables and arithmetic, `p[i]`, `*p`,
+  `p->f`, comparing pointers into the same array, addresses of locals
+  (`divmod(a, b, &q, &r)`), and functions taking pointers to buffers,
+  local arrays or workgroup arrays. Each pointer must always point into the
+  same buffer or array, which the compiler checks; a function taking
+  pointers is compiled once for each combination it is called with.
+- Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
+  writes through the packed types `cwua_uchar4`, `cwua_char4`,
+  `cwua_ushort2`, `cwua_short2` (GPU memory is written in 32-bit words).
+- Atomics: C11 `<stdatomic.h>` on `_Atomic int` and `_Atomic unsigned` in
+  buffers and workgroup memory, `memory_order_relaxed`, plus
+  `cwua_atomic_fetch_min/max_explicit`; byte and 16-bit atomic loads and
+  stores.
 - Workgroup memory (`__workgroup__`) and barriers.
 - Errors in the generated WGSL (for example a barrier in non-uniform
   control flow) are found at build time and reported at the C line.
@@ -66,9 +79,10 @@ What works:
 
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
-Not yet: pointers other than kernel parameters, `char`/`short` data,
-atomics, math functions. Anything unsupported is a compile error, never
-silently mistranslated.
+Not yet: math functions. Not supported: pointers to struct fields, null
+pointers, pointer casts, pointers stored in memory or returned, and orders
+other than relaxed for atomics. Anything unsupported is a compile error,
+never silently mistranslated.
 
 Half precision (`cwua_half`) needs the GPU's shader-f16 feature, and host
 arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.

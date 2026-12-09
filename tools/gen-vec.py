@@ -129,6 +129,8 @@ w("""/*
  *   cwua_float2x2, cwua_float3x3, cwua_float4x4      mat2x2/3x3/4x4<f32>,
  *                                                    stored as columns c[i]
  *   cwua_half                                        f16
+ *   cwua_uchar4, cwua_char4, cwua_ushort2, cwua_short2  4 bytes or 2 16-bit
+ *                                                    values packed in a u32
  *
  * Note that a 3-component vector is 16-byte aligned (8 for half) and that
  * sizeof includes the padding after its last component.
@@ -143,6 +145,19 @@ w("""/*
  *   dot                   dot product
  *   length normalize lerp(a, b, t) cross     float and half only
  *   mul(m, v) mul(m, m) transpose identity   matrices
+ *
+ * cwua_float_as_uint, cwua_uint_as_float, cwua_float_as_int and
+ * cwua_int_as_float reinterpret the bits of a 32-bit value.
+ *
+ * Packed types are how device code stores bytes and 16-bit values: GPU memory
+ * is written in 32-bit words, so a kernel writes a whole cwua_uchar4 (or
+ * reads single bytes through an unsigned char pointer). Their components are
+ * readable and assignable like any struct member; device code assigns a
+ * component as a read-modify-write of the word, which is not atomic.
+ *   cwua_make_uchar4(x, y, z, w)  from four values (low 8 bits of each)
+ *   cwua_pack_uchar4(v)           from a cwua_uint4 (low 8 bits of each)
+ *   cwua_unpack_uchar4(p)         to a cwua_uint4
+ * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
  * lerp may differ from the host in the last bits; cwua/math.h documents the
@@ -230,6 +245,15 @@ static inline float cwua_half_to_float(cwua_half h) {
 }""")
 w("#endif\n")
 
+w("/* ------------------------------------------------------------- bit casts */")
+casts = []
+for a, ac, b, bc, wb in (("float", "float", "uint", "unsigned", "u32"), ("float", "float", "int", "int", "i32"),
+                         ("uint", "unsigned", "float", "float", "f32"), ("int", "int", "float", "float", "f32")):
+    casts.append(Fn(bc, f"cwua_{a}_as_{b}", f"{ac} v", f"bitcast<{wb}>($0)",
+                    f"{{ union {{ {ac} a; {bc} b; }} u; u.a = v; return u.b; }}"))
+emit_fns(casts)
+w("")
+
 w("/* ------------------------------------------------------------- types */")
 for s in SCALARS:
     C = SCALARS[s][0]
@@ -238,7 +262,35 @@ for s in SCALARS:
         w(f"typedef struct {vt(s, n)} {{ _Alignas({ALIGN[s][n]}) {C} x; {C} {rest}; }} {vt(s, n)};")
 for n in (2, 3, 4):
     w(f"typedef struct cwua_float{n}x{n} {{ cwua_float{n} c[{n}]; }} cwua_float{n}x{n};")
+PACKED = {  # name -> (component C type, count, bits, signed, wide vector, wide scalar C type)
+    "uchar4": ("unsigned char", 4, 8, False, "uint", "unsigned"),
+    "char4": ("signed char", 4, 8, True, "int", "int"),
+    "ushort2": ("unsigned short", 2, 16, False, "uint", "unsigned"),
+    "short2": ("short", 2, 16, True, "int", "int"),
+}
+for p, (C, n, bits, sg, wide, WC) in PACKED.items():
+    rest = ", ".join(COMP[1:n])
+    w(f"typedef struct cwua_{p} {{ _Alignas(4) {C} x; {C} {rest}; }} cwua_{p};")
 w("")
+
+
+def packed_fns(p):
+    C, n, bits, sg, wide, WC = PACKED[p]
+    T, V, cs, mask = f"cwua_{p}", f"cwua_{wide}{n}", COMP[:n], "0xffu" if bits == 8 else "0xffffu"
+    word = (lambda a: f"(bitcast<u32>({a}) & {mask})") if sg else (lambda a: f"({a} & {mask})")
+    pack = lambda args: "(" + " | ".join(f"({word(a)} << {i * bits}u)" for i, a in enumerate(args)) + ")"
+    src = "bitcast<i32>($0)" if sg else "$0"
+    unpack = f"vec{n}<{'i32' if sg else 'u32'}>(" + ", ".join(
+        f"extractBits({src}, {i * bits}u, {bits}u)" for i in range(n)) + ")"
+    init = lambda fmt: f"{{ {T} r = {{" + ", ".join(fmt.format(c=c) for c in cs) + "}; return r; }"
+    return [
+        Fn(T, f"cwua_make_{p}", ", ".join(f"{WC} {c}" for c in cs), pack([f"${i}" for i in range(n)]),
+           init(f"({C}){{c}}")),
+        Fn(T, f"cwua_pack_{p}", f"{V} v", pack([f"$0.{c}" for c in cs]), init(f"({C})v.{{c}}")),
+        Fn(V, f"cwua_unpack_{p}", f"{T} p", unpack,
+           f"{{ {V} r = {{" + ", ".join(f"p.{c}" for c in cs) + "}; return r; }"),
+    ]
+
 
 for s in ("float", "int", "uint"):
     w(f"/* ------------------------------------------------------------- {s} vectors */")
@@ -250,6 +302,10 @@ w("#if defined(CWUA_HAVE_FLOAT16)")
 for n in (2, 3, 4):
     emit_fns(vec_fns("half", n))
 w("#endif\n")
+w("/* ------------------------------------------------------------- packed types */")
+for p in PACKED:
+    emit_fns(packed_fns(p))
+w("")
 w("/* ------------------------------------------------------------- matrices */")
 for n in (2, 3, 4):
     emit_fns(mat_fns(n))

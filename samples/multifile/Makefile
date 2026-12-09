@@ -5,7 +5,7 @@ CFLAGS ?= -O2 -Wall
 AR ?= ar
 
 OBJS = main.o blur.o
-LIBOBJS = mathlib/lerp.o mathlib/clampi.o
+LIBOBJS = mathlib/lerp.o mathlib/clampi.o mathlib/window.o
 
 blur: $(OBJS) mathlib/libmathlib.a
 	$(CC) $(CFLAGS) -o $@ $(OBJS) -Lmathlib -lmathlib
