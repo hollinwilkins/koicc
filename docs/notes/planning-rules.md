@@ -1,0 +1,13 @@
+- Don't get ahead of me. How much detail each section gets should depend on how much we've discussed it.
+- Track which decisions came from me, which from you, and which from other branches. Something that appears in a prototype or another branch isn't decided.
+- Use statuses where they apply: assumed (we might change our minds), tentative, open.
+- One document, even if it gets large.
+- Linked table of contents that includes subsections. Link every cross-reference to its section.
+- Give IDs to open questions, investigations, etc.
+- Cover the phases before design details, and write the doc in phase order.
+- Number open questions by phase, so phase 1 questions start at 1. Remove answered questions as we go, and renumber once the doc is ready. Open questions don't go in appendices.
+- Put related supporting info in appendices.
+- Each section needs enough detail to judge the design, even if some details stay in the source docs.
+- If a phase hasn't been designed yet, say so at the start of that phase.
+- Write for a first-time reader: engineers on the team who know the product and codebase. Don't write as if the reader already knows something, and don't refer to anything before it's explained.
+- Diagrams: SVG for each major section or concept, sometimes more than one. Render each to PNG and check that lines go where they should, then show it in chat. Use the layout to show the design, and keep the text inside boxes short.
