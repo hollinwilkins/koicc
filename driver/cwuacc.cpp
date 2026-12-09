@@ -1,0 +1,506 @@
+// cwuacc - the CWUA compiler driver, a drop-in replacement for cc.
+//
+// For each C source it compiles, cwuacc runs:
+//   1. the device pass (cwua-device): CWUA checks, WGSL, a C stub file;
+//   2. the host pass: the host compiler on the unmodified source;
+//   3. the host compiler on the stub;
+//   4. a relocatable link (cc -r) merging both objects into the one object
+//      file the build system asked for.
+// Linking uses the host's C++ driver (Dawn is C++) and adds libcwua and Dawn.
+//
+// Environment:
+//   CWUA_HOSTCC     host C compiler (default: cc)
+//   CWUA_HOSTCXX    host C++ driver for linking (default: derived from CWUA_HOSTCC)
+//   CWUA_PLUGIN_CLANG  run the device pass as a plugin in this clang binary
+//                   instead of the standalone cwua-device
+//   CWUA_VERBOSE=1  print every command;  CWUA_KEEP=1 keep intermediate files
+//
+// Options of its own:
+//   -Xcwua <arg>    pass <arg> to the device pass only
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+using Args = std::vector<std::string>;
+
+namespace {
+
+bool g_verbose = false;
+
+[[noreturn]] void die(const std::string &msg) {
+  fprintf(stderr, "cwuacc: error: %s\n", msg.c_str());
+  exit(1);
+}
+
+std::string env(const char *name, const std::string &def = "") {
+  const char *v = getenv(name);
+  return v && *v ? v : def;
+}
+
+bool startsWith(const std::string &s, const char *p) { return s.compare(0, strlen(p), p) == 0; }
+bool endsWith(const std::string &s, const char *p) {
+  size_t n = strlen(p);
+  return s.size() >= n && s.compare(s.size() - n, n, p) == 0;
+}
+
+std::string dirName(const std::string &p) {
+  size_t i = p.rfind('/');
+  return i == std::string::npos ? "." : i == 0 ? "/" : p.substr(0, i);
+}
+std::string baseName(const std::string &p) {
+  size_t i = p.rfind('/');
+  return i == std::string::npos ? p : p.substr(i + 1);
+}
+std::string stripExt(const std::string &p) {
+  size_t s = p.rfind('/'), d = p.rfind('.');
+  return d == std::string::npos || (s != std::string::npos && d < s) ? p : p.substr(0, d);
+}
+
+// Splits on whitespace, honoring '...', "..." and backslash escapes (GCC
+// response file syntax).
+Args splitWords(const std::string &text) {
+  Args out;
+  std::string cur;
+  bool have = false;
+  char q = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    char c = text[i];
+    if (c == '\\' && i + 1 < text.size()) {
+      cur += text[++i];
+      have = true;
+    } else if (q) {
+      if (c == q) q = 0;
+      else cur += c;
+    } else if (c == '\'' || c == '"') {
+      q = c;
+      have = true;
+    } else if (isspace((unsigned char)c)) {
+      if (have) out.push_back(cur);
+      cur.clear();
+      have = false;
+    } else {
+      cur += c;
+      have = true;
+    }
+  }
+  if (have) out.push_back(cur);
+  return out;
+}
+
+void expandResponseFiles(Args &args, int depth = 0) {
+  if (depth > 16) die("response files nested too deeply");
+  Args out;
+  bool any = false;
+  for (auto &a : args) {
+    if (a.size() > 1 && a[0] == '@') {
+      std::ifstream f(a.substr(1));
+      if (!f) { // gcc keeps an unreadable @file as a literal argument
+        out.push_back(a);
+        continue;
+      }
+      std::stringstream ss;
+      ss << f.rdbuf();
+      for (auto &w : splitWords(ss.str())) out.push_back(w);
+      any = true;
+    } else
+      out.push_back(a);
+  }
+  args = out;
+  if (any) expandResponseFiles(args, depth + 1);
+}
+
+int run(const Args &cmd) {
+  if (g_verbose) {
+    for (size_t i = 0; i < cmd.size(); ++i) fprintf(stderr, "%s%s", i ? " " : "+ ", cmd[i].c_str());
+    fprintf(stderr, "\n");
+  }
+  std::vector<char *> argv;
+  for (auto &a : cmd) argv.push_back(const_cast<char *>(a.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = fork();
+  if (pid < 0) die("fork failed");
+  if (pid == 0) {
+    execvp(argv[0], argv.data());
+    fprintf(stderr, "cwuacc: error: cannot run %s: %s\n", argv[0], strerror(errno));
+    _exit(127);
+  }
+  int st;
+  while (waitpid(pid, &st, 0) < 0)
+    if (errno != EINTR) die("waitpid failed");
+  if (WIFEXITED(st)) return WEXITSTATUS(st);
+  return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+}
+
+void runOrExit(const Args &cmd) {
+  int rc = run(cmd);
+  if (rc) exit(rc);
+}
+
+std::string runCapture(const Args &cmd) {
+  std::string line;
+  for (auto &a : cmd) line += "'" + a + "' ";
+  FILE *p = popen(line.c_str(), "r");
+  if (!p) die("cannot run " + cmd[0]);
+  std::string out;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, p)) > 0) out.append(buf, n);
+  if (pclose(p) != 0) die("'" + line + "' failed");
+  return out;
+}
+
+// ------------------------------------------------------------- configuration
+struct Config {
+  std::string device, plugin, resourceDir, include, libdir;
+  Args linkLibs;
+};
+
+std::string selfPath() {
+  char buf[4096];
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+  if (n <= 0) die("cannot locate the cwuacc executable");
+  buf[n] = 0;
+  return buf;
+}
+
+Config loadConfig() {
+  std::string dir = dirName(selfPath());
+  std::string path = dir + "/cwuacc.cfg";
+  std::ifstream f(path);
+  if (!f) die("cannot read " + path);
+  std::map<std::string, std::string> kv;
+  std::string line;
+  while (std::getline(f, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    size_t eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    kv[line.substr(0, eq)] = line.substr(eq + 1);
+  }
+  auto pathOf = [&](const char *key) {
+    std::string v = kv[key];
+    if (v.empty()) die(std::string("missing '") + key + "' in " + path);
+    return v[0] == '/' ? v : dir + "/" + v;
+  };
+  Config c;
+  c.device = pathOf("device");
+  c.plugin = pathOf("plugin");
+  c.resourceDir = pathOf("resource_dir");
+  c.include = pathOf("include");
+  c.libdir = pathOf("libdir");
+  c.linkLibs = splitWords(kv["link_libs"]);
+  return c;
+}
+
+// ------------------------------------------------------------- arguments
+// Options whose value is the next argument.
+bool takesValue(const std::string &a) {
+  static const char *const opts[] = {
+      "-o", "-I", "-D", "-U", "-include", "-imacros", "-isystem", "-idirafter", "-iquote", "-iprefix",
+      "-iwithprefix", "-iwithprefixbefore", "-isysroot", "-x", "-MF", "-MT", "-MQ", "-L", "-l", "-Xlinker",
+      "-Xpreprocessor", "-Xassembler", "-Xclang", "-Xcwua", "-target", "-arch", "-u", "-T", "-z", "-e",
+      "--sysroot", "-aux-info", "--param", "-G", "-B", "-specs", "-wrapper", nullptr};
+  for (int i = 0; opts[i]; ++i)
+    if (a == opts[i]) return true;
+  return false;
+}
+
+// Preprocessor and language flags the device pass must also see so it parses
+// the file exactly as the host pass does.
+bool forDevicePass(const std::string &a) {
+  static const char *const exact[] = {
+      "-include", "-imacros", "-isystem", "-idirafter", "-iquote", "-iprefix", "-iwithprefix",
+      "-iwithprefixbefore", "-isysroot", "--sysroot", "-target", "-nostdinc", "-undef", "-ansi",
+      "-funsigned-char", "-fsigned-char", "-fshort-enums", "-fno-short-enums", "-fms-extensions",
+      "-fgnu89-inline", "-m32", "-m64", "-mx32", "-pthread", "-fopenmp", "-trigraphs", nullptr};
+  for (int i = 0; exact[i]; ++i)
+    if (a == exact[i]) return true;
+  return startsWith(a, "-I") || startsWith(a, "-D") || startsWith(a, "-U") || startsWith(a, "-std=") ||
+         startsWith(a, "--std=") || startsWith(a, "--sysroot=") || startsWith(a, "--target=") ||
+         startsWith(a, "-isystem") || startsWith(a, "-iquote") || startsWith(a, "-idirafter");
+}
+
+bool isDepFlag(const std::string &a) {
+  return a == "-M" || a == "-MM" || a == "-MD" || a == "-MMD" || a == "-MP" || a == "-MG" || a == "-MF" ||
+         a == "-MT" || a == "-MQ" || startsWith(a, "-MF") || startsWith(a, "-MT") || startsWith(a, "-MQ");
+}
+
+// Flags that only affect preprocessing or are about inputs; dropped when
+// compiling the generated stub.
+bool notForStub(const std::string &a) {
+  return forDevicePass(a) && !(a == "-m32" || a == "-m64" || a == "-mx32" || a == "-target" ||
+                               startsWith(a, "--target=") || a == "--sysroot" || startsWith(a, "--sysroot=") ||
+                               a == "-isysroot" || a == "-pthread");
+}
+
+struct Input {
+  std::string path;
+  bool isC;
+};
+
+struct Invocation {
+  bool compileOnly = false, preprocessOnly = false, assembleOnly = false, depsOnly = false;
+  std::string output;
+  Args flags;    // all options in order, values attached as separate entries
+  Args devExtra; // -Xcwua
+  std::vector<Input> inputs;
+  std::vector<size_t> inputPos; // position in the original argument order
+  Args ordered;  // options and inputs in order, for the link line
+  bool hasMD = false, hasMF = false, hasMT = false;
+};
+
+Invocation parse(const Args &args) {
+  Invocation inv;
+  std::string lang; // from -x
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string &a = args[i];
+    if (a == "-c") inv.compileOnly = true;
+    else if (a == "-E") inv.preprocessOnly = true;
+    else if (a == "-S") inv.assembleOnly = true;
+    else if (a == "-M" || a == "-MM") inv.depsOnly = true;
+    if (a == "-MD" || a == "-MMD") inv.hasMD = true;
+    if (a == "-MF" || startsWith(a, "-MF")) inv.hasMF = true;
+    if (a == "-MT" || a == "-MQ" || startsWith(a, "-MT") || startsWith(a, "-MQ")) inv.hasMT = true;
+
+    if (a == "-o" || (startsWith(a, "-o") && a.size() > 2)) {
+      if (a == "-o") {
+        if (i + 1 >= args.size()) die("missing filename after '-o'");
+        inv.output = args[++i];
+      } else
+        inv.output = a.substr(2);
+      continue;
+    }
+    if (a == "-Xcwua") {
+      if (i + 1 >= args.size()) die("missing argument after '-Xcwua'");
+      inv.devExtra.push_back(args[++i]);
+      continue;
+    }
+    if (a == "-x") {
+      if (i + 1 >= args.size()) die("missing argument after '-x'");
+      lang = args[i + 1];
+      inv.flags.push_back(a);
+      inv.flags.push_back(args[++i]);
+      inv.ordered.push_back(a);
+      inv.ordered.push_back(args[i]);
+      continue;
+    }
+    if (a.size() > 1 && a[0] == '-') {
+      inv.flags.push_back(a);
+      inv.ordered.push_back(a);
+      if (takesValue(a)) {
+        if (i + 1 >= args.size()) die("missing argument after '" + a + "'");
+        inv.flags.push_back(args[++i]);
+        inv.ordered.push_back(args[i]);
+      }
+      continue;
+    }
+    bool isC = lang == "c" || ((lang.empty() || lang == "none") && endsWith(a, ".c"));
+    if (a == "-") isC = false;
+    inv.inputs.push_back({a, isC});
+    inv.inputPos.push_back(inv.ordered.size());
+    inv.ordered.push_back(a);
+  }
+  return inv;
+}
+
+// ------------------------------------------------------------- toolchain
+struct Toolchain {
+  std::string cc, cxx;
+  bool emcc = false;
+  Args deviceTarget; // target flags for the device pass (from emcc --cflags)
+};
+
+Toolchain hostToolchain() {
+  Toolchain t;
+  t.cc = env("CWUA_HOSTCC", "cc");
+  std::string base = baseName(t.cc);
+  t.emcc = startsWith(base, "emcc");
+  t.cxx = env("CWUA_HOSTCXX");
+  if (t.cxx.empty()) {
+    std::string dir = t.cc.find('/') == std::string::npos ? "" : dirName(t.cc) + "/";
+    std::string cxx;
+    size_t p;
+    if (t.emcc) cxx = "em++" + base.substr(4);
+    else if ((p = base.rfind("clang")) != std::string::npos) cxx = base.substr(0, p) + "clang++" + base.substr(p + 5);
+    else if ((p = base.rfind("gcc")) != std::string::npos) cxx = base.substr(0, p) + "g++" + base.substr(p + 3);
+    else if (base == "cc") cxx = "c++";
+    else die("cannot derive a C++ driver from CWUA_HOSTCC=" + t.cc + "; set CWUA_HOSTCXX");
+    t.cxx = dir + cxx;
+  }
+  if (t.emcc) {
+    // The device pass must see the same target as emcc: sizes, alignment,
+    // predefined macros and sysroot headers. Backend-only flags are dropped.
+    Args f = splitWords(runCapture({t.cc, "--cflags"}));
+    for (size_t i = 0; i < f.size(); ++i) {
+      if (f[i] == "-mllvm") {
+        ++i;
+        continue;
+      }
+      if (startsWith(f[i], "-f")) continue;
+      t.deviceTarget.push_back(f[i]);
+    }
+  }
+  return t;
+}
+
+struct TempDir {
+  std::string path;
+  TempDir() {
+    std::string base = env("TMPDIR", "/tmp") + "/cwuacc-XXXXXX";
+    std::vector<char> buf(base.begin(), base.end());
+    buf.push_back(0);
+    if (!mkdtemp(buf.data())) die("cannot create a temporary directory");
+    path = buf.data();
+  }
+  ~TempDir() {
+    if (!env("CWUA_KEEP").empty()) {
+      fprintf(stderr, "cwuacc: kept %s\n", path.c_str());
+      return;
+    }
+    run({"rm", "-rf", path});
+  }
+};
+
+// Compiles one C source to `out` (pipeline steps 1-4).
+void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, const std::string &src,
+                const std::string &out, const std::string &tmp, int index) {
+  std::string pfx = tmp + "/" + std::to_string(index) + "-" + stripExt(baseName(src));
+  std::string stub = pfx + ".stub.c", hostObj = pfx + ".host.o", stubObj = pfx + ".stub.o";
+
+  // 1. device pass
+  Args dev;
+  std::string plugClang = env("CWUA_PLUGIN_CLANG");
+  if (!plugClang.empty())
+    dev = {plugClang, "-fsyntax-only", "-D__CWUA_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
+           "-plugin-arg-cwua", "-Xclang", "out=" + stub};
+  else
+    dev = {cfg.device, "-cwua-out=" + stub, "-resource-dir", cfg.resourceDir};
+  dev.insert(dev.end(), {"-w", "-I", cfg.include});
+  dev.insert(dev.end(), tc.deviceTarget.begin(), tc.deviceTarget.end());
+  for (size_t i = 0; i < inv.flags.size(); ++i) {
+    const std::string &a = inv.flags[i];
+    if (!forDevicePass(a)) {
+      if (takesValue(a)) ++i;
+      continue;
+    }
+    dev.push_back(a);
+    if (takesValue(a) && i + 1 < inv.flags.size()) dev.push_back(inv.flags[++i]);
+  }
+  dev.insert(dev.end(), inv.devExtra.begin(), inv.devExtra.end());
+  dev.insert(dev.end(), {"-x", "c", src});
+  runOrExit(dev);
+
+  // 2. host pass: the user's flags, with dependency output pointed at the
+  //    real object rather than our temporary one.
+  Args host = {tc.cc, "-I", cfg.include};
+  host.insert(host.end(), inv.flags.begin(), inv.flags.end());
+  if (inv.hasMD && !inv.hasMF) host.insert(host.end(), {"-MF", stripExt(out) + ".d"});
+  if (inv.hasMD && !inv.hasMT) host.insert(host.end(), {"-MT", out});
+  host.insert(host.end(), {"-c", src, "-o", hostObj});
+  runOrExit(host);
+
+  // 3. stub: code generation flags only (e.g. -fPIC, -m32, -g), no warnings.
+  Args st = {tc.cc};
+  for (size_t i = 0; i < inv.flags.size(); ++i) {
+    const std::string &a = inv.flags[i];
+    bool val = takesValue(a);
+    if (notForStub(a) || isDepFlag(a) || a == "-x" || startsWith(a, "-W") || a == "-pedantic" ||
+        a == "-pedantic-errors" || a == "-Xcwua") {
+      if (val) ++i;
+      continue;
+    }
+    st.push_back(a);
+    if (val && i + 1 < inv.flags.size()) st.push_back(inv.flags[++i]);
+  }
+  st.insert(st.end(), {"-w", "-I", cfg.include, "-x", "c", "-c", stub, "-o", stubObj});
+  runOrExit(st);
+
+  // 4. merge
+  runOrExit({tc.cc, "-r", "-nostdlib", hostObj, stubObj, "-o", out});
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  Args args(argv + 1, argv + argc);
+  g_verbose = !env("CWUA_VERBOSE").empty();
+  expandResponseFiles(args);
+  if (args.empty()) die("no input files");
+  if (args.size() == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "--help")) {
+    printf("cwuacc (CWUA) 0.1.0\n");
+    Toolchain tc = hostToolchain();
+    return run({tc.cc, args[0]});
+  }
+
+  Invocation inv = parse(args);
+  Toolchain tc = hostToolchain();
+
+  // Preprocess, assemble-only, dependency-only and no-input invocations (for
+  // example `cc -dumpversion`) go straight to the host compiler.
+  if (inv.preprocessOnly || inv.assembleOnly || inv.depsOnly || inv.inputs.empty()) {
+    Args cmd = {tc.cc, "-I", loadConfig().include};
+    cmd.insert(cmd.end(), args.begin(), args.end());
+    return run(cmd);
+  }
+
+  Config cfg = loadConfig();
+  TempDir tmp;
+
+  if (inv.compileOnly) {
+    size_t nc = 0;
+    for (auto &in : inv.inputs) nc += in.isC;
+    if (nc > 1 && !inv.output.empty()) die("cannot specify '-o' with '-c' and multiple files");
+    int idx = 0;
+    for (auto &in : inv.inputs) {
+      if (!in.isC) continue; // like cc: non-C inputs are ignored by -c (linker input unused)
+      std::string out = inv.output.empty() ? stripExt(baseName(in.path)) + ".o" : inv.output;
+      compileOne(cfg, tc, inv, in.path, out, tmp.path, idx++);
+    }
+    return 0;
+  }
+
+  // Compile (if needed) and link.
+  Args link = {tc.cxx};
+  Args ordered = inv.ordered;
+  for (size_t k = 0; k < inv.inputs.size(); ++k) {
+    if (!inv.inputs[k].isC) continue;
+    std::string obj = tmp.path + "/" + std::to_string(k) + "-" + stripExt(baseName(inv.inputs[k].path)) + ".o";
+    compileOne(cfg, tc, inv, inv.inputs[k].path, obj, tmp.path, (int)k);
+    ordered[inv.inputPos[k]] = obj;
+  }
+  // Drop compile-only flags from the link line: preprocessor, language and
+  // dependency options, which the C++ driver would misapply (-x c, -std=c11).
+  for (size_t i = 0; i < ordered.size(); ++i) {
+    const std::string &a = ordered[i];
+    if (a == "-x") { // inputs are objects by now
+      ++i;
+      continue;
+    }
+    bool isInput = false;
+    for (size_t p : inv.inputPos) isInput |= p == i;
+    if (!isInput && (forDevicePass(a) || isDepFlag(a) || startsWith(a, "-W") || a == "-pedantic" ||
+                     a == "-pedantic-errors") &&
+        !(a == "-m32" || a == "-m64" || a == "-mx32" || a == "-pthread" || a == "-target" ||
+          startsWith(a, "--target=") || a == "--sysroot" || startsWith(a, "--sysroot=") || startsWith(a, "-Wl,"))) {
+      if (takesValue(a)) ++i;
+      continue;
+    }
+    link.push_back(a);
+    if (!isInput && takesValue(a) && i + 1 < ordered.size()) link.push_back(ordered[++i]);
+  }
+  if (!inv.output.empty()) link.insert(link.end(), {"-o", inv.output});
+  if (tc.emcc) link.insert(link.end(), {"-L" + cfg.libdir, "-lcwua", "--use-port=emdawnwebgpu"});
+  else {
+    link.push_back("-L" + cfg.libdir);
+    link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
+  }
+  return run(link);
+}

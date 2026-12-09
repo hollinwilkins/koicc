@@ -188,8 +188,8 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 | ID | Investigation |
 |---|---|
 | I1.1 | Does a plugin built from the LLVM 21.1.8 release headers load into a distro `clang-21` package (R1-F8)? This decides what the development setup looks like. |
-| I1.2 | Build the standalone `cwua-device` with Clang statically linked; measure its size and confirm it needs no system LLVM |
-| I1.3 | ~~Run Dawn on lavapipe in headless CI.~~ **Done 2026-12-09:** a smoke-test job on the runner saw both the RTX 2080 and lavapipe (`VK_ICD_FILENAMES=…/lvp_icd.json`) through Dawn. Still to measure in M1: test-suite speed on lavapipe. |
+| I1.2 | ~~Build the standalone `cwua-device` with Clang statically linked; measure its size and confirm it needs no system LLVM.~~ **Done:** 45 MB (39 MB stripped), no LLVM shared libraries. The release libraries are LTO bitcode, so the build uses the pinned Clang and lld ([execution report](execution-report.md#m1-toolchain-foundation)). |
+| I1.3 | ~~Run Dawn on lavapipe in headless CI.~~ **Done 2026-12-09:** a smoke-test job on the runner saw both the RTX 2080 and lavapipe (`VK_ICD_FILENAMES=…/lvp_icd.json`) through Dawn. Test-suite speed on lavapipe: about 0.7 s per runtime test, 2 s for the suite with `ctest -j8`. |
 
 ### M2: Runtime core
 

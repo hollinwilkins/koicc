@@ -1,5 +1,125 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# cwua
+# CWUA
 
-Created in [T3 Code](https://t3.codes).
+**C/WebGPU Unified Architecture**: CUDA-style GPU programming in plain C11,
+running on WebGPU.
+
+Write device functions and kernels in ordinary C, mark them with
+`__device__` or `__compute__`, and build with `cwuacc`, a drop-in replacement
+for `cc`. Device code is translated to WGSL at compile time and runs through
+[Dawn](https://dawn.googlesource.com/dawn) on Vulkan, Metal or D3D12, and later in
+the browser through WebAssembly.
+
+```c
+#include <cwua.h>
+
+__compute__ cwua_workgroup_size(64, 1, 1)
+void saxpy(float *y, const float *x, float a, int n) {
+  int i = cwua_global_id.x;
+  if (i < n) y[i] = a * x[i] + y[i];
+}
+
+int main(void) {
+  float hx[1024], hy[1024], *x, *y;
+  /* ... fill hx, hy ... */
+  cwua_init_default(NULL);
+  cwua_malloc((void **)&x, sizeof hx);
+  cwua_malloc((void **)&y, sizeof hy);
+  cwua_memcpy(x, hx, sizeof hx);
+  cwua_memcpy(y, hy, sizeof hy);
+  cwua_launch(saxpy, cwua_dim3_make(1024 / 64, 1, 1), y, x, 2.0f, 1024);
+  cwua_memcpy(hy, y, sizeof hy);   /* waits for the kernel */
+  return 0;
+}
+```
+
+```sh
+cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
+```
+
+## Status
+
+Early development; milestone M1 (toolchain foundation). Linux x86_64 only.
+What works:
+
+- `cwuacc` as a `cc` replacement: compile, link, multiple sources,
+  dependency files (`-MD`), response files, `-E`/`-S`, static libraries of
+  device functions, `CC=cwuacc make`.
+- Kernels with `int`, `unsigned` and `float` parameters and pointer
+  parameters; device functions calling each other across files;
+  `__host__ __device__` functions; structs, arrays, loops, `if`, `?:`.
+- The runtime: contexts, device memory, copies in any direction, launches
+  (asynchronous), synchronization, error reporting.
+
+Not yet: vector types, pointers other than kernel parameters, `switch`,
+workgroup memory, atomics, math functions, wasm. Anything unsupported is a
+compile error, never silently mistranslated.
+
+## Building CWUA
+
+Requirements: CMake 3.20+, Python 3, a Vulkan driver (a GPU's, or Mesa's
+lavapipe for CPU-only machines), and about 12 GB of disk for LLVM.
+
+```sh
+tools/fetch-deps.sh llvm zstd dawn   # pinned LLVM 21.1.8, zstd, Dawn into ~/.cache/cwua-deps
+cmake -S . -B build
+cmake --build build -j
+cd build && ctest -j8                # tests run on the GPU and on lavapipe
+```
+
+The build uses the pinned Clang from the dependency cache. `build/bin/cwuacc`
+can be used straight from the build tree, or installed with
+`cmake --install build --prefix <dir>`.
+
+## Using cwuacc
+
+`cwuacc` accepts the same arguments as `cc`. For each C file it runs the
+CWUA device compiler (`cwua-device`, built on Clang 21) and then your C
+compiler, and merges the results into one object file. Linking uses the
+matching C++ driver (Dawn is C++) and adds `libcwua` and Dawn.
+
+| Variable | Meaning |
+|---|---|
+| `CWUA_HOSTCC` | Host C compiler (default `cc`) |
+| `CWUA_HOSTCXX` | Host C++ driver used for linking (default: derived from `CWUA_HOSTCC`) |
+| `CWUA_VERBOSE=1` | Print every command `cwuacc` runs |
+| `CWUA_KEEP=1` | Keep intermediate files (generated stubs) |
+| `CWUA_PLUGIN_CLANG` | Run the device pass as a plugin in this Clang 21 binary instead of `cwua-device` |
+
+`-Xcwua <arg>` passes an argument to the device pass only.
+
+Your code must also parse with Clang, because the device compiler reads
+every file. GCC-only extensions such as nested functions are not supported.
+
+## Runtime environment
+
+| Variable | Meaning |
+|---|---|
+| `CWUA_ADAPTER` | `high-performance` (default), `low-power`, or `cpu` (software rendering via lavapipe) |
+| `CWUA_DEBUG=1` | Print the selected adapter |
+| `CWUA_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
+
+Every runtime call that can fail returns a `cwua_result`;
+`cwua_get_error_string()` describes the most recent failure on the calling
+thread. Launches are asynchronous; errors that happen on the GPU are reported
+by the next call that waits (a device-to-host copy or
+`cwua_device_synchronize()`).
+
+## Repository layout
+
+```
+include/        public headers (cwua.h, cwua/*.h)
+device/         cwua-device: Clang plugin and standalone device compiler (C++)
+driver/         cwuacc (C++)
+runtime/        libcwua (C11)
+tests/          diagnostics, runtime and driver tests (ctest)
+samples/        example projects
+tools/          dependency fetching
+docs/           research notes and the project plan
+```
+
+## License
+
+zlib; see `LICENSE`. Programs built with CWUA include Dawn (BSD-3-Clause);
+see `THIRD_PARTY_NOTICES.md`.
