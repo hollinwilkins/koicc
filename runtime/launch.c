@@ -88,6 +88,22 @@ static rt_pipeline *get_pipeline(cwua_context *c, const cwua__kernel *k, const c
     }
   pthread_mutex_unlock(&g_lock);
 
+  unsigned flags;
+  if (rt_kernel_flags(k, &flags)) {
+    *r = CWUA_ERROR_INVALID_KERNEL;
+    return NULL;
+  }
+  if ((flags & CWUA__F16) && !c->f16) {
+    *r = rt_fail(CWUA_ERROR_UNSUPPORTED, "kernel %s uses half precision (f16), but the device lacks shader-f16",
+                 k->name);
+    return NULL;
+  }
+  if ((flags & CWUA__UNIFORM_STD) && !imm && !c->std_uniform) {
+    *r = rt_fail(CWUA_ERROR_UNSUPPORTED,
+                 "kernel %s takes a struct or array by value, which needs WGSL uniform_buffer_standard_layout",
+                 k->name);
+    return NULL;
+  }
   char *wgsl = rt_link_module(k, binding_of, nbind, elem_of, imm);
   if (!wgsl) {
     *r = CWUA_ERROR_INVALID_KERNEL;
@@ -223,7 +239,8 @@ static cwua_result launch(cwua_context *c, const cwua__kernel *k, void *const *p
   if (!nbuf) snprintf(key, sizeof key, "none");
   /* Argument block: immediates when supported and it fits, else a uniform
    * buffer. The two need different pipelines. */
-  int imm = k->args_decl[0] && c->immediates && k->args_size <= c->limits.maxImmediateSize;
+  int imm = k->args_decl[0] && c->immediates && k->args_size <= c->limits.maxImmediateSize &&
+            !(k->flags & CWUA__NO_IMMEDIATES);
   if (keylen + 3 < sizeof key) strcat(key, imm ? ".i" : ".u");
 
   cwua_result r = CWUA_SUCCESS;
