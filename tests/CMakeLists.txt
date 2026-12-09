@@ -53,6 +53,47 @@ foreach(src ${BASIC_SAMPLES})
   endforeach()
 endforeach()
 
+# wasm: the runtime tests and samples built with emcc and run in node with
+# Dawn's `webgpu` package. wasm: JSPI on the default adapter; wasm-cpu: JSPI
+# on lavapipe; wasm-asyncify: Asyncify on lavapipe. No threads on wasm.
+set(CWUA_NODE_MODULES "${CWUA_DEPS_DIR}/node-webgpu/node_modules" CACHE PATH "node_modules with the webgpu package")
+if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
+  set(WASM_ARGS --emsdk ${CWUA_EMSDK_DIR} --node-modules ${CWUA_NODE_MODULES})
+  foreach(src ${RUN_TESTS} ${BASIC_SAMPLES})
+    get_filename_component(name ${src} NAME_WE)
+    if(name STREQUAL "threads")
+      continue()
+    endif()
+    if(src MATCHES "/samples/")
+      set(kind sample)
+    else()
+      set(kind run)
+    endif()
+    foreach(variant wasm wasm-cpu wasm-asyncify)
+      if(variant STREQUAL "wasm")
+        set(vargs --wasm jspi)
+      elseif(variant STREQUAL "wasm-cpu")
+        set(vargs --wasm jspi --adapter cpu)
+      else()
+        set(vargs --wasm asyncify --adapter cpu)
+      endif()
+      add_test(NAME ${kind}.${name}.${variant}
+        COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/${kind}.${name}.${variant}
+                ${WASM_ARGS} ${vargs} ${src})
+      set_tests_properties(${kind}.${name}.${variant} PROPERTIES LABELS "${kind};wasm;${variant}")
+    endforeach()
+  endforeach()
+  # wasm-only tests: tests/wasm/*.c, JSPI only.
+  file(GLOB WASM_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wasm/*.c)
+  foreach(src ${WASM_TESTS})
+    get_filename_component(name ${src} NAME_WE)
+    add_test(NAME wasm.${name}
+      COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/wasm.${name} ${WASM_ARGS}
+              --wasm jspi --adapter cpu ${src})
+    set_tests_properties(wasm.${name} PROPERTIES LABELS "wasm;wasm-cpu" TIMEOUT 120)
+  endforeach()
+endif()
+
 # Driver compatibility.
 add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver --adapter cpu)
 set_tests_properties(driver.cc_compat PROPERTIES LABELS driver)

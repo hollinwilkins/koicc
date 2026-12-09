@@ -133,7 +133,10 @@ cwua_result cwua_event_record(cwua_event **out);
 cwua_result cwua_memcpy_async(void *dst, const void *src, size_t n, cwua_event **out);
 /* Blocks until the event completes; returns errors from the work before it. */
 cwua_result cwua_event_wait(cwua_event *e);
-/* CWUA_SUCCESS if complete, CWUA_NOT_READY if not, or an error. Never blocks. */
+/* CWUA_SUCCESS if complete, CWUA_NOT_READY if not, or an error. Never blocks.
+ * On wasm, GPU results arrive through the JS event loop: an event only
+ * becomes complete after control returns to it (between frames, or in
+ * emscripten_sleep), so a loop that only polls never finishes. */
 cwua_result cwua_event_query(cwua_event *e);
 /* Frees the event. An incomplete event is waited for first. */
 void cwua_event_destroy(cwua_event *e);

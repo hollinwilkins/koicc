@@ -160,7 +160,7 @@ std::string runCapture(const Args &cmd) {
 
 // ------------------------------------------------------------- configuration
 struct Config {
-  std::string device, plugin, resourceDir, include, webgpuInclude, libdir;
+  std::string device, plugin, resourceDir, include, webgpuInclude, libdir, wasmLibdir;
   Args linkLibs;
 };
 
@@ -197,6 +197,7 @@ Config loadConfig() {
   c.include = pathOf("include");
   c.webgpuInclude = pathOf("webgpu_include");
   c.libdir = pathOf("libdir");
+  if (!kv["wasm_libdir"].empty()) c.wasmLibdir = pathOf("wasm_libdir");
   c.linkLibs = splitWords(kv["link_libs"]);
   return c;
 }
@@ -208,7 +209,22 @@ bool takesValue(const std::string &a) {
       "-o", "-I", "-D", "-U", "-include", "-imacros", "-isystem", "-idirafter", "-iquote", "-iprefix",
       "-iwithprefix", "-iwithprefixbefore", "-isysroot", "-x", "-MF", "-MT", "-MQ", "-L", "-l", "-Xlinker",
       "-Xpreprocessor", "-Xassembler", "-Xclang", "-Xcwua", "-target", "-arch", "-u", "-T", "-z", "-e",
-      "--sysroot", "-aux-info", "--param", "-G", "-B", "-specs", "-wrapper", nullptr};
+      "--sysroot", "-aux-info", "--param", "-G", "-B", "-specs", "-wrapper",
+      // Emscripten link options
+      "--pre-js", "--post-js", "--js-library", "--preload-file", "--embed-file", "--shell-file",
+      "--extern-pre-js", "--extern-post-js", nullptr};
+  for (int i = 0; opts[i]; ++i)
+    if (a == opts[i]) return true;
+  return false;
+}
+
+// Emscripten settings (-sFOO; the separate "-s FOO" form is not supported)
+// and JS options only matter when linking; emcc warns when they reach a
+// compile step.
+bool emccLinkOnly(const std::string &a) {
+  static const char *const opts[] = {"--pre-js", "--post-js", "--js-library", "--preload-file", "--embed-file",
+                                     "--shell-file", "--extern-pre-js", "--extern-post-js", nullptr};
+  if (a.size() > 2 && a[0] == '-' && a[1] == 's' && isupper((unsigned char)a[2])) return true;
   for (int i = 0; opts[i]; ++i)
     if (a == opts[i]) return true;
   return false;
@@ -339,7 +355,7 @@ Toolchain hostToolchain() {
   if (t.emcc) {
     // The device pass must see the same target as emcc: sizes, alignment,
     // predefined macros and sysroot headers. Backend-only flags are dropped.
-    Args f = splitWords(runCapture({t.cc, "--cflags"}));
+    Args f = splitWords(runCapture({t.cc, "--cflags", "--use-port=emdawnwebgpu"}));
     for (size_t i = 0; i < f.size(); ++i) {
       if (f[i] == "-mllvm") {
         ++i;
@@ -384,7 +400,8 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
            "-plugin-arg-cwua", "-Xclang", "out=" + stub};
   else
     dev = {cfg.device, "-cwua-out=" + stub, "-resource-dir", cfg.resourceDir};
-  dev.insert(dev.end(), {"-w", "-I", cfg.include, "-idirafter", cfg.webgpuInclude});
+  dev.insert(dev.end(), {"-w", "-I", cfg.include});
+  if (!tc.emcc) dev.insert(dev.end(), {"-idirafter", cfg.webgpuInclude});
   dev.insert(dev.end(), tc.deviceTarget.begin(), tc.deviceTarget.end());
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
@@ -401,8 +418,18 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 
   // 2. host pass: the user's flags, with dependency output pointed at the
   //    real object rather than our temporary one.
-  Args host = {tc.cc, "-I", cfg.include, "-idirafter", cfg.webgpuInclude};
-  host.insert(host.end(), inv.flags.begin(), inv.flags.end());
+  // WebGPU headers: Dawn's natively, emdawnwebgpu's under Emscripten.
+  Args host = {tc.cc, "-I", cfg.include};
+  if (tc.emcc) host.push_back("--use-port=emdawnwebgpu");
+  else host.insert(host.end(), {"-idirafter", cfg.webgpuInclude});
+  for (size_t i = 0; i < inv.flags.size(); ++i) {
+    const std::string &a = inv.flags[i];
+    if (tc.emcc && emccLinkOnly(a)) {
+      if (takesValue(a)) ++i;
+      continue;
+    }
+    host.push_back(a);
+  }
   if (inv.hasMD && !inv.hasMF) host.insert(host.end(), {"-MF", stripExt(out) + ".d"});
   if (inv.hasMD && !inv.hasMT) host.insert(host.end(), {"-MT", out});
   host.insert(host.end(), {"-c", src, "-o", hostObj});
@@ -413,7 +440,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
     bool val = takesValue(a);
-    if (notForStub(a) || isDepFlag(a) || a == "-x" || startsWith(a, "-W") || a == "-pedantic" ||
+    if ((tc.emcc && emccLinkOnly(a)) || notForStub(a) || isDepFlag(a) || a == "-x" || startsWith(a, "-W") || a == "-pedantic" ||
         a == "-pedantic-errors" || a == "-Xcwua") {
       if (val) ++i;
       continue;
@@ -448,7 +475,9 @@ int main(int argc, char **argv) {
   // example `cc -dumpversion`) go straight to the host compiler.
   if (inv.preprocessOnly || inv.assembleOnly || inv.depsOnly || inv.inputs.empty()) {
     Config cfg = loadConfig();
-    Args cmd = {tc.cc, "-I", cfg.include, "-idirafter", cfg.webgpuInclude};
+    Args cmd = {tc.cc, "-I", cfg.include};
+    if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
+    else cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
     cmd.insert(cmd.end(), args.begin(), args.end());
     return run(cmd);
   }
@@ -499,7 +528,22 @@ int main(int argc, char **argv) {
     if (!isInput && takesValue(a) && i + 1 < ordered.size()) link.push_back(ordered[++i]);
   }
   if (!inv.output.empty()) link.insert(link.end(), {"-o", inv.output});
-  if (tc.emcc) link.insert(link.end(), {"-L" + cfg.libdir, "-lcwua", "--use-port=emdawnwebgpu"});
+  if (tc.emcc) {
+    // Blocking calls need JSPI (default) or Asyncify. Under JSPI,
+    // cwua_jspi.js lets the runtime report blocking outside main clearly.
+    if (cfg.wasmLibdir.empty()) die("this CWUA build has no wasm32 runtime (emsdk was not found when it was built)");
+    bool asyncify = false, jspi = false;
+    for (auto &a : args) {
+      asyncify |= startsWith(a, "-sASYNCIFY") && a != "-sASYNCIFY=0";
+      jspi |= a == "-sJSPI" || a == "-sJSPI=1" || a == "-sASYNCIFY=2";
+    }
+    if (!asyncify && !jspi) {
+      link.push_back("-sJSPI");
+      jspi = true;
+    }
+    if (jspi) link.insert(link.end(), {"--post-js", cfg.wasmLibdir + "/cwua_jspi.js"});
+    link.insert(link.end(), {"-L" + cfg.wasmLibdir, "-lcwua", "--use-port=emdawnwebgpu"});
+  }
   else {
     link.push_back("-L" + cfg.libdir);
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());

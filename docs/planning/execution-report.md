@@ -101,3 +101,26 @@ discovered.
 11. **Pointer-parameter templates moved from M2 to M5** (Claude). The plan put the runtime half of device-function templates in M2. Without the device-pass half there's nothing to produce or test them, and the item format is best designed together with the M5 pointer model. M2 ships everything else in its scope.
 12. **Samples**: `samples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory comes in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
 13. **Error-path tests** (`tests/run/errors.c`, `memory.c`) build some kernels by hand against `cwua/internal.h`, to reach failures the compiler never produces: invalid WGSL, unregistered dependencies, an argument block smaller than the shader expects (asynchronous validation error), too many buffers, aliased arguments with different element types, and a binding that is too large (lavapipe only: 128 MiB limit). They also cover device loss, no adapter and bad `CWUA_ADAPTER` values. `CWUA_ERROR_UNSUPPORTED` and `CWUA_ERROR_INTERNAL` have no trigger yet (Claude).
+
+## M3: wasm parity
+
+### Findings
+
+1. **I3.1** (Finding): node 24 + `webgpu` 0.6.2 runs the wasm tests on lavapipe when node's `VK_DRIVER_FILES` points at it, and on the RTX 2080 otherwise.
+2. **I3.2** (Finding): Asyncify is fast enough. On the round-trip benchmark (RTX 2080, node) JSPI takes 64 µs per queued launch and 194 µs per copy-in, launch and copy-out; Asyncify takes 65 µs and 219 µs. The `.wasm` grows from 71 KB to 107 KB. `-sASYNCIFY_ONLY` tuning isn't worth it.
+3. **wasm costs** (Finding): a queued launch costs about 64 µs in node versus 13 µs natively, mostly in Dawn's node bindings. This needs re-measuring in a browser in M8.
+4. **Polling on wasm** (Finding): an event only completes after control returns to the JS event loop, so a loop that only calls `cwua_event_query` never ends. Documented in `cwua.h`; the test yields with `emscripten_sleep(0)`.
+
+### Decisions
+
+5. **The wasm runtime is built by the main CMake build** when emsdk is in the dependency cache: `build/lib/wasm32/libcwua.a`, installed to `lib/wasm32/`. There is no separate `emcmake` build (Claude).
+6. **Device pointers on wasm32** start above the largest size linear memory can grow to (`emscripten_get_heap_max()`, rounded to 64 KiB) and end at `0xFFFF0000`. Any access traps. Builds with `-sMAXIMUM_MEMORY` above about 4 GB minus 64 MiB get a clear error from context creation (Claude).
+7. **Blocking outside a promising frame under JSPI** (Claude). `cwuacc` links `cwua_jspi.js` (`--post-js`), which wraps Emscripten's promising exports to count active calls. Before blocking, the runtime checks the count. If it is zero, the runtime prints a message naming the problem and the fixes (block below `main`, or `-sASYNCIFY`), then aborts. Abort rather than return an error, because continuing would hit the bare trap. Caveat: while `main` itself is suspended, a main-loop callback still sees a count above zero, so that case still traps.
+8. **`cwua_context_create` on wasm** creates its own instance for waiting, because emdawnwebgpu has no `wgpuDeviceGetAdapter`/`wgpuAdapterGetInstance` (Claude).
+9. **`CWUA_ADAPTER=cpu` on wasm** means `forceFallbackAdapter`. The lavapipe redirection is native-only (Claude).
+10. **`cwuacc` with emcc** (Claude):
+    - the host pass and the device pass use emdawnwebgpu's headers (`--use-port=emdawnwebgpu`) instead of native Dawn's;
+    - Emscripten settings (`-sFOO`) and JS options (`--pre-js` …) are kept out of compile steps, where emcc warns about them (which broke `-Werror` builds). The separate `-s FOO` form isn't supported;
+    - linking adds `-sJSPI` unless the user passed `-sASYNCIFY` or `-sJSPI`, and adds `--post-js cwua_jspi.js` for JSPI.
+11. **wasm test variants** (Claude): every runtime test and basic sample except `threads` runs three more ways: `wasm` (JSPI, GPU), `wasm-cpu` (JSPI, lavapipe) and `wasm-asyncify` (lavapipe). `tests/wasm/*.c` holds wasm-only tests. Test files can declare `// cwua-test: expect-fail <text>`. The node runner is `tests/wasm/run.mjs`; it passes node's environment through to `getenv`.
+12. **Not run on wasm** (Claude): threads (no pthreads build; a context belongs to its creating thread, per the plan), the `make` sample and the driver tests, which check native `cc` behavior.
