@@ -1,0 +1,29 @@
+# Runner smoke test. M1 replaces this with the real build and test jobs.
+name: ci
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  smoke:
+    runs-on: linux-gpu        # host-mode runner (RTX 2080 + lavapipe)
+    steps:
+      - name: Check out (plain git; no Node.js on the host for JS actions)
+        run: |
+          git init -q .
+          git -c http.extraHeader="Authorization: token ${{ gitea.token }}" \
+            fetch -q --depth 1 "${{ gitea.server_url }}/${{ gitea.repository }}.git" "${{ gitea.sha }}"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
+      - name: Runner environment
+        run: |
+          uname -srm
+          ls docs/planning
+          ls /dev/dri /dev/nvidia0 2>&1 | head -5
+      - name: GPU adapters (Dawn probe from the research spike, if present)
+        run: |
+          P="$HOME/.cache/cwua-research/spike-r34/probe"
+          if [ -x "$P" ]; then
+            echo "== default adapter";  "$P" /nonexistent 2>/dev/null | grep -E '^adapter'
+            echo "== lavapipe";         VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json "$P" /nonexistent 2>/dev/null | grep -E '^adapter'
+          else
+            echo "probe not present; skipping"
+          fi
