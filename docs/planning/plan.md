@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M6 and M8 are planned. M7 (graphics) has not been designed yet.
+**Status:** M1–M6 and M8 are planned, with no open questions before M7. M7 (graphics) has not been designed yet.
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -181,11 +181,7 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 **Depends on:** nothing.
 
-**Open questions**
-
-| ID | Question | Notes |
-|---|---|---|
-| Q1.1 | Who registers the Gitea Actions runner, and on which machine? | The `claude` user can push but isn't a repo admin, so it can't register runners (the API returns 403). This machine has no Docker or Podman, so the runner would run in host mode. If it runs here, CI can test on the RTX 2080 as well as on lavapipe (CPU Vulkan). |
+**CI runner** (User: `claude` was made a repo admin to set this up): a host-mode Gitea `act_runner` on this machine, so CI can use both lavapipe and the RTX 2080 ([Build, tests and CI](#build-tests-and-ci)).
 
 **Investigations**
 
@@ -216,13 +212,6 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 - every error path has a test.
 
 **Depends on:** M1.
-
-**Open questions**
-
-| ID | Question | Notes |
-|---|---|---|
-| Q2.1 | Should runtime functions return an error code (like `cudaError_t`), or return results and report errors only through `cwua_get_last_error()`? | CUDA does both: every call returns a code and errors are also sticky. Return codes make `cwua_malloc` awkward (an out-parameter, as in `cudaMalloc(&p, n)`). |
-| Q2.2 | Should `cwua_memcpy` take an explicit direction (CUDA's `cudaMemcpyKind`), infer it from the pointers (CUDA's `cudaMemcpyDefault`), or both? | CWUA can always tell device pointers apart ([Device pointers](#device-pointers)), so inference works |
 
 **Investigations**
 
@@ -267,19 +256,11 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 - CWUA vector and matrix types (User) ([Vector and matrix types](#vector-and-matrix-types)).
 - f16 / `cwua_half` (User) ([Half precision](#half-precision)).
 - Workgroup memory, barriers, all built-ins ([Globals, workgroup memory and built-ins](#globals-workgroup-memory-and-built-ins)).
-- Build-time WGSL validation with Tint, with errors mapped to C source lines ([Validation and diagnostics](#validation-and-diagnostics)).
+- Build-time WGSL validation with Tint linked into `cwua-device` (User), with errors mapped to C source lines ([Validation and diagnostics](#validation-and-diagnostics)).
 
 **Done when:** a conformance suite of device programs (one per construct, plus a negative test for each rejected construct) passes on native and wasm.
 
 **Depends on:** M3.
-
-**Open questions**
-
-| ID | Question | Notes |
-|---|---|---|
-| Q4.1 | Spelling for workgroup memory | `__workgroup__` (Claude, tentative), matching WebGPU's term. The CUDA spelling would be `__shared__`. |
-| Q4.2 | API surface for vector and matrix types | C has no operator overloading. Options: functions (`cwua_add4(a, b)`, `cwua_dot3(a, b)`), type-generic `_Generic` macros (`cwua_add(a, b)`), or both. |
-| Q4.3 | Link Tint into `cwua-device` for build-time validation? | Recommended (Claude, tentative). It adds Dawn's Tint libraries to the device compiler build. |
 
 ### M5: Pointers, bytes and atomics
 
@@ -461,41 +442,50 @@ docs/
 - **CI:** Gitea Actions (User), with workflows in `.gitea/workflows/`.
   - Jobs: build, native tests, and from M3 wasm tests.
   - Tests run on lavapipe (CPU Vulkan), so CI needs no GPU, and also on a real GPU when the runner has one.
-  - Runner registration is open (Q1.1).
+  - The runner is a host-mode `act_runner` on this machine (see [M1](#m1-toolchain-foundation)). It runs workflow jobs directly as the local user, with no container isolation.
 
 ### Runtime
 
 #### API sketch
 
-(Claude, tentative. The final names are settled in M2, together with Q2.1 and Q2.2.)
+**Error style** (User): every call that can fail returns a `cwua_result` enum. A human-readable message for the most recent failure on the calling thread is available from `cwua_get_error_string()`; for example, the WebGPU validation text or "kernel uses 9 distinct buffers; device allows 8". Asynchronous GPU errors are reported in the `cwua_result` of the next call that synchronizes ([Synchronization, async and errors](#synchronization-async-and-errors)).
+
+**Copy direction** (User): inferred from the pointers. CWUA can always tell device pointers from host pointers ([Device pointers](#device-pointers)).
+
+Names other than those two are tentative (Claude) and settled during M2:
 
 ```c
+typedef enum { CWUA_SUCCESS = 0, CWUA_NOT_READY, CWUA_ERROR_OUT_OF_MEMORY,
+               CWUA_ERROR_INVALID_VALUE, CWUA_ERROR_LIMIT_EXCEEDED,
+               CWUA_ERROR_VALIDATION, CWUA_ERROR_DEVICE_LOST, /* … */ } cwua_result;
+
 /* contexts */
-cwua_context *cwua_init_default(void);                   /* instance, adapter, device; max limits */
-cwua_context *cwua_context_create(WGPUDevice device);    /* wrap the user's device */
-void          cwua_set_context(cwua_context *ctx);       /* thread-local current context */
-void          cwua_context_destroy(cwua_context *ctx);
+cwua_result cwua_init_default(cwua_context **out);          /* instance, adapter, device; max limits */
+cwua_result cwua_context_create(WGPUDevice device, cwua_context **out);
+void        cwua_set_context(cwua_context *ctx);            /* thread-local current context */
+void        cwua_context_destroy(cwua_context *ctx);
 
 /* memory */
-void *cwua_malloc(size_t size);
-void  cwua_free(void *dptr);
-void  cwua_memcpy(void *dst, const void *src, size_t n /*, direction: Q2.2 */);
-void  cwua_memset(void *dptr, int value, size_t n);
+cwua_result cwua_malloc(void **dptr, size_t size);
+cwua_result cwua_free(void *dptr);
+cwua_result cwua_memcpy(void *dst, const void *src, size_t n);    /* direction inferred */
+cwua_result cwua_memset(void *dptr, int value, size_t n);
 
 /* launch and synchronization */
-#define cwua_launch(kernel, groups, ...)                  /* see Launch macro */
-void  cwua_device_synchronize(void);
+cwua_result cwua_launch(kernel, groups, ...);               /* macro, see below */
+cwua_result cwua_device_synchronize(void);
 
 /* async (power users) */
-cwua_event *cwua_memcpy_async(void *dst, const void *src, size_t n);
-void  cwua_event_wait(cwua_event *e);
-int   cwua_event_query(cwua_event *e);
-void  cwua_event_destroy(cwua_event *e);
+cwua_result cwua_memcpy_async(void *dst, const void *src, size_t n, cwua_event **out);
+cwua_result cwua_event_wait(cwua_event *e);
+cwua_result cwua_event_query(cwua_event *e);                /* CWUA_SUCCESS or CWUA_NOT_READY */
+void        cwua_event_destroy(cwua_event *e);
 
 /* errors */
-cwua_error  cwua_get_last_error(void);                   /* returns and clears; see Q2.1 */
-const char *cwua_error_string(cwua_error e);
+const char *cwua_get_error_string(void);                    /* message for this thread's last failure */
 ```
+
+For `cwua_launch` to yield a `cwua_result`, the macro becomes a GNU statement expression, `({ … })`, that returns the stub's result. gcc, Clang and emcc all support statement expressions, like the `__typeof__` the macro already uses (Claude, tentative).
 
 #### Contexts and threads
 
@@ -550,7 +540,7 @@ Scalar parameters, by-value structs and per-pointer element offsets go in one ar
 | Device → host copy | Blocks. Ordered after earlier launches on WebGPU's single queue. |
 | `cwua_device_synchronize` | Blocks until all submitted work is done |
 | `cwua_memcpy_async` + events | For power users. WebGPU has one queue, so there are no streams. |
-| Errors | WebGPU validation errors are collected with error scopes and reported at the next sync point. `cwua_get_last_error()` returns them; they are sticky, as in CUDA. |
+| Errors | Immediate errors (bad arguments, exceeded limits) are returned by the call itself. WebGPU validation errors are asynchronous; they are collected with error scopes and returned by the next synchronizing call. In every case `cwua_get_error_string()` gives the message (User). |
 
 Native blocking uses `wgpuInstanceWaitAny` with the `TimedWaitAny` instance feature. A blocking device → host round trip measured about 345 µs natively, about 20× CUDA ([Appendix B](#appendix-b-measured-limits-and-costs)). That's why launches don't block.
 
@@ -596,7 +586,7 @@ CWUA defines its own vector and matrix types, with the same alignment and usage 
 - They are plain C structs, so any host compiler accepts them.
 - `_Alignas` on the C side gives them WGSL's layout: `cwua_float3` has alignment 16, like `vec3<f32>`.
 - The device pass maps them to WGSL `vecN` and `matCxR`.
-- Their operations are an open question: functions, `_Generic` macros, or both (Q4.2).
+- Operations come in both forms (User): typed functions (`cwua_dot3(a, b)`, `cwua_add4(a, b)`) and type-generic `_Generic` macros over them (`cwua_dot(a, b)`, `cwua_add(a, b)`).
 
 #### Half precision
 
@@ -622,7 +612,7 @@ f16 is supported (User):
 
 - **Mutable globals** in device code are rejected for now (User).
 - **`static const` globals** become WGSL constants.
-- **Workgroup memory** is declared with `__workgroup__` (spelling open, Q4.1).
+- **Workgroup memory** is declared with `__workgroup__` (User).
 - **Built-ins** use WebGPU names with no parentheses (User): `cwua_global_id`, `cwua_local_id`, `cwua_workgroup_id`, `cwua_num_workgroups`, `cwua_local_index`.
 - **Barriers:** `cwua_workgroup_barrier()` and `cwua_storage_barrier()`.
 
@@ -633,7 +623,7 @@ For structs of 4-byte scalars, nested structs and arrays, C layout and WGSL stor
 #### Validation and diagnostics
 
 - WGSL rejects barriers in non-uniform control flow, and its error points at WGSL lines.
-- The proposal is to link Tint into `cwua-device` and validate each kernel at build time when its whole call graph is in one file. Errors are mapped back to C lines through a WGSL-line → C-location table. Kernels that span files are validated at device link with the same mapping. (Claude, tentative; Q4.3)
+- Tint is linked into `cwua-device` (User), which validates each kernel at build time when its whole call graph is in one file. Errors are mapped back to C lines through a WGSL-line → C-location table. Kernels that span files are validated at device link with the same mapping (Claude, tentative).
 - Every rejected construct has a negative test in the conformance suite.
 
 ### Pointers, bytes and atomics
