@@ -37,7 +37,7 @@ inline bool onDevice(Kind K) { return K != KHost; }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum cwua__flags in include/cwua/internal.h.
-enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4 };
+enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8 };
 
 // One kernel parameter as described to the runtime (cwua__param).
 struct ParamInfo {

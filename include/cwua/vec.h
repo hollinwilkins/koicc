@@ -11,6 +11,8 @@
  *   cwua_float2x2, cwua_float3x3, cwua_float4x4      mat2x2/3x3/4x4<f32>,
  *                                                    stored as columns c[i]
  *   cwua_half                                        f16
+ *   cwua_uchar4, cwua_char4, cwua_ushort2, cwua_short2  4 bytes or 2 16-bit
+ *                                                    values packed in a u32
  *
  * Note that a 3-component vector is 16-byte aligned (8 for half) and that
  * sizeof includes the padding after its last component.
@@ -25,6 +27,19 @@
  *   dot                   dot product
  *   length normalize lerp(a, b, t) cross     float and half only
  *   mul(m, v) mul(m, m) transpose identity   matrices
+ *
+ * cwua_float_as_uint, cwua_uint_as_float, cwua_float_as_int and
+ * cwua_int_as_float reinterpret the bits of a 32-bit value.
+ *
+ * Packed types are how device code stores bytes and 16-bit values: GPU memory
+ * is written in 32-bit words, so a kernel writes a whole cwua_uchar4 (or
+ * reads single bytes through an unsigned char pointer). Their components are
+ * readable and assignable like any struct member; device code assigns a
+ * component as a read-modify-write of the word, which is not atomic.
+ *   cwua_make_uchar4(x, y, z, w)  from four values (low 8 bits of each)
+ *   cwua_pack_uchar4(v)           from a cwua_uint4 (low 8 bits of each)
+ *   cwua_unpack_uchar4(p)         to a cwua_uint4
+ * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
  * lerp may differ from the host in the last bits; cwua/math.h documents the
@@ -107,6 +122,19 @@ static inline float cwua_half_to_float(cwua_half h) {
 }
 #endif
 
+/* ------------------------------------------------------------- bit casts */
+#ifdef __CWUA_DEVICE__
+CWUA__INTRINSIC("bitcast<u32>($0)") unsigned cwua_float_as_uint(float v);
+CWUA__INTRINSIC("bitcast<i32>($0)") int cwua_float_as_int(float v);
+CWUA__INTRINSIC("bitcast<f32>($0)") float cwua_uint_as_float(unsigned v);
+CWUA__INTRINSIC("bitcast<f32>($0)") float cwua_int_as_float(int v);
+#else
+static inline unsigned cwua_float_as_uint(float v) { union { float a; unsigned b; } u; u.a = v; return u.b; }
+static inline int cwua_float_as_int(float v) { union { float a; int b; } u; u.a = v; return u.b; }
+static inline float cwua_uint_as_float(unsigned v) { union { unsigned a; float b; } u; u.a = v; return u.b; }
+static inline float cwua_int_as_float(int v) { union { int a; float b; } u; u.a = v; return u.b; }
+#endif
+
 /* ------------------------------------------------------------- types */
 typedef struct cwua_float2 { _Alignas(8) float x; float y; } cwua_float2;
 typedef struct cwua_float3 { _Alignas(16) float x; float y, z; } cwua_float3;
@@ -123,6 +151,10 @@ typedef struct cwua_half4 { _Alignas(8) cwua_half x; cwua_half y, z, w; } cwua_h
 typedef struct cwua_float2x2 { cwua_float2 c[2]; } cwua_float2x2;
 typedef struct cwua_float3x3 { cwua_float3 c[3]; } cwua_float3x3;
 typedef struct cwua_float4x4 { cwua_float4 c[4]; } cwua_float4x4;
+typedef struct cwua_uchar4 { _Alignas(4) unsigned char x; unsigned char y, z, w; } cwua_uchar4;
+typedef struct cwua_char4 { _Alignas(4) signed char x; signed char y, z, w; } cwua_char4;
+typedef struct cwua_ushort2 { _Alignas(4) unsigned short x; unsigned short y; } cwua_ushort2;
+typedef struct cwua_short2 { _Alignas(4) short x; short y; } cwua_short2;
 
 /* ------------------------------------------------------------- float vectors */
 #ifdef __CWUA_DEVICE__
@@ -508,6 +540,44 @@ static inline cwua_half cwua_length_half4(cwua_half4 a) { return (cwua_half)sqrt
 static inline cwua_half4 cwua_normalize_half4(cwua_half4 a) { cwua_half l = cwua_length_half4(a); cwua_half4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
 static inline cwua_half4 cwua_lerp_half4(cwua_half4 a, cwua_half4 b, cwua_half t) { cwua_half4 r = {a.x * ((cwua_half)1.0f - t) + b.x * t, a.y * ((cwua_half)1.0f - t) + b.y * t, a.z * ((cwua_half)1.0f - t) + b.z * t, a.w * ((cwua_half)1.0f - t) + b.w * t}; return r; }
 #endif
+#endif
+
+/* ------------------------------------------------------------- packed types */
+#ifdef __CWUA_DEVICE__
+CWUA__INTRINSIC("((($0 & 0xffu) << 0u) | (($1 & 0xffu) << 8u) | (($2 & 0xffu) << 16u) | (($3 & 0xffu) << 24u))") cwua_uchar4 cwua_make_uchar4(unsigned x, unsigned y, unsigned z, unsigned w);
+CWUA__INTRINSIC("((($0.x & 0xffu) << 0u) | (($0.y & 0xffu) << 8u) | (($0.z & 0xffu) << 16u) | (($0.w & 0xffu) << 24u))") cwua_uchar4 cwua_pack_uchar4(cwua_uint4 v);
+CWUA__INTRINSIC("vec4<u32>(extractBits($0, 0u, 8u), extractBits($0, 8u, 8u), extractBits($0, 16u, 8u), extractBits($0, 24u, 8u))") cwua_uint4 cwua_unpack_uchar4(cwua_uchar4 p);
+#else
+static inline cwua_uchar4 cwua_make_uchar4(unsigned x, unsigned y, unsigned z, unsigned w) { cwua_uchar4 r = {(unsigned char)x, (unsigned char)y, (unsigned char)z, (unsigned char)w}; return r; }
+static inline cwua_uchar4 cwua_pack_uchar4(cwua_uint4 v) { cwua_uchar4 r = {(unsigned char)v.x, (unsigned char)v.y, (unsigned char)v.z, (unsigned char)v.w}; return r; }
+static inline cwua_uint4 cwua_unpack_uchar4(cwua_uchar4 p) { cwua_uint4 r = {p.x, p.y, p.z, p.w}; return r; }
+#endif
+#ifdef __CWUA_DEVICE__
+CWUA__INTRINSIC("(((bitcast<u32>($0) & 0xffu) << 0u) | ((bitcast<u32>($1) & 0xffu) << 8u) | ((bitcast<u32>($2) & 0xffu) << 16u) | ((bitcast<u32>($3) & 0xffu) << 24u))") cwua_char4 cwua_make_char4(int x, int y, int z, int w);
+CWUA__INTRINSIC("(((bitcast<u32>($0.x) & 0xffu) << 0u) | ((bitcast<u32>($0.y) & 0xffu) << 8u) | ((bitcast<u32>($0.z) & 0xffu) << 16u) | ((bitcast<u32>($0.w) & 0xffu) << 24u))") cwua_char4 cwua_pack_char4(cwua_int4 v);
+CWUA__INTRINSIC("vec4<i32>(extractBits(bitcast<i32>($0), 0u, 8u), extractBits(bitcast<i32>($0), 8u, 8u), extractBits(bitcast<i32>($0), 16u, 8u), extractBits(bitcast<i32>($0), 24u, 8u))") cwua_int4 cwua_unpack_char4(cwua_char4 p);
+#else
+static inline cwua_char4 cwua_make_char4(int x, int y, int z, int w) { cwua_char4 r = {(signed char)x, (signed char)y, (signed char)z, (signed char)w}; return r; }
+static inline cwua_char4 cwua_pack_char4(cwua_int4 v) { cwua_char4 r = {(signed char)v.x, (signed char)v.y, (signed char)v.z, (signed char)v.w}; return r; }
+static inline cwua_int4 cwua_unpack_char4(cwua_char4 p) { cwua_int4 r = {p.x, p.y, p.z, p.w}; return r; }
+#endif
+#ifdef __CWUA_DEVICE__
+CWUA__INTRINSIC("((($0 & 0xffffu) << 0u) | (($1 & 0xffffu) << 16u))") cwua_ushort2 cwua_make_ushort2(unsigned x, unsigned y);
+CWUA__INTRINSIC("((($0.x & 0xffffu) << 0u) | (($0.y & 0xffffu) << 16u))") cwua_ushort2 cwua_pack_ushort2(cwua_uint2 v);
+CWUA__INTRINSIC("vec2<u32>(extractBits($0, 0u, 16u), extractBits($0, 16u, 16u))") cwua_uint2 cwua_unpack_ushort2(cwua_ushort2 p);
+#else
+static inline cwua_ushort2 cwua_make_ushort2(unsigned x, unsigned y) { cwua_ushort2 r = {(unsigned short)x, (unsigned short)y}; return r; }
+static inline cwua_ushort2 cwua_pack_ushort2(cwua_uint2 v) { cwua_ushort2 r = {(unsigned short)v.x, (unsigned short)v.y}; return r; }
+static inline cwua_uint2 cwua_unpack_ushort2(cwua_ushort2 p) { cwua_uint2 r = {p.x, p.y}; return r; }
+#endif
+#ifdef __CWUA_DEVICE__
+CWUA__INTRINSIC("(((bitcast<u32>($0) & 0xffffu) << 0u) | ((bitcast<u32>($1) & 0xffffu) << 16u))") cwua_short2 cwua_make_short2(int x, int y);
+CWUA__INTRINSIC("(((bitcast<u32>($0.x) & 0xffffu) << 0u) | ((bitcast<u32>($0.y) & 0xffffu) << 16u))") cwua_short2 cwua_pack_short2(cwua_int2 v);
+CWUA__INTRINSIC("vec2<i32>(extractBits(bitcast<i32>($0), 0u, 16u), extractBits(bitcast<i32>($0), 16u, 16u))") cwua_int2 cwua_unpack_short2(cwua_short2 p);
+#else
+static inline cwua_short2 cwua_make_short2(int x, int y) { cwua_short2 r = {(short)x, (short)y}; return r; }
+static inline cwua_short2 cwua_pack_short2(cwua_int2 v) { cwua_short2 r = {(short)v.x, (short)v.y}; return r; }
+static inline cwua_int2 cwua_unpack_short2(cwua_short2 p) { cwua_int2 r = {p.x, p.y}; return r; }
 #endif
 
 /* ------------------------------------------------------------- matrices */

@@ -213,3 +213,35 @@ discovered.
     - `run/linearize.c`, `control.c` (switch, return paths, loops), `consts.c`, `structs.c`, `vectors.c`, `half.c` (skips without shader-f16) and `workgroup.c` each compare device results with the same `__host__ __device__` code on the CPU. They run on all six variants;
     - `diag/rejected.c` has one negative test per rejected M4 construct;
     - `diag/wgsl.c` checks that Tint errors and notes map to C lines.
+
+## M5: Pointers, bytes and atomics
+
+### Decisions
+
+1. **Pointer representation** (Claude): a pointer is a storage known at compile time plus a `u32` element offset held in a WGSL variable. Kernel pointer parameters start from their argument-block offset; local arrays, workgroup arrays and constant arrays have offset 0. A pointer variable can be declared without a value. Its first assignment fixes its storage, and assigning a pointer into different storage later is an error, as is a `?:` whose two pointers point into different storage.
+2. **Templates and kernel ABI 3** (Claude): a device function with pointer parameters is emitted as a template item (`CWUA__TEMPLATE`). Its head is `fn $fn{H}$…`, its storages are `$pK$`, and calls of it are `$call{NAME|H|ARGS}$…)`. The format is documented in `cwua/internal.h`.
+    - The runtime instantiates templates at device link, once per combination of argument storages, named `NAME_<FNV-1a hash>`. The device pass does the same for build-time validation.
+    - A buffer or workgroup array is used directly by name inside the instance. A local array is passed as an extra `ptr<function, T>` parameter, so a function that writes through a pointer works on locals too.
+    - Objects built for ABI 2 are refused with a message to rebuild.
+3. **Pointer comparison and subtraction are allowed within one storage** (Claude → User): the plan rejected them. Allowing them when both pointers provably point into the same buffer or array costs only an offset comparison, and it covers common C (`for (p = a; p < a + n; ++p)`, `end - p`). Pointers into different storage are still an error. The difference is `i32`, not 64-bit `ptrdiff_t`, so `int n = end - p;` works but `ptrdiff_t n = …` does not.
+4. **Addresses of locals** (Claude): a local or parameter whose address is taken anywhere in the function is emitted as `array<T, 1>`. This makes `divmod(a, b, &q, &r)` and `swap(&x, &y)` work. `&workgroup_scalar` is allowed (for atomics) but cannot be passed to a function, because there is nothing to index; use a one-element array.
+5. **Rejected pointer forms** (Claude), each with its own message: null pointers and null checks, pointer casts (including `void *`), pointers to struct fields (`&s->a`), pointers into arrays inside structs and into nested arrays, functions returning pointers, pointers stored in arrays or structs, global pointer variables, string literals. A pointer whose initializer was rejected is marked bad, so later uses report nothing more.
+6. **Bytes and 16-bit buffers** (Claude): `char` and `short` buffers are `array<u32>` (or `array<atomic<u32>>`), and their offsets count bytes or halfwords. Loads are `extractBits` on the containing word, sign-extending for signed types. A byte view and a word view of one allocation share a binding, so mixing them works.
+7. **`char` and `short` are still not value types** (Claude → User): locals, parameters and return values of these types are errors ("use int or unsigned"). Byte values exist only inside expressions, held in an `i32`/`u32`, and conversions to `char`/`short` wrap as in C. So `unsigned char c = p[i];` must be written `unsigned c = p[i];`. This keeps the rule simple; allowing such locals as 32-bit variables that wrap on assignment would be easy if wanted.
+8. **Packed types** (Claude): `cwua_uchar4`, `cwua_char4`, `cwua_ushort2` and `cwua_short2` in `<cwua/vec.h>` are one `u32` on the device. Their components are read with `extractBits` and assigned with `insertBits`. A component assignment is a read-modify-write of the word, which is not atomic; the header says so.
+    - Functions: `cwua_make_<t>` (from components), `cwua_pack_<t>` (from `cwua_uint4`/`int4`/`uint2`/`int2`) and `cwua_unpack_<t>`. All keep the low bits of each value.
+    - The arithmetic is plain shifts and masks, not `pack4xU8`, which would need a WGSL language feature.
+    - There are no type-generic macros for packed types.
+9. **Bit casts** (Claude): `cwua_float_as_uint`, `cwua_uint_as_float`, `cwua_float_as_int` and `cwua_int_as_float` were added to `<cwua/vec.h>`, as WGSL `bitcast`. Atomic float accumulation (compare-exchange on the bits) needs them, and M6 builds on them.
+10. **Atomics** (Claude):
+    - `atomic_*_explicit` with `memory_order_relaxed` only, as planned. Plain reads, assignment, `++` and non-explicit operations on `_Atomic` objects are errors that explain the seq_cst problem.
+    - Compare-exchange updates `expected` on failure, as C requires. The strong form loops until it succeeds or sees a different value.
+    - `cwua_atomic_fetch_min_explicit` and `cwua_atomic_fetch_max_explicit` (in `cwua.h`) give WGSL's `atomicMin`/`atomicMax`, which C11 lacks. They map to Clang's `__c11_atomic_fetch_min/max`; host code compiled by GCC gets a compare-exchange loop.
+    - `_Atomic unsigned char`/`short` support load and store only.
+11. **Sub-word atomic stores use a compare-exchange loop** (Claude → User): the plan said `atomicAnd` + `atomicOr` on the containing word. That lets a concurrent reader see the byte as 0, a value nobody stored. A compare-exchange loop on the word is a true atomic store.
+12. **Tests** (Claude):
+    - `run/pointers.c`: pointer variables, out-parameters, templates over a buffer, a local array and a workgroup array, nested template calls, offset launch pointers;
+    - `run/bytes.c`: signed and unsigned byte and 16-bit loads, packed types, byte atomics;
+    - `run/atomics.c`: histograms in buffers and workgroup memory, min/max, exchange, weak and strong compare-exchange;
+    - `diag/pointers.c`: one negative test per rejected form;
+    - the `multifile` sample now calls a pointer-taking library function from another file.

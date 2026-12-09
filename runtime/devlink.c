@@ -137,6 +137,198 @@ int rt_kernel_flags(const cwua__kernel *k, unsigned *flags) {
   return r == CWUA_SUCCESS ? 0 : -1;
 }
 
+/* ------------------------------------------------------------- templates */
+/* See CWUA__TEMPLATE in cwua/internal.h. */
+typedef struct {
+  char **names;
+  size_t n, cap;
+} strset;
+
+static int strset_add(strset *s, const char *name) { /* 1 if added, 0 if present, -1 on OOM */
+  for (size_t i = 0; i < s->n; ++i)
+    if (!strcmp(s->names[i], name)) return 0;
+  if (s->n == s->cap) {
+    size_t n = s->cap ? 2 * s->cap : 16;
+    char **p = realloc(s->names, n * sizeof *p);
+    if (!p) return -1;
+    s->names = p;
+    s->cap = n;
+  }
+  if (!(s->names[s->n] = strdup(name))) return -1;
+  s->n++;
+  return 1;
+}
+
+#define MAX_TARGS 32
+typedef struct {
+  const char *s[MAX_TARGS];
+  size_t len[MAX_TARGS];
+  unsigned n;
+} targs;
+
+/* Is template argument a[0..len) local storage ("F:<type>:<expr>")? Sets
+ * the type and expression parts. */
+static int targ_local(const char *a, size_t len, const char **ty, size_t *tylen, const char **ex, size_t *exlen) {
+  if (len < 2 || a[0] != 'F' || a[1] != ':') return 0;
+  const char *c = memchr(a + 2, ':', len - 2);
+  if (!c) return 0;
+  *ty = a + 2;
+  *tylen = (size_t)(c - a - 2);
+  *ex = c + 1;
+  *exlen = len - (size_t)(c + 1 - a);
+  return 1;
+}
+
+static void instance_name(sbuf *b, const char *name, size_t nlen, const targs *a) {
+  uint32_t h = 2166136261u;
+  for (unsigned i = 0; i < a->n; ++i) {
+    const char *t, *e;
+    size_t tl, el;
+    size_t kl = targ_local(a->s[i], a->len[i], &t, &tl, &e, &el) ? tl + 2 : a->len[i];
+    if (i) h = (h ^ '|') * 16777619u;
+    for (size_t j = 0; j < kl; ++j) h = (h ^ (unsigned char)a->s[i][j]) * 16777619u;
+  }
+  sb_put(b, name, nlen);
+  sb_printf(b, "_%08x", h);
+}
+
+static cwua_result expand(const cwua__kernel *k, sbuf *out, const char *text, const itemset *set, strset *done,
+                          sbuf *insts, int depth);
+
+/* Writes the instance of template item `it` for arguments a to insts. */
+static cwua_result instantiate(const cwua__kernel *k, const cwua__item *it, const char *iname, const targs *a,
+                               const itemset *set, strset *done, sbuf *insts, int depth) {
+  sbuf t = {0};
+  const char *p = it->wgsl;
+  while (*p) {
+    const char *d = strchr(p, '$');
+    if (!d) {
+      sb_puts(&t, p);
+      break;
+    }
+    sb_put(&t, p, (size_t)(d - p));
+    if (!strncmp(d, "$fn{", 4) && d[4] && !strncmp(d + 5, "}$", 2)) {
+      sb_printf(&t, "%s(", iname);
+      unsigned nloc = 0;
+      for (unsigned i = 0; i < a->n; ++i) {
+        const char *ty, *ex;
+        size_t tl, el;
+        if (targ_local(a->s[i], a->len[i], &ty, &tl, &ex, &el)) {
+          sb_printf(&t, "%spk_%u: ptr<function, ", nloc++ ? ", " : "", i);
+          sb_put(&t, ty, tl);
+          sb_puts(&t, ">");
+        }
+      }
+      if (nloc && d[4] == '1') sb_puts(&t, ", ");
+      p = d + 7;
+      continue;
+    }
+    if ((d[1] == 'p' || d[1] == 'a') && d[2] >= '0' && d[2] <= '9') {
+      char *end;
+      unsigned long i = strtoul(d + 2, &end, 10);
+      if (*end == '$' && i < a->n) {
+        const char *ty, *ex;
+        size_t tl, el;
+        if (!targ_local(a->s[i], a->len[i], &ty, &tl, &ex, &el)) sb_put(&t, a->s[i], a->len[i]);
+        else if (d[1] == 'p') sb_printf(&t, "(*pk_%lu)", i);
+        else {
+          sb_puts(&t, "F:");
+          sb_put(&t, ty, tl);
+          sb_printf(&t, ":(*pk_%lu)", i);
+        }
+        p = end + 1;
+        continue;
+      }
+    }
+    sb_put(&t, d, 1);
+    p = d + 1;
+  }
+  if (t.oom) {
+    free(t.s);
+    return rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+  }
+  cwua_result r = expand(k, insts, t.s, set, done, insts, depth + 1);
+  sb_puts(insts, "\n");
+  free(t.s);
+  return r;
+}
+
+/* Copies text to out, replacing each template call by a call of its
+ * instance; new instances go to insts. */
+static cwua_result expand(const cwua__kernel *k, sbuf *out, const char *text, const itemset *set, strset *done,
+                          sbuf *insts, int depth) {
+  if (depth > 64) return rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: device function templates nest too deeply", k->name);
+  sbuf pend = {0}; /* instance text is appended after the caller's, so build it separately */
+  const char *p = text;
+  cwua_result r = CWUA_SUCCESS;
+  while (r == CWUA_SUCCESS) {
+    const char *d = strstr(p, "$call{");
+    if (!d) {
+      sb_puts(out, p);
+      break;
+    }
+    sb_put(out, p, (size_t)(d - p));
+    const char *e = strstr(d, "}$");
+    if (!e) {
+      r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: malformed template call", k->name);
+      break;
+    }
+    /* NAME|H|A0|A1... */
+    const char *f[MAX_TARGS + 2];
+    size_t fl[MAX_TARGS + 2];
+    unsigned nf = 0;
+    for (const char *q = d + 6; q <= e && nf < MAX_TARGS + 2;) {
+      const char *bar = memchr(q, '|', (size_t)(e - q));
+      const char *stop = bar ? bar : e;
+      f[nf] = q;
+      fl[nf++] = (size_t)(stop - q);
+      q = stop + 1;
+    }
+    if (nf < 2) {
+      r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: malformed template call", k->name);
+      break;
+    }
+    targs a = {.n = nf - 2};
+    for (unsigned i = 0; i < a.n; ++i) a.s[i] = f[i + 2], a.len[i] = fl[i + 2];
+    const cwua__item *it = NULL;
+    for (size_t i = 0; i < set->n && !it; ++i)
+      if (strlen(set->items[i]->name) == fl[0] && !strncmp(set->items[i]->name, f[0], fl[0])) it = set->items[i];
+    if (!it) {
+      r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: device function %.*s is not registered", k->name, (int)fl[0],
+                  f[0]);
+      break;
+    }
+    sbuf nm = {0};
+    instance_name(&nm, f[0], fl[0], &a);
+    if (nm.oom) {
+      r = rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+      break;
+    }
+    sb_printf(out, "%s(", nm.s);
+    unsigned nloc = 0;
+    for (unsigned i = 0; i < a.n; ++i) {
+      const char *ty, *ex;
+      size_t tl, el;
+      if (targ_local(a.s[i], a.len[i], &ty, &tl, &ex, &el)) {
+        sb_puts(out, nloc++ ? ", &(" : "&(");
+        sb_put(out, ex, el);
+        sb_puts(out, ")");
+      }
+    }
+    if (nloc && f[1][0] == '1') sb_puts(out, ", ");
+    int added = strset_add(done, nm.s);
+    if (added < 0) r = rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else if (added) r = instantiate(k, it, nm.s, &a, set, done, &pend, depth);
+    free(nm.s);
+    p = e + 2;
+  }
+  if (pend.s) sb_puts(insts, pend.s);
+  free(pend.s);
+  return r;
+}
+
+static char *finish_module(const cwua__kernel *k, char *m, const itemset *set, const unsigned *binding_of);
+
 static const char k_prelude[] =
     "// Generated by the CWUA runtime.\n"
     "var<private> cw_global_id: vec3<u32>;\n"
@@ -157,13 +349,14 @@ char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned
     if (flags & CWUA__F16) sb_puts(&b, "enable f16;\n");
     sb_puts(&b, k_prelude);
     for (size_t i = 0; i < set.n; ++i) {
+      if (set.items[i]->flags & CWUA__TEMPLATE) continue; /* instantiated where called */
       sb_puts(&b, set.items[i]->wgsl);
       sb_puts(&b, "\n");
     }
   }
   pthread_mutex_unlock(&g_lock);
-  free(set.items);
   if (r != CWUA_SUCCESS) {
+    free(set.items);
     free(b.s);
     return NULL;
   }
@@ -185,8 +378,37 @@ char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned
             "  cw_global_id = gid; cw_local_id = lid; cw_workgroup_id = wid;\n"
             "  cw_num_workgroups = nwg; cw_local_index = lidx;\n",
             k->wg[0], k->wg[1], k->wg[2]);
-  /* Body, with each $bK$ replaced by the binding chosen for buffer param K. */
-  const char *p = k->body;
+  sb_puts(&b, k->body);
+  sb_puts(&b, "}\n");
+  if (b.oom) {
+    free(set.items);
+    free(b.s);
+    rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  char *m = finish_module(k, b.s, &set, binding_of);
+  free(set.items);
+  return m;
+}
+
+/* Expands the templates used by the module text m (items and kernel), then
+ * replaces each $bK$ by the binding chosen for buffer param K. */
+static char *finish_module(const cwua__kernel *k, char *m, const itemset *set, const unsigned *binding_of) {
+  sbuf x = {0}, insts = {0};
+  strset done = {0};
+  cwua_result r = expand(k, &x, m, set, &done, &insts, 0);
+  for (size_t i = 0; i < done.n; ++i) free(done.names[i]);
+  free(done.names);
+  free(m);
+  if (insts.s) sb_puts(&x, insts.s);
+  free(insts.s);
+  if (r != CWUA_SUCCESS || x.oom) {
+    if (x.oom) rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+    free(x.s);
+    return NULL;
+  }
+  sbuf b = {0};
+  const char *p = x.s;
   while (*p) {
     const char *d = strstr(p, "$b");
     if (!d) {
@@ -204,7 +426,7 @@ char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned
     sb_printf(&b, "cw_b%u", binding_of[idx]);
     p = end + 1;
   }
-  sb_puts(&b, "}\n");
+  free(x.s);
   if (b.oom) {
     free(b.s);
     rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");

@@ -15,7 +15,7 @@ out:                                                     // expected-error {{got
   return x;
 }
 __device__ int un(union U u) { return u.i; }             // expected-error {{unions are not supported}}
-__device__ int indirect(int (*f)(int)) { return f(1); }  // expected-error {{pointers are only supported as kernel parameters}} expected-error {{calls through function pointers}}
+__device__ int indirect(int (*f)(int)) { return f(1); }  // expected-error {{pointer parameters must point to a complete non-pointer type}} expected-error {{calls through function pointers}}
 
 static __compute__ cwua_workgroup_size(1, 1, 1) void hidden(int *p) { p[0] = 0; } // expected-error {{kernels must have external linkage}}
 __compute__ void no_size(int *p) { p[0] = 0; }           // expected-error {{needs a cwua_workgroup_size}}
