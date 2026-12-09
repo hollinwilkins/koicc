@@ -5,6 +5,7 @@
 #include "../include/check.h"
 #include <cwua/internal.h>
 #include <webgpu/webgpu.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -93,7 +94,7 @@ int main(void) {
 
   /* Allocations: larger than any buffer, and larger than a binding. */
   void *big;
-  if (lim.maxBufferSize < ((uint64_t)1 << 62)) {
+  if (lim.maxBufferSize < (uint64_t)SIZE_MAX) {
     EXPECT(CWUA_ERROR_LIMIT_EXCEEDED, cwua_malloc(&big, (size_t)lim.maxBufferSize + 1));
   }
   if (lim.maxStorageBufferBindingSize < ((uint64_t)512 << 20) && lim.maxBufferSize > lim.maxStorageBufferBindingSize + 64) {

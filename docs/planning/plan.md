@@ -242,8 +242,8 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 | ID | Investigation |
 |---|---|
-| I3.1 | Node + `webgpu` npm on lavapipe in CI |
-| I3.2 | Is the Asyncify build fast enough for the test suite? Is `-sASYNCIFY_ONLY` tuning worth it? |
+| I3.1 | ~~Node + `webgpu` npm on lavapipe in CI.~~ **Done:** works with `VK_DRIVER_FILES` pointing at lavapipe (tests `*.wasm-cpu`, `*.wasm-asyncify`). |
+| I3.2 | ~~Is the Asyncify build fast enough for the test suite? Is `-sASYNCIFY_ONLY` tuning worth it?~~ **Done:** yes; about 10% slower and 50% larger than JSPI, so no tuning ([execution report](execution-report.md#m3-wasm-parity)). |
 
 ### M4: Device language
 

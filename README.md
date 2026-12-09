@@ -40,7 +40,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 ## Status
 
-Early development; milestones M1 (toolchain) and M2 (runtime). Linux x86_64 only.
+Early development; milestones M1 (toolchain), M2 (runtime) and M3 (wasm).
+Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
 - `cwuacc` as a `cc` replacement: compile, link, multiple sources,
@@ -53,8 +54,10 @@ What works:
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
 
+- WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
+
 Not yet: vector types, pointers other than kernel parameters, `switch`,
-workgroup memory, atomics, math functions, wasm. Anything unsupported is a
+workgroup memory, atomics, math functions. Anything unsupported is a
 compile error, never silently mistranslated.
 
 ## Building CWUA
@@ -63,11 +66,14 @@ Requirements: CMake 3.20+, Python 3, a Vulkan driver (a GPU's, or Mesa's
 lavapipe for CPU-only machines), and about 12 GB of disk for LLVM.
 
 ```sh
-tools/fetch-deps.sh llvm zstd dawn   # pinned LLVM 21.1.8, zstd, Dawn into ~/.cache/cwua-deps
+tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, emsdk, node webgpu into ~/.cache/cwua-deps
 cmake -S . -B build
 cmake --build build -j
-cd build && ctest -j8                # tests run on the GPU and on lavapipe
+cd build && ctest -j8                # tests run on the GPU, on lavapipe, and as wasm in node
 ```
+
+`emsdk` and `node` are optional; without them the wasm runtime and tests are
+skipped.
 
 The build uses the pinned Clang from the dependency cache. `build/bin/cwuacc`
 can be used straight from the build tree, or installed with
@@ -92,6 +98,20 @@ matching C++ driver (Dawn is C++) and adds `libcwua` and Dawn.
 
 Your code must also parse with Clang, because the device compiler reads
 every file. GCC-only extensions such as nested functions are not supported.
+
+## WebAssembly
+
+```sh
+CWUA_HOSTCC=emcc cwuacc -O2 saxpy.c -o saxpy.js
+```
+
+`cwuacc` links emdawnwebgpu (`--use-port=emdawnwebgpu`) and enables JSPI so
+the blocking calls (`cwua_memcpy` to the host, `cwua_device_synchronize`)
+work. Pass `-sASYNCIFY` to use Asyncify instead: it works in more places but
+makes the program about 50% larger. Under JSPI, blocking is only possible
+below `main`. Blocking in an `emscripten_set_main_loop` callback stops the
+program with an error saying so. A CWUA context belongs to the thread that
+created it.
 
 ## Runtime environment
 

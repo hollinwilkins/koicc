@@ -46,17 +46,61 @@ def adapter_env(env, adapter):
     return env
 
 
+LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
+
+
+def directives(src):
+    """`// cwua-test: expect-fail <text>` lines at the top of a test file."""
+    d = {}
+    with open(src) as f:
+        for line in f:
+            if not line.startswith("// cwua-test:"):
+                break
+            key, _, val = line[len("// cwua-test:"):].strip().partition(" ")
+            d[key] = val
+    return d
+
+
+def run_program(cmd, env, expect_fail):
+    if not expect_fail:
+        sh(cmd, env=env)
+        return
+    r = sh(cmd, env=env, check=False, capture=True)
+    if r.returncode == 0 or expect_fail not in r.stdout:
+        sys.exit(f"FAILED: expected a failure mentioning '{expect_fail}' (exit {r.returncode})")
+
+
 def cmd_run(a):
     work = fresh(a.work)
     dump = fresh(os.path.join(work, "wgsl"))
     env = dict(os.environ)
     if a.plugin_clang:
         env["CWUA_PLUGIN_CLANG"] = a.plugin_clang
-    exe = os.path.join(work, "prog")
-    sh([os.path.join(a.bin, "cwuacc"), "-std=c11", "-O2", "-Wall", "-Werror", *a.src, "-o", exe], env=env)
-    env = adapter_env(env, a.adapter)
-    env["CWUA_DUMP_WGSL"] = dump
-    sh([exe], env=env)
+    cc = [os.path.join(a.bin, "cwuacc"), "-std=c11", "-O2", "-Wall", "-Werror"]
+    expect_fail = directives(a.src[0]).get("expect-fail")
+    if a.wasm:
+        # Emscripten build run in node with Dawn's `webgpu` package. The
+        # adapter is chosen by node's Vulkan drivers, not CWUA_ADAPTER.
+        env["CWUA_HOSTCC"] = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
+        exe = os.path.join(work, "prog.mjs")
+        cc += ["-sEXIT_RUNTIME", "-sENVIRONMENT=node", "-sALLOW_MEMORY_GROWTH", "-sEXPORTED_RUNTIME_METHODS=ENV"]
+        if a.wasm == "asyncify":
+            cc.append("-sASYNCIFY")
+        sh(cc + a.src + ["-o", exe], env=env)
+        env = adapter_env(env, "")
+        if a.adapter == "cpu":
+            env["VK_DRIVER_FILES"] = LAVAPIPE_ICD
+        env["CWUA_DUMP_WGSL"] = dump
+        env["CWUA_NODE_MODULES"] = a.node_modules
+        node = glob.glob(os.path.join(a.emsdk, "node", "*", "bin", "node"))[0]
+        run_mjs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
+        run_program([node, "--experimental-wasm-jspi", run_mjs, exe], env, expect_fail)
+    else:
+        exe = os.path.join(work, "prog")
+        sh(cc + a.src + ["-o", exe], env=env)
+        env = adapter_env(env, a.adapter)
+        env["CWUA_DUMP_WGSL"] = dump
+        run_program([exe], env, expect_fail)
     mods = sorted(glob.glob(os.path.join(dump, "*.wgsl")))
     for m in mods:
         sh([a.tint, "--format", "wgsl", "-o", os.devnull, m])
@@ -142,6 +186,9 @@ def main():
     p.add_argument("--work")
     p.add_argument("--adapter", default="")
     p.add_argument("--plugin-clang", default="")
+    p.add_argument("--wasm", choices=["", "jspi", "asyncify"], default="")
+    p.add_argument("--emsdk", default="")
+    p.add_argument("--node-modules", default="")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the test program")
     p.add_argument("src", nargs="*")
     a = p.parse_args()

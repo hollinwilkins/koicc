@@ -6,7 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#include <emscripten/heap.h>
+#else
 #include <sys/mman.h>
+#endif
 #include <unistd.h>
 
 /* Device built-ins on the host. Device-only code is compiled into the host
@@ -50,7 +55,25 @@ const char *cwua_result_name(cwua_result r) {
 }
 
 /* ------------------------------------------------------------- waiting */
+#ifdef __EMSCRIPTEN__
+/* Under JSPI, wasm can only block below an export that JS called through
+ * WebAssembly.promising (such as main). cwua_jspi.js (linked by cwuacc)
+ * counts active promising calls; blocking with none active would trap with a
+ * bare SuspendError, so report it clearly instead. */
+EM_JS(int, cwua__js_can_block, (void), {
+  return typeof cwuaPromisingDepth === 'undefined' || cwuaPromisingDepth > 0;
+});
+#endif
+
 cwua_result rt_wait(cwua_context *c, WGPUFuture f) {
+#ifdef __EMSCRIPTEN__
+  if (!cwua__js_can_block()) {
+    fprintf(stderr, "cwua: error: a blocking CWUA call (device-to-host copy, synchronize, event wait or first "
+                    "launch of a kernel) was made outside main under JSPI, for example in an "
+                    "emscripten_set_main_loop callback. Block only below main, or build with -sASYNCIFY.\n");
+    abort();
+  }
+#endif
   WGPUFutureWaitInfo w = {f, 0};
   WGPUWaitStatus s = wgpuInstanceWaitAny(c->instance, 1, &w, UINT64_MAX);
   if (s == WGPUWaitStatus_Success) return CWUA_SUCCESS;
@@ -154,15 +177,39 @@ static void on_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGPUString
   (void)d; (void)u2;
 }
 
+#ifdef __EMSCRIPTEN__
+/* wasm32: device addresses lie above the largest size linear memory can grow
+ * to, where every access traps. */
+static int reserve_va(cwua_context *c) {
+  uint64_t max = ((uint64_t)emscripten_get_heap_max() + 0xffff) & ~(uint64_t)0xffff;
+  uint64_t end = 0xffff0000u;
+  if (max + ((uint64_t)64 << 20) > end) return 0; /* need at least 64 MiB of addresses */
+  c->va_base = c->va_next = (uintptr_t)max;
+  c->va_end = (uintptr_t)end;
+  return 1;
+}
+static void release_va(cwua_context *c) { (void)c; }
+#else
 /* Address space for fake device pointers. 1 TiB is far more than any GPU
  * holds; MAP_NORESERVE costs nothing until touched, and it never is. */
 #define RT_VA_SIZE ((uintptr_t)1 << 40)
-
-static cwua_result ctx_finish(cwua_context *c, cwua_context **out) {
+static int reserve_va(cwua_context *c) {
   void *va = mmap(NULL, RT_VA_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (va == MAP_FAILED) return rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "cannot reserve address space for device pointers");
+  if (va == MAP_FAILED) return 0;
   c->va_base = c->va_next = (uintptr_t)va;
   c->va_end = c->va_base + RT_VA_SIZE;
+  return 1;
+}
+static void release_va(cwua_context *c) { munmap((void *)c->va_base, RT_VA_SIZE); }
+#endif
+
+static cwua_result ctx_finish(cwua_context *c, cwua_context **out) {
+  if (!reserve_va(c))
+    return rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "cannot reserve address space for device pointers"
+#ifdef __EMSCRIPTEN__
+                   " (on wasm32 they live above the maximum memory size; build with -sMAXIMUM_MEMORY of 3GB or less)"
+#endif
+    );
   c->queue = wgpuDeviceGetQueue(c->device);
   c->limits = (WGPULimits)WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(c->device, &c->limits);
@@ -201,6 +248,9 @@ static void on_device(WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView m,
  * chose Vulkan drivers, their choice stands. Returns 0 if neither applies. */
 static int g_cpu_by_env;
 static void choose_lavapipe(void) {
+#ifdef __EMSCRIPTEN__
+  return; /* the browser (or node) chooses its own drivers */
+#endif
   if (getenv("VK_ICD_FILENAMES") || getenv("VK_DRIVER_FILES")) {
     g_cpu_by_env = 1;
     return;
@@ -317,12 +367,22 @@ cwua_result cwua_context_create(WGPUDevice device, cwua_context **out) {
   if (!c) return rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
   c->device = device;
   wgpuDeviceAddRef(device);
+#ifdef __EMSCRIPTEN__
+  /* emdawnwebgpu cannot return a device's instance; its futures can be
+   * waited on with any instance, so use our own. */
+  WGPUInstanceFeatureName feats[] = {WGPUInstanceFeatureName_TimedWaitAny};
+  WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT;
+  id.requiredFeatureCount = 1;
+  id.requiredFeatures = feats;
+  c->instance = wgpuCreateInstance(&id);
+#else
   c->adapter = wgpuDeviceGetAdapter(device);
   c->instance = wgpuAdapterGetInstance(c->adapter);
+#endif
   cwua_result r = ctx_finish(c, out);
   if (r != CWUA_SUCCESS) {
     wgpuInstanceRelease(c->instance);
-    wgpuAdapterRelease(c->adapter);
+    if (c->adapter) wgpuAdapterRelease(c->adapter);
     wgpuDeviceRelease(c->device);
     free(c);
   }
@@ -346,9 +406,9 @@ void cwua_context_destroy(cwua_context *c) {
   wgpuQueueRelease(c->queue);
   if (c->owns_device) wgpuDeviceDestroy(c->device);
   wgpuDeviceRelease(c->device);
-  wgpuAdapterRelease(c->adapter);
+  if (c->adapter) wgpuAdapterRelease(c->adapter);
   wgpuInstanceRelease(c->instance);
-  munmap((void *)c->va_base, RT_VA_SIZE);
+  release_va(c);
   pthread_mutex_unlock(&c->lock);
   pthread_mutex_destroy(&c->lock);
   free(c);
