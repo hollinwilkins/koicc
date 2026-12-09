@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#555"/></marker></defs>
+<rect width="1000" height="420" fill="#ffffff"/>
+<text x="20" y="24" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#333" text-anchor="start">cwuacc -c foo.c -o foo.o</text>
+<rect x="20" y="160" width="120" height="60" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="80.0" y="186.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">foo.c</text>
+<text x="80.0" y="203.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">+ cwua.h</text>
+<rect x="200" y="60" width="230" height="70" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
+<text x="315.0" y="91.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Device pass</text>
+<text x="315.0" y="108.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">clang 21 + cwua plugin</text>
+<rect x="200" y="250" width="230" height="70" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
+<text x="315.0" y="281.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Host pass</text>
+<text x="315.0" y="298.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">user's cc (gcc/clang/emcc)</text>
+<rect x="480" y="60" width="150" height="70" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="555.0" y="91.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">foo.stub.c</text>
+<text x="555.0" y="108.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">WGSL + stubs</text>
+<rect x="680" y="60" width="130" height="70" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="745.0" y="100.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">stub.o</text>
+<rect x="680" y="250" width="130" height="70" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="745.0" y="290.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">host.o</text>
+<rect x="850" y="155" width="140" height="70" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
+<text x="920.0" y="186.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Merge</text>
+<text x="920.0" y="203.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">cc -r → foo.o</text>
+<rect x="200" y="150" width="230" height="44" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="315.0" y="177.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="normal" fill="#1d1d1d" text-anchor="middle">errors with C locations</text>
+<path d="M 80.0 160 L 80 95 L 200 95.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 80.0 220 L 80 285 L 200 285.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 315.0 130 L 315.0 150" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
+<path d="M 430 95.0 L 480 95.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 630 95.0 L 680 95.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="655.0" y="89.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" fill="#333" text-anchor="middle">host cc</text>
+<path d="M 430 285.0 L 680 285.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 810 95.0 L 920 95 L 920.0 155" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 810 285.0 L 920 285 L 920.0 225" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="20" y="372" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="13" font-weight="normal" fill="#333" text-anchor="start">Link:  cwuacc a.o b.o libx.a -o app   →   host C++ driver (c++ / em++)  +  libcwua  +  Dawn / emdawnwebgpu</text>
+<text x="20" y="396" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="start">No device-link step at build time: each object registers its WGSL fragments at startup (see Device linking).</text>
+</svg>

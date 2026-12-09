@@ -1,0 +1,751 @@
+# CWUA Plan
+
+**Last updated:** 2026-12-09
+**Status:** M1–M6 and M8 are planned. M7 (graphics) has not been designed yet.
+
+This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
+
+## Contents
+
+- [Introduction](#introduction)
+  - [What CWUA is](#what-cwua-is)
+  - [Goals and non-goals](#goals-and-non-goals)
+  - [Terms](#terms)
+  - [How to read this plan](#how-to-read-this-plan)
+- [Phases](#phases)
+  - [M1: Toolchain foundation](#m1-toolchain-foundation)
+  - [M2: Runtime core](#m2-runtime-core)
+  - [M3: wasm parity](#m3-wasm-parity)
+  - [M4: Device language](#m4-device-language)
+  - [M5: Pointers, bytes and atomics](#m5-pointers-bytes-and-atomics)
+  - [M6: Device math library](#m6-device-math-library)
+  - [M7: Graphics](#m7-graphics)
+  - [M8: Browser validation](#m8-browser-validation)
+  - [Later](#later)
+- [Design](#design)
+  - [Toolchain](#toolchain)
+    - [Components](#components)
+    - [Compile pipeline](#compile-pipeline)
+    - [Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)
+    - [Launch macro](#launch-macro)
+    - [Device linking](#device-linking)
+    - [WGSL naming](#wgsl-naming)
+    - [LLVM pin and distribution](#llvm-pin-and-distribution)
+    - [Repository layout](#repository-layout)
+    - [Build, tests and CI](#build-tests-and-ci)
+  - [Runtime](#runtime)
+    - [API sketch](#api-sketch)
+    - [Contexts and threads](#contexts-and-threads)
+    - [Device pointers](#device-pointers)
+    - [Launch path](#launch-path)
+    - [Binding model and aliasing](#binding-model-and-aliasing)
+    - [Argument block](#argument-block)
+    - [Synchronization, async and errors](#synchronization-async-and-errors)
+  - [wasm](#wasm)
+    - [Host compiler integration](#host-compiler-integration)
+    - [Blocking on wasm](#blocking-on-wasm)
+    - [Frame loops](#frame-loops)
+  - [Device language](#device-language)
+    - [Types](#types)
+    - [Vector and matrix types](#vector-and-matrix-types)
+    - [Half precision](#half-precision)
+    - [Expressions and control flow](#expressions-and-control-flow)
+    - [Globals, workgroup memory and built-ins](#globals-workgroup-memory-and-built-ins)
+    - [Struct layout](#struct-layout)
+    - [Validation and diagnostics](#validation-and-diagnostics)
+  - [Pointers, bytes and atomics](#pointers-bytes-and-atomics)
+    - [Pointer model](#pointer-model)
+    - [Byte and 16-bit data](#byte-and-16-bit-data)
+    - [Atomics](#atomics)
+  - [Math library](#math-library)
+  - [Graphics](#graphics)
+  - [Browser validation](#browser-validation)
+- [Appendix A: Research documents](#appendix-a-research-documents)
+- [Appendix B: Measured limits and costs](#appendix-b-measured-limits-and-costs)
+- [Appendix C: Spike artifacts](#appendix-c-spike-artifacts)
+
+---
+
+## Introduction
+
+### What CWUA is
+
+CWUA is a programming model and toolchain for C programs that run partly on the CPU and partly on the GPU, modeled on NVIDIA's CUDA. A single C11 source file holds both kinds of code:
+
+- **Host code** is ordinary C that runs on the CPU.
+- **Device code** runs on the GPU. Functions are marked `__device__` (callable from GPU code), `__host__ __device__` (compiled for both), or `__compute__` (a kernel launched from the host). `__vertex__` and `__fragment__` come later, in [M7](#m7-graphics).
+
+The GPU side targets **WebGPU**, a portable GPU API available natively through Google's **Dawn** library and in web browsers. Device code is translated to **WGSL**, WebGPU's shading language. One program builds for native Linux (and later other desktops) and, through Emscripten, for WebAssembly in the browser.
+
+A minimal program:
+
+```c
+#include <cwua.h>
+
+__compute__ cwua_workgroup_size(64, 1, 1)
+void saxpy(float *y, const float *x, float a, int n) {
+  int i = cwua_global_id.x;
+  if (i < n) y[i] = a * x[i] + y[i];
+}
+
+int main(void) {
+  cwua_init_default();
+  float *d_x = cwua_malloc(n * sizeof(float)), *d_y = cwua_malloc(n * sizeof(float));
+  /* … copy inputs to the device … */
+  cwua_launch(saxpy, cwua_dim3_make(n / 64, 1, 1), d_y, d_x, 2.0f, n);
+  /* … copy d_y back to the host … */
+}
+```
+
+### Goals and non-goals
+
+**Goals**
+
+- **A drop-in for `cc`.** `CC=cwuacc make` builds real projects, including multi-file projects and static libraries. (User)
+- **Native and web from one source.** Native builds use Dawn; web builds use Emscripten and wasm. (User)
+- **CUDA-like semantics.** Memory is allocated separately on the GPU and copied explicitly. Launches are asynchronous and device → host copies block, as in CUDA. An async API is available for power users. (User)
+- **No surprises.** Anything in device code that WebGPU can't do the same way C does is a compile error with a C source location, not a silent change in behavior. (User, a theme across several decisions)
+- **An eventual public release** with documentation, under the zlib license. (User)
+
+**Non-goals for now**
+
+- Full C in device code. Recursion, function pointers, `double`, 64-bit integers, `goto`, mutable globals, and pointers whose target buffer depends on runtime conditions are rejected. (User)
+- Bit-identical results between CPU and GPU. "Consistent" means the same documented semantics and error bounds. (User)
+- A `void *` arena memory model. That is backlog ([Later](#later)).
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| Host / device | The CPU side and the GPU side of a CWUA program |
+| Kernel | A `__compute__` function, launched from host code over a grid of workgroups |
+| Workgroup | A group of GPU invocations that run together and can share `__workgroup__` memory. Its size is fixed per kernel by `cwua_workgroup_size(x, y, z)`. |
+| WGSL | WebGPU Shading Language, the output of CWUA's device compiler |
+| Dawn | Google's WebGPU implementation. Native CWUA links it. **emdawnwebgpu** is Dawn's binding of the same C API for Emscripten. |
+| Tint | Dawn's WGSL compiler and validator |
+| Device pass | CWUA's extra compile of each source file with Clang plus the CWUA plugin. It reports CWUA errors and emits WGSL. |
+| Host pass | The normal compile of the same source file with the user's own C compiler |
+| Device linking | Assembling a kernel's WGSL module from fragments contributed by different object files |
+| JSPI, Asyncify | Two ways to let synchronous wasm code wait on asynchronous browser APIs: JSPI is built into the engine; Asyncify is a compile-time transform |
+| ULP | "Unit in the last place", the spacing between adjacent floats; used for accuracy bounds |
+
+### How to read this plan
+
+Each decision is marked with **where it came from**:
+
+| Mark | Meaning |
+|---|---|
+| (User) | Decided by the user |
+| (Claude → User) | Proposed by Claude, agreed by the user |
+| (Claude) | Proposed by Claude, not yet confirmed |
+| (Spike) | Seen working in a research prototype. **Not decided**; it records what was tried. |
+
+Items that aren't decided carry a **status**:
+
+| Status | Meaning |
+|---|---|
+| Assumed | A working assumption we may revisit |
+| Tentative | A proposal waiting for confirmation |
+| Open | Undecided; listed as an open question |
+
+Open questions are numbered by phase (`Q1.1` is M1's first question). Investigations (things to test or measure during a milestone) are numbered the same way (`I1.1`).
+
+---
+
+## Phases
+
+![Milestones M1 to M8 in order, with an unplanned backlog](diagrams/phases.svg)
+
+The milestones run in order (Claude → User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+
+### M1: Toolchain foundation
+
+**Goal:** a real `cwuacc` that builds multi-file CWUA programs on native Linux, with CI.
+
+**Scope**
+
+- Repository layout and CMake build ([Repository layout](#repository-layout)). Pinned toolchain dependencies: LLVM 21.1.8 and a Dawn release ([LLVM pin and distribution](#llvm-pin-and-distribution)).
+- `cwua-device` in C++ (User), built two ways: as a Clang plugin for development and as a standalone binary for releases (Claude → User).
+- `cwuacc` in C++ (User), with full `cc` flag handling ([Compile pipeline](#compile-pipeline)).
+- The host pass, stub generation, object merge and link step.
+- A minimal WGSL emitter, about the level of the R1 spike: scalars, structs, loops, kernel pointer parameters, calls between device functions.
+- A minimal runtime, just enough to run a kernel and read results (registry, device link, launch, blocking readback). M2 builds the real runtime.
+- Test harness and Gitea Actions CI ([Build, tests and CI](#build-tests-and-ci)).
+- zlib `LICENSE` file, plus third-party notices for Dawn and LLVM (User).
+
+**Done when**
+
+- `CC=cwuacc make` builds a sample project with several source files and a static library holding device functions;
+- the kernel runs correctly on native Dawn;
+- CI runs the test suite on every push.
+
+**Depends on:** nothing.
+
+**Open questions**
+
+| ID | Question | Notes |
+|---|---|---|
+| Q1.1 | Who registers the Gitea Actions runner, and on which machine? | The `claude` user can push but isn't a repo admin, so it can't register runners (the API returns 403). This machine has no Docker or Podman, so the runner would run in host mode. If it runs here, CI can test on the RTX 2080 as well as on lavapipe (CPU Vulkan). |
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I1.1 | Does a plugin built from the LLVM 21.1.8 release headers load into a distro `clang-21` package (R1-F8)? This decides what the development setup looks like. |
+| I1.2 | Build the standalone `cwua-device` with Clang statically linked; measure its size and confirm it needs no system LLVM |
+| I1.3 | Run Dawn on lavapipe in a headless CI environment; confirm adapter selection and test speed |
+
+### M2: Runtime core
+
+**Goal:** the complete native runtime, `libcwua`, in C11 (User).
+
+**Scope**
+
+- Contexts: `cwua_init_default`, and contexts created from a user's own `WGPUDevice`. One thread-local current context. ([Contexts and threads](#contexts-and-threads))
+- Device pointers that crash on host dereference ([Device pointers](#device-pointers)).
+- `cwua_malloc`, `cwua_free`, `cwua_memcpy`, `cwua_memset`.
+- The launch path: binding model, alias variants, argument block, pipeline cache ([Launch path](#launch-path)).
+- Device linking with templates for pointer-parameter specialization (needed by M5; built here) ([Device linking](#device-linking)).
+- Async launches, blocking device → host copies, `cwua_device_synchronize`, events, sticky errors ([Synchronization, async and errors](#synchronization-async-and-errors)).
+- Limit checks with clear runtime errors: too many distinct buffers, a buffer too large to bind (User).
+- Multi-threaded native use: test it, and support it if it works (User).
+
+**Done when**
+
+- a set of CUDA-style sample programs (vector add, reduction, matrix multiply, in-place updates with aliased arguments) runs correctly;
+- every error path has a test.
+
+**Depends on:** M1.
+
+**Open questions**
+
+| ID | Question | Notes |
+|---|---|---|
+| Q2.1 | Should runtime functions return an error code (like `cudaError_t`), or return results and report errors only through `cwua_get_last_error()`? | CUDA does both: every call returns a code and errors are also sticky. Return codes make `cwua_malloc` awkward (an out-parameter, as in `cudaMalloc(&p, n)`). |
+| Q2.2 | Should `cwua_memcpy` take an explicit direction (CUDA's `cudaMemcpyKind`), infer it from the pointers (CUDA's `cudaMemcpyDefault`), or both? | CWUA can always tell device pointers apart ([Device pointers](#device-pointers)), so inference works |
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I2.1 | Several host threads, each with its own context, and several threads sharing one context, on native Dawn |
+| I2.2 | Pooling of staging buffers for readback, and reuse of bind groups: measure the gain over the R3 numbers ([Appendix B](#appendix-b-measured-limits-and-costs)) |
+
+### M3: wasm parity
+
+**Goal:** everything from M1 and M2 works with Emscripten.
+
+**Scope**
+
+- emcc as host compiler, with the device pass taking its target and sysroot from `emcc --cflags` ([Host compiler integration](#host-compiler-integration)).
+- emdawnwebgpu, from the same Dawn release as native.
+- JSPI by default, Asyncify as an option (Claude → User) ([Blocking on wasm](#blocking-on-wasm)).
+- Device pointers on wasm32.
+- The C++ link requirement.
+- A clear error when blocking under JSPI without a promising frame ([Frame loops](#frame-loops)).
+- A test runner using node with Dawn's `webgpu` npm package in place of a browser (User: node is fine until [M8](#m8-browser-validation)).
+
+**Done when:** the M1 and M2 test suites pass on native and on wasm, under both JSPI and Asyncify, in CI.
+
+**Depends on:** M2.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I3.1 | Node + `webgpu` npm on lavapipe in CI |
+| I3.2 | Is the Asyncify build fast enough for the test suite? Is `-sASYNCIFY_ONLY` tuning worth it? |
+
+### M4: Device language
+
+**Goal:** the full device-code translation from [R2](../research/r2-ast-to-wgsl.md), except pointers (M5), with complete diagnostics.
+
+**Scope**
+
+- Expression linearization, `switch`, constant folding, control-flow lowering, return-path handling ([Expressions and control flow](#expressions-and-control-flow)).
+- Structs, with layout verified against the host and WGSL layout attributes emitted ([Struct layout](#struct-layout)).
+- CWUA vector and matrix types (User) ([Vector and matrix types](#vector-and-matrix-types)).
+- f16 / `cwua_half` (User) ([Half precision](#half-precision)).
+- Workgroup memory, barriers, all built-ins ([Globals, workgroup memory and built-ins](#globals-workgroup-memory-and-built-ins)).
+- Build-time WGSL validation with Tint, with errors mapped to C source lines ([Validation and diagnostics](#validation-and-diagnostics)).
+
+**Done when:** a conformance suite of device programs (one per construct, plus a negative test for each rejected construct) passes on native and wasm.
+
+**Depends on:** M3.
+
+**Open questions**
+
+| ID | Question | Notes |
+|---|---|---|
+| Q4.1 | Spelling for workgroup memory | `__workgroup__` (Claude, tentative), matching WebGPU's term. The CUDA spelling would be `__shared__`. |
+| Q4.2 | API surface for vector and matrix types | C has no operator overloading. Options: functions (`cwua_add4(a, b)`, `cwua_dot3(a, b)`), type-generic `_Generic` macros (`cwua_add(a, b)`), or both. |
+| Q4.3 | Link Tint into `cwua-device` for build-time validation? | Recommended (Claude, tentative). It adds Dawn's Tint libraries to the device compiler build. |
+
+### M5: Pointers, bytes and atomics
+
+**Goal:** the pointer model, sub-word data access and atomics.
+
+**Scope**
+
+- C pointers as (buffer, offset) pairs, with device functions specialized per buffer at device link ([Pointer model](#pointer-model)).
+- Pointer locals and pointer arithmetic.
+- Byte and 16-bit loads, packed stores, and errors for plain sub-word stores (User) ([Byte and 16-bit data](#byte-and-16-bit-data)).
+- `<stdatomic.h>` mapping, including atomic sub-word stores (User) ([Atomics](#atomics)).
+
+**Done when:**
+- pointer-heavy kernels (stencils, scans, in-place algorithms through helper functions) and atomic kernels (histograms, counters) pass on both platforms;
+- every rejected pointer form gives a clear error.
+
+**Depends on:** M4.
+
+### M6: Device math library
+
+**Goal:** `<cwua/math.h>`, with the same documented semantics and bounds on CPU and GPU.
+
+**Scope:** the accurate functions, the `cwua_fast_*` variants, errors for disallowed `<math.h>` calls in device code, and a suite that measures ULP error on the CPU and the GPU ([Math library](#math-library)).
+
+**Done when:** measured bounds meet the targets (User) on the CPU and on the available GPUs (RTX 2080 and lavapipe), on native and wasm.
+
+**Depends on:** M4. It can run in parallel with M5 if useful.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I6.1 | Do GPU driver compilers reassociate CWUA's polynomial and range-reduction code enough to break the bounds? Measure on NVIDIA and lavapipe now, and on more vendors in M8. |
+
+### M7: Graphics
+
+**This milestone has not been designed yet.** By decision (User), its questions are settled at the start of the milestone. The options are surveyed in [R6](../research/r6-graphics.md); see [Graphics](#graphics) for a summary.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q7.1 | Vertex input: storage-buffer "vertex pulling" first, attribute-based input first, or both |
+| Q7.2 | Draw argument lists: separate grouped lists per shader, or one merged list |
+| Q7.3 | Pipelines: implicit and cached, or explicit pipeline objects |
+| Q7.4 | Render passes: CWUA-managed, wrapping a user's encoder, or both |
+| Q7.5 | Windowing and presentation: user-owned, or a helper add-on |
+| Q7.6 | Spelling of position and interpolation annotations |
+| Q7.7 | `cwua_wait_frame()`: its API and where it lives (User: decided as part of this milestone) |
+
+**Depends on:** M5 (vectors and matrices from M4, textures and buffers from M5).
+
+### M8: Browser validation
+
+**Goal:** confirm the wasm build in real browsers (User: a separate milestone after graphics).
+
+**Scope:** run the test suite and samples in Chrome, Firefox and Safari. Measure math bounds on each browser's GPU stack (I6.1). Document what doesn't work.
+
+**Done when:** all three browsers pass, or remaining gaps are documented with workarounds.
+
+**Depends on:** M7.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q8.1 | How should browser tests run: automated (for example Playwright with real GPUs), or manually on a test page? Which browser versions are the minimum? |
+
+### Later
+
+These items are in the backlog and not yet planned:
+
+- **`void *` arena buffers.** One large buffer with untyped access. Lifts the [pointer model](#pointer-model)'s rule that a pointer's buffer must be known at compile time, and the different-element-type aliasing error. (User: a research project and likely its own milestone)
+- **CPU emulation mode.** Run kernels on the host by setting the built-ins per invocation (User: interested) ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)).
+- **Device `printf` and `assert`** through a ring buffer drained at sync points (Claude).
+- **Attribute-based vertex input**, if M7 starts with vertex pulling.
+- **Link-time checks across files**, for recursion or conflicting definitions that span files (R1-F5).
+- **Release packaging and public documentation.**
+
+---
+
+## Design
+
+The sections below follow the milestone order.
+
+### Toolchain
+
+#### Components
+
+| Component | Language | Role |
+|---|---|---|
+| `cwuacc` | C++ (User) | The compiler driver, a drop-in for `cc`. Runs the device pass, the host compiler and the linker. Never touches WebGPU. |
+| `cwua-device` | C++ (User) | The device compiler: a Clang plugin, also built as a standalone binary ([LLVM pin and distribution](#llvm-pin-and-distribution)) |
+| `libcwua` | C11 (User) | The runtime linked into user programs. Drives WebGPU through Dawn's C API. |
+| `cwua.h`, `cwua/*.h` | C11 | The public headers. The same headers are read by both passes. |
+
+#### Compile pipeline
+
+![cwuacc compile pipeline: device pass, host pass, stub compile, merge](diagrams/compile.svg)
+
+For each `cwuacc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike):
+
+1. **Device pass:** `clang -fsyntax-only -w -D__CWUA_DEVICE__ -fplugin=cwua-device …`, with the user's preprocessor flags and the host's target.
+   - It checks the host/device rules over the whole translation unit.
+   - It translates device code to WGSL and writes `foo.stub.c`, which holds the WGSL fragments, a registration constructor, the kernel launch stubs and the link anchors.
+   - It is the only source of CWUA errors. `-w` stops it from repeating the host compiler's warnings.
+2. **Host pass:** the user's compiler compiles the unmodified source.
+3. **Stub compile:** the host compiler compiles `foo.stub.c`.
+4. **Merge:** `cc -r` combines the host and stub objects into the single `foo.o` that build systems expect.
+
+**Link:** `cwuacc` calls the host's **C++** driver (`c++` or `em++`), because Dawn and emdawnwebgpu are C++ (R4). It adds `libcwua` and Dawn.
+
+**Flag handling** (R1-F1, in M1):
+- `-MD`/`-MF` and other dependency flags go only to the host pass, so the device pass never overwrites dependency files.
+- `-E` and `-S` pass straight through to the host compiler.
+- Multiple sources per command, response files (`@file`), and `-x c` are supported.
+- Compile-only, link-only, and compile-and-link modes are told apart the way `cc` does.
+
+#### Attributes and the plugin-free host pass
+
+`cwua.h` defines the CWUA keywords one way for the device pass (plugin-registered attributes) and another way for the host pass (plain C). The full table is in [R1](../research/r1-toolchain.md#attributes). Consequences:
+
+- **Any C compiler can be the host compiler**, including emcc, whose Clang is a trunk build no plugin could target (Claude → User).
+- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `cwua_global_id` exist on the host as `_Thread_local` variables in `libcwua`. This keeps the door open for a CPU emulation mode (User).
+- **Kernels must have external linkage.** The launch stub is a global symbol (User).
+- **User code must also parse with Clang**, because the device pass reads every file. gcc-only extensions such as nested functions fail (R1-F3; documented limitation).
+
+#### Launch macro
+
+`cwua_launch(kernel, groups, args...)` is one macro with the launch configuration first (User). It declares the generated stub with `__typeof__(kernel)`, so arguments are converted and type-checked exactly as in a direct call to the kernel. `groups` goes into a thread-local slot that the stub reads straight away. `__typeof__` is a GNU extension supported by gcc, Clang and emcc, and is standard in C23 ([R1](../research/r1-toolchain.md#launch-macro)).
+
+#### Device linking
+
+![Device linking: objects register fragments, the runtime builds a kernel's module on first launch](diagrams/devlink.svg)
+
+Device linking happens **at runtime, not at link time** (Claude → User):
+
+- Each object's stub file registers its WGSL items (structs and functions, each listing the names it depends on) from a constructor function.
+- On a kernel's first launch with a given [alias pattern](#binding-model-and-aliasing), the runtime collects everything the kernel needs and writes one WGSL module: a fixed prelude, the items, and an entry point for that alias pattern.
+- **Link anchors** make the normal linker pull static-library members that only device code uses, and turn a missing device function into an ordinary undefined-symbol link error ([R1](../research/r1-toolchain.md#link-anchors-and-static-libraries)).
+- **Templates.** A device function with pointer parameters is registered as a template. The runtime creates one copy per combination of pointer targets used at the call sites ([Pointer model](#pointer-model)). Recursion is banned, so this always terminates.
+
+#### WGSL naming
+
+Generated names are prefixed by kind (`f_` functions, `S_` structs, `v_` locals, `m_` members), because WGSL reserves many common words; for example, `get` is reserved. `static` functions get a per-file hash suffix. Structs are named by a hash of their layout, so identical definitions from a shared header merge. (Spike: worked in R1. Status: tentative.)
+
+#### LLVM pin and distribution
+
+- **One supported LLVM major version, upgraded deliberately** (User). Currently LLVM 21.1.8. The device pass always uses that pinned Clang, whatever the host compiler.
+- **Release builds:** a standalone `cwua-device` with Clang's libraries statically linked. **Development builds:** a `.so` plugin loaded into the developer's Clang 21. Both come from the same source (Claude → User).
+- **Dawn:** pinned to one release tag, using Google's prebuilt native libraries and the matching emdawnwebgpu package. Currently `v20261105.214757`, the version emsdk 7.0.4 bundles (Claude, tentative).
+
+#### Repository layout
+
+(Claude, tentative)
+
+```
+CMakeLists.txt
+LICENSE                     zlib (User), plus THIRD_PARTY_NOTICES for Dawn and LLVM
+include/cwua.h              public API and keywords
+include/cwua/               math.h, vec.h, half.h, …
+device/                     cwua-device: plugin + standalone main + WGSL emitter (C++)
+driver/                     cwuacc (C++)
+runtime/                    libcwua (C11)
+tests/                      device, diagnostics, runtime, wasm tests
+samples/
+tools/fetch-deps.sh         downloads the pinned LLVM, Dawn and emsdk (not committed)
+.gitea/workflows/ci.yml
+docs/
+```
+
+#### Build, tests and CI
+
+- **Build:** CMake. Pinned dependencies are downloaded by `tools/fetch-deps.sh` into an ignored directory, so the repo stays small (Claude, tentative).
+- **Tests** (Claude, tentative), run through CTest:
+  - **Diagnostic tests** use Clang's built-in `-verify` mode in the device pass. Source files carry `// expected-error {{…}}` comments. No FileCheck or lit needed; neither ships in the LLVM release tarball.
+  - **WGSL tests** validate every emitted module with Tint. A few key cases have golden-file comparisons.
+  - **Runtime tests** are C programs built with `cwuacc` that check results on the GPU.
+- **CI:** Gitea Actions (User), with workflows in `.gitea/workflows/`.
+  - Jobs: build, native tests, and from M3 wasm tests.
+  - Tests run on lavapipe (CPU Vulkan), so CI needs no GPU, and also on a real GPU when the runner has one.
+  - Runner registration is open (Q1.1).
+
+### Runtime
+
+#### API sketch
+
+(Claude, tentative. The final names are settled in M2, together with Q2.1 and Q2.2.)
+
+```c
+/* contexts */
+cwua_context *cwua_init_default(void);                   /* instance, adapter, device; max limits */
+cwua_context *cwua_context_create(WGPUDevice device);    /* wrap the user's device */
+void          cwua_set_context(cwua_context *ctx);       /* thread-local current context */
+void          cwua_context_destroy(cwua_context *ctx);
+
+/* memory */
+void *cwua_malloc(size_t size);
+void  cwua_free(void *dptr);
+void  cwua_memcpy(void *dst, const void *src, size_t n /*, direction: Q2.2 */);
+void  cwua_memset(void *dptr, int value, size_t n);
+
+/* launch and synchronization */
+#define cwua_launch(kernel, groups, ...)                  /* see Launch macro */
+void  cwua_device_synchronize(void);
+
+/* async (power users) */
+cwua_event *cwua_memcpy_async(void *dst, const void *src, size_t n);
+void  cwua_event_wait(cwua_event *e);
+int   cwua_event_query(cwua_event *e);
+void  cwua_event_destroy(cwua_event *e);
+
+/* errors */
+cwua_error  cwua_get_last_error(void);                   /* returns and clears; see Q2.1 */
+const char *cwua_error_string(cwua_error e);
+```
+
+#### Contexts and threads
+
+- The user sets up WebGPU and hands CWUA a `WGPUDevice`, or calls `cwua_init_default()`, which creates everything and requests the adapter's maximum buffer limits (User). Each thread has a current context (User, from the [abstract](../notes/abstract.md)).
+- **Native:** multi-threaded use is expected to work. It will be tested (I2.1) and supported if it does (User).
+- **wasm:** a context can only be used from the thread that created it. emdawnwebgpu doesn't share WebGPU objects between threads (R4).
+
+#### Device pointers
+
+`cwua_malloc` returns a value the host can do arithmetic on and pass to launches, but must never dereference (R3; Claude, tentative):
+
+- **Native:** addresses come from a range reserved with `mmap(PROT_NONE)`, so a host dereference crashes immediately.
+- **wasm32:** addresses come from above the maximum size of linear memory, where any access traps.
+- An interval table maps an address to (buffer, byte offset).
+
+#### Launch path
+
+![Launch path from cwua_launch through the runtime to the GPU queue](diagrams/launch.svg)
+
+A launch:
+1. resolves each pointer argument to (buffer, offset);
+2. groups the pointers by buffer into an **alias pattern**;
+3. checks the device limits;
+4. finds or creates the pipeline for (kernel, alias pattern), device-linking on first use;
+5. fills the [argument block](#argument-block);
+6. encodes the dispatch and submits it **without waiting** (Claude → User, R3/R4).
+
+#### Binding model and aliasing
+
+![One binding per distinct buffer; offsets in the argument block; aliased parameters share a binding](diagrams/binding.svg)
+
+The memory model is one GPU buffer per allocation (User). The design for binding those buffers to kernels:
+
+- **One binding per distinct buffer.** Whole buffers are bound, so WebGPU's 256-byte offset alignment never applies. Element offsets travel in the argument block. (Claude → User)
+- **Every binding is `read_write`.** WebGPU requires a pointer's access mode to match exactly, so mixing `read` and `read_write` breaks calls between functions. `const` is enforced by the C front end. (Claude → User)
+- **Aliasing.** WebGPU rejects two bindings of the same buffer when either is writable. That was measured on hardware for both read_write + read_write and read_write + read. So parameters that point into the same buffer share one binding, and each alias pattern gets its own generated entry prologue and cached pipeline.
+- Aliased parameters with different element types are a launch error until the arena milestone.
+- **Limits** (User): a launch that needs more distinct buffers than the device allows, or a buffer bigger than `maxStorageBufferBindingSize`, is a runtime error. Users can request higher limits when creating their device.
+
+#### Argument block
+
+Scalar parameters, by-value structs and per-pointer element offsets go in one argument block. It is passed as WebGPU **immediates** when the device supports them and the block fits (64 bytes measured on Dawn), and as a uniform buffer otherwise (Claude → User).
+
+#### Synchronization, async and errors
+
+(Claude → User, from R4)
+
+| Operation | Behavior |
+|---|---|
+| `cwua_launch` | Asynchronous |
+| Host → device copy | Returns once the source has been copied (WebGPU's `writeBuffer` copies immediately) |
+| Device → host copy | Blocks. Ordered after earlier launches on WebGPU's single queue. |
+| `cwua_device_synchronize` | Blocks until all submitted work is done |
+| `cwua_memcpy_async` + events | For power users. WebGPU has one queue, so there are no streams. |
+| Errors | WebGPU validation errors are collected with error scopes and reported at the next sync point. `cwua_get_last_error()` returns them; they are sticky, as in CUDA. |
+
+Native blocking uses `wgpuInstanceWaitAny` with the `TimedWaitAny` instance feature. A blocking device → host round trip measured about 345 µs natively, about 20× CUDA ([Appendix B](#appendix-b-measured-limits-and-costs)). That's why launches don't block.
+
+### wasm
+
+#### Host compiler integration
+
+When the host compiler is emcc:
+- the device pass takes its target and sysroot from `emcc --cflags`, so its layout and predefined macros match the host pass;
+- objects are merged with `emcc -r`;
+- the link uses `em++ --use-port=emdawnwebgpu -sJSPI` (or `-sASYNCIFY`).
+
+The R1 spike produced the same WGSL for native and wasm builds (R1, R4).
+
+#### Blocking on wasm
+
+![Blocking on wasm: JSPI suspends the wasm stack while the browser event loop keeps running](diagrams/wasm-sync.svg)
+
+emdawnwebgpu implements timed `WaitAny` by suspending wasm, and only enables it when the build uses JSPI or Asyncify. The same synchronous C code passed every test under both (R4). JSPI is the default and Asyncify the option (Claude → User). Asyncify made the probe's wasm 50% larger and slightly slower. JSPI is on by default in Chrome 137+ and Firefox 153+, and reportedly in Safari 27 (R4).
+
+#### Frame loops
+
+Under JSPI, blocking only works below a "promising" entry point such as `main`. Blocking inside an `emscripten_set_main_loop` callback traps (measured). Frame loops written in `main` with a suspending frame wait work, and Asyncify handles both styles. M3 adds a clear error for blocking without a promising frame. The frame-wait helper `cwua_wait_frame()` is designed in M7 (User).
+
+### Device language
+
+The translation rules are in [R2](../research/r2-ast-to-wgsl.md). This section records the decisions that shape M4.
+
+#### Types
+
+- `int`, `unsigned`, `float`, `_Bool` (not in buffers), enums, structs and fixed arrays are supported.
+- **Rejected:**
+  - `double` (User), including unsuffixed floating constants that make an expression `double`. Users write `0.5f` (User).
+  - 64-bit integers.
+  - `char` and `short` as value types. Buffers of them are covered in [Byte and 16-bit data](#byte-and-16-bit-data).
+  - unions, bit-fields and variable-length arrays.
+  - `long` where it is 64-bit.
+
+#### Vector and matrix types
+
+CWUA defines its own vector and matrix types, with the same alignment and usage on host and device (User). Examples: `cwua_float2/3/4`, `cwua_int2/3/4`, `cwua_uint2/3/4`, `cwua_half2/4`, `cwua_float4x4`.
+
+- They are plain C structs, so any host compiler accepts them.
+- `_Alignas` on the C side gives them WGSL's layout: `cwua_float3` has alignment 16, like `vec3<f32>`.
+- The device pass maps them to WGSL `vecN` and `matCxR`.
+- Their operations are an open question: functions, `_Generic` macros, or both (Q4.2).
+
+#### Half precision
+
+f16 is supported (User):
+
+- **Device:** WGSL `f16` with `enable f16;`. The runtime checks the adapter's `shader-f16` feature and reports an error if a kernel needs f16 and the device lacks it.
+- **Host:** at minimum, users must be able to define and store f16 values. `cwua_half` is `_Float16` where the host compiler supports it (gcc ≥ 12 and Clang on x86_64, emscripten on wasm32). Otherwise it is 16-bit storage with conversion functions. Full CPU arithmetic is not required.
+- `array<f16>` stores don't race the way byte stores do ([Byte and 16-bit data](#byte-and-16-bit-data)), because each f16 element is its own memory location in WGSL.
+
+#### Expressions and control flow
+
+(Claude, from R2; tentative except where marked)
+
+- **Implicit conversions** become explicit WGSL conversions.
+- **Side effects inside expressions** (`a[i++]`, `x = y = 0`) are linearized into statements in C's evaluation order.
+- **Where C has undefined behavior** (division by zero, signed overflow, wide shifts), WGSL's defined result is used.
+- **Constant expressions** are folded by the device pass. Overflow in a constant expression is a C-level error, because erroring constants would make WGSL module creation fail.
+- **Loops** lower to WGSL `loop` with `continuing`.
+- **`switch` fallthrough after statements** is a compile error for now (Claude → User).
+- **Rejected:** `goto` (User). Recursion, variadic functions and function pointers are rejected too.
+
+#### Globals, workgroup memory and built-ins
+
+- **Mutable globals** in device code are rejected for now (User).
+- **`static const` globals** become WGSL constants.
+- **Workgroup memory** is declared with `__workgroup__` (spelling open, Q4.1).
+- **Built-ins** use WebGPU names with no parentheses (User): `cwua_global_id`, `cwua_local_id`, `cwua_workgroup_id`, `cwua_num_workgroups`, `cwua_local_index`.
+- **Barriers:** `cwua_workgroup_barrier()` and `cwua_storage_barrier()`.
+
+#### Struct layout
+
+For structs of 4-byte scalars, nested structs and arrays, C layout and WGSL storage layout are identical (R3). The device pass compares each shared struct's host layout, computed for the host target, with its WGSL layout. It emits `@size`/`@align` where they differ, and reports an error if no attributes can make them match. Pointers and `_Bool` are rejected in buffer structs. (Claude, tentative)
+
+#### Validation and diagnostics
+
+- WGSL rejects barriers in non-uniform control flow, and its error points at WGSL lines.
+- The proposal is to link Tint into `cwua-device` and validate each kernel at build time when its whole call graph is in one file. Errors are mapped back to C lines through a WGSL-line → C-location table. Kernels that span files are validated at device link with the same mapping. (Claude, tentative; Q4.3)
+- Every rejected construct has a negative test in the conformance suite.
+
+### Pointers, bytes and atomics
+
+#### Pointer model
+
+(Claude, from R2 and verified in Tint; tentative)
+
+WGSL pointers can't be stored, offset, or passed with a mismatched type, and two pointers to one buffer can't both be passed when either is written. So:
+
+- A C pointer is a **(buffer, element offset)** pair. Pointer arithmetic changes only the offset, and a pointer variable becomes a fixed buffer plus a mutable offset.
+- **Each pointer's buffer must be known at compile time.** `p = cond ? a : b` across different buffers is an error (until the arena milestone).
+- **Device functions with pointer parameters are specialized per buffer** at device link. Buffers are referenced directly as module-scope bindings, which sidesteps WGSL's aliasing and access-mode rules. Function-local and workgroup targets are passed as typed WGSL pointers plus an offset.
+- **Rejected:**
+  - pointer comparison, subtraction, casts, integer conversions, `NULL` checks;
+  - pointers stored in structs;
+  - `void *` in device code;
+  - pointers to fields inside buffer elements (`&buf[i].x`), which may be added later.
+
+#### Byte and 16-bit data
+
+WGSL buffers can only be written a 32-bit word at a time. A byte store is a read-modify-write of a whole word, and neighboring threads writing neighboring bytes erase each other's writes. Decided (User):
+
+- **Byte and 16-bit loads** are allowed. They are extracted from words.
+- **Plain byte and 16-bit stores are compile errors** that explain the race and offer two fixes:
+  - **packed stores** through a whole-word type such as `cwua_uchar4`: fast and race-free;
+  - **explicit atomic stores** through `_Atomic unsigned char *` / `_Atomic unsigned short *` ([Atomics](#atomics)): correct, but slower, and they make the whole binding atomic.
+
+#### Atomics
+
+Device atomics use standard `<stdatomic.h>` (User). Clang represents every operation as an `AtomicExpr` with a constant memory order, whichever host header is in use (verified).
+
+| C | WGSL |
+|---|---|
+| `_Atomic int *`, `_Atomic unsigned *` parameters | `array<atomic<i32>>`, `array<atomic<u32>>` |
+| `__workgroup__ _Atomic unsigned x` | `var<workgroup> x: atomic<u32>` |
+| `atomic_*_explicit(…, memory_order_relaxed)` load/store/exchange/fetch-add/sub/and/or/xor | `atomicLoad` … `atomicXor` |
+| `atomic_compare_exchange_weak/strong_explicit` | `atomicCompareExchangeWeak` (strong = loop) |
+| `_Atomic unsigned char/short *` stores | `atomicAnd` + `atomicOr` on the containing word |
+
+- Only `memory_order_relaxed` is accepted, because every WGSL atomic is relaxed (User).
+- Non-`_explicit` operations, and `++`, `--` or assignment on `_Atomic` objects, are errors, because they imply `seq_cst`.
+- Fences are errors.
+- Passing one allocation as both atomic and non-atomic in the same launch is a launch error.
+
+### Math library
+
+(Decisions: User. Details: R5.)
+
+- **C names stay only where semantics match exactly** for finite values: `fabsf`, `floorf`, `ceilf`, `truncf`, `rintf`, `nearbyintf`, `ldexpf`, `frexpf`, `modff`, `copysignf`, and `fminf`/`fmaxf` (finite arguments).
+- **Every other `<math.h>` call in device code is a compile error** that names the `cwua_*` replacement (User).
+- **`<cwua/math.h>`** functions are `__host__ __device__`: one algorithm, the same documented bound on both sides.
+  - Targets (User): ≤ 1 ULP for `cwua_sqrtf` and `cwua_divf`; ≤ 2 ULP for exp/log/pow and full-range trig; ≤ 4 ULP for the rest.
+  - The contract covers finite, normal inputs with finite results, and allows flush-to-zero, **on the host too**. This follows WGSL's finite-math assumption.
+- **`cwua_fast_*` variants** (User) map to WGSL builtins with WGSL's documented bounds. Their CPU versions meet the same contract, for example by calling the more accurate libm function.
+- **Operators:** C's `/` is 2.5 ULP on the GPU and correctly rounded on the CPU. That is documented, and `cwua_divf` is offered for matching results.
+- **Risk:** WGSL allows implementations to reassociate operations, so bounds are measured on hardware, not only derived on paper (I6.1).
+
+### Graphics
+
+**Not designed yet** ([M7](#m7-graphics)). R6 proposes a model to start from:
+- `__vertex__` and `__fragment__` functions take pointer, scalar, texture and sampler parameters, as kernels do.
+- Varyings are a returned struct, with locations assigned automatically.
+- `cwua_draw(pass, vs, fs, config, CWUA_ARGS(...), CWUA_ARGS(...))` draws, with pipelines implicit and cached.
+- Render passes can be created from the user's texture views.
+
+The open questions are Q7.1–Q7.7.
+
+### Browser validation
+
+Covered by [M8](#m8-browser-validation). Until then, node with Dawn's `webgpu` package is the wasm test environment (User).
+
+---
+
+## Appendix A: Research documents
+
+| Doc | Topic | Status |
+|---|---|---|
+| [R1](../research/r1-toolchain.md) | Plugin and driver feasibility | Complete, spike run |
+| [R2](../research/r2-ast-to-wgsl.md) | AST → WGSL translation | Complete, verified in Tint |
+| [R3](../research/r3-kernel-abi.md) | Kernel ABI | Complete, measured on hardware |
+| [R4](../research/r4-sync-wasm.md) | Synchronous semantics on native and wasm | Complete; real-browser test deferred to M8 |
+| [R5](../research/r5-device-stdlib.md) | Device standard library | Complete |
+| [R6](../research/r6-graphics.md) | Graphics integration | Options surveyed; decisions deferred to M7 |
+
+## Appendix B: Measured limits and costs
+
+NVIDIA RTX 2080 SUPER, Vulkan, Dawn `v20261105.214757`, Ubuntu 26.04 (R3, R4).
+
+| Limit | Spec default | This adapter |
+|---|---|---|
+| Storage buffers per shader stage | 8 | 16 |
+| Max storage buffer binding size | 128 MiB | 2047 MiB |
+| Min storage buffer offset alignment | 256 B | 256 B |
+| Max immediate size | — | 64 B |
+| Workgroup storage | 16 KiB | 16 KiB |
+| Invocations per workgroup | 256 | 256 |
+
+| Operation | Native | wasm (JSPI) | wasm (Asyncify) |
+|---|---|---|---|
+| Blocking init | 388 ms | 226 ms | — |
+| Queued dispatch | 15 µs | 53 µs | 57 µs |
+| HtoD + dispatch + blocking DtoH | 345 µs | 407 µs | 460 µs |
+
+## Appendix C: Spike artifacts
+
+The research prototypes live outside the repository, in `~/.cache/cwua-research/`. **Nothing in them is decided** unless this plan says so.
+
+| Path | Contents |
+|---|---|
+| `spike-r1/` | Device-pass plugin (C++), `cwua.h`, stand-in runtime, Python `cwuacc`, multi-file test project |
+| `spike-r2/` | Tint experiments for the translation rules |
+| `spike-r34/` | Dawn probe (`probe.c`), wasm builds, node runner, main-loop experiments |
+| `LLVM-21.1.8-Linux-X64/`, `dawn/`, `emsdk/` | Pinned toolchains used by the spikes |
+| `spec/wgsl.bs` | WGSL spec source used for R2 and R5 |

@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Generates the plan's SVG diagrams. Run: python3 docs/planning/diagrams/gen.py"""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FONT = "DejaVu Sans, Helvetica, Arial, sans-serif"
+COL = {
+    "tool": ("#e8f0fe", "#3b6fd8"),   # build-time tools
+    "file": ("#f4f4f4", "#888888"),   # files / artifacts
+    "rt": ("#e7f6ec", "#2e8b57"),     # runtime
+    "ext": ("#fff4e0", "#d08a1a"),    # external (Dawn, browser, user)
+    "ms": ("#eef0ff", "#5560c8"),     # milestone
+    "later": ("#f6f6f6", "#9a9a9a"),
+}
+
+
+class Svg:
+    def __init__(self, w, h):
+        self.w, self.h, self.parts = w, h, []
+        self.boxes = {}
+
+    def box(self, key, x, y, w, h, lines, kind="tool", bold_first=True, dashed=False):
+        fill, stroke = COL[kind]
+        dash = ' stroke-dasharray="6 4"' if dashed else ""
+        self.parts.append(
+            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.6"{dash}/>')
+        n = len(lines)
+        lh = 17
+        y0 = y + h / 2 - (n - 1) * lh / 2 + 5
+        for i, t in enumerate(lines):
+            weight = "bold" if (i == 0 and bold_first) else "normal"
+            size = 14 if i == 0 else 12
+            color = "#1d1d1d" if i == 0 else "#444"
+            self.parts.append(
+                f'<text x="{x + w / 2}" y="{y0 + i * lh}" font-family="{FONT}" font-size="{size}" '
+                f'font-weight="{weight}" fill="{color}" text-anchor="middle">{esc(t)}</text>')
+        self.boxes[key] = (x, y, w, h)
+
+    def anchor(self, key, side):
+        x, y, w, h = self.boxes[key]
+        return {"l": (x, y + h / 2), "r": (x + w, y + h / 2), "t": (x + w / 2, y), "b": (x + w / 2, y + h)}[side]
+
+    def arrow(self, a, sa, b, sb, label=None, via=None, dashed=False, lx=0, ly=-6):
+        p1, p2 = self.anchor(a, sa), self.anchor(b, sb)
+        pts = [p1] + (via or []) + [p2]
+        d = "M " + " L ".join(f"{px} {py}" for px, py in pts)
+        dash = ' stroke-dasharray="5 4"' if dashed else ""
+        self.parts.append(f'<path d="{d}" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"{dash}/>')
+        if label:
+            (ax, ay), (bx, by) = pts[-2], pts[-1]
+            mx, my = (ax + bx) / 2 + lx, (ay + by) / 2 + ly
+            self.parts.append(
+                f'<text x="{mx}" y="{my}" font-family="{FONT}" font-size="11.5" fill="#333" text-anchor="middle">{esc(label)}</text>')
+
+    def line(self, pts, label=None, dashed=False, lx=0, ly=-6):
+        d = "M " + " L ".join(f"{px} {py}" for px, py in pts)
+        dash = ' stroke-dasharray="5 4"' if dashed else ""
+        self.parts.append(f'<path d="{d}" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"{dash}/>')
+        if label:
+            (ax, ay), (bx, by) = pts[-2], pts[-1]
+            self.parts.append(
+                f'<text x="{(ax + bx) / 2 + lx}" y="{(ay + by) / 2 + ly}" font-family="{FONT}" font-size="11.5" fill="#333" text-anchor="middle">{esc(label)}</text>')
+
+    def text(self, x, y, t, size=12, anchor="start", color="#444", bold=False):
+        w = "bold" if bold else "normal"
+        self.parts.append(
+            f'<text x="{x}" y="{y}" font-family="{FONT}" font-size="{size}" font-weight="{w}" fill="{color}" text-anchor="{anchor}">{esc(t)}</text>')
+
+    def group(self, x, y, w, h, label):
+        self.parts.append(
+            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="none" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="4 4"/>')
+        self.text(x + 10, y + 18, label, size=12, color="#666", bold=True)
+
+    def save(self, name):
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{self.h}" viewBox="0 0 {self.w} {self.h}">\n'
+               '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+               '<path d="M 0 0 L 10 5 L 0 10 z" fill="#555"/></marker></defs>\n'
+               f'<rect width="{self.w}" height="{self.h}" fill="#ffffff"/>\n' + "\n".join(self.parts) + "\n</svg>\n")
+        with open(os.path.join(HERE, name), "w") as f:
+            f.write(svg)
+
+
+def esc(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+# ---------------------------------------------------------------- 1. phases
+s = Svg(980, 300)
+ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "wasm parity"),
+      ("m4", "M4", "Device language"), ("m5", "M5", "Pointers, bytes,", "atomics"),
+      ("m6", "M6", "Math library"), ("m7", "M7", "Graphics"), ("m8", "M8", "Browser validation")]
+for i, m in enumerate(ms):
+    row, col = divmod(i, 4)
+    x = 30 + col * 240
+    y = 30 + row * 120
+    s.box(m[0], x, y, 190, 70, [m[1]] + list(m[2:]), kind="ms")
+for i in range(3):
+    s.arrow(ms[i][0], "r", ms[i + 1][0], "l")
+s.arrow("m4", "b", "m5", "t", via=[(835, 115), (125, 115)])
+for i in range(4, 7):
+    s.arrow(ms[i][0], "r", ms[i + 1][0], "l")
+s.box("later", 30, 232, 910, 50, ["Later (unplanned)", "void * arena · CPU emulation · device printf/assert · vertex attributes · link-time checks · release + docs"],
+      kind="later", dashed=True)
+s.save("phases.svg")
+
+# ---------------------------------------------------------------- 2. compile + link pipeline
+s = Svg(1000, 420)
+s.text(20, 24, "cwuacc -c foo.c -o foo.o", size=13, bold=True, color="#333")
+s.box("src", 20, 160, 120, 60, ["foo.c", "+ cwua.h"], kind="file")
+s.box("dev", 200, 60, 230, 70, ["Device pass", "clang 21 + cwua plugin"], kind="tool")
+s.box("host", 200, 250, 230, 70, ["Host pass", "user's cc (gcc/clang/emcc)"], kind="tool")
+s.box("stubc", 480, 60, 150, 70, ["foo.stub.c", "WGSL + stubs"], kind="file")
+s.box("stubo", 680, 60, 130, 70, ["stub.o"], kind="file")
+s.box("hosto", 680, 250, 130, 70, ["host.o"], kind="file")
+s.box("merge", 850, 155, 140, 70, ["Merge", "cc -r → foo.o"], kind="tool")
+s.box("diag", 200, 150, 230, 44, ["errors with C locations"], kind="file", bold_first=False)
+s.arrow("src", "t", "dev", "l", via=[(80, 95)])
+s.arrow("src", "b", "host", "l", via=[(80, 285)])
+s.arrow("dev", "b", "diag", "t", dashed=True)
+s.arrow("dev", "r", "stubc", "l")
+s.arrow("stubc", "r", "stubo", "l", label="host cc")
+s.arrow("host", "r", "hosto", "l")
+s.arrow("stubo", "r", "merge", "t", via=[(920, 95)])
+s.arrow("hosto", "r", "merge", "b", via=[(920, 285)])
+s.text(20, 372, "Link:  cwuacc a.o b.o libx.a -o app   →   host C++ driver (c++ / em++)  +  libcwua  +  Dawn / emdawnwebgpu", size=13, color="#333")
+s.text(20, 396, "No device-link step at build time: each object registers its WGSL fragments at startup (see Device linking).", size=12)
+s.save("compile.svg")
+
+# ---------------------------------------------------------------- 3. launch path
+s = Svg(1000, 470)
+s.box("macro", 20, 40, 200, 64, ["cwua_launch(k, groups, …)", "macro in user code"], kind="tool", bold_first=False)
+s.box("stub", 20, 160, 200, 64, ["__cwua_stub_k(…)", "generated, typed like k"], kind="tool", bold_first=False)
+s.group(270, 20, 480, 430, "libcwua (C11)")
+s.box("resolve", 300, 50, 420, 50, ["Resolve pointers → (buffer, offset)"], kind="rt", bold_first=False)
+s.box("alias", 300, 120, 420, 50, ["Group by buffer → alias pattern, check limits"], kind="rt", bold_first=False)
+s.box("cache", 300, 190, 420, 50, ["Pipeline cache: (kernel, alias pattern)"], kind="rt", bold_first=False)
+s.box("args", 300, 260, 200, 64, ["Argument block", "immediates / uniform"], kind="rt")
+s.box("link", 520, 260, 200, 64, ["Device link", "first use only"], kind="rt")
+s.box("enc", 300, 350, 420, 50, ["Bind group + encode dispatch + submit (no wait)"], kind="rt", bold_first=False)
+s.box("dawn", 800, 260, 180, 64, ["Dawn / WebGPU", "create pipeline"], kind="ext")
+s.box("queue", 800, 350, 180, 50, ["GPU queue"], kind="ext")
+s.arrow("macro", "b", "stub", "t")
+s.arrow("stub", "r", "resolve", "l", via=[(260, 192), (260, 75)])
+s.arrow("resolve", "b", "alias", "t")
+s.arrow("alias", "b", "cache", "t")
+s.line([(400, 240), (400, 260)], label="hit", lx=16, ly=4)
+s.line([(620, 240), (620, 260)], label="miss", lx=20, ly=4)
+s.arrow("link", "l", "args", "r")
+s.arrow("link", "r", "dawn", "l", dashed=True)
+s.line([(400, 324), (400, 350)])
+s.arrow("enc", "r", "queue", "l")
+s.save("launch.svg")
+
+# ---------------------------------------------------------------- 4. binding model / aliasing
+s = Svg(1000, 330)
+s.text(20, 26, "Host:  cwua_launch(saxpy, groups, d, d + 16, 2.0f, n);     kernel: saxpy(float *y, const float *x, float a, int n)",
+       size=13, color="#333", bold=True)
+s.box("y", 20, 70, 170, 50, ["y = d", "buffer B, offset 0"], kind="file")
+s.box("x", 20, 150, 170, 50, ["x = d + 16", "buffer B, offset 64 B"], kind="file")
+s.box("sc", 20, 230, 170, 50, ["a = 2.0, n"], kind="file")
+s.box("b0", 300, 100, 230, 70, ["binding 0", "whole buffer B, read_write"], kind="rt")
+s.box("ab", 300, 220, 230, 70, ["argument block", "off_y=0, off_x=16 (from y, x)", "a, n"], kind="rt")
+s.box("wgsl", 640, 90, 340, 200, ["WGSL prologue (per alias pattern)",
+                                  "let y = &b0;",
+                                  "let x = &b0;",
+                                  "y[off_y + i] = a * x[off_x + i] + y[off_y + i];",
+                                  "",
+                                  "Separate bindings for one buffer would be a",
+                                  "WebGPU validation error (writable aliasing)."], kind="ext")
+s.arrow("y", "r", "b0", "l")
+s.arrow("x", "r", "b0", "l")
+s.arrow("sc", "r", "ab", "l")
+s.arrow("b0", "r", "wgsl", "l")
+s.arrow("ab", "r", "wgsl", "l")
+s.save("binding.svg")
+
+# ---------------------------------------------------------------- 5. device linking
+s = Svg(1000, 360)
+s.group(20, 20, 420, 320, "Objects (build time)")
+s.box("a", 40, 60, 380, 110, ["kernels.o", "kernel saxpy: entry WGSL + deps", "fn f_twice_t2111 (static)",
+                              "refs __cwua_devfn_scale (link anchor)"], kind="file")
+s.box("b", 40, 200, 380, 110, ["util.o (in libutil.a)", "fn f_scale, fn f_sq, struct S_Range_98c6",
+                               "defines __cwua_devfn_scale"], kind="file")
+s.box("reg", 500, 60, 200, 80, ["Registry", "filled by constructors", "at program start"], kind="rt")
+s.box("clos", 500, 200, 200, 80, ["Dependency closure", "from kernel's deps", "+ alias pattern"], kind="rt")
+s.box("mod", 770, 130, 210, 80, ["WGSL module", "prelude + items", "+ entry point"], kind="ext")
+s.arrow("a", "r", "reg", "l")
+s.arrow("b", "r", "reg", "l")
+s.arrow("reg", "b", "clos", "t", label="first launch", lx=44, ly=4)
+s.arrow("clos", "r", "mod", "l")
+s.text(500, 320, "Static libraries: link anchors make the linker pull util.o", size=12)
+s.text(500, 338, "even when only device code calls into it.", size=12)
+s.save("devlink.svg")
+
+# ---------------------------------------------------------------- 6. blocking on wasm
+s = Svg(1000, 300)
+s.box("c", 20, 40, 230, 70, ["C: cwua_memcpy(DtoH)", "copy → mapAsync → WaitAny"], kind="rt", bold_first=False)
+s.box("w", 290, 40, 210, 70, ["emdawnwebgpu", "timed WaitAny"], kind="ext")
+s.box("j", 540, 40, 190, 70, ["JSPI suspends", "the wasm stack"], kind="ext")
+s.box("loop", 770, 40, 210, 70, ["Browser event loop", "keeps running"], kind="ext")
+s.box("p", 540, 170, 190, 70, ["mapAsync promise", "resolves"], kind="ext")
+s.box("r", 290, 170, 210, 70, ["wasm resumes", "memcpy, return"], kind="rt")
+s.arrow("c", "r", "w", "l")
+s.arrow("w", "r", "j", "l")
+s.arrow("j", "r", "loop", "l")
+s.arrow("loop", "b", "p", "r", via=[(875, 205)])
+s.arrow("p", "l", "r", "r")
+s.text(20, 280, "Asyncify does the same with a compile-time transform. Under JSPI, blocking only works below a promising entry point (main).",
+       size=12)
+s.save("wasm-sync.svg")
+print("ok")
