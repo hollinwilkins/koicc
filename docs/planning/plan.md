@@ -189,7 +189,7 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 |---|---|
 | I1.1 | Does a plugin built from the LLVM 21.1.8 release headers load into a distro `clang-21` package (R1-F8)? This decides what the development setup looks like. |
 | I1.2 | Build the standalone `cwua-device` with Clang statically linked; measure its size and confirm it needs no system LLVM |
-| I1.3 | Run Dawn on lavapipe in a headless CI environment; confirm adapter selection and test speed |
+| I1.3 | ~~Run Dawn on lavapipe in headless CI.~~ **Done 2026-12-09:** a smoke-test job on the runner saw both the RTX 2080 and lavapipe (`VK_ICD_FILENAMES=…/lvp_icd.json`) through Dawn. Still to measure in M1: test-suite speed on lavapipe. |
 
 ### M2: Runtime core
 
@@ -442,7 +442,8 @@ docs/
 - **CI:** Gitea Actions (User), with workflows in `.gitea/workflows/`.
   - Jobs: build, native tests, and from M3 wasm tests.
   - Tests run on lavapipe (CPU Vulkan), so CI needs no GPU, and also on a real GPU when the runner has one.
-  - The runner is a host-mode `act_runner` on this machine (see [M1](#m1-toolchain-foundation)). It runs workflow jobs directly as the local user, with no container isolation.
+  - The runner is a host-mode Gitea runner (v6.0.1, the newest release at least two weeks old) on this machine, registered to the repo with the label `linux-gpu`. It runs as the systemd user service `cwua-gitea-runner` from `~/.local/share/cwua-ci/`. Jobs run directly as the local user, with no container isolation.
+  - The host has no system Node.js, so JavaScript actions such as `actions/checkout` don't run. Workflows check out with plain `git` and the job token. M1 can install Node if marketplace actions become useful (Claude, tentative).
 
 ### Runtime
 
