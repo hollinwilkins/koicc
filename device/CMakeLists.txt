@@ -21,8 +21,11 @@ function(cwua_device_flags tgt)
 endfunction()
 
 # Standalone binary with Clang statically linked (release form).
-add_executable(cwua-device ${CWUA_DEVICE_SOURCES} main.cpp)
+# Tint (from Dawn's libwebgpu_dawn.a) validates the generated WGSL at build time.
+add_executable(cwua-device ${CWUA_DEVICE_SOURCES} main.cpp validate.cpp)
 cwua_device_flags(cwua-device)
+target_include_directories(cwua-device SYSTEM PRIVATE "${CWUA_DAWN_DIR}/include/src/tint" tint_shim)
+target_compile_definitions(cwua-device PRIVATE TINT_BUILD_WGSL_READER=1)
 target_compile_definitions(cwua-device PRIVATE CWUA_DEFAULT_RESOURCE_DIR="${CWUA_LLVM_DIR}/lib/clang/21")
 if(EXISTS "${CWUA_LLVM_DIR}/cwua-ld/ld.lld")
   target_link_options(cwua-device PRIVATE "--ld-path=${CWUA_LLVM_DIR}/cwua-ld/ld.lld")
@@ -30,7 +33,8 @@ else()
   target_link_options(cwua-device PRIVATE -fuse-ld=lld)
 endif()
 target_link_libraries(cwua-device PRIVATE clangFrontend clangDriver clangSerialization
-  clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic)
+  clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic
+  "${CWUA_DAWN_DIR}/lib64/libwebgpu_dawn.a" dl)
 install(TARGETS cwua-device RUNTIME DESTINATION bin)
 install(DIRECTORY "${CWUA_LLVM_DIR}/lib/clang/21/include/" DESTINATION lib/cwua/clang/21/include)
 

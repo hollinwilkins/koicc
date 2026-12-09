@@ -40,25 +40,38 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 ## Status
 
-Early development; milestones M1 (toolchain), M2 (runtime) and M3 (wasm).
+Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm) and
+M4 (device language).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
 - `cwuacc` as a `cc` replacement: compile, link, multiple sources,
   dependency files (`-MD`), response files, `-E`/`-S`, static libraries of
   device functions, `CC=cwuacc make`.
-- Kernels with `int`, `unsigned` and `float` parameters and pointer
-  parameters; device functions calling each other across files;
-  `__host__ __device__` functions; structs, arrays, loops, `if`, `?:`.
+- The device language: `int`, `unsigned`, `float`, `cwua_half`, enums,
+  structs and arrays; all operators, including side effects inside
+  expressions; `if`, loops, `switch`; constants; device functions calling
+  each other across files; `__host__ __device__` functions.
+- Vector and matrix types (`cwua_float4`, `cwua_int3`, `cwua_float4x4`,
+  ... in `<cwua/vec.h>`) with the same layout on host and device, and
+  operations as typed functions and generic macros (`cwua_dot(a, b)`).
+- Kernels taking pointers, scalars, vectors and structs; structs in buffers
+  are laid out exactly as on the host.
+- Workgroup memory (`__workgroup__`) and barriers.
+- Errors in the generated WGSL (for example a barrier in non-uniform
+  control flow) are found at build time and reported at the C line.
 - The runtime: contexts (your own `WGPUDevice` or `cwua_init_default`),
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
 
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
-Not yet: vector types, pointers other than kernel parameters, `switch`,
-workgroup memory, atomics, math functions. Anything unsupported is a
-compile error, never silently mistranslated.
+Not yet: pointers other than kernel parameters, `char`/`short` data,
+atomics, math functions. Anything unsupported is a compile error, never
+silently mistranslated.
+
+Half precision (`cwua_half`) needs the GPU's shader-f16 feature, and host
+arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.
 
 ## Building CWUA
 
@@ -142,7 +155,7 @@ driver/         cwuacc (C++)
 runtime/        libcwua (C11)
 tests/          diagnostics, runtime and driver tests (ctest)
 samples/        example projects
-tools/          dependency fetching
+tools/          dependency fetching, header generator
 docs/           research notes and the project plan
 ```
 

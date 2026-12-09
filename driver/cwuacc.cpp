@@ -397,7 +397,8 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   std::string plugClang = env("CWUA_PLUGIN_CLANG");
   if (!plugClang.empty())
     dev = {plugClang, "-fsyntax-only", "-D__CWUA_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
-           "-plugin-arg-cwua", "-Xclang", "out=" + stub};
+           "-plugin-arg-cwua", "-Xclang", "out=" + stub, "-Xclang", "-fnative-half-type", "-Xclang",
+           "-fnative-half-arguments-and-returns"};
   else
     dev = {cfg.device, "-cwua-out=" + stub, "-resource-dir", cfg.resourceDir};
   dev.insert(dev.end(), {"-w", "-I", cfg.include});
@@ -419,9 +420,15 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   // 2. host pass: the user's flags, with dependency output pointed at the
   //    real object rather than our temporary one.
   // WebGPU headers: Dawn's natively, emdawnwebgpu's under Emscripten.
+  // Emscripten's Clang has no _Float16 for wasm32; native __fp16 gives
+  // cwua_half the same arithmetic (and device-only code using it compiles).
+  const Args nativeHalf = {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns",
+                           "-D__CWUA_NATIVE_FP16__"};
   Args host = {tc.cc, "-I", cfg.include};
-  if (tc.emcc) host.push_back("--use-port=emdawnwebgpu");
-  else host.insert(host.end(), {"-idirafter", cfg.webgpuInclude});
+  if (tc.emcc) {
+    host.push_back("--use-port=emdawnwebgpu");
+    host.insert(host.end(), nativeHalf.begin(), nativeHalf.end());
+  } else host.insert(host.end(), {"-idirafter", cfg.webgpuInclude});
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
     if (tc.emcc && emccLinkOnly(a)) {
@@ -448,6 +455,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
     st.push_back(a);
     if (val && i + 1 < inv.flags.size()) st.push_back(inv.flags[++i]);
   }
+  if (tc.emcc) st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
   st.insert(st.end(), {"-w", "-I", cfg.include, "-x", "c", "-c", stub, "-o", stubObj});
   runOrExit(st);
 

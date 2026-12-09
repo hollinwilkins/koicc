@@ -25,6 +25,8 @@ struct cwua_context {
   int owns_device;
   WGPULimits limits;
   int immediates; /* pass argument blocks as immediates when they fit */
+  int f16;        /* the device has shader-f16 */
+  int std_uniform; /* WGSL uniform_buffer_standard_layout is available */
   pthread_mutex_t lock; /* guards everything below and all use of the device */
 
   /* Device addresses: a reserved, inaccessible range of host address space,
@@ -78,6 +80,9 @@ void rt_free_staging(cwua_context *c);
  * element type of binding j. Returns a malloc'ed string or NULL (error set). */
 char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned nbind,
                      const char *const *elem_of, int immediates);
+/* The cwua__flags of a kernel and every item it uses. Returns 0 on success
+ * (error set otherwise). */
+int rt_kernel_flags(const cwua__kernel *k, unsigned *flags);
 
 /* launch.c */
 void rt_release_pipelines(cwua_context *c);

@@ -14,10 +14,11 @@ using namespace clang;
 
 namespace cwua {
 const char NDevice[] = "cwua_device", NHost[] = "cwua_host", NCompute[] = "cwua_compute",
-           NWorkgroupSize[] = "cwua_workgroup_size";
+           NWorkgroupSize[] = "cwua_workgroup_size", NWorkgroup[] = "cwua_workgroup",
+           NIntrinsic[] = "cwua_intrinsic";
 
-bool hasAnnotation(const FunctionDecl *FD, StringRef Pfx, std::string *Out) {
-  for (const FunctionDecl *R : FD->redecls())
+bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
+  for (const Decl *R : D->redecls())
     for (auto *A : R->specific_attrs<AnnotateAttr>())
       if (A->getAnnotation() == Pfx || A->getAnnotation().starts_with((Pfx + ":").str())) {
         if (Out) *Out = A->getAnnotation().str();
@@ -35,17 +36,16 @@ Kind kindOf(const FunctionDecl *FD) {
 }
 
 namespace {
-template <const char *Name, int NArgs> struct CwuaAttr : public ParsedAttrInfo {
+template <const char *Name, int NArgs, bool OnVars = false> struct CwuaAttr : public ParsedAttrInfo {
   Spelling S[1] = {{ParsedAttr::AS_GNU, Name}};
   CwuaAttr() {
     NumArgs = NArgs;
     Spellings = S;
   }
   bool diagAppertainsToDecl(Sema &Se, const ParsedAttr &A, const Decl *D) const override {
-    if (!isa<FunctionDecl>(D)) {
-      Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error,
-                                                              "'%0' only applies to functions"))
-          << Name;
+    if (OnVars ? !isa<VarDecl>(D) || isa<ParmVarDecl>(D) : !isa<FunctionDecl>(D)) {
+      Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' only applies to %1"))
+          << Name << (OnVars ? "variables" : "functions");
       return false;
     }
     return true;
@@ -75,5 +75,6 @@ ParsedAttrInfoRegistry::Add<CwuaAttr<NDevice, 0>> A1(NDevice, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NHost, 0>> A2(NHost, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NCompute, 0>> A3(NCompute, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroupSize, 3>> A4(NWorkgroupSize, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroup, 0, true>> A5(NWorkgroup, "");
 } // namespace
 } // namespace cwua

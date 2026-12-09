@@ -216,6 +216,9 @@ static cwua_result ctx_finish(cwua_context *c, cwua_context **out) {
   c->immediates = wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_ImmediateAddressSpace) &&
                   c->limits.maxImmediateSize != WGPU_LIMIT_U32_UNDEFINED && c->limits.maxImmediateSize >= 16 &&
                   !getenv("CWUA_NO_IMMEDIATES");
+  c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
+  c->std_uniform =
+      wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout);
   pthread_mutex_init(&c->lock, NULL);
   tls_ctx = c;
   if (out) *out = c;
@@ -328,6 +331,12 @@ cwua_result cwua_init_default(cwua_context **out) {
   WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
   dd.label = RT_SV("cwua");
   dd.requiredLimits = &lim;
+  /* f16 kernels need shader-f16; request it whenever it is offered. */
+  WGPUFeatureName dfeats[] = {WGPUFeatureName_ShaderF16};
+  if (wgpuAdapterHasFeature(c->adapter, WGPUFeatureName_ShaderF16)) {
+    dd.requiredFeatureCount = 1;
+    dd.requiredFeatures = dfeats;
+  }
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback = on_lost;
   dd.deviceLostCallbackInfo.userdata1 = c;

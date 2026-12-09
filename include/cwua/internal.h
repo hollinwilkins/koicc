@@ -12,14 +12,23 @@
 extern "C" {
 #endif
 
-#define CWUA__ABI_VERSION 1
+#define CWUA__ABI_VERSION 2
 #define CWUA__MAX_BINDINGS 64 /* pointer parameters per kernel */
 
-/* A named piece of WGSL (a function or struct) and the names it depends on. */
+/* Flags on items and kernels. */
+enum cwua__flags {
+  CWUA__F16 = 1,              /* uses f16: needs `enable f16;` and the shader-f16 feature */
+  CWUA__NO_IMMEDIATES = 2,    /* kernel: the argument block cannot be immediates (it has arrays) */
+  CWUA__UNIFORM_STD = 4       /* kernel: the argument block needs uniform_buffer_standard_layout */
+};
+
+/* A named piece of WGSL (a struct, function, constant or workgroup variable)
+ * and the names it depends on. */
 typedef struct cwua__item {
   const char *name;
   const char *deps; /* comma-separated item names, may be "" */
   const char *wgsl;
+  unsigned flags;   /* cwua__flags */
 } cwua__item;
 
 /* All items contributed by one object file. */
@@ -41,8 +50,8 @@ typedef struct cwua__param {
   const char *wgsl_type; /* buffer: element type; scalar: value type */
   unsigned size;         /* host sizeof(element) or sizeof(value) */
   unsigned align;        /* host alignment of the element or value */
-  unsigned offset;       /* byte offset of this parameter's slot in the argument
-                            block (buffer: its u32 element offset) */
+  unsigned offset;       /* byte offset of this parameter in the argument block
+                            (buffer: the slot holding its u32 element offset) */
 } cwua__param;
 
 typedef struct cwua__kernel {
@@ -58,6 +67,7 @@ typedef struct cwua__kernel {
   unsigned nparams;
   const cwua__param *params;
   unsigned args_size;    /* bytes in the argument block (multiple of 16) */
+  unsigned flags;        /* cwua__flags of the body and argument block */
   void **state;          /* runtime-owned per-kernel state (pipeline cache) */
 } cwua__kernel;
 

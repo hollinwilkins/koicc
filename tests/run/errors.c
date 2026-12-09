@@ -41,7 +41,7 @@ int main(void) {
 
   /* WGSL the device rejects: CWUA_ERROR_INVALID_KERNEL, now and every time. */
   cwua__kernel bad = {CWUA__ABI_VERSION, "bad", "errors.c", "", "  this is not WGSL;\n",
-                      "struct CwArgs {\n  o0: u32,\n}\n", {1, 1, 1}, 1, one_buf, 16, &state1};
+                      "struct CwArgs {\n  o0: u32,\n}\n", {1, 1, 1}, 1, one_buf, 16, 0, &state1};
   launch(&bad, ptrs);
   EXPECT(CWUA_ERROR_INVALID_KERNEL, cwua__take_launch_result());
   CHECK(strstr(cwua_get_error_string(), "WGSL module rejected"));
@@ -50,7 +50,7 @@ int main(void) {
 
   /* A dependency nobody registered. */
   cwua__kernel missing = {CWUA__ABI_VERSION, "missing", "errors.c", "f_nowhere", "  f_nowhere();\n",
-                          "struct CwArgs {\n  o0: u32,\n}\n", {1, 1, 1}, 1, one_buf, 16, &state2};
+                          "struct CwArgs {\n  o0: u32,\n}\n", {1, 1, 1}, 1, one_buf, 16, 0, &state2};
   launch(&missing, ptrs);
   EXPECT(CWUA_ERROR_INVALID_KERNEL, cwua__take_launch_result());
   CHECK(strstr(cwua_get_error_string(), "f_nowhere is not registered"));
@@ -60,7 +60,7 @@ int main(void) {
   cwua__kernel small = {CWUA__ABI_VERSION, "small", "errors.c", "", "  $b0$[cw_args.o0] = cw_args.x7;\n",
                         "struct CwArgs {\n  o0: u32, x1: u32, x2: u32, x3: u32,\n"
                         "  x4: u32, x5: u32, x6: u32, x7: u32,\n}\n",
-                        {1, 1, 1}, 1, one_buf, 16, &state3};
+                        {1, 1, 1}, 1, one_buf, 16, 0, &state3};
   launch(&small, ptrs);
   OK(cwua__take_launch_result());
   EXPECT(CWUA_ERROR_VALIDATION, cwua_device_synchronize());
@@ -75,7 +75,7 @@ int main(void) {
       CHECK(cwua_malloc(&ptrs[i], 16) == CWUA_SUCCESS);
     }
     cwua__kernel wide = {CWUA__ABI_VERSION, "wide", "errors.c", "", "", "struct CwArgs {\n  o0: u32,\n}\n",
-                         {1, 1, 1}, nb, many, 256, &state4};
+                         {1, 1, 1}, nb, many, 256, 0, &state4};
     launch(&wide, ptrs);
     EXPECT(CWUA_ERROR_LIMIT_EXCEEDED, cwua__take_launch_result());
     CHECK(strstr(cwua_get_error_string(), "distinct buffers"));
@@ -86,7 +86,7 @@ int main(void) {
   static const cwua__param two[] = {{"a", CWUA__PARAM_BUFFER, "u32", 4, 4, 0},
                                     {"b", CWUA__PARAM_BUFFER, "f32", 4, 4, 4}};
   cwua__kernel mixed = {CWUA__ABI_VERSION, "mixed", "errors.c", "", "", "struct CwArgs {\n  o0: u32, o1: u32,\n}\n",
-                        {1, 1, 1}, 2, two, 16, &state5};
+                        {1, 1, 1}, 2, two, 16, 0, &state5};
   void *same[2] = {d, d + 4};
   launch(&mixed, same);
   EXPECT(CWUA_ERROR_INVALID_VALUE, cwua__take_launch_result());

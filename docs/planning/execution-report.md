@@ -99,7 +99,7 @@ discovered.
 9. **Device loss**: a device destroyed under CWUA (`wgpuDeviceDestroy`) now counts as lost, except during `cwua_context_destroy`. After loss, every call that touches the device returns `CWUA_ERROR_DEVICE_LOST`. For devices supplied by the user, loss is only noticed when a copy or map fails, because the lost callback can only be set at device creation (Claude).
 10. **`CWUA_ADAPTER=cpu` is decided once per process** (`pthread_once`). This fixes a race when several threads create contexts at once. If the user has set `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`, `cpu` takes the normal adapter from those drivers instead of forcing a fallback (Claude).
 11. **Pointer-parameter templates moved from M2 to M5** (Claude). The plan put the runtime half of device-function templates in M2. Without the device-pass half there's nothing to produce or test them, and the item format is best designed together with the M5 pointer model. M2 ships everything else in its scope.
-12. **Samples**: `samples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory comes in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
+12. **Samples**: `samples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory came in M4; rewritten to use it in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
 13. **Error-path tests** (`tests/run/errors.c`, `memory.c`) build some kernels by hand against `cwua/internal.h`, to reach failures the compiler never produces: invalid WGSL, unregistered dependencies, an argument block smaller than the shader expects (asynchronous validation error), too many buffers, aliased arguments with different element types, and a binding that is too large (lavapipe only: 128 MiB limit). They also cover device loss, no adapter and bad `CWUA_ADAPTER` values. `CWUA_ERROR_UNSUPPORTED` and `CWUA_ERROR_INTERNAL` have no trigger yet (Claude).
 
 ## M3: wasm parity
@@ -124,3 +124,92 @@ discovered.
     - linking adds `-sJSPI` unless the user passed `-sASYNCIFY` or `-sJSPI`, and adds `--post-js cwua_jspi.js` for JSPI.
 11. **wasm test variants** (Claude): every runtime test and basic sample except `threads` runs three more ways: `wasm` (JSPI, GPU), `wasm-cpu` (JSPI, lavapipe) and `wasm-asyncify` (lavapipe). `tests/wasm/*.c` holds wasm-only tests. Test files can declare `// cwua-test: expect-fail <text>`. The node runner is `tests/wasm/run.mjs`; it passes node's environment through to `getenv`.
 12. **Not run on wasm** (Claude): threads (no pthreads build; a context belongs to its creating thread, per the plan), the `make` sample and the driver tests, which check native `cc` behavior.
+
+## M4: Device language
+
+### Findings
+
+1. **Tint links from the Dawn release** (Finding): `libwebgpu_dawn.a` already contains Tint and absl, so `cwua-device` links it directly. Tint's public headers include a Dawn-internal `src/utils/compiler.h` that the release doesn't ship. It only needs three macros, so `device/tint_shim/` provides them. Tint's headers need C++20, so the project now builds as C++20. `cwua-device` grew from 45 MB to 64 MB.
+2. **Clang 21 has no `_Float16` on wasm32** (Finding): the plan assumed Emscripten supports it. It doesn't, but `__fp16` with `-fnative-half-type -fnative-half-arguments-and-returns` behaves as a native half type. A sample computation gave bit-identical results to gcc's `_Float16`.
+3. **WGSL constant rules** (Findings, checked with Tint):
+   - a shift by a constant ≥ 32 and an integer division by constant zero are shader-creation errors, even when the other operand is a runtime value;
+   - `2147483647i + 1i` is accepted (concrete i32 constants wrap);
+   - `-2147483648i` is rejected (the literal is out of range);
+   - `1.0f / 0.0f` is rejected;
+   - a `const` array can be indexed with a runtime index;
+   - `continue` inside a `switch` inside a loop works;
+   - unreachable code is only a warning.
+4. **Arrays cannot be immediates** (Finding): Tint rejects arrays in `var<immediate>`. Uniform buffers accept stride-4 arrays (uniform_buffer_standard_layout), and Dawn exposes that language feature.
+5. **f16 everywhere tested** (Finding): the RTX 2080, lavapipe and node's Dawn all offer shader-f16.
+6. **Tint stops at the first resolver error**, so build-time validation reports one WGSL error (with its notes) per kernel per build.
+
+### Decisions
+
+7. **Validation scope** (Claude):
+   - each kernel whose whole call graph is in the file is validated at build time. The module mirrors the runtime's, with each pointer parameter in its own binding and arguments in a uniform buffer;
+   - kernels that call device functions from other files are validated only by Dawn at run time. The plan's tentative device-link mapping table was replaced by source markers (next item);
+   - the plugin form of `cwua-device` does not link Tint and skips build-time validation.
+8. **Source markers** (Claude): every generated WGSL line ends in `// file.c:LINE:COL`. Build-time Tint errors and notes are reported at that C location, with WGSL names translated back to C (`'p_v'` → `'v'`, `'cw_b0'` → the pointer parameter's name, `'f_name_t1234abcd'` → `'name'`). The markers stay in the shipped WGSL, so Dawn and browser error messages, which quote the failing line, point at C too. The cost is larger WGSL strings in binaries.
+9. **Linearization** (Claude):
+   - side effects inside expressions become pre-statements in C order, with temporaries `t_N`;
+   - an assignment or `++` used as a value re-reads its target, and a postfix one saves the old value;
+   - a target whose address computation has side effects (`a[i++] += 1`, `a[f()]`) is evaluated once into a WGSL pointer (`let t = &…`), except vector components, which can't be pointed to;
+   - when a later operand has pre-statements, an earlier operand with side effects is evaluated into a temporary first, so calls keep their order;
+   - orders that are undefined behavior in C are not specified.
+10. **`?:`, `&&`, `||`** (Claude):
+    - `?:` is `select()` when both branches are side-effect-free scalars or vectors, and an `if`/`else` with a temporary otherwise (struct results, side effects);
+    - function calls count as side effects, so `c ? f(x) : g(x)` calls only one function;
+    - `&&`/`||` keep WGSL's short-circuit operators unless the right operand has pre-statements; then they become an `if` on a temporary.
+11. **`switch`** (Claude):
+    - consecutive labels merge into one WGSL case, including `default`;
+    - `default: {}` is added when missing;
+    - errors: fallthrough after statements (reported at the next label), labels nested inside other statements, statements before the first label, and GNU case ranges;
+    - each case is its own WGSL block.
+12. **Constants** (Claude):
+    - every int, float and half constant expression is folded with Clang's evaluator, so C semantics apply (unsigned wraparound, for example);
+    - errors: signed overflow (detected through the evaluator's notes), integer division by constant zero, constant shift counts outside 0–31, and constants that are infinite or NaN in their type;
+    - `INT_MIN` is emitted as `i32(-2147483648)`.
+
+    Signed overflow is a CWUA rule rather than a WGSL requirement (Finding 3): keep it or relax it?
+13. **Return paths** (Claude): a non-void function that can fall off its end gets a trailing `return T();`, because WGSL requires a return on every path and in C using the value would be undefined behavior. Loops whose condition is constant-true emit no exit test, so WGSL sees that they don't exit.
+14. **Loop scoping** (Claude): the body of a `for` with an increment, and of a `do`/`while`, is emitted as its own block. Otherwise its declarations would be visible in WGSL's `continuing` block and could shadow variables used by the increment or condition.
+15. **Small translation rules** (Claude): unary minus on `unsigned` is `0u - x`, `++`/`--` on floats is `x = x + 1.0f`, and `long` is accepted where it is 32-bit (wasm32). `char` and `short` value types remain errors, because byte buffers come in M5.
+16. **Struct layout** (Claude):
+    - the WGSL layout is computed and matched to the host's:
+      - `@size` on the previous field moves a field to its host offset;
+      - `@align` on the first field covers over-aligned structs;
+      - `@size` on the last field covers tail padding;
+    - a struct whose layout can't be matched, or that contains `_Bool`, is still usable in device code. Using it in a buffer or as a kernel parameter is an error that says why;
+    - packed structs are rejected.
+17. **By-value struct, vector, matrix and half kernel parameters** (Claude):
+    - the argument block is laid out by WGSL rules;
+    - the launch stub is compiled without the user's headers, so it reproduces user struct types field by field with `_Alignas`;
+    - arrays in the block force the uniform-buffer path;
+    - user structs mark the kernel as needing uniform_buffer_standard_layout. A device without it gets `CWUA_ERROR_UNSUPPORTED` at launch unless immediates are used;
+    - `_Bool` parameters are rejected.
+18. **Kernel ABI 2** (Claude): items and kernels carry flags (`CWUA__F16`, `CWUA__NO_IMMEDIATES`, `CWUA__UNIFORM_STD`). Objects built for ABI 1 are refused with a message to rebuild.
+19. **Vector and matrix API naming** (Claude → User): functions are named `cwua_<op>_<type>` (`cwua_add_float4`, `cwua_dot_int3`, `cwua_mul_float4x4_float4`) rather than the plan's `cwua_add4`/`cwua_dot3`, because float, int, uint and half vectors share each arity. The type-generic macros are `cwua_<op>` (`cwua_add`, `cwua_mul` for vectors, m·v and m·m).
+    - Vector operations: make, splat, add, sub, mul, div, scale, neg, abs, min, max, clamp and dot. Float and half vectors also have length, normalize, lerp and cross.
+    - Matrices are float 2x2, 3x3 and 4x4 only (no half or non-square). They have make, identity, mul and transpose.
+    - Components are `.x .y .z .w`. Matrix columns are `m.c[i]`, initialized as `{{c0, c1, …}}`.
+    - `include/cwua/vec.h` is generated by `tools/gen-vec.py`.
+20. **Intrinsics** (Claude): in the device pass, header functions are declarations annotated `cwua_intrinsic:<WGSL template>`. Calls emit WGSL operators and built-ins directly. In the host pass the same functions are `static inline` C. The device pass maps vector and matrix types by their struct tag name.
+21. **f16** (Claude):
+    - `cwua_half` is `_Float16` where the compiler has it;
+    - in the device pass and under emcc it is native `__fp16`. `cwuacc` adds the flags and `-D__CWUA_NATIVE_FP16__` to emcc's host and stub compiles, so wasm hosts get full half arithmetic;
+    - other hosts without `_Float16` get 16-bit storage with `cwua_half_from_float`/`cwua_half_to_float`. Device code that does half arithmetic doesn't compile there;
+    - device code uses `h` literals. The runtime adds `enable f16;` when any item needs it, requests shader-f16 whenever the adapter offers it, and fails launches of f16 kernels without it (`CWUA_ERROR_UNSUPPORTED`).
+22. **Barriers are device-only** (Claude → User): the plan said host no-ops in libcwua. Instead, calling them from host code or a `__host__ __device__` function is an error, because they mean nothing on the CPU. They are `static inline` no-ops in the host pass only so that device-only bodies compile.
+23. **`__workgroup__`** (Claude):
+    - it expands to `static` plus an attribute, at file or function scope;
+    - initializers are errors (workgroup memory starts at zero);
+    - workgroup variables can't be used in host code or in `__host__ __device__` functions;
+    - each becomes a `var<workgroup>` item per file.
+24. **Constants in device code** (Claude):
+    - const-qualified globals with constant initializers, at file scope or as `static const` locals, become WGSL `const` items;
+    - an `extern const` defined in another file is an error.
+25. **Diagnostics** (Claude): some rejected types (`char`, `long long`) get one error per mention rather than one per declaration.
+26. **Tests** (Claude):
+    - `run/linearize.c`, `control.c` (switch, return paths, loops), `consts.c`, `structs.c`, `vectors.c`, `half.c` (skips without shader-f16) and `workgroup.c` each compare device results with the same `__host__ __device__` code on the CPU. They run on all six variants;
+    - `diag/rejected.c` has one negative test per rejected M4 construct;
+    - `diag/wgsl.c` checks that Tint errors and notes map to C lines.

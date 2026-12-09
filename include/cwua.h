@@ -13,6 +13,12 @@
  *   __host__ __device__   compiled for both
  *   __compute__           a kernel, launched from host code with cwua_launch
  *
+ * Variables:
+ *   __workgroup__ T name;  memory shared by the invocations of one workgroup
+ *                          (WGSL var<workgroup>), at file scope or inside a
+ *                          device function. No initializer; it starts as zero.
+ *   static const T name = ...;  a constant usable from device code
+ *
  * Runtime calls that can fail return a cwua_result. The message for the most
  * recent failure on the calling thread is available from
  * cwua_get_error_string().
@@ -33,6 +39,7 @@ extern "C" {
 #  define __host__     __attribute__((cwua_host))
 #  define __compute__  __attribute__((cwua_compute))
 #  define cwua_workgroup_size(x, y, z) __attribute__((cwua_workgroup_size(x, y, z)))
+#  define __workgroup__ static __attribute__((cwua_workgroup))
 #else
 /* Host pass: device-only bodies compile as ordinary (dead) host code. All
  * host/device misuse is diagnosed by the device pass, which sees the whole
@@ -41,6 +48,7 @@ extern "C" {
 #  define __host__
 #  define __compute__  __attribute__((unused))
 #  define cwua_workgroup_size(x, y, z)
+#  define __workgroup__ static
 #endif
 
 /* ------------------------------------------------------------- built-ins */
@@ -62,6 +70,20 @@ CWUA__BUILTIN unsigned __cwua_builtin_local_index;
 #define cwua_workgroup_id  __cwua_builtin_workgroup_id   /* position of the workgroup in the grid */
 #define cwua_num_workgroups __cwua_builtin_num_workgroups /* the grid passed to cwua_launch */
 #define cwua_local_index   __cwua_builtin_local_index    /* local_id flattened to one number */
+
+/* ------------------------------------------------------------- barriers */
+/* Device only. cwua_workgroup_barrier() waits until every invocation in the
+ * workgroup has reached it, and makes their __workgroup__ writes visible.
+ * cwua_storage_barrier() orders buffer accesses within the workgroup. Both
+ * must be reached by all invocations of a workgroup (uniform control flow);
+ * the compiler reports an error otherwise. */
+#ifdef __CWUA_DEVICE__
+__attribute__((cwua_device, annotate("cwua_intrinsic:workgroupBarrier()"))) void cwua_workgroup_barrier(void);
+__attribute__((cwua_device, annotate("cwua_intrinsic:storageBarrier()"))) void cwua_storage_barrier(void);
+#else
+static inline void cwua_workgroup_barrier(void) {}
+static inline void cwua_storage_barrier(void) {}
+#endif
 
 /* ------------------------------------------------------------- results */
 typedef enum cwua_result {
