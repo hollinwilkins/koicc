@@ -1,0 +1,27 @@
+add_executable(cwuacc cwuacc.cpp)
+target_compile_options(cwuacc PRIVATE -Wall -Wextra)
+
+# Link libraries for programs: libcwua, Dawn and Dawn's system dependencies.
+get_target_property(CWUA_DAWN_LIB dawn::webgpu_dawn IMPORTED_LOCATION_RELEASE)
+set(CWUA_LINK_LIBS "-lcwua ${CWUA_DAWN_LIB} -lpthread -ldl -lrt -lm")
+
+# Build-tree configuration: absolute paths.
+set(CFG_DEVICE "${CMAKE_BINARY_DIR}/bin/cwua-device")
+set(CFG_PLUGIN "${CMAKE_BINARY_DIR}/lib/cwua-plugin.so")
+set(CFG_RESOURCE_DIR "${CWUA_CLANG_RESOURCE_DIR}")
+set(CFG_INCLUDE "${PROJECT_SOURCE_DIR}/include")
+set(CFG_LIBDIR "${CMAKE_BINARY_DIR}/lib")
+set(CFG_LINK_LIBS "${CWUA_LINK_LIBS}")
+configure_file(cwuacc.cfg.in "${CMAKE_BINARY_DIR}/bin/cwuacc.cfg" @ONLY)
+
+# Install configuration: paths relative to the directory holding cwuacc.
+set(CFG_DEVICE "cwua-device")
+set(CFG_PLUGIN "../lib/cwua-plugin.so")
+set(CFG_RESOURCE_DIR "../lib/cwua/clang/21")
+set(CFG_INCLUDE "../include")
+set(CFG_LIBDIR "../lib")
+set(CFG_LINK_LIBS "-lcwua -lwebgpu_dawn -lpthread -ldl -lrt -lm")
+install(FILES "${CWUA_DAWN_LIB}" DESTINATION lib)
+configure_file(cwuacc.cfg.in "${CMAKE_BINARY_DIR}/install/cwuacc.cfg" @ONLY)
+install(TARGETS cwuacc RUNTIME DESTINATION bin)
+install(FILES "${CMAKE_BINARY_DIR}/install/cwuacc.cfg" DESTINATION bin)
