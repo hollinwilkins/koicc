@@ -3,5 +3,6 @@ device=@CFG_DEVICE@
 plugin=@CFG_PLUGIN@
 resource_dir=@CFG_RESOURCE_DIR@
 include=@CFG_INCLUDE@
+webgpu_include=@CFG_WEBGPU_INCLUDE@
 libdir=@CFG_LIBDIR@
 link_libs=@CFG_LINK_LIBS@

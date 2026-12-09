@@ -76,3 +76,28 @@ discovered.
 
 35. **LICENSE**: zlib, "Copyright (c) 2026 Hollin Wilkins" (from the git author name) (Claude).
 36. **THIRD_PARTY_NOTICES.md** lists Dawn, LLVM/Clang, zstd and emdawnwebgpu with their licenses and links. The full license texts are deferred to release packaging (Claude).
+
+## M2: Runtime core
+
+### Findings
+
+1. **I2.1** (Finding): native multithreading works. Threads with their own contexts, and threads sharing one context, both pass on the RTX 2080 and lavapipe (`tests/run/threads.c`). Sharing relies on the per-context mutex from M1 #28. Concurrent work on one context is serialized.
+2. **I2.2** (Finding): a new staging buffer per device→host copy dominated small copies, because of creation and Dawn's lazy zero-initialization. Reusing staging buffers cut a 4 KiB copy-in + launch + copy-out round trip from **367 µs to 55 µs**. A queued launch costs about 13 µs and was left alone; bind group caching would save at most a few µs. The benchmark is `tests/bench/roundtrip.c`.
+3. **Dawn's Null backend** (Finding): when no real adapter exists, Dawn returns its Null backend, which accepts all work and computes nothing. `cwua_init_default` rejects it with `CWUA_ERROR_NO_DEVICE` (Claude).
+4. **Noise on stderr** (Finding, follow-up to M1 #31): Dawn's "artificially reduced" warning is printed during adapter creation, before any device exists. Dawn's logging callback is per device, so CWUA can't silence it. Left as is.
+
+### Decisions
+
+5. **Immediates are the default argument block** when the device supports the `immediate_address_space` WGSL feature and the block fits `maxImmediateSize` (64 B on both test adapters). Otherwise a uniform buffer is used. `CWUA_NO_IMMEDIATES=1` forces the uniform path, and the test suite runs every runtime test that way too (label `uniform`). Pipelines are cached per mode (Claude).
+6. **Staging pool**: per context, up to 8 buffers in power-of-two sizes from 256 B up to 16 MiB. Larger copies use one-off buffers (Claude).
+7. **Events** (Claude):
+   - `cwua_event_record(&e)` (not in the plan's sketch) marks a point after all submitted work, so a program can wait for kernels without `cwua_device_synchronize`;
+   - `cwua_memcpy_async` is truly asynchronous only for device→host copies; other directions are already asynchronous on the GPU side, or plain host copies, and return an event;
+   - `cwua_event_wait` and `cwua_event_query` report errors from earlier asynchronous work;
+   - `cwua_event_destroy` on an incomplete event waits for it first, so host memory is never written after destroy.
+8. **`cwua_context_get_device()`** (not in the plan's sketch) returns the context's `WGPUDevice` for interoperation. `cwuacc` now puts Dawn's `webgpu.h` on the include path with `-idirafter`, so a user's own copy wins. Installs put it in `include/cwua/webgpu/` (Claude).
+9. **Device loss**: a device destroyed under CWUA (`wgpuDeviceDestroy`) now counts as lost, except during `cwua_context_destroy`. After loss, every call that touches the device returns `CWUA_ERROR_DEVICE_LOST`. For devices supplied by the user, loss is only noticed when a copy or map fails, because the lost callback can only be set at device creation (Claude).
+10. **`CWUA_ADAPTER=cpu` is decided once per process** (`pthread_once`). This fixes a race when several threads create contexts at once. If the user has set `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`, `cpu` takes the normal adapter from those drivers instead of forcing a fallback (Claude).
+11. **Pointer-parameter templates moved from M2 to M5** (Claude). The plan put the runtime half of device-function templates in M2. Without the device-pass half there's nothing to produce or test them, and the item format is best designed together with the M5 pointer model. M2 ships everything else in its scope.
+12. **Samples**: `samples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory comes in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
+13. **Error-path tests** (`tests/run/errors.c`, `memory.c`) build some kernels by hand against `cwua/internal.h`, to reach failures the compiler never produces: invalid WGSL, unregistered dependencies, an argument block smaller than the shader expects (asynchronous validation error), too many buffers, aliased arguments with different element types, and a binding that is too large (lavapipe only: 128 MiB limit). They also cover device loss, no adapter and bad `CWUA_ADAPTER` values. `CWUA_ERROR_UNSUPPORTED` and `CWUA_ERROR_INTERNAL` have no trigger yet (Claude).

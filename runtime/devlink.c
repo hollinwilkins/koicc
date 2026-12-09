@@ -134,7 +134,8 @@ static const char k_prelude[] =
     "var<private> cw_num_workgroups: vec3<u32>;\n"
     "var<private> cw_local_index: u32;\n\n";
 
-char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned nbind, const char *const *elem_of) {
+char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned nbind, const char *const *elem_of,
+                     int immediates) {
   itemset set = {0};
   pthread_mutex_lock(&g_lock);
   cwua_result r = closure(k, k->deps, &set);
@@ -157,7 +158,8 @@ char *rt_link_module(const cwua__kernel *k, const unsigned *binding_of, unsigned
     sb_printf(&b, "@group(0) @binding(%u) var<storage, read_write> cw_b%u: array<%s>;\n", j, j, elem_of[j]);
   if (k->args_decl[0]) {
     sb_puts(&b, k->args_decl);
-    sb_printf(&b, "@group(0) @binding(%u) var<uniform> cw_args: CwArgs;\n", nbind);
+    if (immediates) sb_puts(&b, "var<immediate> cw_args: CwArgs;\n");
+    else sb_printf(&b, "@group(0) @binding(%u) var<uniform> cw_args: CwArgs;\n", nbind);
   }
   sb_printf(&b,
             "\n@compute @workgroup_size(%u, %u, %u)\n"

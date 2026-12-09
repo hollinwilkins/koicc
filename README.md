@@ -40,7 +40,7 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 ## Status
 
-Early development; milestone M1 (toolchain foundation). Linux x86_64 only.
+Early development; milestones M1 (toolchain) and M2 (runtime). Linux x86_64 only.
 What works:
 
 - `cwuacc` as a `cc` replacement: compile, link, multiple sources,
@@ -49,8 +49,9 @@ What works:
 - Kernels with `int`, `unsigned` and `float` parameters and pointer
   parameters; device functions calling each other across files;
   `__host__ __device__` functions; structs, arrays, loops, `if`, `?:`.
-- The runtime: contexts, device memory, copies in any direction, launches
-  (asynchronous), synchronization, error reporting.
+- The runtime: contexts (your own `WGPUDevice` or `cwua_init_default`),
+  device memory, copies in any direction, asynchronous launches, events and
+  asynchronous copies, error reporting, use from several threads.
 
 Not yet: vector types, pointers other than kernel parameters, `switch`,
 workgroup memory, atomics, math functions, wasm. Anything unsupported is a
@@ -99,12 +100,18 @@ every file. GCC-only extensions such as nested functions are not supported.
 | `CWUA_ADAPTER` | `high-performance` (default), `low-power`, or `cpu` (software rendering via lavapipe) |
 | `CWUA_DEBUG=1` | Print the selected adapter |
 | `CWUA_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
+| `CWUA_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 
 Every runtime call that can fail returns a `cwua_result`;
 `cwua_get_error_string()` describes the most recent failure on the calling
 thread. Launches are asynchronous; errors that happen on the GPU are reported
-by the next call that waits (a device-to-host copy or
-`cwua_device_synchronize()`).
+by the next call that waits (a device-to-host copy,
+`cwua_device_synchronize()` or `cwua_event_wait()`).
+
+Contexts can be shared between threads, or each thread can have its own;
+the current context is per thread (`cwua_set_context`). Dawn's `webgpu.h` is
+on the include path, so programs can mix CWUA with their own WebGPU code
+(`cwua_context_create`, `cwua_context_get_device`).
 
 ## Repository layout
 

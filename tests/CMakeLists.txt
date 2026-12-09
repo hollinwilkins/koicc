@@ -5,11 +5,16 @@ set(RUNNER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runner.py)
 set(BIN ${CMAKE_BINARY_DIR}/bin)
 set(WORK ${CMAKE_CURRENT_BINARY_DIR}/work)
 set(TINT ${CWUA_DAWN_DIR}/bin/tint)
+# gpu: default adapter; cpu: lavapipe; uniform: lavapipe with the argument
+# block in a uniform buffer instead of immediates.
 set(ADAPTERS gpu cpu)
+set(RUN_ADAPTERS gpu cpu uniform)
 
 function(cwua_adapter_arg var adapter)
   if(adapter STREQUAL "cpu")
     set(${var} --adapter cpu PARENT_SCOPE)
+  elseif(adapter STREQUAL "uniform")
+    set(${var} --adapter cpu --env CWUA_NO_IMMEDIATES=1 PARENT_SCOPE)
   else()
     set(${var} "" PARENT_SCOPE)
   endif()
@@ -28,11 +33,23 @@ endforeach()
 file(GLOB RUN_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c)
 foreach(src ${RUN_TESTS})
   get_filename_component(name ${src} NAME_WE)
-  foreach(adapter ${ADAPTERS})
+  foreach(adapter ${RUN_ADAPTERS})
     cwua_adapter_arg(aarg ${adapter})
     add_test(NAME run.${name}.${adapter}
       COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/run.${name}.${adapter} ${aarg} ${src})
     set_tests_properties(run.${name}.${adapter} PROPERTIES LABELS "run;${adapter}")
+  endforeach()
+endforeach()
+
+# Single-file samples, run like the runtime tests.
+file(GLOB BASIC_SAMPLES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/samples/basics/*.c)
+foreach(src ${BASIC_SAMPLES})
+  get_filename_component(name ${src} NAME_WE)
+  foreach(adapter ${ADAPTERS})
+    cwua_adapter_arg(aarg ${adapter})
+    add_test(NAME sample.${name}.${adapter}
+      COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/sample.${name}.${adapter} ${aarg} ${src})
+    set_tests_properties(sample.${name}.${adapter} PROPERTIES LABELS "sample;${adapter}")
   endforeach()
 endforeach()
 

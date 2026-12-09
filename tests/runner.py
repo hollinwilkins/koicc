@@ -35,7 +35,11 @@ def fresh(path):
     return path
 
 
+EXTRA_ENV = {}
+
+
 def adapter_env(env, adapter):
+    env.update(EXTRA_ENV)
     if adapter:
         env["CWUA_ADAPTER"] = adapter
     env["CWUA_DEBUG"] = "1"  # print the adapter in the log
@@ -138,8 +142,12 @@ def main():
     p.add_argument("--work")
     p.add_argument("--adapter", default="")
     p.add_argument("--plugin-clang", default="")
+    p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the test program")
     p.add_argument("src", nargs="*")
     a = p.parse_args()
+    for kv in a.env:
+        k, _, v = kv.partition("=")
+        EXTRA_ENV[k] = v
     if a.mode == "run":
         cmd_run(a)
     elif a.mode == "diag":
