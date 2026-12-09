@@ -146,7 +146,9 @@ cwua_context *cwua_get_context(void) { return tls_ctx; }
 
 static void on_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGPUStringView msg, void *u1, void *u2) {
   cwua_context *c = u1;
-  if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_CallbackCancelled) return;
+  /* Destroyed counts as lost (someone destroyed the device under us) unless
+   * cwua_context_destroy is doing it. */
+  if (reason == WGPUDeviceLostReason_CallbackCancelled || c->destroying) return;
   c->lost = 1;
   snprintf(c->sticky_msg, sizeof c->sticky_msg, "%.*s", (int)msg.length, msg.data);
   (void)d; (void)u2;
@@ -164,6 +166,9 @@ static cwua_result ctx_finish(cwua_context *c, cwua_context **out) {
   c->queue = wgpuDeviceGetQueue(c->device);
   c->limits = (WGPULimits)WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(c->device, &c->limits);
+  c->immediates = wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_ImmediateAddressSpace) &&
+                  c->limits.maxImmediateSize != WGPU_LIMIT_U32_UNDEFINED && c->limits.maxImmediateSize >= 16 &&
+                  !getenv("CWUA_NO_IMMEDIATES");
   pthread_mutex_init(&c->lock, NULL);
   tls_ctx = c;
   if (out) *out = c;
@@ -191,10 +196,15 @@ static void on_device(WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView m,
 }
 
 /* CWUA_ADAPTER=cpu on Linux: the prebuilt Dawn has no SwiftShader fallback
- * adapter, so point the Vulkan loader at Mesa's lavapipe driver instead
- * (unless the user already chose drivers). Returns 1 if it did. */
-static int select_lavapipe(void) {
-  if (getenv("VK_ICD_FILENAMES") || getenv("VK_DRIVER_FILES")) return 0;
+ * adapter, so point the Vulkan loader at Mesa's lavapipe driver instead.
+ * Done once per process, before any instance exists. If the user already
+ * chose Vulkan drivers, their choice stands. Returns 0 if neither applies. */
+static int g_cpu_by_env;
+static void choose_lavapipe(void) {
+  if (getenv("VK_ICD_FILENAMES") || getenv("VK_DRIVER_FILES")) {
+    g_cpu_by_env = 1;
+    return;
+  }
   static const char *const paths[] = {"/usr/share/vulkan/icd.d/lvp_icd.json",
                                       "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
                                       "/usr/local/share/vulkan/icd.d/lvp_icd.json",
@@ -202,9 +212,14 @@ static int select_lavapipe(void) {
   for (int i = 0; paths[i]; ++i)
     if (access(paths[i], R_OK) == 0) {
       setenv("VK_DRIVER_FILES", paths[i], 1);
-      return 1;
+      g_cpu_by_env = 1;
+      return;
     }
-  return 0;
+}
+static int select_lavapipe(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, choose_lavapipe);
+  return g_cpu_by_env;
 }
 
 cwua_result cwua_init_default(cwua_context **out) {
@@ -242,6 +257,18 @@ cwua_result cwua_init_default(cwua_context **out) {
     return rt_fail(CWUA_ERROR_NO_DEVICE, "no WebGPU adapter%s%s", q.msg[0] ? ": " : "", q.msg);
   }
   c->adapter = q.adapter;
+  /* Dawn offers its Null backend when nothing else works; it accepts all
+   * work and computes nothing. */
+  WGPUAdapterInfo ainfo = WGPU_ADAPTER_INFO_INIT;
+  wgpuAdapterGetInfo(c->adapter, &ainfo);
+  WGPUBackendType backend = ainfo.backendType;
+  wgpuAdapterInfoFreeMembers(ainfo);
+  if (backend == WGPUBackendType_Null) {
+    wgpuAdapterRelease(c->adapter);
+    wgpuInstanceRelease(c->instance);
+    free(c);
+    return rt_fail(CWUA_ERROR_NO_DEVICE, "no WebGPU adapter (only Dawn's null backend is available)");
+  }
 
   /* Ask for everything the adapter offers: more storage buffers per kernel,
    * larger bindings and buffers. */
@@ -302,6 +329,8 @@ cwua_result cwua_context_create(WGPUDevice device, cwua_context **out) {
   return r;
 }
 
+WGPUDevice cwua_context_get_device(cwua_context *c) { return c ? c->device : NULL; }
+
 void cwua_context_destroy(cwua_context *c) {
   if (!c) return;
   cwua_context *prev = tls_ctx;
@@ -309,8 +338,10 @@ void cwua_context_destroy(cwua_context *c) {
   cwua_device_synchronize();
   tls_ctx = prev == c ? NULL : prev;
   pthread_mutex_lock(&c->lock);
+  c->destroying = 1;
   rt_release_pipelines(c);
   rt_free_all(c);
+  rt_free_staging(c);
   free(c->pending);
   wgpuQueueRelease(c->queue);
   if (c->owns_device) wgpuDeviceDestroy(c->device);

@@ -101,6 +101,8 @@ void cwua_set_context(cwua_context *ctx);
 cwua_context *cwua_get_context(void);
 /* Waits for outstanding work and frees the context's resources. */
 void cwua_context_destroy(cwua_context *ctx);
+/* The context's WebGPU device, for interoperation with other WebGPU code. */
+WGPUDevice cwua_context_get_device(cwua_context *ctx);
 
 /* ------------------------------------------------------------- memory */
 /* Device pointers can be offset and passed to kernels, but must never be
@@ -117,6 +119,24 @@ cwua_result cwua_memset(void *dptr, int value, size_t n);
 /* Blocks until all submitted GPU work has finished. Also reports errors from
  * earlier asynchronous work. */
 cwua_result cwua_device_synchronize(void);
+
+/* Events mark a point in the context's single queue of GPU work. WebGPU has
+ * one queue per device, so there are no streams: an event completes when all
+ * work submitted before it has finished. */
+typedef struct cwua_event cwua_event;
+/* Records an event after all work submitted so far (launches, copies). */
+cwua_result cwua_event_record(cwua_event **out);
+/* Like cwua_memcpy, but a device-to-host copy does not wait: dst is filled in
+ * by the time *out completes (cwua_event_wait or cwua_event_query returns
+ * CWUA_SUCCESS). dst must stay valid until then. Other directions behave as
+ * in cwua_memcpy and return an event that completes with the copy. */
+cwua_result cwua_memcpy_async(void *dst, const void *src, size_t n, cwua_event **out);
+/* Blocks until the event completes; returns errors from the work before it. */
+cwua_result cwua_event_wait(cwua_event *e);
+/* CWUA_SUCCESS if complete, CWUA_NOT_READY if not, or an error. Never blocks. */
+cwua_result cwua_event_query(cwua_event *e);
+/* Frees the event. An incomplete event is waited for first. */
+void cwua_event_destroy(cwua_event *e);
 
 /* ------------------------------------------------------------- launch */
 /* cwua_launch(kernel, groups, args...) launches `kernel` over `groups`

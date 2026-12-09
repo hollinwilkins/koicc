@@ -19,7 +19,7 @@ cwua_result cwua__take_launch_result(void) {
 typedef struct rt_pipeline {
   struct rt_pipeline *next;
   cwua_context *ctx;
-  char key[64]; /* binding index of each buffer parameter, e.g. "0,1,0" */
+  char key[256]; /* binding index of each buffer parameter, e.g. "0,1,0" */
   WGPUComputePipeline pipeline;
   WGPUBindGroupLayout layout;
 } rt_pipeline;
@@ -58,6 +58,7 @@ static void dump_wgsl(const cwua__kernel *k, const char *key, const char *wgsl) 
   snprintf(path, sizeof path, "%s/%s.%s.wgsl", dir, k->name, key);
   for (char *q = path + strlen(dir) + 1; *q; ++q)
     if (*q == ',') *q = '_';
+    else if (*q == '.' && strcmp(q, ".wgsl")) *q = '-';
   FILE *f = fopen(path, "w");
   if (!f) return;
   fputs(wgsl, f);
@@ -66,7 +67,7 @@ static void dump_wgsl(const cwua__kernel *k, const char *key, const char *wgsl) 
 
 /* Finds or creates the pipeline. Caller holds the context lock. */
 static rt_pipeline *get_pipeline(cwua_context *c, const cwua__kernel *k, const char *key, const unsigned *binding_of,
-                                 unsigned nbind, const char *const *elem_of, cwua_result *r) {
+                                 unsigned nbind, const char *const *elem_of, int imm, cwua_result *r) {
   pthread_mutex_lock(&g_lock);
   rt_kstate *s = *k->state;
   if (!s) {
@@ -87,7 +88,7 @@ static rt_pipeline *get_pipeline(cwua_context *c, const cwua__kernel *k, const c
     }
   pthread_mutex_unlock(&g_lock);
 
-  char *wgsl = rt_link_module(k, binding_of, nbind, elem_of);
+  char *wgsl = rt_link_module(k, binding_of, nbind, elem_of, imm);
   if (!wgsl) {
     *r = CWUA_ERROR_INVALID_KERNEL;
     return NULL;
@@ -105,7 +106,7 @@ static rt_pipeline *get_pipeline(cwua_context *c, const cwua__kernel *k, const c
     x.buffer.type = WGPUBufferBindingType_Storage;
     e[ne++] = x;
   }
-  if (k->args_decl[0]) {
+  if (k->args_decl[0] && !imm) {
     WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
     x.binding = nbind;
     x.visibility = WGPUShaderStage_Compute;
@@ -120,6 +121,7 @@ static rt_pipeline *get_pipeline(cwua_context *c, const cwua__kernel *k, const c
   WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
   pld.bindGroupLayoutCount = 1;
   pld.bindGroupLayouts = &bgl;
+  if (imm) pld.immediateSize = k->args_size;
   WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(c->device, &pld);
   WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
   src.code = RT_SV(wgsl);
@@ -178,7 +180,7 @@ static cwua_result launch(cwua_context *c, const cwua__kernel *k, void *const *p
   unsigned binding_of[CWUA__MAX_BINDINGS], nbind = 0, nbuf = 0;
   unsigned char args[k->args_size ? k->args_size : 1];
   if (k->args_size) memcpy(args, args_in, k->args_size);
-  char key[64] = "";
+  char key[256] = "";
   size_t keylen = 0;
   for (unsigned i = 0; i < k->nparams; ++i) {
     const cwua__param *p = &k->params[i];
@@ -219,9 +221,13 @@ static cwua_result launch(cwua_context *c, const cwua__kernel *k, void *const *p
     return rt_fail(CWUA_ERROR_LIMIT_EXCEEDED, "kernel %s uses %u distinct buffers; the device allows %u per kernel", k->name,
                    nbind, c->limits.maxStorageBuffersPerShaderStage);
   if (!nbuf) snprintf(key, sizeof key, "none");
+  /* Argument block: immediates when supported and it fits, else a uniform
+   * buffer. The two need different pipelines. */
+  int imm = k->args_decl[0] && c->immediates && k->args_size <= c->limits.maxImmediateSize;
+  if (keylen + 3 < sizeof key) strcat(key, imm ? ".i" : ".u");
 
   cwua_result r = CWUA_SUCCESS;
-  rt_pipeline *p = get_pipeline(c, k, key, binding_of, nbind, elem_of, &r);
+  rt_pipeline *p = get_pipeline(c, k, key, binding_of, nbind, elem_of, imm, &r);
   if (!p) return r;
   if (!g.x || !g.y || !g.z) return CWUA_SUCCESS; /* empty grid: nothing to do */
 
@@ -236,7 +242,7 @@ static cwua_result launch(cwua_context *c, const cwua__kernel *k, void *const *p
     e[ne++] = x;
   }
   WGPUBuffer ub = NULL;
-  if (k->args_decl[0]) {
+  if (k->args_decl[0] && !imm) {
     WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
     bd.size = k->args_size;
     bd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
@@ -257,6 +263,7 @@ static cwua_result launch(cwua_context *c, const cwua__kernel *k, void *const *p
   WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
   wgpuComputePassEncoderSetPipeline(pass, p->pipeline);
   wgpuComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
+  if (imm) wgpuComputePassEncoderSetImmediates(pass, 0, args, k->args_size);
   wgpuComputePassEncoderDispatchWorkgroups(pass, g.x, g.y, g.z);
   wgpuComputePassEncoderEnd(pass);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);

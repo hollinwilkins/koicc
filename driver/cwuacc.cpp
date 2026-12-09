@@ -160,7 +160,7 @@ std::string runCapture(const Args &cmd) {
 
 // ------------------------------------------------------------- configuration
 struct Config {
-  std::string device, plugin, resourceDir, include, libdir;
+  std::string device, plugin, resourceDir, include, webgpuInclude, libdir;
   Args linkLibs;
 };
 
@@ -195,6 +195,7 @@ Config loadConfig() {
   c.plugin = pathOf("plugin");
   c.resourceDir = pathOf("resource_dir");
   c.include = pathOf("include");
+  c.webgpuInclude = pathOf("webgpu_include");
   c.libdir = pathOf("libdir");
   c.linkLibs = splitWords(kv["link_libs"]);
   return c;
@@ -383,7 +384,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
            "-plugin-arg-cwua", "-Xclang", "out=" + stub};
   else
     dev = {cfg.device, "-cwua-out=" + stub, "-resource-dir", cfg.resourceDir};
-  dev.insert(dev.end(), {"-w", "-I", cfg.include});
+  dev.insert(dev.end(), {"-w", "-I", cfg.include, "-idirafter", cfg.webgpuInclude});
   dev.insert(dev.end(), tc.deviceTarget.begin(), tc.deviceTarget.end());
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
@@ -400,7 +401,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 
   // 2. host pass: the user's flags, with dependency output pointed at the
   //    real object rather than our temporary one.
-  Args host = {tc.cc, "-I", cfg.include};
+  Args host = {tc.cc, "-I", cfg.include, "-idirafter", cfg.webgpuInclude};
   host.insert(host.end(), inv.flags.begin(), inv.flags.end());
   if (inv.hasMD && !inv.hasMF) host.insert(host.end(), {"-MF", stripExt(out) + ".d"});
   if (inv.hasMD && !inv.hasMT) host.insert(host.end(), {"-MT", out});
@@ -446,7 +447,8 @@ int main(int argc, char **argv) {
   // Preprocess, assemble-only, dependency-only and no-input invocations (for
   // example `cc -dumpversion`) go straight to the host compiler.
   if (inv.preprocessOnly || inv.assembleOnly || inv.depsOnly || inv.inputs.empty()) {
-    Args cmd = {tc.cc, "-I", loadConfig().include};
+    Config cfg = loadConfig();
+    Args cmd = {tc.cc, "-I", cfg.include, "-idirafter", cfg.webgpuInclude};
     cmd.insert(cmd.end(), args.begin(), args.end());
     return run(cmd);
   }

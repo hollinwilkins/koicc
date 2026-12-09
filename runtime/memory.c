@@ -46,6 +46,10 @@ cwua_result cwua_malloc(void **dptr, size_t size) {
     return rt_fail(CWUA_ERROR_LIMIT_EXCEEDED, "cwua_malloc: %zu bytes exceeds the device's maximum buffer size (%llu)",
                    size, (unsigned long long)c->limits.maxBufferSize);
   pthread_mutex_lock(&c->lock);
+  if (c->lost) {
+    pthread_mutex_unlock(&c->lock);
+    return rt_fail(CWUA_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  }
   uintptr_t addr = c->va_next;
   uintptr_t next = ROUND_UP(addr + size + RT_GAP, RT_ALIGN);
   if (next > c->va_end || next < addr) {
@@ -108,39 +112,90 @@ static void on_map(WGPUMapAsyncStatus s, WGPUStringView m, void *u1, void *u2) {
   (void)m; (void)u2;
 }
 
-/* Blocking read of n bytes at off. WebGPU copies need 4-byte alignment, so
- * the 4-aligned range around [off, off+n) is staged. Caller holds the lock. */
-static cwua_result read_bytes(cwua_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n) {
-  if (!n) return CWUA_SUCCESS;
-  uint64_t lo = off & ~(uint64_t)3, hi = ROUND_UP(off + n, 4);
+/* ------------------------------------------------------------- staging */
+/* Staging buffers come in power-of-two sizes from 256 bytes and are reused;
+ * creating one per copy was a measurable part of a small copy's cost (I2.2). */
+static uint64_t size_class(uint64_t n) {
+  uint64_t s = 256;
+  while (s < n) s <<= 1;
+  return s;
+}
+
+static WGPUBuffer get_staging(cwua_context *c, uint64_t n) {
+  uint64_t want = size_class(n);
+  for (unsigned i = 0; i < c->nstaging; ++i)
+    if (c->staging[i].size == want) {
+      WGPUBuffer b = c->staging[i].buf;
+      c->staging[i] = c->staging[--c->nstaging];
+      return b;
+    }
   WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
-  d.size = hi - lo;
+  d.size = want;
   d.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
-  rt_push_scope(c);
-  WGPUBuffer st = wgpuDeviceCreateBuffer(c->device, &d);
+  return wgpuDeviceCreateBuffer(c->device, &d);
+}
+
+void rt_put_staging(cwua_context *c, WGPUBuffer b) {
+  if (wgpuBufferGetMapState(b) == WGPUBufferMapState_Mapped) wgpuBufferUnmap(b);
+  uint64_t size = wgpuBufferGetSize(b);
+  unsigned n = sizeof c->staging / sizeof c->staging[0];
+  if (c->nstaging < n && size <= ((uint64_t)16 << 20) &&
+      wgpuBufferGetMapState(b) == WGPUBufferMapState_Unmapped) {
+    c->staging[c->nstaging].buf = b;
+    c->staging[c->nstaging].size = size;
+    c->nstaging++;
+    return;
+  }
+  wgpuBufferDestroy(b);
+  wgpuBufferRelease(b);
+}
+
+void rt_free_staging(cwua_context *c) {
+  for (unsigned i = 0; i < c->nstaging; ++i) {
+    wgpuBufferDestroy(c->staging[i].buf);
+    wgpuBufferRelease(c->staging[i].buf);
+  }
+  c->nstaging = 0;
+}
+
+WGPUFuture rt_start_read(cwua_context *c, WGPUBuffer src, uint64_t off, size_t n, WGPUBuffer *staging,
+                         uint64_t *skip, WGPUBufferMapCallbackInfo ci) {
+  uint64_t lo = off & ~(uint64_t)3, hi = ROUND_UP(off + n, 4);
+  WGPUBuffer st = get_staging(c, hi - lo);
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
   wgpuCommandEncoderCopyBufferToBuffer(e, src, lo, st, 0, hi - lo);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
   wgpuQueueSubmit(c->queue, 1, &cb);
   wgpuCommandBufferRelease(cb);
   wgpuCommandEncoderRelease(e);
+  *staging = st;
+  *skip = off - lo;
+  return wgpuBufferMapAsync(st, WGPUMapMode_Read, 0, wgpuBufferGetSize(st), ci);
+}
+
+/* Blocking read of n bytes at off. Caller holds the lock. */
+static cwua_result read_bytes(cwua_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n) {
+  if (!n) return CWUA_SUCCESS;
   WGPUMapAsyncStatus ms = 0;
   WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
   ci.mode = WGPUCallbackMode_WaitAnyOnly;
   ci.callback = on_map;
   ci.userdata1 = &ms;
-  cwua_result r = rt_wait(c, wgpuBufferMapAsync(st, WGPUMapMode_Read, 0, hi - lo, ci));
+  WGPUBuffer st;
+  uint64_t skip;
+  rt_push_scope(c);
+  WGPUFuture f = rt_start_read(c, src, off, n, &st, &skip, ci);
+  cwua_result r = rt_wait(c, f);
   cwua_result r2 = rt_pop_scope_now(c, CWUA_ERROR_VALIDATION, "device to host copy");
   if (r == CWUA_SUCCESS) r = r2;
   if (r == CWUA_SUCCESS && ms != WGPUMapAsyncStatus_Success)
-    r = rt_fail(c->lost ? CWUA_ERROR_DEVICE_LOST : CWUA_ERROR_INTERNAL, "device to host copy: mapping failed (%d)", (int)ms);
+    r = rt_fail(c->lost ? CWUA_ERROR_DEVICE_LOST : CWUA_ERROR_INTERNAL, "device to host copy: mapping failed (%d)",
+                (int)ms);
   if (r == CWUA_SUCCESS) {
-    const unsigned char *p = wgpuBufferGetConstMappedRange(st, 0, hi - lo);
-    memcpy(dst, p + (off - lo), n);
-    wgpuBufferUnmap(st);
+    const unsigned char *p = wgpuBufferGetConstMappedRange(st, 0, wgpuBufferGetSize(st));
+    memcpy(dst, p + skip, n);
   }
-  wgpuBufferDestroy(st);
-  wgpuBufferRelease(st);
+  rt_put_staging(c, st);
   return r;
 }
 
@@ -185,6 +240,10 @@ cwua_result cwua_memcpy(void *dst, const void *src, size_t n) {
   pthread_mutex_lock(&c->lock);
   size_t doff = 0, soff = 0;
   rt_alloc *da = rt_lookup(c, dst, &doff), *sa = rt_lookup(c, src, &soff);
+  if (c->lost && (da || sa)) {
+    r = rt_fail(CWUA_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+    goto out;
+  }
   if (da && (r = check_range(da, doff, n, "cwua_memcpy (destination)")) != CWUA_SUCCESS) goto out;
   if (sa && (r = check_range(sa, soff, n, "cwua_memcpy (source)")) != CWUA_SUCCESS) goto out;
   if (!da && !sa) {
@@ -227,6 +286,7 @@ cwua_result cwua_memset(void *dptr, int value, size_t n) {
   size_t off;
   rt_alloc *a = rt_lookup(c, dptr, &off);
   if (!a) r = rt_fail(CWUA_ERROR_INVALID_VALUE, "cwua_memset: %p is not a device pointer", dptr);
+  else if (c->lost) r = rt_fail(CWUA_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   else if ((r = check_range(a, off, n, "cwua_memset")) == CWUA_SUCCESS) {
     if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
       rt_push_scope(c);

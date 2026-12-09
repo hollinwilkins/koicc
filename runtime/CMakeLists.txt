@@ -1,4 +1,4 @@
-add_library(cwua STATIC cwua.c devlink.c memory.c launch.c)
+add_library(cwua STATIC cwua.c devlink.c memory.c launch.c event.c)
 target_include_directories(cwua PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(cwua PRIVATE dawn::webgpu_dawn Threads::Threads)
 target_compile_options(cwua PRIVATE -Wall -Wextra -Wno-unused-parameter)

@@ -217,8 +217,8 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 | ID | Investigation |
 |---|---|
-| I2.1 | Several host threads, each with its own context, and several threads sharing one context, on native Dawn |
-| I2.2 | Pooling of staging buffers for readback, and reuse of bind groups: measure the gain over the R3 numbers ([Appendix B](#appendix-b-measured-limits-and-costs)) |
+| I2.1 | ~~Several host threads, each with its own context, and several threads sharing one context, on native Dawn.~~ **Done:** both work with one mutex per context (`tests/run/threads.c`, GPU and lavapipe). |
+| I2.2 | ~~Pooling of staging buffers for readback, and reuse of bind groups: measure the gain over the R3 numbers.~~ **Done:** reusing staging buffers cut a 4 KiB copy-in, launch, copy-out round trip from 367 µs to 55 µs (RTX 2080). A queued launch costs 13 µs; bind group reuse was not pursued ([execution report](execution-report.md#m2-runtime-core)). |
 
 ### M3: wasm parity
 
