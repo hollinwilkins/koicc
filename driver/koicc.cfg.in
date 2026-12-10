@@ -1,4 +1,4 @@
-# cwuacc configuration. Relative paths are relative to this file's directory.
+# koicc configuration. Relative paths are relative to this file's directory.
 device=@CFG_DEVICE@
 plugin=@CFG_PLUGIN@
 resource_dir=@CFG_RESOURCE_DIR@

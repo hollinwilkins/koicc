@@ -1,31 +1,31 @@
 /* teardown_race.c - stress for the context-teardown driver race (M9; see the
  * execution report). Not run by ctest. Build and run on a GPU:
- *   cwuacc -O2 -pthread teardown_race.c -o teardown_race && ./teardown_race 60
+ *   koicc -O2 -pthread teardown_race.c -o teardown_race && ./teardown_race 60
  * Thread T loops creating and destroying contexts, while churn threads keep
  * starting short-lived threads that use a shared context (launch + copy) and
  * exit. A watchdog reports a hang. */
 #define _GNU_SOURCE
-#include <cwua.h>
+#include <koi.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
-__compute__ cw_workgroup_size(64, 1, 1) void bump(unsigned *p) { p[cw_global_id.x] += 1u; }
+__compute__ koi_workgroup_size(64, 1, 1) void bump(unsigned *p) { p[koi_global_id.x] += 1u; }
 
-static cw_context *shared;
+static koi_context *shared;
 static volatile int stop;
 static volatile long progress, cycles, shorts;
 
 static void *short_lived(void *arg) {
   (void)arg;
-  cw_set_context(shared);
+  koi_set_context(shared);
   unsigned *d, h[64];
-  if (cw_malloc((void **)&d, sizeof h) == CW_SUCCESS) {
-    cw_launch(bump, cw_dim3_make(1, 1, 1), d);
-    cw_memcpy(h, d, sizeof h);
-    cw_free(d);
+  if (koi_malloc((void **)&d, sizeof h) == KOI_SUCCESS) {
+    koi_launch(bump, koi_dim3_make(1, 1, 1), d);
+    koi_memcpy(h, d, sizeof h);
+    koi_free(d);
   }
   __atomic_add_fetch(&shorts, 1, __ATOMIC_RELAXED);
   return NULL; /* exits: thread-local destructors run here */
@@ -43,13 +43,13 @@ static void *churn(void *arg) {
 static void *cycler(void *arg) {
   (void)arg;
   while (!stop) {
-    cw_context *c;
-    if (cw_init_default(&c) != CW_SUCCESS) { fprintf(stderr, "init: %s\n", cw_get_error_string()); exit(2); }
+    koi_context *c;
+    if (koi_init_default(&c) != KOI_SUCCESS) { fprintf(stderr, "init: %s\n", koi_get_error_string()); exit(2); }
     unsigned *d;
-    cw_malloc((void **)&d, 256);
-    cw_launch(bump, cw_dim3_make(1, 1, 1), d);
-    cw_device_synchronize();
-    cw_context_destroy(c);
+    koi_malloc((void **)&d, 256);
+    koi_launch(bump, koi_dim3_make(1, 1, 1), d);
+    koi_device_synchronize();
+    koi_context_destroy(c);
     __atomic_add_fetch(&cycles, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&progress, 1, __ATOMIC_RELAXED);
   }
@@ -57,7 +57,7 @@ static void *cycler(void *arg) {
 }
 int main(int argc, char **argv) {
   int secs = argc > 1 ? atoi(argv[1]) : 30;
-  if (cw_init_default(&shared) != CW_SUCCESS) return 2;
+  if (koi_init_default(&shared) != KOI_SUCCESS) return 2;
   pthread_t a, b[3];
   pthread_create(&a, NULL, cycler, NULL);
   for (int i = 0; i < 3; ++i) pthread_create(&b[i], NULL, churn, NULL);
@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
   stop = 1;
   pthread_join(a, NULL);
   for (int i = 0; i < 3; ++i) pthread_join(b[i], NULL);
-  cw_context_destroy(shared);
+  koi_context_destroy(shared);
   printf("ok: %ld context cycles, %ld short-lived threads\n", cycles, shorts);
   return 0;
 }

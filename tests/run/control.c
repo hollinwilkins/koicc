@@ -1,5 +1,5 @@
 /* switch, return paths and loops, checked against the CPU. */
-#include "cwtest.h"
+#include "koitest.h"
 
 enum Color { RED, GREEN = 5, BLUE = -3 };
 
@@ -81,9 +81,9 @@ __host__ __device__ static int do_once(int x) {
   return x;
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void control(int *out, unsigned *uout, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i >= n) return;
   out[8 * i + 0] = sw(i);
   out[8 * i + 1] = sw(-i);
@@ -102,11 +102,11 @@ void test_control(void) {
   static unsigned uout[N];
   int *d;
   unsigned *du;
-  OK(cw_malloc((void **)&d, sizeof out));
-  OK(cw_malloc((void **)&du, sizeof uout));
-  OK(cw_launch(control, cw_dim3_make((N + 63) / 64, 1, 1), d, du, N));
-  OK(cw_memcpy(out, d, sizeof out));
-  OK(cw_memcpy(uout, du, sizeof uout));
+  OK(koi_malloc((void **)&d, sizeof out));
+  OK(koi_malloc((void **)&du, sizeof uout));
+  OK(koi_launch(control, koi_dim3_make((N + 63) / 64, 1, 1), d, du, N));
+  OK(koi_memcpy(out, d, sizeof out));
+  OK(koi_memcpy(uout, du, sizeof uout));
   for (int i = 0; i < N; ++i) {
     CHECK(out[8 * i + 0] == sw(i));
     CHECK(out[8 * i + 1] == sw(-i));

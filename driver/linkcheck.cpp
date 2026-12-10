@@ -1,15 +1,15 @@
-// linkcheck.cpp - checks across files when cwuacc links a program.
+// linkcheck.cpp - checks across files when koicc links a program.
 //
-// Each object compiled by cwuacc carries a note (TuOutput::Note in
-// device/cwua_device.h): the device items it defines, the calls between
+// Each object compiled by koicc carries a note (TuOutput::Note in
+// device/koi_device.h): the device items it defines, the calls between
 // device functions, its shaders and the shader pairs it draws. After a link
-// succeeds, cwuacc reads the notes of the objects on the command line and of
+// succeeds, koicc reads the notes of the objects on the command line and of
 // the archive members the linker used (from the linker map file) and
 // reports, naming both locations:
 //   - device items (structs, functions, constants) defined differently,
 //   - recursion across files,
 //   - vertex and fragment shaders drawn together whose varyings differ.
-// When a link fails on a missing link anchor (__cw_devfn_<name>), it names
+// When a link fails on a missing link anchor (__koi_devfn_<name>), it names
 // the calls of the missing device function instead.
 #include "linkcheck.h"
 #include <cstdio>
@@ -22,7 +22,7 @@
 #include <sstream>
 #include <sys/stat.h>
 
-namespace cwua {
+namespace koi {
 namespace {
 
 struct Line {
@@ -44,7 +44,7 @@ bool isFile(const std::string &P) {
 }
 
 void notesIn(const std::string &Bytes, const std::string &Obj, std::vector<Line> &Out) {
-  static const std::string Begin = "\001CWUA-NOTE-1\n", End = "\001CWUA-END\n";
+  static const std::string Begin = "\001KOI-NOTE-1\n", End = "\001KOI-END\n";
   for (size_t P = Bytes.find(Begin); P != std::string::npos; P = Bytes.find(Begin, P + 1)) {
     size_t S = P + Begin.size(), E = Bytes.find(End, S);
     if (E == std::string::npos) break;
@@ -224,7 +224,7 @@ int checkLink(const std::vector<std::string> &Objects, const std::string &Map) {
 
 int explainMissing(const std::string &LinkerOutput, const std::vector<std::string> &Objects,
                    const std::vector<std::string> &Archives) {
-  static const std::regex Re(R"(__cw_devfn_([A-Za-z_][A-Za-z0-9_]*))");
+  static const std::regex Re(R"(__koi_devfn_([A-Za-z_][A-Za-z0-9_]*))");
   std::set<std::string> Missing;
   std::istringstream In(LinkerOutput);
   for (std::string Ln; std::getline(In, Ln);)
@@ -241,10 +241,10 @@ int explainMissing(const std::string &LinkerOutput, const std::vector<std::strin
         diag(X.F[4], "note", "'" + N + "' is declared here");
         Found = true;
       }
-    if (!Found) fprintf(stderr, "cwuacc: error: device function '%s' is called, but no object in the link defines it\n",
+    if (!Found) fprintf(stderr, "koicc: error: device function '%s' is called, but no object in the link defines it\n",
                         N.c_str());
   }
   return (int)Missing.size();
 }
 
-} // namespace cwua
+} // namespace koi

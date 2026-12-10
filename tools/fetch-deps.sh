@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Downloads CWUA's pinned build dependencies into a shared cache.
-#   CWUA_DEPS   cache directory (default: ~/.cache/cwua-deps)
+# Downloads Koi's pinned build dependencies into a shared cache.
+#   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
 # Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [arm64] [browsers]
 #   (default: all but arm64 and browsers). `arm64` fetches qemu-user and an
 #   AArch64 sysroot from the host's apt archive (Debian or Ubuntu; not
@@ -18,7 +18,7 @@ ZSTD_VERSION=1.5.7
 LIBXML2_VERSION=2.13.9
 UNITY_VERSION=2.7.0
 
-DEPS="${CWUA_DEPS:-$HOME/.cache/cwua-deps}"
+DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
 what=("$@")
 [ ${#what[@]} -eq 0 ] && what=(llvm zstd dawn emsdk node unity)
@@ -52,11 +52,10 @@ for w in "${what[@]}"; do
       cp -P "$src/build"/libxml2.so.2* "$d/lib/"
       rm -rf "$src"
     fi
-    rm -rf "$d/cwua-ld" # wrapper used before libxml2 was built here
     "$d/bin/ld.lld" --version >/dev/null
     done_ "$d"; echo "llvm:  $d" ;;
   zstd)
-    # LLVM's static libraries need a static libzstd; build one so cwua-device
+    # LLVM's static libraries need a static libzstd; build one so koi-device
     # does not depend on a system package.
     d="$DEPS/zstd-$ZSTD_VERSION"
     if ! have "$d"; then

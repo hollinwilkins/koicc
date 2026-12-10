@@ -1,7 +1,7 @@
 /* Side effects inside expressions: assignments, ++/--, the comma operator,
  * and ?:, && and || with side-effecting operands. Each function runs in a
  * kernel and on the CPU; the results must match exactly. */
-#include "cwtest.h"
+#include "koitest.h"
 
 __host__ __device__ static int bump(int v) { return v * 3 + 1; }
 
@@ -49,9 +49,9 @@ __host__ __device__ static float fields(int x) {
   return r.f + g * 2.0f + (float)(r.v[0] + r.v[1] * 10 + r.v[2] * 100 + i);
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void linearize(int *out_i, float *out_f, int *slots, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i >= n) return;
   out_i[4 * i] = chain(i);
   out_i[4 * i + 1] = logic(i);
@@ -69,14 +69,14 @@ void test_linearize(void) {
   static float of[N];
   int *di, *ds;
   float *df;
-  OK(cw_malloc((void **)&di, sizeof oi));
-  OK(cw_malloc((void **)&df, sizeof of));
-  OK(cw_malloc((void **)&ds, sizeof slots));
-  OK(cw_memset(ds, 0, sizeof slots));
-  OK(cw_launch(linearize, cw_dim3_make((N + 63) / 64, 1, 1), di, df, ds, N));
-  OK(cw_memcpy(oi, di, sizeof oi));
-  OK(cw_memcpy(of, df, sizeof of));
-  OK(cw_memcpy(slots, ds, sizeof slots));
+  OK(koi_malloc((void **)&di, sizeof oi));
+  OK(koi_malloc((void **)&df, sizeof of));
+  OK(koi_malloc((void **)&ds, sizeof slots));
+  OK(koi_memset(ds, 0, sizeof slots));
+  OK(koi_launch(linearize, koi_dim3_make((N + 63) / 64, 1, 1), di, df, ds, N));
+  OK(koi_memcpy(oi, di, sizeof oi));
+  OK(koi_memcpy(of, df, sizeof of));
+  OK(koi_memcpy(slots, ds, sizeof slots));
   for (int i = 0; i < N; ++i) {
     CHECK(oi[4 * i] == chain(i));
     CHECK(oi[4 * i + 1] == logic(i));

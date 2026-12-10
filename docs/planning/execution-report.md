@@ -1,5 +1,7 @@
 # Execution report: M1–M8
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](plan.md#m19-rename-to-koi).
+
 Decisions made while executing the plan without asking first, as agreed, so
 they can be reviewed and changed. Each entry says what was decided, why, and
 where it lives. Entries are grouped by milestone. Findings from the plan's
@@ -782,3 +784,22 @@ Two pre-release milestones are planned, and the release moves to M21 (User). The
 7. **Misuse is a compile error** (User): dereferencing, implicit conversion to a host pointer, and passing a host pointer to a kernel or shader through `koi_launch` or `koi_draw`. Explicit casts are allowed (Claude).
 8. **Device code is exempt** (User), including `koi_dptr` struct fields read in kernels on CPU contexts.
 9. **Everything migrates** (User): tests, examples, the README and the API docs.
+
+## M19: Rename to Koi
+
+The full scope is in the [plan](plan.md#m19-rename-to-koi).
+
+### Decisions
+
+- **One script did the rename** (Claude): word-boundary rules over every tracked file except the history documents, so `cw_` and `CW_` change only at the start of an identifier (including after an underscore, as in `__cw_stub_` and the `cw_wg` section's `__start_cw_wg`). `CWUA` in prose became "Koi"; `CWUA` at the start of an identifier became `KOI`. JavaScript's `cwPromisingDepth` and friends became `koiPromisingDepth`.
+- **Links keep working** (Claude): links from renamed files into the history documents keep the old anchors, and the history documents' links into the plan follow its renamed headings.
+- **Three places assumed the old prefix's length** (Claude) and broke silently: the built-in name mapping for inline WGSL (`$koi_global_id`), the `__koi_stub_` prefix stripped from draw stubs, and the `// KOI-DEP` marker that joins inline WGSL files to the dependency file. They now use the names or `sizeof` of the literal.
+- **The leftover-name check** (Claude) is the `names` CTest test (`tools/check-names.py`), over the tracked files outside the history documents and the plan's M19 section.
+- **The dependency cache moved** (Claude): `~/.cache/cwua-deps` is now `~/.cache/koi-deps`, with a symlink at the old path for branches on the old names. Emscripten keeps its install path in `cache/sanity.txt` and clears its cache when the path changes, so the move needs `embuilder build sysroot` (or any emcc run before the first `koicc --target wasm`). The compiled-runtime cache starts again empty in `~/.cache/koi`.
+- **The acronym goes** (Claude): "C/WebGPU Unified Architecture" no longer spells the name, so the README's tagline and `koi.h`'s first line drop it, and the plan mentions it once as the former name. The icon's letter is now K. `docs/notes/abstract.md`, the original abstract, is history like the research documents.
+- **The obsolete `cwua-ld` cleanup** in `tools/fetch-deps.sh` is gone; it only removed a wrapper from before libxml2 was built there.
+
+### Built
+
+- 103 files renamed in place, six moved (`koi.h`, `device/koi_device.h`, `driver/koicc.cpp`, `driver/koicc.cfg.in`, `driver/koi_jspi.js`, `tests/include/koitest.h`).
+- The generators still reproduce `koi.h` byte for byte. All 90 CTest tests pass, including `names` and both browsers.

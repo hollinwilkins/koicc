@@ -1,7 +1,7 @@
 /* triangle.c with WebGPU's own objects: the program creates, views and
- * releases its textures and sampler with WebGPU, and CWUA only launches,
+ * releases its textures and sampler with WebGPU, and Koi only launches,
  * draws and copies. Shader parameters are raw WebGPU types with an
- * attribute giving their WGSL type (cw_texture2d and friends are shorthands
+ * attribute giving their WGSL type (koi_texture2d and friends are shorthands
  * for the same thing). */
 #include "common.h"
 #include <string.h>
@@ -10,40 +10,40 @@
 #define H 256
 
 typedef struct {
-  cw_f32_2 pos;
-  cw_f32_2 uv;
-  cw_vertex_field(unorm8x4) color;
+  koi_f32_2 pos;
+  koi_f32_2 uv;
+  koi_vertex_field(unorm8x4) color;
 } Vertex;
 
 typedef struct {
-  cw_f32_4 pos __position__;
-  cw_f32_2 uv;
-  cw_f32_4 color;
+  koi_f32_4 pos __position__;
+  koi_f32_2 uv;
+  koi_f32_4 color;
 } Varyings;
 
-__compute__ cw_workgroup_size(8, 8, 1)
-void raw_checker(cw_storage_texture_type(2d, rgba8unorm) WGPUTextureView tex) {
-  cw_u32_3 g = cw_global_id;
+__compute__ koi_workgroup_size(8, 8, 1)
+void raw_checker(koi_storage_texture_type(2d, rgba8unorm) WGPUTextureView tex) {
+  koi_u32_3 g = koi_global_id;
   float c = ((g.x / 8 + g.y / 8) & 1) ? 1.0f : 0.25f;
-  cw_storage_texture2d_store(tex, cw_i32_2_make((int)g.x, (int)g.y), cw_f32_4_make(c, c, c, 1.0f));
+  koi_storage_texture2d_store(tex, koi_i32_2_make((int)g.x, (int)g.y), koi_f32_4_make(c, c, c, 1.0f));
 }
 
 __vertex__ Varyings raw_vs(__vertex__ const Vertex *v, float scale) {
   Varyings o;
-  o.pos = cw_f32_4_make(v->pos.x * scale, v->pos.y * scale, 0.0f, 1.0f);
+  o.pos = koi_f32_4_make(v->pos.x * scale, v->pos.y * scale, 0.0f, 1.0f);
   o.uv = v->uv;
-  o.color = cw_vertex_unpack(v->color);
+  o.color = koi_vertex_unpack(v->color);
   return o;
 }
 
-__fragment__ cw_f32_4 raw_fs(Varyings in, cw_texture_type(2d, f32) WGPUTextureView tex, WGPUSampler s) {
-  cw_f32_4 t = cw_texture2d_sample(tex, s, in.uv);
-  return cw_f32_4_make(t.x * in.color.x, t.y * in.color.y, t.z * in.color.z, 1.0f);
+__fragment__ koi_f32_4 raw_fs(Varyings in, koi_texture_type(2d, f32) WGPUTextureView tex, WGPUSampler s) {
+  koi_f32_4 t = koi_texture2d_sample(tex, s, in.uv);
+  return koi_f32_4_make(t.x * in.color.x, t.y * in.color.y, t.z * in.color.z, 1.0f);
 }
 
 int main(int argc, char **argv) {
-  CHECK(cw_init_default(NULL));
-  WGPUDevice dev = cw_context_get_device(cw_get_context());
+  CHECK(koi_init_default(NULL));
+  WGPUDevice dev = koi_context_get_device(koi_get_context());
 
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
   td.size = (WGPUExtent3D){64, 64, 1};
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
   sd.minFilter = WGPUFilterMode_Linear;
   WGPUSampler s = wgpuDeviceCreateSampler(dev, &sd);
 
-  CHECK(cw_launch(raw_checker, cw_dim3_make(8, 8, 1), tex_view));
+  CHECK(koi_launch(raw_checker, koi_dim3_make(8, 8, 1), tex_view));
 
   Vertex verts[3] = {
       {{0.0f, 1.0f}, {0.5f, 0.0f}, {{255, 64, 64, 255}}},
@@ -68,15 +68,15 @@ int main(int argc, char **argv) {
       {{1.0f, -1.0f}, {1.0f, 1.0f}, {{64, 64, 255, 255}}},
   };
   Vertex *dverts;
-  CHECK(cw_malloc((void **)&dverts, sizeof verts));
-  CHECK(cw_memcpy(dverts, verts, sizeof verts));
+  CHECK(koi_malloc((void **)&dverts, sizeof verts));
+  CHECK(koi_memcpy(dverts, verts, sizeof verts));
 
   /* A raw view needs its format (and sample count, if not 1). */
-  CHECK(cw_texture_clear(target_view, (WGPUColor){0.1, 0.1, 0.15, 1}));
-  CHECK(cw_draw(raw_vs, raw_fs, cw_draw_config(.color = {{.view = target_view, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (dverts, 0.9f), (tex_view, s)));
+  CHECK(koi_texture_clear(target_view, (WGPUColor){0.1, 0.1, 0.15, 1}));
+  CHECK(koi_draw(raw_vs, raw_fs, koi_draw_config(.color = {{.view = target_view, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (dverts, 0.9f), (tex_view, s)));
 
   static unsigned char img[W * H * 4];
-  CHECK(cw_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
+  CHECK(koi_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
   if (argc > 1) {
     FILE *f = fopen(argv[1], "wb");
     if (!f) { perror(argv[1]); return 1; }
@@ -95,6 +95,6 @@ int main(int argc, char **argv) {
   wgpuTextureRelease(target);
   wgpuTextureViewRelease(tex_view);
   wgpuTextureRelease(tex);
-  CHECK(cw_free(dverts));
+  CHECK(koi_free(dverts));
   return 0;
 }

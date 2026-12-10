@@ -110,9 +110,9 @@ s.save("phases.svg")
 
 # ---------------------------------------------------------------- 2. compile + link pipeline
 s = Svg(1000, 420)
-s.text(20, 24, "cwuacc -c foo.c -o foo.o", size=13, bold=True, color="#333")
-s.box("src", 20, 160, 120, 60, ["foo.c", "+ cwua.h"], kind="file")
-s.box("dev", 200, 60, 230, 70, ["Device pass", "clang 21 + cwua plugin"], kind="tool")
+s.text(20, 24, "koicc -c foo.c -o foo.o", size=13, bold=True, color="#333")
+s.box("src", 20, 160, 120, 60, ["foo.c", "+ koi.h"], kind="file")
+s.box("dev", 200, 60, 230, 70, ["Device pass", "clang 21 + koi plugin"], kind="tool")
 s.box("host", 200, 250, 230, 70, ["Host pass", "user's cc (gcc/clang/emcc)"], kind="tool")
 s.box("stubc", 480, 60, 150, 70, ["foo.stub.c", "WGSL + stubs"], kind="file")
 s.box("stubo", 680, 60, 130, 70, ["stub.o"], kind="file")
@@ -127,15 +127,15 @@ s.arrow("stubc", "r", "stubo", "l", label="host cc")
 s.arrow("host", "r", "hosto", "l")
 s.arrow("stubo", "r", "merge", "t", via=[(920, 95)])
 s.arrow("hosto", "r", "merge", "b", via=[(920, 285)])
-s.text(20, 372, "Link:  cwuacc a.o b.o libx.a -o app   →   host C++ driver (c++ / em++)  +  runtime (from cwua.h)  +  Dawn / emdawnwebgpu", size=13, color="#333")
+s.text(20, 372, "Link:  koicc a.o b.o libx.a -o app   →   host C++ driver (c++ / em++)  +  runtime (from koi.h)  +  Dawn / emdawnwebgpu", size=13, color="#333")
 s.text(20, 396, "No device-link step at build time: each object registers its WGSL fragments at startup (see Device linking).", size=12)
 s.save("compile.svg")
 
 # ---------------------------------------------------------------- 3. launch path
 s = Svg(1000, 470)
-s.box("macro", 20, 40, 200, 64, ["cw_launch(k, groups, …)", "macro in user code"], kind="tool", bold_first=False)
-s.box("stub", 20, 160, 200, 64, ["__cw_stub_k(…)", "generated, typed like k"], kind="tool", bold_first=False)
-s.group(270, 20, 480, 430, "runtime (cwua.h, C11)")
+s.box("macro", 20, 40, 200, 64, ["koi_launch(k, groups, …)", "macro in user code"], kind="tool", bold_first=False)
+s.box("stub", 20, 160, 200, 64, ["__koi_stub_k(…)", "generated, typed like k"], kind="tool", bold_first=False)
+s.group(270, 20, 480, 430, "runtime (koi.h, C11)")
 s.box("resolve", 300, 50, 420, 50, ["Resolve pointers → (buffer, offset)"], kind="rt", bold_first=False)
 s.box("alias", 300, 120, 420, 50, ["Group by buffer → alias pattern, check limits"], kind="rt", bold_first=False)
 s.box("cache", 300, 190, 420, 50, ["Pipeline cache: (kernel, alias pattern)"], kind="rt", bold_first=False)
@@ -158,7 +158,7 @@ s.save("launch.svg")
 
 # ---------------------------------------------------------------- 4. binding model / aliasing
 s = Svg(1000, 330)
-s.text(20, 26, "Host:  cw_launch(saxpy, groups, d, d + 16, 2.0f, n);     kernel: saxpy(float *y, const float *x, float a, int n)",
+s.text(20, 26, "Host:  koi_launch(saxpy, groups, d, d + 16, 2.0f, n);     kernel: saxpy(float *y, const float *x, float a, int n)",
        size=13, color="#333", bold=True)
 s.box("y", 20, 70, 170, 50, ["y = d", "buffer B, offset 0"], kind="file")
 s.box("x", 20, 150, 170, 50, ["x = d + 16", "buffer B, offset 64 B"], kind="file")
@@ -183,9 +183,9 @@ s.save("binding.svg")
 s = Svg(1000, 360)
 s.group(20, 20, 420, 320, "Objects (build time)")
 s.box("a", 40, 60, 380, 110, ["kernels.o", "kernel saxpy: entry WGSL + deps", "fn f_twice_t2111 (static)",
-                              "refs __cw_devfn_scale (link anchor)"], kind="file")
+                              "refs __koi_devfn_scale (link anchor)"], kind="file")
 s.box("b", 40, 200, 380, 110, ["util.o (in libutil.a)", "fn f_scale, fn f_sq, struct S_Range_98c6",
-                               "defines __cw_devfn_scale"], kind="file")
+                               "defines __koi_devfn_scale"], kind="file")
 s.box("reg", 500, 60, 200, 80, ["Registry", "filled by constructors", "at program start"], kind="rt")
 s.box("clos", 500, 200, 200, 80, ["Dependency closure", "from kernel's deps", "+ alias pattern"], kind="rt")
 s.box("mod", 770, 130, 210, 80, ["WGSL module", "prelude + items", "+ entry point"], kind="ext")
@@ -199,7 +199,7 @@ s.save("devlink.svg")
 
 # ---------------------------------------------------------------- 6. blocking on wasm
 s = Svg(1000, 300)
-s.box("c", 20, 40, 230, 70, ["C: cw_memcpy(DtoH)", "copy → mapAsync → WaitAny"], kind="rt", bold_first=False)
+s.box("c", 20, 40, 230, 70, ["C: koi_memcpy(DtoH)", "copy → mapAsync → WaitAny"], kind="rt", bold_first=False)
 s.box("w", 290, 40, 210, 70, ["emdawnwebgpu", "timed WaitAny"], kind="ext")
 s.box("j", 540, 40, 190, 70, ["JSPI suspends", "the wasm stack"], kind="ext")
 s.box("loop", 770, 40, 210, 70, ["Browser event loop", "keeps running"], kind="ext")
@@ -215,11 +215,11 @@ s.text(20, 280, "Asyncify does the same with a compile-time transform. Under JSP
 s.save("wasm-sync.svg")
 # ---------------------------------------------------------------- 7. draw path
 s = Svg(1000, 580)
-s.box("drawm", 20, 30, 300, 64, ["cw_draw(pass, vs, fs, config,", "(vs args), (fs args))"], kind="tool", bold_first=False)
-s.box("vstub", 20, 140, 300, 64, ["__cw_stub_vs(vs args)", "converted, typed like vs"], kind="tool", bold_first=False)
-s.box("fstub", 20, 240, 300, 80, ["__cw_stub_fs(vout, fs args)", "vout: static __typeof__(vs(...))", "→ input type checked by C"],
+s.box("drawm", 20, 30, 300, 64, ["koi_draw(pass, vs, fs, config,", "(vs args), (fs args))"], kind="tool", bold_first=False)
+s.box("vstub", 20, 140, 300, 64, ["__koi_stub_vs(vs args)", "converted, typed like vs"], kind="tool", bold_first=False)
+s.box("fstub", 20, 240, 300, 80, ["__koi_stub_fs(vout, fs args)", "vout: static __typeof__(vs(...))", "→ input type checked by C"],
       kind="tool", bold_first=False)
-s.group(370, 20, 380, 520, "runtime (cwua.h)")
+s.group(370, 20, 380, 520, "runtime (koi.h)")
 s.box("rec", 400, 50, 320, 50, ["record each stage's arguments"], kind="rt", bold_first=False)
 s.box("res", 400, 125, 320, 64, ["resolve per stage", "buffers · attributes · textures"], kind="rt")
 s.box("mods", 400, 215, 320, 64, ["module cache per stage", "(shader, binding key)"], kind="rt")
@@ -227,7 +227,7 @@ s.box("pipe", 400, 305, 320, 80, ["render pipeline cache", "vs + fs modules, pas
 s.box("enc", 400, 415, 320, 80, ["encode the draw", "groups 0-1 vs, 2-3 fs", "vertex / index buffers, draw"], kind="rt")
 s.box("pass", 800, 415, 180, 80, ["render pass", "begun or wrapped"], kind="ext")
 s.box("dawn", 800, 305, 180, 80, ["Dawn / WebGPU", "create pipeline"], kind="ext")
-s.box("end", 20, 415, 300, 80, ["cw_render_pass_end", "submit (no wait)"], kind="tool")
+s.box("end", 20, 415, 300, 80, ["koi_render_pass_end", "submit (no wait)"], kind="tool")
 s.arrow("drawm", "b", "vstub", "t")
 s.arrow("vstub", "b", "fstub", "t")
 s.arrow("vstub", "r", "rec", "l", via=[(350, 172), (350, 75)])

@@ -1,7 +1,7 @@
 /* char and short locals, parameters and return values in device code: held
  * in 32-bit variables that wrap on every assignment, as in C. The GPU result
  * must match the same __host__ __device__ code on the CPU. */
-#include "cwtest.h"
+#include "koitest.h"
 
 __host__ __device__ static signed char twice(signed char c) { return c * 2; }
 __host__ __device__ static unsigned short widen(unsigned char a, unsigned char b) { return (a << 8) | b; }
@@ -28,9 +28,9 @@ __host__ __device__ static int mix(int x, float f) {
   return r + sc + uc + s + us + c + post + fu + t + w;
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void k_mix(const int *x, const float *f, int *out, unsigned n) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   if (i < n) out[i] = mix(x[i], f[i]);
 }
 
@@ -44,13 +44,13 @@ void test_smallint(void) {
   }
   int *dx, *dout;
   float *df;
-  OK(cw_malloc((void **)&dx, sizeof x));
-  OK(cw_malloc((void **)&df, sizeof f));
-  OK(cw_malloc((void **)&dout, sizeof out));
-  OK(cw_memcpy(dx, x, sizeof x));
-  OK(cw_memcpy(df, f, sizeof f));
-  OK(cw_launch(k_mix, cw_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));
-  OK(cw_memcpy(out, dout, sizeof out));
+  OK(koi_malloc((void **)&dx, sizeof x));
+  OK(koi_malloc((void **)&df, sizeof f));
+  OK(koi_malloc((void **)&dout, sizeof out));
+  OK(koi_memcpy(dx, x, sizeof x));
+  OK(koi_memcpy(df, f, sizeof f));
+  OK(koi_launch(k_mix, koi_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));
+  OK(koi_memcpy(out, dout, sizeof out));
   for (int i = 0; i < N; ++i) {
     int want = mix(x[i], f[i]);
     if (out[i] != want) {

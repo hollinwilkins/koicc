@@ -1,5 +1,7 @@
 # R4: Synchronous semantics on native and wasm
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** complete (2026-12-09). Not yet tested in a real browser; see [R4-Q4](#open-questions).
 **Question:** Can CWUA give CUDA-like synchronous semantics (blocking device → host copies, blocking init) on native Dawn and on Emscripten/wasm, and what should the async API for power users look like?
 **Answer:** Yes. The same C source blocks correctly on native Dawn (`wgpuInstanceWaitAny` with the `TimedWaitAny` instance feature) and on wasm through emdawnwebgpu, built with either JSPI or Asyncify. One limitation was found: under JSPI, a blocking call inside an `emscripten_set_main_loop` callback traps. A frame loop written inside `main` works, and so does Asyncify.

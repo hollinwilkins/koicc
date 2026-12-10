@@ -1,7 +1,7 @@
 /* Arenas (M10): untyped buffers holding linked structures, and
- * cw_arena_allocator. Lists and trees built on the host and on the device,
+ * koi_arena_allocator. Lists and trees built on the host and on the device,
  * walked on the device. */
-#include "cwtest.h"
+#include "koitest.h"
 #include <string.h>
 
 struct node {
@@ -16,7 +16,7 @@ __device__ static int list_sum(__arena__ const struct node *head) {
   return s;
 }
 
-__compute__ cw_workgroup_size(1, 1, 1)
+__compute__ koi_workgroup_size(1, 1, 1)
 void walk_one(__arena__ const struct node *head, int *out) {
   out[0] = list_sum(head);
   int len = 0;
@@ -32,38 +32,38 @@ void walk_one(__arena__ const struct node *head, int *out) {
 void test_arena_host_list(void) {
   enum { N = 10 };
   struct node *arena;
-  OK(cw_malloc((void **)&arena, N * sizeof(struct node)));
+  OK(koi_malloc((void **)&arena, N * sizeof(struct node)));
   struct node host[N];
   memset(host, 0, sizeof host);
   for (int i = 0; i < N; ++i) {
     host[i].value = i * 3 + 1;
     host[i].next = i + 1 < N ? arena + (i + 1) : NULL; /* device addresses */
   }
-  OK(cw_memcpy(arena, host, sizeof host));
+  OK(koi_memcpy(arena, host, sizeof host));
   int *out, res[2];
-  OK(cw_malloc((void **)&out, sizeof res));
-  OK(cw_launch(walk_one, cw_dim3_make(1, 1, 1), arena, out));
-  OK(cw_memcpy(res, out, sizeof res));
+  OK(koi_malloc((void **)&out, sizeof res));
+  OK(koi_launch(walk_one, koi_dim3_make(1, 1, 1), arena, out));
+  OK(koi_memcpy(res, out, sizeof res));
   int want = 0;
   for (int i = 0; i < N; ++i) want += i * 3 + 1;
   CHECK(res[0] == want);
   CHECK(res[1] == N);
   /* From the middle. */
-  OK(cw_launch(walk_one, cw_dim3_make(1, 1, 1), arena + 7, out));
-  OK(cw_memcpy(res, out, sizeof res));
+  OK(koi_launch(walk_one, koi_dim3_make(1, 1, 1), arena + 7, out));
+  OK(koi_memcpy(res, out, sizeof res));
   CHECK(res[0] == 22 + 25 + 28 && res[1] == 3);
-  OK(cw_free(out));
-  OK(cw_free(arena));
+  OK(koi_free(out));
+  OK(koi_free(arena));
 }
 
 /* Each invocation builds its own list from allocator memory. */
-__compute__ cw_workgroup_size(64, 1, 1)
-void build_lists(cw_arena_allocator a, struct node **heads, unsigned n) {
-  unsigned i = cw_global_id.x;
+__compute__ koi_workgroup_size(64, 1, 1)
+void build_lists(koi_arena_allocator a, struct node **heads, unsigned n) {
+  unsigned i = koi_global_id.x;
   if (i >= n) return;
   struct node *head = NULL;
   for (unsigned k = 0; k < i % 7 + 1; ++k) {
-    struct node *e = cw_arena_alloc(a, sizeof(struct node));
+    struct node *e = koi_arena_alloc(a, sizeof(struct node));
     if (!e) break;
     e->value = (int)(i * 10 + k);
     e->next = head;
@@ -72,9 +72,9 @@ void build_lists(cw_arena_allocator a, struct node **heads, unsigned n) {
   heads[i] = head;
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void sum_lists(const void *arena, struct node *const *heads, int *out, unsigned n) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   if (i >= n) return;
   out[i] = list_sum(heads[i]);
 }
@@ -84,15 +84,15 @@ void test_arena_device_lists(void) {
   void *arena;
   struct node **heads;
   int *out;
-  OK(cw_malloc(&arena, BYTES));
-  OK(cw_malloc((void **)&heads, N * sizeof *heads));
-  OK(cw_malloc((void **)&out, N * sizeof *out));
-  cw_arena_allocator a;
-  OK(cw_arena_allocator_create(arena, BYTES, &a));
-  OK(cw_launch(build_lists, cw_dim3_make((N + 63) / 64, 1, 1), a, heads, (unsigned)N));
-  OK(cw_launch(sum_lists, cw_dim3_make((N + 63) / 64, 1, 1), arena, heads, out, (unsigned)N));
+  OK(koi_malloc(&arena, BYTES));
+  OK(koi_malloc((void **)&heads, N * sizeof *heads));
+  OK(koi_malloc((void **)&out, N * sizeof *out));
+  koi_arena_allocator a;
+  OK(koi_arena_allocator_create(arena, BYTES, &a));
+  OK(koi_launch(build_lists, koi_dim3_make((N + 63) / 64, 1, 1), a, heads, (unsigned)N));
+  OK(koi_launch(sum_lists, koi_dim3_make((N + 63) / 64, 1, 1), arena, heads, out, (unsigned)N));
   int res[N];
-  OK(cw_memcpy(res, out, sizeof res));
+  OK(koi_memcpy(res, out, sizeof res));
   int bad = 0;
   size_t nodes = 0;
   for (int i = 0; i < N; ++i) {
@@ -103,36 +103,36 @@ void test_arena_device_lists(void) {
   }
   CHECK(bad == 0);
   size_t used;
-  OK(cw_arena_allocator_used(&a, &used));
+  OK(koi_arena_allocator_used(&a, &used));
   CHECK(used == nodes * ((sizeof(struct node) + 15) / 16 * 16));
 
   /* The host reads the lists back: pointers are device addresses. */
   static unsigned char copy[BYTES];
   struct node *h[N];
-  OK(cw_memcpy(copy, arena, BYTES));
-  OK(cw_memcpy(h, heads, sizeof h));
+  OK(koi_memcpy(copy, arena, BYTES));
+  OK(koi_memcpy(h, heads, sizeof h));
   int sum = 0;
   for (struct node *p = h[5]; p; p = ((struct node *)(copy + ((char *)p - (char *)arena)))->next)
     sum += ((struct node *)(copy + ((char *)p - (char *)arena)))->value;
   CHECK(sum == 50 + 51 + 52 + 53 + 54 + 55);
 
   /* Full: allocation fails and returns NULL; reset frees everything. */
-  OK(cw_arena_allocator_reset(&a));
-  OK(cw_arena_allocator_used(&a, &used));
+  OK(koi_arena_allocator_reset(&a));
+  OK(koi_arena_allocator_used(&a, &used));
   CHECK(used == 0);
-  cw_arena_allocator small;
-  OK(cw_arena_allocator_create((char *)arena + 1024, 256, &small));
-  OK(cw_launch(build_lists, cw_dim3_make((N + 63) / 64, 1, 1), small, heads, (unsigned)N));
-  OK(cw_launch(sum_lists, cw_dim3_make((N + 63) / 64, 1, 1), arena, heads, out, (unsigned)N));
-  OK(cw_arena_allocator_used(&small, &used));
+  koi_arena_allocator small;
+  OK(koi_arena_allocator_create((char *)arena + 1024, 256, &small));
+  OK(koi_launch(build_lists, koi_dim3_make((N + 63) / 64, 1, 1), small, heads, (unsigned)N));
+  OK(koi_launch(sum_lists, koi_dim3_make((N + 63) / 64, 1, 1), arena, heads, out, (unsigned)N));
+  OK(koi_arena_allocator_used(&small, &used));
   CHECK(used == 256);
-  OK(cw_arena_allocator_destroy(&small));
-  OK(cw_arena_allocator_destroy(&a));
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_arena_allocator_create((char *)arena + 8, 64, &a)); /* unaligned */
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_arena_allocator_create(arena, BYTES + 16, &a));    /* too big */
-  OK(cw_free(out));
-  OK(cw_free(heads));
-  OK(cw_free(arena));
+  OK(koi_arena_allocator_destroy(&small));
+  OK(koi_arena_allocator_destroy(&a));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_arena_allocator_create((char *)arena + 8, 64, &a)); /* unaligned */
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_arena_allocator_create(arena, BYTES + 16, &a));    /* too big */
+  OK(koi_free(out));
+  OK(koi_free(heads));
+  OK(koi_free(arena));
 }
 
 /* A binary search tree built by one invocation, searched by many. */
@@ -141,10 +141,10 @@ struct tnode {
   struct tnode *left, *right;
 };
 
-__compute__ cw_workgroup_size(1, 1, 1)
-void build_tree(cw_arena_allocator a, struct tnode **root, const int *keys, unsigned n) {
+__compute__ koi_workgroup_size(1, 1, 1)
+void build_tree(koi_arena_allocator a, struct tnode **root, const int *keys, unsigned n) {
   for (unsigned i = 0; i < n; ++i) {
-    struct tnode *e = cw_arena_alloc(a, sizeof *e);
+    struct tnode *e = koi_arena_alloc(a, sizeof *e);
     e->key = keys[i];
     e->value = keys[i] * 2 + 1;
     e->left = NULL;
@@ -186,9 +186,9 @@ __device__ static int depth(__arena__ const struct tnode *t, int key) {
   return t ? d : -1;
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void search(void *arena, struct tnode *const *root, int *out, unsigned n) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   if (i >= n) return;
   struct tnode *f = find(*root, (int)i);
   out[2 * i] = f ? f->value : -1;
@@ -202,18 +202,18 @@ void test_arena_tree(void) {
   void *arena;
   struct tnode **root;
   int *dkeys, *out;
-  OK(cw_malloc(&arena, N * 32));
-  OK(cw_malloc((void **)&root, sizeof *root));
-  OK(cw_malloc((void **)&dkeys, sizeof keys));
-  OK(cw_malloc((void **)&out, 2 * Q * sizeof(int)));
-  OK(cw_memset(root, 0, sizeof *root));
-  OK(cw_memcpy(dkeys, keys, sizeof keys));
-  cw_arena_allocator a;
-  OK(cw_arena_allocator_create(arena, N * 32, &a));
-  OK(cw_launch(build_tree, cw_dim3_make(1, 1, 1), a, root, dkeys, (unsigned)N));
-  OK(cw_launch(search, cw_dim3_make(Q / 64, 1, 1), arena, root, out, (unsigned)Q));
+  OK(koi_malloc(&arena, N * 32));
+  OK(koi_malloc((void **)&root, sizeof *root));
+  OK(koi_malloc((void **)&dkeys, sizeof keys));
+  OK(koi_malloc((void **)&out, 2 * Q * sizeof(int)));
+  OK(koi_memset(root, 0, sizeof *root));
+  OK(koi_memcpy(dkeys, keys, sizeof keys));
+  koi_arena_allocator a;
+  OK(koi_arena_allocator_create(arena, N * 32, &a));
+  OK(koi_launch(build_tree, koi_dim3_make(1, 1, 1), a, root, dkeys, (unsigned)N));
+  OK(koi_launch(search, koi_dim3_make(Q / 64, 1, 1), arena, root, out, (unsigned)Q));
   int res[2 * Q];
-  OK(cw_memcpy(res, out, sizeof res));
+  OK(koi_memcpy(res, out, sizeof res));
   int bad = 0;
   for (int i = 0; i < Q; ++i) {
     int want = i < N ? i * 2 + 1 : -1;
@@ -222,11 +222,11 @@ void test_arena_tree(void) {
   }
   CHECK(bad == 0);
   CHECK(res[2 * keys[0] + 1] == 0); /* the first key is the root */
-  OK(cw_arena_allocator_destroy(&a));
-  OK(cw_free(out));
-  OK(cw_free(dkeys));
-  OK(cw_free(root));
-  OK(cw_free(arena));
+  OK(koi_arena_allocator_destroy(&a));
+  OK(koi_free(out));
+  OK(koi_free(dkeys));
+  OK(koi_free(root));
+  OK(koi_free(arena));
 }
 
 /* Typed access to untyped memory: casts, byte and vector loads, nested
@@ -237,13 +237,13 @@ struct rec {
   float f;
   unsigned char tag[4];
   int arr[3];
-  cw_f32_4 v;
+  koi_f32_4 v;
 };
 struct pair {
   int x, y;
 };
 
-__compute__ cw_workgroup_size(1, 1, 1)
+__compute__ koi_workgroup_size(1, 1, 1)
 void misc(void *arena, int *out) {
   struct rec *r = (struct rec *)arena;
   unsigned char *bytes = arena;
@@ -293,28 +293,28 @@ void test_arena_access(void) {
   r[1].arr[0] = 100;
   r[1].arr[1] = 101;
   r[1].arr[2] = 102;
-  r[1].v = cw_f32_4_make(1, 2, 3, 4);
+  r[1].v = koi_f32_4_make(1, 2, 3, 4);
   struct pair *pp = (struct pair *)(host + 3 * sizeof(struct rec));
   pp[0].x = 6;
   pp[0].y = 7;
   void *arena;
   int *out, res[16];
-  OK(cw_malloc(&arena, BYTES));
-  OK(cw_malloc((void **)&out, sizeof res));
-  OK(cw_memcpy(arena, host, BYTES));
-  OK(cw_launch(misc, cw_dim3_make(1, 1, 1), arena, out));
-  OK(cw_memcpy(res, out, sizeof res));
+  OK(koi_malloc(&arena, BYTES));
+  OK(koi_malloc((void **)&out, sizeof res));
+  OK(koi_memcpy(arena, host, BYTES));
+  OK(koi_launch(misc, koi_dim3_make(1, 1, 1), arena, out));
+  OK(koi_memcpy(res, out, sizeof res));
   int want[16] = {41, 2, 3, 3, 0x0b, 101, 100, 2, 1, 607, 1, 0, 1, 2, 2, 1};
   for (int i = 0; i < 16; ++i)
     if (res[i] != want[i]) printf("out[%d] = %d, want %d\n", i, res[i], want[i]);
   CHECK(!memcmp(res, want, sizeof want));
   unsigned char back[BYTES];
-  OK(cw_memcpy(back, arena, BYTES));
+  OK(koi_memcpy(back, arena, BYTES));
   struct rec *b = (struct rec *)back;
   CHECK(b[1].a == 15 && b[1].arr[2] == 104);
   CHECK(b[2].v.x == 7.5f && b[2].v.y == 2 && b[2].v.w == 4);
   struct pair *bp = (struct pair *)(back + 3 * sizeof(struct rec));
   CHECK(bp[1].x == 7 && bp[1].y == 7);
-  OK(cw_free(out));
-  OK(cw_free(arena));
+  OK(koi_free(out));
+  OK(koi_free(arena));
 }

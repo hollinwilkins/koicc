@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Runs an Emscripten-built CWUA test program (-sENVIRONMENT=web) in a real
+<!-- Runs an Emscripten-built Koi test program (-sENVIRONMENT=web) in a real
      browser, for tests/runner.py --browser. The runner serves the program's
      directory and config.json: {program, args, env}, the module to import,
      its arguments and its environment. The page posts
@@ -7,7 +7,7 @@
      wgsl holds the modules the runtime dumped to /wgsl in the in-memory
      file system, for the runner to validate with tint. -->
 <meta charset="utf-8">
-<title>cwua test</title>
+<title>koi test</title>
 <script type="module">
 const output = [];
 let mod = null, done = false;

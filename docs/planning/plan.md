@@ -1,14 +1,14 @@
-# CWUA Plan
+# Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M18 are planned and built. M19 and M20 are planned. M21 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M19 are planned and built. M20 is planned. M21 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
-This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
+This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
 ## Contents
 
 - [Introduction](#introduction)
-  - [What CWUA is](#what-cwua-is)
+  - [What Koi is](#what-koi-is)
   - [Goals and non-goals](#goals-and-non-goals)
   - [Terms](#terms)
   - [How to read this plan](#how-to-read-this-plan)
@@ -28,7 +28,7 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M13: Link-time checks across files](#m13-link-time-checks-across-files)
   - [M14: Inline WGSL](#m14-inline-wgsl)
   - [M15: SIMD vector math on the host](#m15-simd-vector-math-on-the-host)
-  - [M16: Single-header cwua.h](#m16-single-header-cwuah)
+  - [M16: Single-header koi.h](#m16-single-header-koih)
   - [M17: Raw WebGPU textures and samplers](#m17-raw-webgpu-textures-and-samplers)
   - [M18: Command encoders and render passes on the thread](#m18-command-encoders-and-render-passes-on-the-thread)
   - [M19: Rename to Koi](#m19-rename-to-koi)
@@ -87,9 +87,9 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
 
 ## Introduction
 
-### What CWUA is
+### What Koi is
 
-CWUA is a programming model and toolchain for C programs that run partly on the CPU and partly on the GPU, modeled on NVIDIA's CUDA. A single C11 source file holds both kinds of code:
+Koi is a programming model and toolchain for C programs that run partly on the CPU and partly on the GPU, modeled on NVIDIA's CUDA. A single C11 source file holds both kinds of code:
 
 - **Host code** is ordinary C that runs on the CPU.
 - **Device code** runs on the GPU. Functions are marked `__device__` (callable from GPU code), `__host__ __device__` (compiled for both), or `__compute__` (a kernel launched from the host). `__vertex__` and `__fragment__` mark shaders, drawn from the host ([Graphics](#graphics)).
@@ -99,19 +99,19 @@ The GPU side targets **WebGPU**, a portable GPU API available natively through G
 A minimal program:
 
 ```c
-#include <cwua.h>
+#include <koi.h>
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void saxpy(float *y, const float *x, float a, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i < n) y[i] = a * x[i] + y[i];
 }
 
 int main(void) {
-  cw_init_default();
-  float *d_x = cw_malloc(n * sizeof(float)), *d_y = cw_malloc(n * sizeof(float));
+  koi_init_default();
+  float *d_x = koi_malloc(n * sizeof(float)), *d_y = koi_malloc(n * sizeof(float));
   /* … copy inputs to the device … */
-  cw_launch(saxpy, cw_dim3_make(n / 64, 1, 1), d_y, d_x, 2.0f, n);
+  koi_launch(saxpy, koi_dim3_make(n / 64, 1, 1), d_y, d_x, 2.0f, n);
   /* … copy d_y back to the host … */
 }
 ```
@@ -120,7 +120,7 @@ int main(void) {
 
 **Goals**
 
-- **A drop-in for `cc`.** `CC=cwuacc make` builds real projects, including multi-file projects and static libraries. (User)
+- **A drop-in for `cc`.** `CC=koicc make` builds real projects, including multi-file projects and static libraries. (User)
 - **Native and web from one source.** Native builds use Dawn; web builds use Emscripten and wasm. (User)
 - **CUDA-like semantics.** Memory is allocated separately on the GPU and copied explicitly. Launches are asynchronous and device → host copies block, as in CUDA. An async API is available for power users. (User)
 - **No surprises.** Anything in device code that WebGPU can't do the same way C does is a compile error with a C source location, not a silent change in behavior. (User, a theme across several decisions)
@@ -136,13 +136,13 @@ int main(void) {
 
 | Term | Meaning |
 |---|---|
-| Host / device | The CPU side and the GPU side of a CWUA program |
+| Host / device | The CPU side and the GPU side of a Koi program |
 | Kernel | A `__compute__` function, launched from host code over a grid of workgroups |
-| Workgroup | A group of GPU invocations that run together and can share `__workgroup__` memory. Its size is fixed per kernel by `cw_workgroup_size(x, y, z)`. |
-| WGSL | WebGPU Shading Language, the output of CWUA's device compiler |
-| Dawn | Google's WebGPU implementation. Native CWUA links it. **emdawnwebgpu** is Dawn's binding of the same C API for Emscripten. |
+| Workgroup | A group of GPU invocations that run together and can share `__workgroup__` memory. Its size is fixed per kernel by `koi_workgroup_size(x, y, z)`. |
+| WGSL | WebGPU Shading Language, the output of Koi's device compiler |
+| Dawn | Google's WebGPU implementation. Native Koi links it. **emdawnwebgpu** is Dawn's binding of the same C API for Emscripten. |
 | Tint | Dawn's WGSL compiler and validator |
-| Device pass | CWUA's extra compile of each source file with Clang plus the CWUA plugin. It reports CWUA errors and emits WGSL. |
+| Device pass | Koi's extra compile of each source file with Clang plus the Koi plugin. It reports Koi errors and emits WGSL. |
 | Host pass | The normal compile of the same source file with the user's own C compiler |
 | Device linking | Assembling a kernel's WGSL module from fragments contributed by different object files |
 | JSPI, Asyncify | Two ways to let synchronous wasm code wait on asynchronous browser APIs: JSPI is built into the engine; Asyncify is a compile-time transform |
@@ -179,13 +179,13 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 ### M1: Toolchain foundation
 
-**Goal:** a real `cwuacc` that builds multi-file CWUA programs on native Linux, with CI.
+**Goal:** a real `koicc` that builds multi-file Koi programs on native Linux, with CI.
 
 **Scope**
 
 - Repository layout and CMake build ([Repository layout](#repository-layout)). Pinned toolchain dependencies: LLVM 21.1.8 and a Dawn release ([LLVM pin and distribution](#llvm-pin-and-distribution)).
-- `cwua-device` in C++ (User), built two ways: as a Clang plugin for development and as a standalone binary for releases (Claude → User).
-- `cwuacc` in C++ (User), with full `cc` flag handling ([Compile pipeline](#compile-pipeline)).
+- `koi-device` in C++ (User), built two ways: as a Clang plugin for development and as a standalone binary for releases (Claude → User).
+- `koicc` in C++ (User), with full `cc` flag handling ([Compile pipeline](#compile-pipeline)).
 - The host pass, stub generation, object merge and link step.
 - A minimal WGSL emitter, about the level of the R1 spike: scalars, structs, loops, kernel pointer parameters, calls between device functions.
 - A minimal runtime, just enough to run a kernel and read results (registry, device link, launch, blocking readback). M2 builds the real runtime.
@@ -194,7 +194,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Done when**
 
-- `CC=cwuacc make` builds a sample project with several source files and a static library holding device functions;
+- `CC=koicc make` builds a sample project with several source files and a static library holding device functions;
 - the kernel runs correctly on native Dawn;
 - CI runs the test suite on every push.
 
@@ -207,21 +207,21 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 | ID | Investigation |
 |---|---|
 | I1.1 | Does a plugin built from the LLVM 21.1.8 release headers load into a distro `clang-21` package (R1-F8)? This decides what the development setup looks like. |
-| I1.2 | ~~Build the standalone `cwua-device` with Clang statically linked; measure its size and confirm it needs no system LLVM.~~ **Done:** 45 MB (39 MB stripped), no LLVM shared libraries. The release libraries are LTO bitcode, so the build uses the pinned Clang and lld ([execution report](execution-report.md#m1-toolchain-foundation)). |
+| I1.2 | ~~Build the standalone `koi-device` with Clang statically linked; measure its size and confirm it needs no system LLVM.~~ **Done:** 45 MB (39 MB stripped), no LLVM shared libraries. The release libraries are LTO bitcode, so the build uses the pinned Clang and lld ([execution report](execution-report.md#m1-toolchain-foundation)). |
 | I1.3 | ~~Run Dawn on lavapipe in headless CI.~~ **Done 2026-12-09:** a smoke-test job on the runner saw both the RTX 2080 and lavapipe (`VK_ICD_FILENAMES=…/lvp_icd.json`) through Dawn. Test-suite speed on lavapipe: about 0.7 s per runtime test, 2 s for the suite with `ctest -j8`. |
 
 ### M2: Runtime core
 
-**Goal:** the complete native runtime, `libcwua`, in C11 (User).
+**Goal:** the complete native runtime, `libkoi`, in C11 (User).
 
 **Scope**
 
-- Contexts: `cw_init_default`, and contexts created from a user's own `WGPUDevice`. One thread-local current context. ([Contexts and threads](#contexts-and-threads))
+- Contexts: `koi_init_default`, and contexts created from a user's own `WGPUDevice`. One thread-local current context. ([Contexts and threads](#contexts-and-threads))
 - Device pointers that crash on host dereference ([Device pointers](#device-pointers)).
-- `cw_malloc`, `cw_free`, `cw_memcpy`, `cw_memset`.
+- `koi_malloc`, `koi_free`, `koi_memcpy`, `koi_memset`.
 - The launch path: binding model, alias variants, argument block, pipeline cache ([Launch path](#launch-path)).
 - Device linking with templates for pointer-parameter specialization (needed by M5; built here) ([Device linking](#device-linking)).
-- Async launches, blocking device → host copies, `cw_device_synchronize`, events, sticky errors ([Synchronization, async and errors](#synchronization-async-and-errors)).
+- Async launches, blocking device → host copies, `koi_device_synchronize`, events, sticky errors ([Synchronization, async and errors](#synchronization-async-and-errors)).
 - Limit checks with clear runtime errors: too many distinct buffers, a buffer too large to bind (User).
 - Multi-threaded native use: test it, and support it if it works (User).
 
@@ -272,10 +272,10 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 - Expression linearization, `switch`, constant folding, control-flow lowering, return-path handling ([Expressions and control flow](#expressions-and-control-flow)).
 - Structs, with layout verified against the host and WGSL layout attributes emitted ([Struct layout](#struct-layout)).
-- CWUA vector and matrix types (User) ([Vector and matrix types](#vector-and-matrix-types)).
-- f16 / `cw_f16` (User) ([Half precision](#half-precision)).
+- Koi vector and matrix types (User) ([Vector and matrix types](#vector-and-matrix-types)).
+- f16 / `koi_f16` (User) ([Half precision](#half-precision)).
 - Workgroup memory, barriers, all built-ins ([Globals, workgroup memory and built-ins](#globals-workgroup-memory-and-built-ins)).
-- Build-time WGSL validation with Tint linked into `cwua-device` (User), with errors mapped to C source lines ([Validation and diagnostics](#validation-and-diagnostics)).
+- Build-time WGSL validation with Tint linked into `koi-device` (User), with errors mapped to C source lines ([Validation and diagnostics](#validation-and-diagnostics)).
 
 **Done when:** a conformance suite of device programs (one per construct, plus a negative test for each rejected construct) passes on native and wasm.
 
@@ -300,9 +300,9 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 ### M6: Device math library
 
-**Goal:** `<cwua/math.h>`, with the same documented semantics and bounds on CPU and GPU.
+**Goal:** `<koi/math.h>`, with the same documented semantics and bounds on CPU and GPU.
 
-**Scope:** the accurate functions, the `cw_fast_*` variants, errors for disallowed `<math.h>` calls in device code, and a suite that measures ULP error on the CPU and the GPU ([Math library](#math-library)).
+**Scope:** the accurate functions, the `koi_fast_*` variants, errors for disallowed `<math.h>` calls in device code, and a suite that measures ULP error on the CPU and the GPU ([Math library](#math-library)).
 
 **Done when:** measured bounds meet the targets (User) on the CPU and on the available GPUs (RTX 2080 and lavapipe), on native and wasm.
 
@@ -312,13 +312,13 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 | ID | Investigation |
 |---|---|
-| I6.1 | Do GPU driver compilers reassociate CWUA's polynomial and range-reduction code enough to break the bounds? Measure on NVIDIA and lavapipe now, and on more vendors in M8. Result: they do (fixed by the opaque zero); in M8 the bounds held in Chrome and Firefox on the RTX 2080, a second compiler stack (Naga). No other vendors are available. |
+| I6.1 | Do GPU driver compilers reassociate Koi's polynomial and range-reduction code enough to break the bounds? Measure on NVIDIA and lavapipe now, and on more vendors in M8. Result: they do (fixed by the opaque zero); in M8 the bounds held in Chrome and Firefox on the RTX 2080, a second compiler stack (Naga). No other vendors are available. |
 
 ### M7: Graphics
 
-**Goal:** vertex and fragment shaders written in CWUA C, drawn into textures from host C, with textures and samplers usable from kernels too.
+**Goal:** vertex and fragment shaders written in Koi C, drawn into textures from host C, with textures and samplers usable from kernels too.
 
-**Scope:** `__vertex__` and `__fragment__` functions; varyings; hardware vertex attributes and vertex pulling; `cw_draw` with implicit, cached pipelines and the full WebGPU render state; render passes that CWUA begins or that wrap the program's own encoder; every WebGPU texture format; textures, storage textures and samplers as parameters of kernels and shaders; `cw_wait_frame()` ([Graphics](#graphics)). Windowing and presentation stay with the program (Claude → User).
+**Scope:** `__vertex__` and `__fragment__` functions; varyings; hardware vertex attributes and vertex pulling; `koi_draw` with implicit, cached pipelines and the full WebGPU render state; render passes that Koi begins or that wrap the program's own encoder; every WebGPU texture format; textures, storage textures and samplers as parameters of kernels and shaders; `koi_wait_frame()` ([Graphics](#graphics)). Windowing and presentation stay with the program (Claude → User).
 
 **Done when:** offscreen renders read back correctly on the RTX 2080, lavapipe and the three wasm configurations, covering attributes, instancing, indices, depth, stencil, multisampling, blending, several targets and textures in kernels (Claude → User: offscreen render and readback, no windowed tests).
 
@@ -346,8 +346,8 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope** (Claude, tentative)
 
-- **`cwua-device` crash after "type '<dependent type>' is not supported".** Invalid input such as calling `cw_global_id()` like a function reports that error, then crashes. It must report a clear error about the misuse and exit cleanly. Add the case to `tests/errors/`.
-- **The Asyncify stack size.** Emscripten's default of 4 KiB of unwound stack overflowed in the Unity tests and traps with `unreachable`. User programs with deep call stacks under a blocking call can hit the same trap. `cwuacc` links Asyncify programs with a larger default that a program's own `-sASYNCIFY_STACK_SIZE` overrides, and the size is documented.
+- **`koi-device` crash after "type '<dependent type>' is not supported".** Invalid input such as calling `koi_global_id()` like a function reports that error, then crashes. It must report a clear error about the misuse and exit cleanly. Add the case to `tests/errors/`.
+- **The Asyncify stack size.** Emscripten's default of 4 KiB of unwound stack overflowed in the Unity tests and traps with `unreachable`. User programs with deep call stacks under a blocking call can hit the same trap. `koicc` links Asyncify programs with a larger default that a program's own `-sASYNCIFY_STACK_SIZE` overrides, and the size is documented.
 - **Split the test files into Unity cases.** Each `tests/run/*.c` file is one large test. Splitting them at their commented sections gives failures that name what broke, and finer shards.
 - **The thread-teardown driver race.** The process-wide teardown lock added in M6 (a fix for a hang inside the NVIDIA 620.x driver) doesn't stop a program's own threads from exiting during teardown, so a narrower form of the race may remain. Try to reproduce it on the current NVIDIA driver; fix it if it reproduces, or record that it doesn't.
 
@@ -361,12 +361,12 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope**
 
-- **An arena is an ordinary buffer** (User): it comes from `cw_malloc` like any other, with the same size limits, and a program can have as many as it likes. Buffers have no type when allocated; a kernel decides how it binds one. A kernel parameter that is an arena binds its buffer as `array<u32>`, and the generated code reads and writes typed values through it (unpacking and `bitcast`) instead of indexing a typed array.
+- **An arena is an ordinary buffer** (User): it comes from `koi_malloc` like any other, with the same size limits, and a program can have as many as it likes. Buffers have no type when allocated; a kernel decides how it binds one. A kernel parameter that is an arena binds its buffer as `array<u32>`, and the generated code reads and writes typed values through it (unpacking and `bitcast`) instead of indexing a typed array.
 - **Pointers inside an arena are byte offsets** (Claude, tentative). Within an arena: `void *`, casts between pointer types, `NULL` and null checks, pointer comparison and subtraction, pointers stored in structs and arrays (as offsets in the same arena), and `p = cond ? a : b`.
 - **Each arena is its own binding** (Claude, tentative). WebGPU has no bindless buffers and no buffer addresses, so a pointer still can't move from one arena to another at run time: which arena a pointer is in is known at compile time, as for typed buffers ([Pointer model](#pointer-model)). The rule is lifted inside each arena.
 - **Arena parameters** (Claude → User): a `void *` parameter is always an arena, and the `__arena__` qualifier makes a typed pointer one (`__arena__ Node *head`).
 - **No atomics in arena data for now** (User).
-- **Arena allocators** (User): `cw_arena_allocator` is a struct, with functions that allocate inside an arena from device code. It needs atomics and a binding of its own for its state (such as an atomic offset), apart from the arena's data, so it is a separate thing from the arena: a kernel that is only given an arena buffer doesn't need one. How an allocator is passed to a kernel is part of the research.
+- **Arena allocators** (User): `koi_arena_allocator` is a struct, with functions that allocate inside an arena from device code. It needs atomics and a binding of its own for its state (such as an atomic offset), apart from the arena's data, so it is a separate thing from the arena: a kernel that is only given an arena buffer doesn't need one. How an allocator is passed to a kernel is part of the research.
 - **Research first**, written up as R7 before any code: the cost of untyped access against typed bindings, layouts for each type (packing, alignment, sub-word values), and how a kernel receives an arena allocator (its arena and its state binding).
 - Typed buffers stay the default. Programs that don't use arenas pay nothing.
 
@@ -386,11 +386,11 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope**
 
-- **A CPU context** (User: chosen at run time). The program picks it when it creates a context, through a `cw_init` option or `CWUA_ADAPTER=host` (Claude → User; `cpu` already means lavapipe), and can hold a CPU context and a GPU context at once: compute kernels run on the CPU while graphics run on a real GPU context (User). Its device memory is host memory, so data moves to a GPU context with ordinary copies.
-- **Compute only** (User): kernels, not vertex or fragment shaders. `cw_draw` on a CPU context returns `CW_ERROR_UNSUPPORTED`.
-- **Kernels run as compiled C** (Claude, tentative): device bodies are already compiled into the host binary, and built-ins such as `cw_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). A launch sets the built-ins and calls the kernel's host body once per invocation. Kernels can be stepped in an ordinary debugger.
+- **A CPU context** (User: chosen at run time). The program picks it when it creates a context, through a `koi_init` option or `KOI_ADAPTER=host` (Claude → User; `cpu` already means lavapipe), and can hold a CPU context and a GPU context at once: compute kernels run on the CPU while graphics run on a real GPU context (User). Its device memory is host memory, so data moves to a GPU context with ordinary copies.
+- **Compute only** (User): kernels, not vertex or fragment shaders. `koi_draw` on a CPU context returns `KOI_ERROR_UNSUPPORTED`.
+- **Kernels run as compiled C** (Claude, tentative): device bodies are already compiled into the host binary, and built-ins such as `koi_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). A launch sets the built-ins and calls the kernel's host body once per invocation. Kernels can be stepped in an ordinary debugger.
 - **Workgroups run in parallel on a thread pool natively** (User), and one at a time on wasm.
-- **Barriers run on `ucontext` fibers** (User): each invocation of a workgroup that calls `cw_barrier()` runs on its own fiber, switching at each barrier. Workgroup memory is per workgroup.
+- **Barriers run on `ucontext` fibers** (User): each invocation of a workgroup that calls `koi_barrier()` runs on its own fiber, switching at each barrier. Workgroup memory is per workgroup.
 - **Native and wasm** (User). wasm has no `ucontext`, so fibers there use Emscripten's fibers under Asyncify, and under JSPI one suspended call per invocation (I11.1).
 - The device pass still runs and still rejects everything it rejects today, so kernels for the CPU are also valid GPU code. The math library computes the same documented functions on the CPU, within the same bounds ([Math library](#math-library)).
 
@@ -410,11 +410,11 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope** (Claude, tentative)
 
-- A ring buffer, bound to every module that uses it. Device `printf` appends its format string's id and its arguments atomically. The host drains the buffer at sync points (`cw_device_synchronize`, blocking copies, event waits) and formats each record with the host's `printf`.
+- A ring buffer, bound to every module that uses it. Device `printf` appends its format string's id and its arguments atomically. The host drains the buffer at sync points (`koi_device_synchronize`, blocking copies, event waits) and formats each record with the host's `printf`.
 - Format strings are checked at compile time and moved to the host, so only ids and values reach the GPU. Allowed conversions follow the device types: `%d %i %u %x %X %o %c %f %e %g %a %p`, with widths and precisions; `%s` only with string literals.
-- `assert(cond)` records the file, line, condition and invocation ids, and the next sync returns a new `CW_ERROR_DEVICE_ASSERT` naming them. The kernel keeps running, since WGSL can't abort a dispatch. `NDEBUG` removes asserts, as on the host.
+- `assert(cond)` records the file, line, condition and invocation ids, and the next sync returns a new `KOI_ERROR_DEVICE_ASSERT` naming them. The kernel keeps running, since WGSL can't abort a dispatch. `NDEBUG` removes asserts, as on the host.
 - When the buffer is full, later records are dropped, and the runtime reports how many.
-- The buffer is 1 MiB by default, changeable with `cw_set_printf_buffer_size` (Claude → User).
+- The buffer is 1 MiB by default, changeable with `koi_set_printf_buffer_size` (Claude → User).
 - A failed assert blocks later launches until the error is read, like CUDA's sticky errors (User).
 - Output appears in the order it was written, which can vary between runs, as in CUDA (User).
 
@@ -429,12 +429,12 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 **Scope** (Claude, tentative)
 
 - Each object records its device functions and their calls in a note section next to its WGSL fragments.
-- At link, `cwuacc` reads the notes from every object and static-library member the linker uses, learning which members those are from a linker map file (User), and reports:
+- At link, `koicc` reads the notes from every object and static-library member the linker uses, learning which members those are from a linker map file (User), and reports:
   - recursion across files;
   - conflicting definitions of the same device function, struct or constant;
   - calls to device functions that no object defines;
   - vertex and fragment shaders used together whose varyings don't match.
-- Each error names both source locations. The runtime keeps its checks for programs linked without `cwuacc`.
+- Each error names both source locations. The runtime keeps its checks for programs linked without `koicc`.
 
 **Done when:** each case above gives a link error with both locations on native and wasm, and programs that link today still link.
 
@@ -446,12 +446,12 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope**
 
-- **Inline WGSL is a statement** (User), like inline assembly in C: `cw_wgsl("...");` can sit among the C statements of any device function, kernel or shader body, and its text is copied into the generated WGSL at that point.
-- **C names are written with a `$` prefix** (User): `$x` in the WGSL text means the C parameter or local `x`, and CWUA replaces it with the generated name (`v_x`). Inline WGSL sees values (scalars, vectors, structs); pointer and texture arguments are reachable only through explicit bindings (Claude → User).
-- **A `.wgsl` file as a function's body** (User): a declaration names a `.wgsl` file instead of giving a C body. The file holds the body, plus optional module-scope helpers (functions, structs, constants) under unique names, so they can't collide with generated code (Claude → User). `cwuacc` finds the file like an `#include` and lists it in dependency files, so `make` rebuilds when it changes.
-- **Every argument of a function with a `.wgsl` body is bound by hand** (User), with a macro on each parameter, for example `cw_binding(1, 0) const float *in`. That includes scalar and struct arguments, which are bound as `var<uniform>` at their binding; the runtime assigns no bindings for such a function.
+- **Inline WGSL is a statement** (User), like inline assembly in C: `koi_wgsl("...");` can sit among the C statements of any device function, kernel or shader body, and its text is copied into the generated WGSL at that point.
+- **C names are written with a `$` prefix** (User): `$x` in the WGSL text means the C parameter or local `x`, and Koi replaces it with the generated name (`v_x`). Inline WGSL sees values (scalars, vectors, structs); pointer and texture arguments are reachable only through explicit bindings (Claude → User).
+- **A `.wgsl` file as a function's body** (User): a declaration names a `.wgsl` file instead of giving a C body. The file holds the body, plus optional module-scope helpers (functions, structs, constants) under unique names, so they can't collide with generated code (Claude → User). `koicc` finds the file like an `#include` and lists it in dependency files, so `make` rebuilds when it changes.
+- **Every argument of a function with a `.wgsl` body is bound by hand** (User), with a macro on each parameter, for example `koi_binding(1, 0) const float *in`. That includes scalar and struct arguments, which are bound as `var<uniform>` at their binding; the runtime assigns no bindings for such a function.
 - **C kernels can use explicit bindings too** (Claude → User), with the same macro, for example to share bind groups with the program's own pipelines. Parameters without one are bound by the runtime as today ([Binding model and aliasing](#binding-model-and-aliasing)).
-- **Host side and the CPU runtime** (Claude → User): a function whose body is WGSL can have an optional C body, used by the CPU runtime (M11). Without one, launching it on a CPU context returns `CW_ERROR_UNSUPPORTED`.
+- **Host side and the CPU runtime** (Claude → User): a function whose body is WGSL can have an optional C body, used by the CPU runtime (M11). Without one, launching it on a CPU context returns `KOI_ERROR_UNSUPPORTED`.
 - The device pass checks what it can (the WGSL text parses, every `$name` exists), and Tint validates the module. Errors point into the C source or the `.wgsl` file, with its line numbers.
 - Works for kernels and for vertex and fragment shaders, on native, wasm and both browsers.
 
@@ -461,13 +461,13 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 ### M15: SIMD vector math on the host
 
-**Goal:** the vector and matrix types and functions of `<cwua/vec.h>` (`cw_f32_4`, `cw_f32_4x4`, ...) use SIMD instructions in host code where the target has them, on x86, ARM and WebAssembly, with a scalar fallback everywhere else (User).
+**Goal:** the vector and matrix types and functions of `<koi/vec.h>` (`koi_f32_4`, `koi_f32_4x4`, ...) use SIMD instructions in host code where the target has them, on x86, ARM and WebAssembly, with a scalar fallback everywhere else (User).
 
 **Scope**
 
 - **Same types, faster bodies** (Claude). The types keep their layouts, which match WGSL's, so structs still copy between host and device unchanged. Only the host-pass function bodies change. Device code is unaffected: there the functions are WGSL operators.
 - **Instruction sets** (User: ARM, x86, WASM; Claude: which): SSE2 on x86-64, which every x86-64 CPU has, using SSE4.1 and SSSE3 instructions when the build enables them (`-msse4.1`, `-march=native`); NEON on AArch64; SIMD128 on WebAssembly (`-msimd128`). Each is used when the compiler targets it, with no runtime dispatch, since the functions are inline.
-- **Scalar fallback** (User): plain C on other targets (32-bit ARM, RISC-V, ...), or everywhere when `CW_NO_SIMD` is defined before including `cwua.h`. `CW_SIMD` names the instruction set in use, so programs and tests can tell.
+- **Scalar fallback** (User): plain C on other targets (32-bit ARM, RISC-V, ...), or everywhere when `KOI_NO_SIMD` is defined before including `koi.h`. `KOI_SIMD` names the instruction set in use, so programs and tests can tell.
 - **Same results** (Claude). The SIMD and scalar versions give bit-identical results. Component-wise operations are single IEEE operations either way, `min`, `max` and `clamp` select exactly as the C conditionals do, and sums (dot products, lengths, matrix products) add in the same order. FMA is not used, since it rounds differently. The one remaining difference is the compiler's own contraction of the scalar code (`-ffp-contract`).
 - **Covered:** float, int and uint vectors of 2, 3 and 4 components (arithmetic, `scale`, `neg`, `abs`, `dot`, `min`, `max`, `clamp`, `length`, `normalize`, `lerp`, `cross`) and the float matrices (`mul` with vectors and matrices, `transpose`). Constructors stay plain initializers, which compilers already turn into vector moves. Integer division stays scalar (no SIMD instruction). Half vectors use native f16 lanes with the Armv8.2 FP16 extension, and f32 lanes rounded to f16 after every operation with x86 F16C or plain AArch64 (exact, since f32 has enough bits). They stay scalar on WebAssembly and on x86 without F16C. The plain C rounds each intermediate half result too, so all paths agree with each other and with WGSL's per-operation f16 rounding.
 - **Tests:** each operation over many inputs, compiled with and without SIMD into one program that compares the results bit for bit: natively for SSE2, SSE4.1 and AVX2 builds, for AArch64 under qemu-user, and for wasm with SIMD128 under node. The runtime tests run with SIMD on (natively by default, and with `-msimd128` for wasm and the browsers).
@@ -476,20 +476,20 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M9.
 
-### M16: Single-header cwua.h
+### M16: Single-header koi.h
 
-**Goal:** all of CWUA's C side in one STB-style file, `cwua.h`, at the root of the repository (User).
+**Goal:** all of Koi's C side in one STB-style file, `koi.h`, at the root of the repository (User).
 
 **Scope**
 
-- **Layout** (User): the definitions inside an `#ifndef CWUA_H` include guard, then the implementation (the runtime) inside `#ifdef CWUA_IMPLEMENTATION` and `#ifndef CWUA_IMPLEMENTED`, outside the include guard.
-- **What it holds** (Claude): the former `cwua.h`, `cwua/vec.h`, `cwua/graphics.h`, `cwua/math.h`, `cwua/math_tables.h` and `cwua/internal.h` as sections, followed by `runtime/*.c` and `rt.h`. The sub-headers are gone, with no compatibility stubs (User: nothing has been released).
-- **`cwuacc` builds the implementation** (User). Programs never define `CWUA_IMPLEMENTATION`, which differs from usual STB libraries, since `cwuacc` already drives every compile and link. At link time `cwuacc` compiles `cwua.h` with `CWUA_IMPLEMENTATION` and `_GNU_SOURCE` for the target, with the code-generation flags of the link command (`-O`, `-g`, `-fsanitize`, `-m`, target and sysroot), and links the object. `libcwua` is gone.
-- **Cache** (Claude): the compiled runtime is cached in `$CWUA_CACHE_DIR` (default `$XDG_CACHE_HOME/cwua` or `~/.cache/cwua`), keyed by a hash of `cwua.h`, the compiler and the flags. A file lock makes parallel links compile it once.
+- **Layout** (User): the definitions inside an `#ifndef KOI_H` include guard, then the implementation (the runtime) inside `#ifdef KOI_IMPLEMENTATION` and `#ifndef KOI_IMPLEMENTED`, outside the include guard.
+- **What it holds** (Claude): the former `koi.h`, `koi/vec.h`, `koi/graphics.h`, `koi/math.h`, `koi/math_tables.h` and `koi/internal.h` as sections, followed by `runtime/*.c` and `rt.h`. The sub-headers are gone, with no compatibility stubs (User: nothing has been released).
+- **`koicc` builds the implementation** (User). Programs never define `KOI_IMPLEMENTATION`, which differs from usual STB libraries, since `koicc` already drives every compile and link. At link time `koicc` compiles `koi.h` with `KOI_IMPLEMENTATION` and `_GNU_SOURCE` for the target, with the code-generation flags of the link command (`-O`, `-g`, `-fsanitize`, `-m`, target and sysroot), and links the object. `libkoi` is gone.
+- **Cache** (Claude): the compiled runtime is cached in `$KOI_CACHE_DIR` (default `$XDG_CACHE_HOME/koi` or `~/.cache/koi`), keyed by a hash of `koi.h`, the compiler and the flags. A file lock makes parallel links compile it once.
 - **Requirements** (User): C11 and the platform's system headers. The definitions compile cleanly for user code under `-std=c11 -Wall -Wextra` (they use GNU extensions such as `__typeof__` and `__VA_OPT__`, as before).
-- **Generated sections** (Claude): `tools/gen-vec.py`, `tools/gen-graphics.py` and `tools/gen-math-tables.py` rewrite their marked regions of `cwua.h` in place.
-- **JSPI hook** (User): `cwua_jspi.js` stays a separate file that `cwuacc` adds when linking for wasm. It is a link-time hook, not library code.
-- **Tests:** the existing suite, which now builds through the single header, plus a header test: user code under `-std=c11 -Wall -Wextra -Werror` (Clang and gcc), the implementation compiling cleanly (natively and for wasm), and a file that includes `cwua.h` twice with `CWUA_IMPLEMENTATION`.
+- **Generated sections** (Claude): `tools/gen-vec.py`, `tools/gen-graphics.py` and `tools/gen-math-tables.py` rewrite their marked regions of `koi.h` in place.
+- **JSPI hook** (User): `koi_jspi.js` stays a separate file that `koicc` adds when linking for wasm. It is a link-time hook, not library code.
+- **Tests:** the existing suite, which now builds through the single header, plus a header test: user code under `-std=c11 -Wall -Wextra -Werror` (Clang and gcc), the implementation compiling cleanly (natively and for wasm), and a file that includes `koi.h` twice with `KOI_IMPLEMENTATION`.
 
 **Done when:** the repository has one header and no runtime sources, and every test passes through it.
 
@@ -503,79 +503,79 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 - **Low-level API, the default** (User): raw WebGPU types everywhere.
   - A texture parameter is a `WGPUTextureView` and a sampler parameter is a `WGPUSampler`. An attribute on the parameter gives the WGSL type (User; spellings Claude → User):
-    - `cw_texture_type(dim, sample)`. `dim` is `1d`, `2d`, `2d_array`, `cube`, `cube_array`, `3d` or `2d_ms`. `sample` is `f32`, `i32`, `u32` or `depth`.
-    - `cw_storage_texture_type(dim, format)` or `cw_storage_texture_type(dim, format, access)`. Without `access`, it is inferred from the uses, as today (Claude).
-    - `cw_sampler_type(filtering | nonfiltering | comparison)`. A sampler parameter without the attribute is a filtering sampler.
-  - A `WGPUTextureView` parameter without `cw_texture_type` or `cw_storage_texture_type` is a compile error (Claude → User), since CWUA can't guess a texture's dimension.
-  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(cw_context_get_device(cw_get_context()), …)`) and releases them. Destroying the context doesn't touch them. `cw_texture_wrap`, `cw_texture_get_texture` and the context's texture list go.
-  - Copies take WebGPU's types: `cw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *dst, const WGPUExtent3D *size, const void *src, …)` and `cw_memcpy_from_texture`. CWUA still infers whether the pointer is host or device memory, and reads into host memory block, as with `cw_memcpy` (Claude).
-  - Render-pass attachments take a `WGPUTextureView` with its format and sample count (User). The `texture` field of `cw_color_attachment` goes.
+    - `koi_texture_type(dim, sample)`. `dim` is `1d`, `2d`, `2d_array`, `cube`, `cube_array`, `3d` or `2d_ms`. `sample` is `f32`, `i32`, `u32` or `depth`.
+    - `koi_storage_texture_type(dim, format)` or `koi_storage_texture_type(dim, format, access)`. Without `access`, it is inferred from the uses, as today (Claude).
+    - `koi_sampler_type(filtering | nonfiltering | comparison)`. A sampler parameter without the attribute is a filtering sampler.
+  - A `WGPUTextureView` parameter without `koi_texture_type` or `koi_storage_texture_type` is a compile error (Claude → User), since Koi can't guess a texture's dimension.
+  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(koi_context_get_device(koi_get_context()), …)`) and releases them. Destroying the context doesn't touch them. `koi_texture_wrap`, `koi_texture_get_texture` and the context's texture list go.
+  - Copies take WebGPU's types: `koi_memcpy_to_texture(const WGPUTexelCopyTextureInfo *dst, const WGPUExtent3D *size, const void *src, …)` and `koi_memcpy_from_texture`. Koi still infers whether the pointer is host or device memory, and reads into host memory block, as with `koi_memcpy` (Claude).
+  - Render-pass attachments take a `WGPUTextureView` with its format and sample count (User). The `texture` field of `koi_color_attachment` goes.
 - **Layouts without queries** (Claude). WebGPU can't report a view's format or dimension, or a sampler's type, so bind group layouts come from the shader:
   - Depth, signed and unsigned textures come from the parameter's type.
   - A float texture is filterable when the shader samples it, and unfilterable when it only loads from it or samples it only with a `nonfiltering` sampler.
   - The sampler's binding type comes from its attribute. A filtering slot also accepts a sampler that doesn't filter.
-- **Errors for raw views** (Claude → User). CWUA can't check a raw view against its parameter, so a mismatch is a WebGPU validation error, reported at the next synchronizing call. With `CWUA_VALIDATE=1`, the runtime wraps bind-group creation in WebGPU error scopes and adds the kernel or shader and the parameter name to the message.
+- **Errors for raw views** (Claude → User). Koi can't check a raw view against its parameter, so a mismatch is a WebGPU validation error, reported at the next synchronizing call. With `KOI_VALIDATE=1`, the runtime wraps bind-group creation in WebGPU error scopes and adds the kernel or shader and the parameter name to the message.
 - **High-level API, opt-in** (User; shape Claude → User):
-  - `cw_texture` is a value struct with public raw handles: `typedef struct cw_texture { WGPUTexture texture; WGPUTextureView view; } cw_texture;`. The program passes `tex.view` to kernels, shaders and render passes, and `tex.texture` to WebGPU.
-  - `cw_texture_create(&desc, &tex)` keeps today's defaults (usage flags, mip and layer counts, format features). `cw_texture_view` (mip levels, layers, format) returns another `cw_texture` sharing the storage. `cw_texture_destroy` releases both handles.
-  - Copies to and from a `cw_texture` stay as simple as before: `cw_texture_write` and `cw_texture_read` take an optional region relative to the texture's first mip level and layer (Claude).
-  - Typedef shorthands name the WGSL type, as today: `cw_texture2d`, `cw_itexture2d`, `cw_depth_texture_cube`, `cw_storage_texture2d` with `__texture_format__`, `cw_sampler`, `cw_sampler_comparison`, plus a new `cw_sampler_nonfiltering` (User). Each is a `WGPUTextureView` or `WGPUSampler` with the matching attribute, so one kernel can mix both spellings (User).
-  - `cw_sampler_create` returns a `WGPUSampler` with CWUA's defaults (a zero `lodMaxClamp` means 32, a zero `maxAnisotropy` means 1). Samplers need no other high-level object (Claude).
-- **The registry** (Claude → User) is how the high-level API works, and programs never see it. The runtime records every view that a `cw_texture` hands out, with its texture's metadata, and removes the record when it releases the view, so a reused pointer can't match a stale record. When a recorded view is an argument:
-  - CWUA checks it against the parameter and names the parameter in errors, as today;
+  - `koi_texture` is a value struct with public raw handles: `typedef struct koi_texture { WGPUTexture texture; WGPUTextureView view; } koi_texture;`. The program passes `tex.view` to kernels, shaders and render passes, and `tex.texture` to WebGPU.
+  - `koi_texture_create(&desc, &tex)` keeps today's defaults (usage flags, mip and layer counts, format features). `koi_texture_view` (mip levels, layers, format) returns another `koi_texture` sharing the storage. `koi_texture_destroy` releases both handles.
+  - Copies to and from a `koi_texture` stay as simple as before: `koi_texture_write` and `koi_texture_read` take an optional region relative to the texture's first mip level and layer (Claude).
+  - Typedef shorthands name the WGSL type, as today: `koi_texture2d`, `koi_itexture2d`, `koi_depth_texture_cube`, `koi_storage_texture2d` with `__texture_format__`, `koi_sampler`, `koi_sampler_comparison`, plus a new `koi_sampler_nonfiltering` (User). Each is a `WGPUTextureView` or `WGPUSampler` with the matching attribute, so one kernel can mix both spellings (User).
+  - `koi_sampler_create` returns a `WGPUSampler` with Koi's defaults (a zero `lodMaxClamp` means 32, a zero `maxAnisotropy` means 1). Samplers need no other high-level object (Claude).
+- **The registry** (Claude → User) is how the high-level API works, and programs never see it. The runtime records every view that a `koi_texture` hands out, with its texture's metadata, and removes the record when it releases the view, so a reused pointer can't match a stale record. When a recorded view is an argument:
+  - Koi checks it against the parameter and names the parameter in errors, as today;
   - it binds a view of the shape the parameter needs from its cache instead, for example a cube view of a 6-layer texture or the depth-only view of a depth-stencil texture (User);
   - as a render attachment, its format and sample count can be left out (User).
   
   Views the program made itself are never recorded and pass through untouched.
-- **Builtins** such as `cw_texture_cube_sample` accept either spelling. The device pass checks the attribute, so calling a cube function on a parameter declared 2D is a compile error (Claude → User).
-- **Tests:** the texture, sampler, render-pass and copy tests run with raw WebGPU objects and with `cw_texture`, including mixed spellings, a cube and a depth-only view swapped in by the registry, a non-filtering sampler of an `r32float` texture, the compile errors (a missing attribute, a builtin of the wrong shape) and a `CWUA_VALIDATE=1` error naming its parameter. `examples/basics/triangle.c` uses the high-level API, and a new example draws with raw WebGPU objects.
+- **Builtins** such as `koi_texture_cube_sample` accept either spelling. The device pass checks the attribute, so calling a cube function on a parameter declared 2D is a compile error (Claude → User).
+- **Tests:** the texture, sampler, render-pass and copy tests run with raw WebGPU objects and with `koi_texture`, including mixed spellings, a cube and a depth-only view swapped in by the registry, a non-filtering sampler of an `r32float` texture, the compile errors (a missing attribute, a builtin of the wrong shape) and a `KOI_VALIDATE=1` error naming its parameter. `examples/basics/triangle.c` uses the high-level API, and a new example draws with raw WebGPU objects.
 
-**Done when:** every texture and sampler feature works through raw WebGPU types and through `cw_texture`, on native, wasm and both browsers, and the tests above pass.
+**Done when:** every texture and sampler feature works through raw WebGPU types and through `koi_texture`, on native, wasm and both browsers, and the tests above pass.
 
 **Depends on:** M16.
 
 ### M18: Command encoders and render passes on the thread
 
-**Goal:** compute launches, copies and draws are recorded into one command encoder (CWUA's or the program's) and submitted together. The pending encoder and the current render pass are thread-local, like the current context, so `cw_launch` and the copy functions keep their signatures (User).
+**Goal:** compute launches, copies and draws are recorded into one command encoder (Koi's or the program's) and submitted together. The pending encoder and the current render pass are thread-local, like the current context, so `koi_launch` and the copy functions keep their signatures (User).
 
 **Scope**
 
-- **A pending encoder per thread** (User): the first launch, upload, device copy, `cw_memset`, texture write or draw on a thread creates a CWUA command encoder for that thread and the current context, and later calls record into it. There is no `cw_begin`, `cw_abort` or "end" call (User).
+- **A pending encoder per thread** (User): the first launch, upload, device copy, `koi_memset`, texture write or draw on a thread creates a Koi command encoder for that thread and the current context, and later calls record into it. There is no `koi_begin`, `koi_abort` or "end" call (User).
 - **Submitting** (User):
-  - `cw_submit()` submits the calling thread's pending encoder.
-  - Calls that need submitted work submit it first, instead of failing: reads into host memory (`cw_memcpy`, `cw_memcpy_async`, `cw_texture_read`, `cw_memcpy_from_texture`, `cw_arena_allocator_used`), `cw_device_synchronize`, `cw_event_record`, `cw_event_wait` and `cw_wait_frame`. An unaligned upload or copy submits and then merges its edges through the host, as before.
-  - An optional limit submits automatically after a number of recorded commands. It defaults to no limit (User). It is set with `cw_set_submit_limit(commands)` for the current context, or `CWUA_SUBMIT_COMMANDS` (Claude). There is no byte limit: uploads submit the pending encoder and then do a queue write, so nothing is staged in it (User).
-- **Threads** (User): each thread's pending work is its own. Another thread sees it only after this thread submits it, by `cw_submit` or a call that submits, so threads that hand work to each other submit first. `cw_device_synchronize` waits for the work submitted so far, which includes the calling thread's pending encoder but not other threads'. A thread's pending encoder is submitted when the thread exits (Claude).
-- **Ordering:** device copies are recorded into the encoder. An upload from host memory (to a buffer or a texture) submits the pending encoder and then uses a queue write, so it lands after the work before it and the source can be reused at once (User). Into the program's encoder, which CWUA can't submit, the data goes into a staging buffer by a queue write and a copy is recorded (Claude).
-- **Launches** (User): consecutive launches share one compute pass in CWUA's encoder. In the program's encoder each launch gets its own compute pass, closed before `cw_launch` returns, so the program can record its own commands between CWUA calls.
+  - `koi_submit()` submits the calling thread's pending encoder.
+  - Calls that need submitted work submit it first, instead of failing: reads into host memory (`koi_memcpy`, `koi_memcpy_async`, `koi_texture_read`, `koi_memcpy_from_texture`, `koi_arena_allocator_used`), `koi_device_synchronize`, `koi_event_record`, `koi_event_wait` and `koi_wait_frame`. An unaligned upload or copy submits and then merges its edges through the host, as before.
+  - An optional limit submits automatically after a number of recorded commands. It defaults to no limit (User). It is set with `koi_set_submit_limit(commands)` for the current context, or `KOI_SUBMIT_COMMANDS` (Claude). There is no byte limit: uploads submit the pending encoder and then do a queue write, so nothing is staged in it (User).
+- **Threads** (User): each thread's pending work is its own. Another thread sees it only after this thread submits it, by `koi_submit` or a call that submits, so threads that hand work to each other submit first. `koi_device_synchronize` waits for the work submitted so far, which includes the calling thread's pending encoder but not other threads'. A thread's pending encoder is submitted when the thread exits (Claude).
+- **Ordering:** device copies are recorded into the encoder. An upload from host memory (to a buffer or a texture) submits the pending encoder and then uses a queue write, so it lands after the work before it and the source can be reused at once (User). Into the program's encoder, which Koi can't submit, the data goes into a staging buffer by a queue write and a copy is recorded (Claude).
+- **Launches** (User): consecutive launches share one compute pass in Koi's encoder. In the program's encoder each launch gets its own compute pass, closed before `koi_launch` returns, so the program can record its own commands between Koi calls.
 - **Low-level encoders** (User):
-  - `cw_set_command_encoder(WGPUCommandEncoder)` makes the program's encoder current (NULL clears it), after submitting the thread's pending CWUA encoder. CWUA records into the program's encoder and never finishes, submits or releases it. While it is set, calls that need submitted work return an error.
-  - `cw_get_command_encoder()` returns the program's encoder, or CWUA's pending one (created if there is none), so the program can record its own commands in order with CWUA's (User). It is NULL on CPU contexts.
-  - The program calls `cw_submit()` before its own queue operations (`wgpuQueueSubmit`, `wgpuQueueWriteBuffer`, `wgpuSurfacePresent`) when they must come after CWUA's pending work.
+  - `koi_set_command_encoder(WGPUCommandEncoder)` makes the program's encoder current (NULL clears it), after submitting the thread's pending Koi encoder. Koi records into the program's encoder and never finishes, submits or releases it. While it is set, calls that need submitted work return an error.
+  - `koi_get_command_encoder()` returns the program's encoder, or Koi's pending one (created if there is none), so the program can record its own commands in order with Koi's (User). It is NULL on CPU contexts.
+  - The program calls `koi_submit()` before its own queue operations (`wgpuQueueSubmit`, `wgpuQueueWriteBuffer`, `wgpuSurfacePresent`) when they must come after Koi's pending work.
 - **Render passes are implicit** (User):
-  - `cw_draw(vs, fs, config, (vs args), (fs args))`, `cw_draw_prepare` and `cw_draw_depth_only` lose their pass argument. The config names the targets: `.color[i]` (`cw_color_attachment`: view, format, sample count, resolve view, depth slice, `discard`, and the target's `blend` and `write_mask`, which replace `cw_color_target`) and `.depth` (`cw_depth_stencil_attachment`: view, format, sample count, read-only flags, `discard`) (Claude → User).
+  - `koi_draw(vs, fs, config, (vs args), (fs args))`, `koi_draw_prepare` and `koi_draw_depth_only` lose their pass argument. The config names the targets: `.color[i]` (`koi_color_attachment`: view, format, sample count, resolve view, depth slice, `discard`, and the target's `blend` and `write_mask`, which replace `koi_color_target`) and `.depth` (`koi_depth_stencil_attachment`: view, format, sample count, read-only flags, `discard`) (Claude → User).
   - Consecutive draws to the same targets (the same views, resolve views, depth slices and flags) share one render pass in the pending encoder. A draw to other targets, or anything else recorded or submitted, ends it (User, Claude).
-  - Draws load and store their targets. `cw_texture_clear(view, color)` and `cw_clear_depth(view, format, depth, stencil)` clear them: a pending clear becomes the next pass's load operation on that target, or gets a pass of its own (User). `cw_clear_depth` takes the format, which a `cw_texture`'s view can leave out, to know the aspects (Claude).
+  - Draws load and store their targets. `koi_texture_clear(view, color)` and `koi_clear_depth(view, format, depth, stencil)` clear them: a pending clear becomes the next pass's load operation on that target, or gets a pass of its own (User). `koi_clear_depth` takes the format, which a `koi_texture`'s view can leave out, to know the aspects (Claude).
   - The dynamic state moves into the config: `viewport`, `scissor`, `stencil_reference`, `blend_constant`, where zero means the default (User). A draw that goes back to a default viewport or scissor starts a new pass, since WebGPU resets them only per pass (Claude).
-  - `cw_render_pass_begin`, `cw_render_pass_end`, `cw_render_pass_wrap`, the `cw_render_pass` type, `cw_render_pass_desc` and the `cw_render_pass_set_*` forwards go (User).
-  - The program's own render pass (for occlusion queries, timestamps or other load operations): `cw_set_render_pass(WGPURenderPassEncoder, const cw_render_targets *)` makes it current (NULL clears it), and draws whose config names no targets go into it. While it is current, launches, copies and calls that need submitted work return an error, since CWUA can't end it (User). `cw_render_targets` gives the formats and sample count WebGPU can't report.
-  - `cw_get_render_pass()` returns the current `WGPURenderPassEncoder`: the program's, or CWUA's for the latest draws (Claude).
-- **Device memory in WebGPU commands** (User): `cw_get_buffer(ptr, &buffer, &offset)` returns the WebGPU buffer and offset of a device pointer, for the program's own copies, bind groups and pipelines.
-- **Errors** (Claude): calls return argument and pipeline errors at once, as now. Validation errors in CWUA's encoder are collected when it is submitted and reported by the next synchronizing call. Errors in the program's encoder surface when the program finishes and submits it. Device `printf` and `assert` output is printed by the next synchronizing call.
+  - `koi_render_pass_begin`, `koi_render_pass_end`, `koi_render_pass_wrap`, the `koi_render_pass` type, `koi_render_pass_desc` and the `koi_render_pass_set_*` forwards go (User).
+  - The program's own render pass (for occlusion queries, timestamps or other load operations): `koi_set_render_pass(WGPURenderPassEncoder, const koi_render_targets *)` makes it current (NULL clears it), and draws whose config names no targets go into it. While it is current, launches, copies and calls that need submitted work return an error, since Koi can't end it (User). `koi_render_targets` gives the formats and sample count WebGPU can't report.
+  - `koi_get_render_pass()` returns the current `WGPURenderPassEncoder`: the program's, or Koi's for the latest draws (Claude).
+- **Device memory in WebGPU commands** (User): `koi_get_buffer(ptr, &buffer, &offset)` returns the WebGPU buffer and offset of a device pointer, for the program's own copies, bind groups and pipelines.
+- **Errors** (Claude): calls return argument and pipeline errors at once, as now. Validation errors in Koi's encoder are collected when it is submitted and reported by the next synchronizing call. Errors in the program's encoder surface when the program finishes and submits it. Device `printf` and `assert` output is printed by the next synchronizing call.
 - **Contexts** (Claude): the pending encoder and render pass belong to the context current when they were made. A call on another context submits the pending encoder first (an error while a render pass is current). Destroying a context drops every thread's pending encoder for it.
-- **CPU contexts** (User: the compute API runs correctly on CPU and GPU): launches and copies run at once, so there is never pending work and `cw_submit` does nothing. The rules that can make a call fail on a GPU (the program's encoder set, a render pass current) can't arise there, since `cw_set_command_encoder` and the graphics API need a GPU (Claude).
+- **CPU contexts** (User: the compute API runs correctly on CPU and GPU): launches and copies run at once, so there is never pending work and `koi_submit` does nothing. The rules that can make a call fail on a GPU (the program's encoder set, a render pass current) can't arise there, since `koi_set_command_encoder` and the graphics API need a GPU (Claude).
 - **Tests:**
-  - one encoder holding a compute pass that writes a vertex buffer, a render pass that draws from it, and a second compute pass that reads the rendered texture, submitted once, with CWUA's encoder and with the program's;
+  - one encoder holding a compute pass that writes a vertex buffer, a render pass that draws from it, and a second compute pass that reads the rendered texture, submitted once, with Koi's encoder and with the program's;
   - several launches with different arguments and uploads between them, landing in order before one submit, and a read that submits;
   - the submit limits;
   - the read and synchronize errors with the program's encoder or render pass current;
   - implicit passes: draws to the same targets sharing a pass, a launch ending it, clears folded into a pass or recorded on their own, dynamic state in the config;
-  - `cw_get_buffer` and `cw_get_command_encoder` used for the program's own commands;
+  - `koi_get_buffer` and `koi_get_command_encoder` used for the program's own commands;
   - `printf` from a launch in the pending encoder;
-  - one thread's pending work, visible to another after `cw_submit`;
+  - one thread's pending work, visible to another after `koi_submit`;
   - the compute tests on CPU contexts, unchanged.
 
-**Done when:** compute and graphics work recorded into one encoder, CWUA's or the program's, gives the same results as before on native, wasm and both browsers, and the compute API behaves the same on CPU contexts.
+**Done when:** compute and graphics work recorded into one encoder, Koi's or the program's, gives the same results as before on native, wasm and both browsers, and the compute API behaves the same on CPU contexts.
 
 **Depends on:** M17.
 
@@ -660,25 +660,25 @@ The sections below follow the milestone order.
 
 | Component | Language | Role |
 |---|---|---|
-| `cwuacc` | C++ (User) | The compiler driver, a drop-in for `cc`. Runs the device pass, the host compiler and the linker. Never touches WebGPU. |
-| `cwua-device` | C++ (User) | The device compiler: a Clang plugin, also built as a standalone binary ([LLVM pin and distribution](#llvm-pin-and-distribution)) |
-| `cwua.h` | C11 (User) | The one header: API, definitions, and the runtime (its implementation part, which `cwuacc` compiles and links). Read by both passes. The runtime drives WebGPU through Dawn's C API. |
+| `koicc` | C++ (User) | The compiler driver, a drop-in for `cc`. Runs the device pass, the host compiler and the linker. Never touches WebGPU. |
+| `koi-device` | C++ (User) | The device compiler: a Clang plugin, also built as a standalone binary ([LLVM pin and distribution](#llvm-pin-and-distribution)) |
+| `koi.h` | C11 (User) | The one header: API, definitions, and the runtime (its implementation part, which `koicc` compiles and links). Read by both passes. The runtime drives WebGPU through Dawn's C API. |
 
 #### Compile pipeline
 
-![cwuacc compile pipeline: device pass, host pass, stub compile, merge](diagrams/compile.svg)
+![koicc compile pipeline: device pass, host pass, stub compile, merge](diagrams/compile.svg)
 
-For each `cwuacc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike):
+For each `koicc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike):
 
-1. **Device pass:** `clang -fsyntax-only -w -D__CW_DEVICE__ -fplugin=cwua-device …`, with the user's preprocessor flags and the host's target.
+1. **Device pass:** `clang -fsyntax-only -w -D__KOI_DEVICE__ -fplugin=koi-device …`, with the user's preprocessor flags and the host's target.
    - It checks the host/device rules over the whole translation unit.
    - It translates device code to WGSL and writes `foo.stub.c`, which holds the WGSL fragments, a registration constructor, the kernel launch stubs and the link anchors.
-   - It is the only source of CWUA errors. `-w` stops it from repeating the host compiler's warnings.
+   - It is the only source of Koi errors. `-w` stops it from repeating the host compiler's warnings.
 2. **Host pass:** the user's compiler compiles the unmodified source.
 3. **Stub compile:** the host compiler compiles `foo.stub.c`.
 4. **Merge:** `cc -r` combines the host and stub objects into the single `foo.o` that build systems expect.
 
-**Link:** `cwuacc` calls the host's **C++** driver (`c++` or `em++`), because Dawn and emdawnwebgpu are C++ (R4). It adds the runtime (`cwua.h` compiled with `CWUA_IMPLEMENTATION`, cached) and Dawn.
+**Link:** `koicc` calls the host's **C++** driver (`c++` or `em++`), because Dawn and emdawnwebgpu are C++ (R4). It adds the runtime (`koi.h` compiled with `KOI_IMPLEMENTATION`, cached) and Dawn.
 
 **Flag handling** (R1-F1, in M1):
 - `-MD`/`-MF` and other dependency flags go only to the host pass, so the device pass never overwrites dependency files.
@@ -688,16 +688,16 @@ For each `cwuacc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike)
 
 #### Attributes and the plugin-free host pass
 
-`cwua.h` defines the CWUA keywords one way for the device pass (plugin-registered attributes) and another way for the host pass (plain C). The full table is in [R1](../research/r1-toolchain.md#attributes). Consequences:
+`koi.h` defines the Koi keywords one way for the device pass (plugin-registered attributes) and another way for the host pass (plain C). The full table is in [R1](../research/r1-toolchain.md#attributes). Consequences:
 
 - **Any C compiler can be the host compiler**, including emcc, whose Clang is a trunk build no plugin could target (Claude → User).
-- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `cw_global_id` exist on the host as `_Thread_local` variables in the runtime. This keeps the door open for a CPU runtime ([M11](#m11-cpu-runtime)).
+- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `koi_global_id` exist on the host as `_Thread_local` variables in the runtime. This keeps the door open for a CPU runtime ([M11](#m11-cpu-runtime)).
 - **Kernels must have external linkage.** The launch stub is a global symbol (User).
 - **User code must also parse with Clang**, because the device pass reads every file. gcc-only extensions such as nested functions fail (R1-F3; documented limitation).
 
 #### Launch macro
 
-`cw_launch(kernel, groups, args...)` is one macro with the launch configuration first (User). It declares the generated stub with `__typeof__(kernel)`, so arguments are converted and type-checked exactly as in a direct call to the kernel. `groups` goes into a thread-local slot that the stub reads straight away. `__typeof__` is a GNU extension supported by gcc, Clang and emcc, and is standard in C23 ([R1](../research/r1-toolchain.md#launch-macro)).
+`koi_launch(kernel, groups, args...)` is one macro with the launch configuration first (User). It declares the generated stub with `__typeof__(kernel)`, so arguments are converted and type-checked exactly as in a direct call to the kernel. `groups` goes into a thread-local slot that the stub reads straight away. `__typeof__` is a GNU extension supported by gcc, Clang and emcc, and is standard in C23 ([R1](../research/r1-toolchain.md#launch-macro)).
 
 #### Device linking
 
@@ -717,7 +717,7 @@ Generated names are prefixed by kind (`f_` functions, `S_` structs, `v_` locals,
 #### LLVM pin and distribution
 
 - **One supported LLVM major version, upgraded deliberately** (User). Currently LLVM 21.1.8. The device pass always uses that pinned Clang, whatever the host compiler.
-- **Release builds:** a standalone `cwua-device` with Clang's libraries statically linked. **Development builds:** a `.so` plugin loaded into the developer's Clang 21. Both come from the same source (Claude → User).
+- **Release builds:** a standalone `koi-device` with Clang's libraries statically linked. **Development builds:** a `.so` plugin loaded into the developer's Clang 21. Both come from the same source (Claude → User).
 - **Dawn:** pinned to one release tag, using Google's prebuilt native libraries and the matching emdawnwebgpu package. Currently `v20261105.214757`, the version emsdk 7.0.4 bundles (Claude, tentative).
 
 #### Repository layout
@@ -727,9 +727,9 @@ Generated names are prefixed by kind (`f_` functions, `S_` structs, `v_` locals,
 ```
 CMakeLists.txt
 LICENSE                     zlib (User), plus THIRD_PARTY_NOTICES for Dawn and LLVM
-cwua.h                      the whole C side: API, definitions and runtime (M16)
-device/                     cwua-device: plugin + standalone main + WGSL emitter (C++)
-driver/                     cwuacc (C++)
+koi.h                      the whole C side: API, definitions and runtime (M16)
+device/                     koi-device: plugin + standalone main + WGSL emitter (C++)
+driver/                     koicc (C++)
 tests/                      device, diagnostics, runtime, wasm tests
 examples/
 tools/fetch-deps.sh         downloads the pinned LLVM, Dawn and emsdk (not committed)
@@ -743,65 +743,65 @@ docs/
 - **Tests** (Claude, tentative), run through CTest:
   - **Diagnostic tests** use Clang's built-in `-verify` mode in the device pass. Source files carry `// expected-error {{…}}` comments. No FileCheck or lit needed; neither ships in the LLVM release tarball.
   - **WGSL tests** validate every emitted module with Tint. A few key cases have golden-file comparisons.
-  - **Runtime tests** are C programs built with `cwuacc` that check results on the GPU.
+  - **Runtime tests** are C programs built with `koicc` that check results on the GPU.
 - **CI:** Gitea Actions (User), with workflows in `.gitea/workflows/`.
   - Jobs: build, native tests, and from M3 wasm tests.
   - Tests run on lavapipe (CPU Vulkan), so CI needs no GPU, and also on a real GPU when the runner has one.
-  - The runner is a host-mode Gitea runner (v6.0.1, the newest release at least two weeks old) on this machine, registered to the repo with the label `linux-gpu`. It runs as the systemd user service `cwua-gitea-runner` from `~/.local/share/cwua-ci/`. Jobs run directly as the local user, with no container isolation.
+  - The runner is a host-mode Gitea runner (v6.0.1, the newest release at least two weeks old) on this machine, registered to the repo with the label `linux-gpu`. It runs as the systemd user service `koi-gitea-runner` from `~/.local/share/koi-ci/`. Jobs run directly as the local user, with no container isolation.
   - The host has no system Node.js, so JavaScript actions such as `actions/checkout` don't run. Workflows check out with plain `git` and the job token. M1 can install Node if marketplace actions become useful (Claude, tentative).
 
 ### Runtime
 
 #### API sketch
 
-**Error style** (User): every call that can fail returns a `cw_result` enum. A human-readable message for the most recent failure on the calling thread is available from `cw_get_error_string()`; for example, the WebGPU validation text or "kernel uses 9 distinct buffers; device allows 8". Asynchronous GPU errors are reported in the `cw_result` of the next call that synchronizes ([Synchronization, async and errors](#synchronization-async-and-errors)).
+**Error style** (User): every call that can fail returns a `koi_result` enum. A human-readable message for the most recent failure on the calling thread is available from `koi_get_error_string()`; for example, the WebGPU validation text or "kernel uses 9 distinct buffers; device allows 8". Asynchronous GPU errors are reported in the `koi_result` of the next call that synchronizes ([Synchronization, async and errors](#synchronization-async-and-errors)).
 
-**Copy direction** (User): inferred from the pointers. CWUA can always tell device pointers from host pointers ([Device pointers](#device-pointers)).
+**Copy direction** (User): inferred from the pointers. Koi can always tell device pointers from host pointers ([Device pointers](#device-pointers)).
 
 Names other than those two are tentative (Claude) and settled during M2:
 
 ```c
-typedef enum { CW_SUCCESS = 0, CW_NOT_READY, CW_ERROR_OUT_OF_MEMORY,
-               CW_ERROR_INVALID_VALUE, CW_ERROR_LIMIT_EXCEEDED,
-               CW_ERROR_VALIDATION, CW_ERROR_DEVICE_LOST, /* … */ } cw_result;
+typedef enum { KOI_SUCCESS = 0, KOI_NOT_READY, KOI_ERROR_OUT_OF_MEMORY,
+               KOI_ERROR_INVALID_VALUE, KOI_ERROR_LIMIT_EXCEEDED,
+               KOI_ERROR_VALIDATION, KOI_ERROR_DEVICE_LOST, /* … */ } koi_result;
 
 /* contexts */
-cw_result cw_init_default(cw_context **out);          /* instance, adapter, device; max limits */
-cw_result cw_context_create(WGPUDevice device, cw_context **out);
-void        cw_set_context(cw_context *ctx);            /* thread-local current context */
-void        cw_context_destroy(cw_context *ctx);
+koi_result koi_init_default(koi_context **out);          /* instance, adapter, device; max limits */
+koi_result koi_context_create(WGPUDevice device, koi_context **out);
+void        koi_set_context(koi_context *ctx);            /* thread-local current context */
+void        koi_context_destroy(koi_context *ctx);
 
 /* memory */
-cw_result cw_malloc(void **dptr, size_t size);
-cw_result cw_free(void *dptr);
-cw_result cw_memcpy(void *dst, const void *src, size_t n);    /* direction inferred */
-cw_result cw_memset(void *dptr, int value, size_t n);
+koi_result koi_malloc(void **dptr, size_t size);
+koi_result koi_free(void *dptr);
+koi_result koi_memcpy(void *dst, const void *src, size_t n);    /* direction inferred */
+koi_result koi_memset(void *dptr, int value, size_t n);
 
 /* launch and synchronization */
-cw_result cw_launch(kernel, groups, ...);               /* macro, see below */
-cw_result cw_device_synchronize(void);
+koi_result koi_launch(kernel, groups, ...);               /* macro, see below */
+koi_result koi_device_synchronize(void);
 
 /* async (power users) */
-cw_result cw_memcpy_async(void *dst, const void *src, size_t n, cw_event **out);
-cw_result cw_event_wait(cw_event *e);
-cw_result cw_event_query(cw_event *e);                /* CW_SUCCESS or CW_NOT_READY */
-void        cw_event_destroy(cw_event *e);
+koi_result koi_memcpy_async(void *dst, const void *src, size_t n, koi_event **out);
+koi_result koi_event_wait(koi_event *e);
+koi_result koi_event_query(koi_event *e);                /* KOI_SUCCESS or KOI_NOT_READY */
+void        koi_event_destroy(koi_event *e);
 
 /* errors */
-const char *cw_get_error_string(void);                    /* message for this thread's last failure */
+const char *koi_get_error_string(void);                    /* message for this thread's last failure */
 ```
 
-For `cw_launch` to yield a `cw_result`, the macro becomes a GNU statement expression, `({ … })`, that returns the stub's result. gcc, Clang and emcc all support statement expressions, like the `__typeof__` the macro already uses (Claude, tentative).
+For `koi_launch` to yield a `koi_result`, the macro becomes a GNU statement expression, `({ … })`, that returns the stub's result. gcc, Clang and emcc all support statement expressions, like the `__typeof__` the macro already uses (Claude, tentative).
 
 #### Contexts and threads
 
-- The user sets up WebGPU and hands CWUA a `WGPUDevice`, or calls `cw_init_default()`, which creates everything and requests the adapter's maximum buffer limits (User). Each thread has a current context (User, from the [abstract](../notes/abstract.md)).
+- The user sets up WebGPU and hands Koi a `WGPUDevice`, or calls `koi_init_default()`, which creates everything and requests the adapter's maximum buffer limits (User). Each thread has a current context (User, from the [abstract](../notes/abstract.md)).
 - **Native:** multi-threaded use is expected to work. It will be tested (I2.1) and supported if it does (User).
 - **wasm:** a context can only be used from the thread that created it. emdawnwebgpu doesn't share WebGPU objects between threads (R4).
 
 #### Device pointers
 
-`cw_malloc` returns a value the host can do arithmetic on and pass to launches, but must never dereference (R3; Claude, tentative):
+`koi_malloc` returns a value the host can do arithmetic on and pass to launches, but must never dereference (R3; Claude, tentative):
 
 - **Native:** addresses come from a range reserved with `mmap(PROT_NONE)`, so a host dereference crashes immediately.
 - **wasm32:** addresses come from above the maximum size of linear memory, where any access traps.
@@ -809,7 +809,7 @@ For `cw_launch` to yield a `cw_result`, the macro becomes a GNU statement expres
 
 #### Launch path
 
-![Launch path from cw_launch through the runtime to the GPU queue](diagrams/launch.svg)
+![Launch path from koi_launch through the runtime to the GPU queue](diagrams/launch.svg)
 
 A launch:
 1. resolves each pointer argument to (buffer, offset);
@@ -841,12 +841,12 @@ Scalar parameters, by-value structs and per-pointer element offsets go in one ar
 
 | Operation | Behavior |
 |---|---|
-| `cw_launch` | Asynchronous |
+| `koi_launch` | Asynchronous |
 | Host → device copy | Returns once the source has been copied (WebGPU's `writeBuffer` copies immediately) |
 | Device → host copy | Blocks. Ordered after earlier launches on WebGPU's single queue. |
-| `cw_device_synchronize` | Blocks until all submitted work is done |
-| `cw_memcpy_async` + events | For power users. WebGPU has one queue, so there are no streams. |
-| Errors | Immediate errors (bad arguments, exceeded limits) are returned by the call itself. WebGPU validation errors are asynchronous; they are collected with error scopes and returned by the next synchronizing call. In every case `cw_get_error_string()` gives the message (User). |
+| `koi_device_synchronize` | Blocks until all submitted work is done |
+| `koi_memcpy_async` + events | For power users. WebGPU has one queue, so there are no streams. |
+| Errors | Immediate errors (bad arguments, exceeded limits) are returned by the call itself. WebGPU validation errors are asynchronous; they are collected with error scopes and returned by the next synchronizing call. In every case `koi_get_error_string()` gives the message (User). |
 
 Native blocking uses `wgpuInstanceWaitAny` with the `TimedWaitAny` instance feature. A blocking device → host round trip measured about 345 µs natively, about 20× CUDA ([Appendix B](#appendix-b-measured-limits-and-costs)). That's why launches don't block.
 
@@ -869,7 +869,7 @@ emdawnwebgpu implements timed `WaitAny` by suspending wasm, and only enables it 
 
 #### Frame loops
 
-Under JSPI, blocking only works below a "promising" entry point such as `main`. Blocking inside an `emscripten_set_main_loop` callback traps (measured). Frame loops written in `main` with a suspending frame wait work, and Asyncify handles both styles. M3 adds a clear error for blocking without a promising frame. The frame-wait helper is `cw_wait_frame()` ([Render passes](#render-passes)).
+Under JSPI, blocking only works below a "promising" entry point such as `main`. Blocking inside an `emscripten_set_main_loop` callback traps (measured). Frame loops written in `main` with a suspending frame wait work, and Asyncify handles both styles. M3 adds a clear error for blocking without a promising frame. The frame-wait helper is `koi_wait_frame()` ([Render passes](#render-passes)).
 
 ### Device language
 
@@ -887,19 +887,19 @@ The translation rules are in [R2](../research/r2-ast-to-wgsl.md). This section r
 
 #### Vector and matrix types
 
-CWUA defines its own vector and matrix types, with the same alignment and usage on host and device (User). Examples: `cw_f32_2/3/4`, `cw_i32_2/3/4`, `cw_u32_2/3/4`, `cw_f16_2/4`, `cw_f32_4x4`.
+Koi defines its own vector and matrix types, with the same alignment and usage on host and device (User). Examples: `koi_f32_2/3/4`, `koi_i32_2/3/4`, `koi_u32_2/3/4`, `koi_f16_2/4`, `koi_f32_4x4`.
 
 - They are plain C structs, so any host compiler accepts them.
-- `_Alignas` on the C side gives them WGSL's layout: `cw_f32_3` has alignment 16, like `vec3<f32>`.
+- `_Alignas` on the C side gives them WGSL's layout: `koi_f32_3` has alignment 16, like `vec3<f32>`.
 - The device pass maps them to WGSL `vecN` and `matCxR`.
-- Operations come in both forms (User): typed functions (`cw_dot3(a, b)`, `cw_add4(a, b)`) and type-generic `_Generic` macros over them (`cw_dot(a, b)`, `cw_add(a, b)`).
+- Operations come in both forms (User): typed functions (`koi_dot3(a, b)`, `koi_add4(a, b)`) and type-generic `_Generic` macros over them (`koi_dot(a, b)`, `koi_add(a, b)`).
 
 #### Half precision
 
 f16 is supported (User):
 
 - **Device:** WGSL `f16` with `enable f16;`. The runtime checks the adapter's `shader-f16` feature and reports an error if a kernel needs f16 and the device lacks it.
-- **Host:** at minimum, users must be able to define and store f16 values. `cw_f16` is `_Float16` where the host compiler supports it (gcc ≥ 12 and Clang on x86_64, emscripten on wasm32). Otherwise it is 16-bit storage with conversion functions. Full CPU arithmetic is not required.
+- **Host:** at minimum, users must be able to define and store f16 values. `koi_f16` is `_Float16` where the host compiler supports it (gcc ≥ 12 and Clang on x86_64, emscripten on wasm32). Otherwise it is 16-bit storage with conversion functions. Full CPU arithmetic is not required.
 - `array<f16>` stores don't race the way byte stores do ([Byte and 16-bit data](#byte-and-16-bit-data)), because each f16 element is its own memory location in WGSL.
 
 #### Expressions and control flow
@@ -919,8 +919,8 @@ f16 is supported (User):
 - **Mutable globals** in device code are rejected for now (User).
 - **`static const` globals** become WGSL constants.
 - **Workgroup memory** is declared with `__workgroup__` (User).
-- **Built-ins** use WebGPU names with no parentheses (User): `cw_global_id`, `cw_local_id`, `cw_workgroup_id`, `cw_num_workgroups`, `cw_local_index`.
-- **Barriers:** `cw_workgroup_barrier()` and `cw_storage_barrier()`.
+- **Built-ins** use WebGPU names with no parentheses (User): `koi_global_id`, `koi_local_id`, `koi_workgroup_id`, `koi_num_workgroups`, `koi_local_index`.
+- **Barriers:** `koi_workgroup_barrier()` and `koi_storage_barrier()`.
 
 #### Struct layout
 
@@ -929,7 +929,7 @@ For structs of 4-byte scalars, nested structs and arrays, C layout and WGSL stor
 #### Validation and diagnostics
 
 - WGSL rejects barriers in non-uniform control flow, and its error points at WGSL lines.
-- Tint is linked into `cwua-device` (User), which validates each kernel at build time when its whole call graph is in one file. Errors are mapped back to C lines through a WGSL-line → C-location table. Kernels that span files are validated at device link with the same mapping (Claude, tentative).
+- Tint is linked into `koi-device` (User), which validates each kernel at build time when its whole call graph is in one file. Errors are mapped back to C lines through a WGSL-line → C-location table. Kernels that span files are validated at device link with the same mapping (Claude, tentative).
 - Every rejected construct has a negative test in the conformance suite.
 
 ### Pointers, bytes and atomics
@@ -955,7 +955,7 @@ WGSL buffers can only be written a 32-bit word at a time. A byte store is a read
 
 - **Byte and 16-bit loads** are allowed. They are extracted from words.
 - **Plain byte and 16-bit stores are compile errors** that explain the race and offer two fixes:
-  - **packed stores** through a whole-word type such as `cw_u8_4`: fast and race-free;
+  - **packed stores** through a whole-word type such as `koi_u8_4`: fast and race-free;
   - **explicit atomic stores** through `_Atomic unsigned char *` / `_Atomic unsigned short *` ([Atomics](#atomics)): correct, but slower, and they make the whole binding atomic.
 
 #### Atomics
@@ -980,71 +980,71 @@ Device atomics use standard `<stdatomic.h>` (User). Clang represents every opera
 (Decisions: User. Details: R5.)
 
 - **C names stay only where semantics match exactly** for finite values: `fabsf`, `floorf`, `ceilf`, `truncf`, `rintf`, `nearbyintf`, `ldexpf`, `frexpf`, `modff`, `copysignf`, and `fminf`/`fmaxf` (finite arguments).
-- **Every other `<math.h>` call in device code is a compile error** that names the `cw_*` replacement (User).
-- **`<cwua/math.h>`** functions are `__host__ __device__`: one algorithm, the same documented bound on both sides.
-  - Targets (User): ≤ 1 ULP for `cw_sqrtf` and `cw_divf`; ≤ 2 ULP for exp/log/pow and full-range trig; ≤ 4 ULP for the rest.
+- **Every other `<math.h>` call in device code is a compile error** that names the `koi_*` replacement (User).
+- **`<koi/math.h>`** functions are `__host__ __device__`: one algorithm, the same documented bound on both sides.
+  - Targets (User): ≤ 1 ULP for `koi_sqrtf` and `koi_divf`; ≤ 2 ULP for exp/log/pow and full-range trig; ≤ 4 ULP for the rest.
   - The contract covers finite, normal inputs with finite results, and allows flush-to-zero, **on the host too**. This follows WGSL's finite-math assumption.
-- **`cw_fast_*` variants** (User) map to WGSL builtins with WGSL's documented bounds. Their CPU versions meet the same contract, for example by calling the more accurate libm function.
-- **Operators:** C's `/` is 2.5 ULP on the GPU and correctly rounded on the CPU. That is documented, and `cw_divf` is offered for matching results.
+- **`koi_fast_*` variants** (User) map to WGSL builtins with WGSL's documented bounds. Their CPU versions meet the same contract, for example by calling the more accurate libm function.
+- **Operators:** C's `/` is 2.5 ULP on the GPU and correctly rounded on the CPU. That is documented, and `koi_divf` is offered for matching results.
 - **Risk:** WGSL allows implementations to reassociate operations, so bounds are measured on hardware, not only derived on paper (I6.1).
 
 ### Graphics
 
-Shaders are C functions like kernels, and a draw is a host call like a launch. The program owns the window and swap chain; CWUA draws into any texture or texture view (Claude → User).
+Shaders are C functions like kernels, and a draw is a host call like a launch. The program owns the window and swap chain; Koi draws into any texture or texture view (Claude → User).
 
-![Draw path: the cw_draw macro calls both shaders' stubs; the runtime resolves each stage, finds the modules and the render pipeline, and encodes the draw](diagrams/draw.svg)
+![Draw path: the koi_draw macro calls both shaders' stubs; the runtime resolves each stage, finds the modules and the render pipeline, and encodes the draw](diagrams/draw.svg)
 
 #### Shaders and varyings
 
-- `__vertex__` returns its output: a `cw_f32_4` clip-space position, or a struct of varyings with one `cw_f32_4` field marked `__position__` (Claude → User).
+- `__vertex__` returns its output: a `koi_f32_4` clip-space position, or a struct of varyings with one `koi_f32_4` field marked `__position__` (Claude → User).
 - The first parameter of a `__fragment__` function is its input, of the vertex shader's return type (Claude → User). It returns a scalar or vector for color target 0, a struct with one field per target, or `void`.
 - Field attributes (Claude → User): `__flat__`, `__linear__`, `__perspective__`, `__centroid__`, `__sample__`, `__invariant__`, and for fragment outputs `__frag_depth__` and `__sample_mask__`. Integer fields are always flat. Locations are assigned in field order.
 - Other parameters are as for kernels: pointers, values, textures and samplers. Vertex shaders cannot write memory, so their pointers must point to const (Claude).
-- Built-ins: `cw_vertex_index`, `cw_instance_index`, `cw_frag_coord`, `cw_front_facing`, `cw_sample_index`, `cw_sample_mask`. A built-in, `cw_discard()`, a derivative or an implicit-derivative sample used in the wrong stage is a compile error, checked through the call graph (Claude).
+- Built-ins: `koi_vertex_index`, `koi_instance_index`, `koi_frag_coord`, `koi_front_facing`, `koi_sample_index`, `koi_sample_mask`. A built-in, `koi_discard()`, a derivative or an implicit-derivative sample used in the wrong stage is a compile error, checked through the call graph (Claude).
 
 #### Vertex input
 
 Both hardware vertex attributes and storage-buffer vertex pulling (User: attributes in M7, not later).
 
 - **Attribute records** are pointer parameters: `__vertex__ const Vertex *v` (per vertex) and `__instance__ const Inst *i` (per instance) (names: User; pointer form: Claude → User). The host passes a device pointer to an array of records. In the shader the pointer refers to the current record: `v->pos`; indexing it is an error.
-- **Each field is an attribute**, with the vertex format of its type: 32-bit scalars and vectors, `cw_f16_2`/`cw_f16_4`, matrices (one attribute per column) and the packed types (Claude → User).
+- **Each field is an attribute**, with the vertex format of its type: 32-bit scalars and vectors, `koi_f16_2`/`koi_f16_4`, matrices (one attribute per column) and the packed types (Claude → User).
 - **Other formats** (Claude → User: "type macro + unpack"):
-  - `cw_vertex_field(unorm8x4) color;` declares a field of any of the 42 WebGPU vertex formats, with a storage type of the format's size (`cw_vertex_unorm8x4`). `cw_vertex_unpack(v->color)` reads it, converted by the GPU in a shader and by the same C conversion on the host (Claude, during execution; see the execution report).
-  - The packed wrappers `cw_unorm8x4`, `cw_snorm8x4`, `cw_unorm16x2/x4`, `cw_snorm16x2/x4` and `cw_unorm10_10_10_2` are usable anywhere, buffers included, with `_pack` and `_unpack` functions.
-- **Vertex pulling** needs nothing new: `const Vertex *verts; verts[cw_vertex_index]`.
+  - `koi_vertex_field(unorm8x4) color;` declares a field of any of the 42 WebGPU vertex formats, with a storage type of the format's size (`koi_vertex_unorm8x4`). `koi_vertex_unpack(v->color)` reads it, converted by the GPU in a shader and by the same C conversion on the host (Claude, during execution; see the execution report).
+  - The packed wrappers `koi_unorm8x4`, `koi_snorm8x4`, `koi_unorm16x2/x4`, `koi_snorm16x2/x4` and `koi_unorm10_10_10_2` are usable anywhere, buffers included, with `_pack` and `_unpack` functions.
+- **Vertex pulling** needs nothing new: `const Vertex *verts; verts[koi_vertex_index]`.
 
 #### Draw calls
 
 ```c
-cw_draw(pass, vs, fs, cw_draw_config(.vertex_count = 3), (vs args), (fs args));
+koi_draw(pass, vs, fs, koi_draw_config(.vertex_count = 3), (vs args), (fs args));
 ```
 
 - Two argument groups in bare parentheses, one per shader (User). The fragment group leaves out the input parameter.
-- The macro calls both shaders' generated stubs, so each group is converted and type-checked as in `cw_launch`. The fragment stub's first argument is a `static __typeof__(vs(vs args))`, so passing a fragment shader whose input type differs from the vertex shader's output is a C type error (Claude).
-- `config` is a `const cw_draw_config *`: counts, first vertex and instance, an index buffer and format, base vertex, an indirect-arguments buffer, and the render state below.
-- `cw_draw_prepare` takes the same arguments and only creates the pipeline. `cw_draw_depth_only` draws without a fragment shader (Claude).
+- The macro calls both shaders' generated stubs, so each group is converted and type-checked as in `koi_launch`. The fragment stub's first argument is a `static __typeof__(vs(vs args))`, so passing a fragment shader whose input type differs from the vertex shader's output is a C type error (Claude).
+- `config` is a `const koi_draw_config *`: counts, first vertex and instance, an index buffer and format, base vertex, an indirect-arguments buffer, and the render state below.
+- `koi_draw_prepare` takes the same arguments and only creates the pipeline. `koi_draw_depth_only` draws without a fragment shader (Claude).
 
 #### Pipelines and render state
 
 - **Implicit and cached** (Claude → User). The key is both stages' modules (shader plus binding key), the pass's attachment formats and sample count, and the config's state.
-- **WebGPU's own types** carry the state (User): `WGPUPrimitiveState`, `WGPUDepthStencilState`, `WGPUMultisampleState`, `WGPUBlendState` and color write masks per target, with presets `cw_blend_alpha`, `cw_blend_additive` and `cw_blend_premultiplied`. Zero fields take WebGPU's defaults (Claude).
+- **WebGPU's own types** carry the state (User): `WGPUPrimitiveState`, `WGPUDepthStencilState`, `WGPUMultisampleState`, `WGPUBlendState` and color write masks per target, with presets `koi_blend_alpha`, `koi_blend_additive` and `koi_blend_premultiplied`. Zero fields take WebGPU's defaults (Claude).
 - Dynamic state is set on the pass: viewport, scissor, blend constant, stencil reference (User: the program controls all render pass state).
 
 #### Render passes
 
 Both forms (Claude → User):
-- `cw_render_pass_begin(desc)` begins a pass on texture views (with their formats, which a `cw_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `cw_render_pass_end` submits it without waiting. (M18 makes passes implicit: the targets go in `cw_draw_config`, and clears are `cw_texture_clear` and `cw_clear_depth`.)
-- `cw_render_pass_wrap(encoder, desc)` draws into a render pass the program began itself.
+- `koi_render_pass_begin(desc)` begins a pass on texture views (with their formats, which a `koi_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `koi_render_pass_end` submits it without waiting. (M18 makes passes implicit: the targets go in `koi_draw_config`, and clears are `koi_texture_clear` and `koi_clear_depth`.)
+- `koi_render_pass_wrap(encoder, desc)` draws into a render pass the program began itself.
 
-`cw_wait_frame()` lives in `cwua.h` (Claude → User). On the web it waits for the next animation frame, so a render loop can be a plain loop in `main` under JSPI ([Frame loops](#frame-loops)). Natively it returns at once, because presenting already paces frames.
+`koi_wait_frame()` lives in `koi.h` (Claude → User). On the web it waits for the next animation frame, so a render loop can be a plain loop in `main` under JSPI ([Frame loops](#frame-loops)). Natively it returns at once, because presenting already paces frames.
 
 #### Textures and samplers
 
-- **Every WebGPU texture format** (User; the texture design otherwise Claude → User). Formats that need a device feature fail with `CW_ERROR_UNSUPPORTED` without it. `cw_init_default` requests every format feature the adapter offers (Claude).
-- **Parameter types** (M17) are WebGPU's `WGPUTextureView` and `WGPUSampler`, with an attribute giving the WGSL type (`cw_texture_type`, `cw_storage_texture_type`, `cw_sampler_type`), or a shorthand that means the same: `cw_texture2d` and the other dimensions (`i`/`u` prefixes for integer textures), `cw_depth_texture*`, `cw_storage_texture*` with `__texture_format__(rgba8unorm)` on the parameter, `cw_sampler`, `cw_sampler_nonfiltering` and `cw_sampler_comparison`. Bind group layouts come from the shader, since WebGPU can't report a view's or sampler's type ([M17](#m17-raw-webgpu-textures-and-samplers)).
-- **Functions** are `cw_<type>_<op>` with WGSL's semantics (`cw_texture2d_sample`, `cw_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude). Passing a texture or sampler of another type is a compile error, since all the spellings are one C type.
+- **Every WebGPU texture format** (User; the texture design otherwise Claude → User). Formats that need a device feature fail with `KOI_ERROR_UNSUPPORTED` without it. `koi_init_default` requests every format feature the adapter offers (Claude).
+- **Parameter types** (M17) are WebGPU's `WGPUTextureView` and `WGPUSampler`, with an attribute giving the WGSL type (`koi_texture_type`, `koi_storage_texture_type`, `koi_sampler_type`), or a shorthand that means the same: `koi_texture2d` and the other dimensions (`i`/`u` prefixes for integer textures), `koi_depth_texture*`, `koi_storage_texture*` with `__texture_format__(rgba8unorm)` on the parameter, `koi_sampler`, `koi_sampler_nonfiltering` and `koi_sampler_comparison`. Bind group layouts come from the shader, since WebGPU can't report a view's or sampler's type ([M17](#m17-raw-webgpu-textures-and-samplers)).
+- **Functions** are `koi_<type>_<op>` with WGSL's semantics (`koi_texture2d_sample`, `koi_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude). Passing a texture or sampler of another type is a compile error, since all the spellings are one C type.
 - **Handles cannot be stored or copied.** They are passed by name to kernels, shaders and device functions (Claude).
-- **Host API** (M17): the program creates and releases textures, views and samplers with WebGPU; `cw_memcpy_to_texture` and `cw_memcpy_from_texture` copy between a `WGPUTexelCopyTextureInfo` and host or device memory; `cw_sampler_create` makes a `WGPUSampler` with CWUA's defaults. The opt-in `cw_texture` (`cw_texture_create`, `_view`, `_destroy`, `_write`, `_read`) is a `{texture, view}` pair whose views the runtime checks and reshapes per parameter.
+- **Host API** (M17): the program creates and releases textures, views and samplers with WebGPU; `koi_memcpy_to_texture` and `koi_memcpy_from_texture` copy between a `WGPUTexelCopyTextureInfo` and host or device memory; `koi_sampler_create` makes a `WGPUSampler` with Koi's defaults. The opt-in `koi_texture` (`koi_texture_create`, `_view`, `_destroy`, `_write`, `_read`) is a `{texture, view}` pair whose views the runtime checks and reshapes per parameter.
 
 #### Graphics bindings
 
@@ -1052,14 +1052,14 @@ The [binding model](#binding-model-and-aliasing) carries over, per stage (Claude
 - Group 0 holds the vertex shader's buffers and its argument block, and group 1 its textures and samplers. Groups 2 and 3 hold the fragment shader's. Kernels use groups 0 and 1.
 - Shaders always take their argument block in a uniform buffer, or a read-only storage buffer for structs and arrays where WGSL `uniform_buffer_standard_layout` is missing (Firefox).
 - A buffer binding is read-only when every parameter bound to it points to const.
-- `cw_malloc` buffers can also be vertex, index and indirect buffers.
+- `koi_malloc` buffers can also be vertex, index and indirect buffers.
 
 ### Browser validation
 
 Covered by [M8](#m8-browser-validation). Node with Dawn's `webgpu` package is the everyday wasm test environment (User). The same tests run in headless Chrome and Firefox on the GPU, on pull requests labeled `gfx` (User).
 
 - Chrome (Dawn) passes everything with JSPI and with Asyncify.
-- Firefox (wgpu and Naga) passes everything with three workarounds in CWUA: arguments in a storage buffer (no `uniform_buffer_standard_layout`); a trailing `return` after infinite loops (Naga's return rule); and `CW_ERROR_UNSUPPORTED` for vertex formats it lacks (`snorm10-10-10-2`).
+- Firefox (wgpu and Naga) passes everything with three workarounds in Koi: arguments in a storage buffer (no `uniform_buffer_standard_layout`); a trailing `return` after infinite loops (Naga's return rule); and `KOI_ERROR_UNSUPPORTED` for vertex formats it lacks (`snorm10-10-10-2`).
 - Chrome runs unsandboxed and restricted to 127.0.0.1, because its sandbox cannot start on the CI machine without root (Claude → User).
 - Safari is not tested (User).
 
@@ -1098,11 +1098,11 @@ NVIDIA RTX 2080 SUPER, Vulkan, Dawn `v20261105.214757`, Ubuntu 26.04 (R3, R4).
 
 ## Appendix C: Spike artifacts
 
-The research prototypes live outside the repository, in `~/.cache/cwua-research/`. **Nothing in them is decided** unless this plan says so.
+The research prototypes live outside the repository, in `~/.cache/koi-research/`. **Nothing in them is decided** unless this plan says so.
 
 | Path | Contents |
 |---|---|
-| `spike-r1/` | Device-pass plugin (C++), `cwua.h`, stand-in runtime, Python `cwuacc`, multi-file test project |
+| `spike-r1/` | Device-pass plugin (C++), `koi.h`, stand-in runtime, Python `koicc`, multi-file test project |
 | `spike-r2/` | Tint experiments for the translation rules |
 | `spike-r34/` | Dawn probe (`probe.c`), wasm builds, node runner, main-loop experiments |
 | `LLVM-21.1.8-Linux-X64/`, `dawn/`, `emsdk/` | Pinned toolchains used by the spikes |

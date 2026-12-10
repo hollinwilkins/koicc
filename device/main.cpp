@@ -1,11 +1,11 @@
-// main.cpp - cwua-device as a standalone program (release form).
+// main.cpp - koi-device as a standalone program (release form).
 //
-//   cwua-device [-cwua-out=foo.stub.c] [clang driver flags] foo.c
+//   koi-device [-koi-out=foo.stub.c] [clang driver flags] foo.c
 //
 // Takes ordinary clang driver flags, always adds -fsyntax-only,
-// -D__CW_DEVICE__ and native half-precision arithmetic, and runs the CWUA device pass in-process. Without
-// -cwua-out only diagnostics are produced (useful with -Xclang -verify).
-#include "cwua_device.h"
+// -D__KOI_DEVICE__ and native half-precision arithmetic, and runs the Koi device pass in-process. Without
+// -koi-out only diagnostics are produced (useful with -Xclang -verify).
+#include "koi_device.h"
 #include "clang/Basic/DiagnosticOptions.h"
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInvocation.h"
@@ -27,7 +27,7 @@ class Action : public ASTFrontendAction {
 public:
   explicit Action(std::string Out) : Out(std::move(Out)) {}
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override {
-    return cwua::createConsumer(CI, Out);
+    return koi::createConsumer(CI, Out);
   }
 };
 } // namespace
@@ -40,9 +40,9 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i) {
     StringRef A = argv[i];
     if (A.starts_with("-resource-dir")) HaveResourceDir = true;
-    if (A.consume_front("-cwua-out=")) Out = A.str();
+    if (A.consume_front("-koi-out=")) Out = A.str();
     else if (A == "--version") {
-      llvm::outs() << "cwua-device (CWUA) using Clang " << CLANG_VERSION_STRING << "\n";
+      llvm::outs() << "koi-device (Koi) using Clang " << CLANG_VERSION_STRING << "\n";
       return 0;
     } else Args.push_back(argv[i]);
   }
@@ -52,15 +52,15 @@ int main(int argc, char **argv) {
   if (!HaveResourceDir) {
     llvm::SmallString<256> P(llvm::sys::path::parent_path(
         llvm::sys::fs::getMainExecutable(argv[0], (void *)&main)));
-    llvm::sys::path::append(P, "..", "lib", "cwua");
+    llvm::sys::path::append(P, "..", "lib", "koi");
     llvm::sys::path::append(P, "clang", "21");
-    ResourceDir = llvm::sys::fs::is_directory(P + "/include") ? P.str().str() : CWUA_DEFAULT_RESOURCE_DIR;
+    ResourceDir = llvm::sys::fs::is_directory(P + "/include") ? P.str().str() : KOI_DEFAULT_RESOURCE_DIR;
     Args.push_back("-resource-dir");
     Args.push_back(ResourceDir.c_str());
   }
   Args.push_back("-fsyntax-only");
-  Args.push_back("-D__CW_DEVICE__");
-  // cw_f16 is __fp16 on targets without _Float16 (wasm32); make it a real
+  Args.push_back("-D__KOI_DEVICE__");
+  // koi_f16 is __fp16 on targets without _Float16 (wasm32); make it a real
   // arithmetic type there, like _Float16.
   for (const char *A : {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns"})
     Args.push_back(A);

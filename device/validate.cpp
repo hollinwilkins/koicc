@@ -1,14 +1,14 @@
 // validate.cpp - WGSL validation with Tint, linked into the standalone
-// cwua-device only (Tint comes from the Dawn release's libwebgpu_dawn.a).
-#include "cwua_device.h"
+// koi-device only (Tint comes from the Dawn release's libwebgpu_dawn.a).
+#include "koi_device.h"
 #include "src/tint/lang/wgsl/program/program.h"
 #include "src/tint/lang/wgsl/reader/reader.h"
 
-namespace cwua {
+namespace koi {
 namespace {
 
 bool validate(const std::string &Src, std::vector<WgslDiag> &Out) {
-  tint::Source::File File("cwua.wgsl", Src);
+  tint::Source::File File("koi.wgsl", Src);
   tint::wgsl::reader::Options Opts;
   Opts.allowed_features = tint::wgsl::AllowedFeatures::Everything();
   tint::Program P = tint::wgsl::reader::Parse(&File, Opts);
@@ -25,4 +25,4 @@ struct Install {
 } TheInstall;
 
 } // namespace
-} // namespace cwua
+} // namespace koi

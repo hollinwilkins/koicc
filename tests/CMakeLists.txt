@@ -1,22 +1,22 @@
 # Tests: `cmake --build` builds the test binaries, ctest runs them. Runtime
 # tests run on the default adapter (label "gpu"), on the CPU adapter,
-# lavapipe (labels "cpu" and "uniform"), and on the CPU runtime (cw_init_host,
+# lavapipe (labels "cpu" and "uniform"), and on the CPU runtime (koi_init_host,
 # labels "host", "wasm-host", "browser-*-host").
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(RUNNER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runner.py)
 set(BIN ${CMAKE_BINARY_DIR}/bin)
 set(WORK ${CMAKE_CURRENT_BINARY_DIR}/work)
-set(TINT ${CWUA_DAWN_DIR}/bin/tint)
+set(TINT ${KOI_DAWN_DIR}/bin/tint)
 # gpu: default adapter; cpu: lavapipe; uniform: lavapipe with the argument
 # block in a uniform buffer instead of immediates.
 set(ADAPTERS gpu cpu)
 set(RUN_ADAPTERS gpu cpu uniform)
 
-function(cw_adapter_arg var adapter)
+function(koi_adapter_arg var adapter)
   if(adapter STREQUAL "cpu")
     set(${var} --adapter cpu PARENT_SCOPE)
   elseif(adapter STREQUAL "uniform")
-    set(${var} --adapter cpu --env CWUA_NO_IMMEDIATES=1 PARENT_SCOPE)
+    set(${var} --adapter cpu --env KOI_NO_IMMEDIATES=1 PARENT_SCOPE)
   else()
     set(${var} "" PARENT_SCOPE)
   endif()
@@ -29,11 +29,11 @@ foreach(src ${ERROR_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_test(NAME errors.${name}
     COMMAND ${RUNNER} errors --bin ${BIN} --include ${CMAKE_BINARY_DIR}/include
-            --webgpu-include ${CWUA_DAWN_DIR}/include ${src})
+            --webgpu-include ${KOI_DAWN_DIR}/include ${src})
   set_tests_properties(errors.${name} PROPERTIES LABELS errors)
 endforeach()
 
-# Runtime tests: Unity test files in run/ (see include/cwtest.h), and the
+# Runtime tests: Unity test files in run/ (see include/koitest.h), and the
 # examples in examples/basics/ as one test each, built by `cmake --build` into
 # a few test binaries per toolchain. A binary's tests share one context, so
 # the device is set up once per process (about 0.2 s on a GPU, serialized by
@@ -43,47 +43,47 @@ endforeach()
 # node-asyncify, web-jspi, web-asyncify) share their objects, since those
 # settings are link-time, and use wasm exceptions for Unity's setjmp: the
 # JS-based longjmp cannot cross a JSPI suspension.
-set(CWUA_UNITY_DIR "${CWUA_DEPS_DIR}/unity-2.7.0" CACHE PATH "Unity test framework (tools/fetch-deps.sh unity)")
-if(NOT EXISTS "${CWUA_UNITY_DIR}/src/unity.c")
-  message(FATAL_ERROR "Unity not found in ${CWUA_UNITY_DIR}: run tools/fetch-deps.sh unity")
+set(KOI_UNITY_DIR "${KOI_DEPS_DIR}/unity-2.7.0" CACHE PATH "Unity test framework (tools/fetch-deps.sh unity)")
+if(NOT EXISTS "${KOI_UNITY_DIR}/src/unity.c")
+  message(FATAL_ERROR "Unity not found in ${KOI_UNITY_DIR}: run tools/fetch-deps.sh unity")
 endif()
-set(CWUACC ${BIN}/cwuacc)
-set(CWUA_EMCC ${CWUA_EMSDK_DIR}/upstream/emscripten/emcc)
+set(KOICC ${BIN}/koicc)
+set(KOI_EMCC ${KOI_EMSDK_DIR}/upstream/emscripten/emcc)
 set(TOBJ ${CMAKE_CURRENT_BINARY_DIR}/obj)
 set(TBIN ${CMAKE_CURRENT_BINARY_DIR}/bin)
 file(MAKE_DIRECTORY ${TOBJ}/native ${TOBJ}/wasm)
 set(SHARDS 4)
-set(UNITY_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/unity -I${CWUA_UNITY_DIR}/src)
-if(EXISTS "${CWUA_LLVM_DIR}/bin/ld.lld")
-  set(NATIVE_LINK -B${CWUA_LLVM_DIR}/bin -fuse-ld=lld)
+set(UNITY_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/unity -I${KOI_UNITY_DIR}/src)
+if(EXISTS "${KOI_LLVM_DIR}/bin/ld.lld")
+  set(NATIVE_LINK -B${KOI_LLVM_DIR}/bin -fuse-ld=lld)
 endif()
 set(WASM_FLAGS -sSUPPORT_LONGJMP=wasm -msimd128) # SIMD128: vec.h uses it (M15)
 set(TEST_TOOLCHAINS native)
-if(CWUA_WASM_LIBDIR)
+if(KOI_WASM_LIBDIR)
   list(APPEND TEST_TOOLCHAINS node-jspi node-asyncify)
 endif()
 
-# cw_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
-# cwuacc for <kind> (native or wasm) into obj/<kind>/<name>.o.
-function(cw_test_obj var kind name src)
+# koi_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
+# koicc for <kind> (native or wasm) into obj/<kind>/<name>.o.
+function(koi_test_obj var kind name src)
   set(obj ${TOBJ}/${kind}/${name}.o)
   if(kind STREQUAL "wasm")
-    set(cc ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} ${WASM_FLAGS})
+    set(cc ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${WASM_FLAGS})
   else()
-    set(cc ${CWUACC})
+    set(cc ${KOICC})
   endif()
   add_custom_command(OUTPUT ${obj}
     COMMAND ${cc} -std=c11 -O2 ${UNITY_INCLUDES} ${ARGN} -MD -MF ${obj}.d -c ${src} -o ${obj}
-    DEPENDS ${src} cwuacc cwua-device ${CWUA_HEADER} DEPFILE ${obj}.d
-    COMMENT "cwuacc (${kind}) ${name}" VERBATIM)
+    DEPENDS ${src} koicc koi-device ${KOI_HEADER} DEPFILE ${obj}.d
+    COMMENT "koicc (${kind}) ${name}" VERBATIM)
   set(${var} ${obj} PARENT_SCOPE)
 endfunction()
 
-# cw_test_binary(<name> [OWN_CONTEXT] [TOOLCHAINS tc...] [TESTS src...]
+# koi_test_binary(<name> [OWN_CONTEXT] [TOOLCHAINS tc...] [TESTS src...]
 #                [EXAMPLES src...]): the test binary <name> for each toolchain,
 # bin/<toolchain>/<name>[.mjs], running the Unity tests in TESTS and the
 # programs in EXAMPLES. Its target is tests-<name>.
-function(cw_test_binary name)
+function(koi_test_binary name)
   cmake_parse_arguments(T "OWN_CONTEXT" "" "TOOLCHAINS;TESTS;EXAMPLES" ${ARGN})
   set(gen ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py -o ${TOBJ}/${name}.cases.c)
   if(T_OWN_CONTEXT)
@@ -111,28 +111,28 @@ function(cw_test_binary name)
     set(objs_${kind})
     foreach(src ${T_TESTS})
       get_filename_component(n ${src} NAME_WE)
-      cw_test_obj(obj ${kind} ${n} ${src} -Wall -Werror)
+      koi_test_obj(obj ${kind} ${n} ${src} -Wall -Werror)
       list(APPEND objs_${kind} ${obj})
     endforeach()
     foreach(src ${T_EXAMPLES})
       get_filename_component(n ${src} NAME_WE)
-      cw_test_obj(obj ${kind} example_${n} ${src} -Wall -Werror -Dmain=cwt_example_main_${n}
+      koi_test_obj(obj ${kind} example_${n} ${src} -Wall -Werror -Dmain=cwt_example_main_${n}
                   -include ${CMAKE_CURRENT_SOURCE_DIR}/unity/shared_context.h)
       list(APPEND objs_${kind} ${obj})
     endforeach()
-    cw_test_obj(obj ${kind} ${name}.cases ${TOBJ}/${name}.cases.c)
+    koi_test_obj(obj ${kind} ${name}.cases ${TOBJ}/${name}.cases.c)
     list(APPEND objs_${kind} ${obj} ${TOBJ}/${kind}/unity.o ${TOBJ}/${kind}/runner.o)
   endforeach()
   foreach(tc ${T_TOOLCHAINS})
     if(tc STREQUAL "native")
       set(out ${TBIN}/native/${name})
-      set(link ${CWUACC} ${objs_native} ${NATIVE_LINK} -lm -o ${out})
-      set(deps ${objs_native} ${CWUA_HEADER})
+      set(link ${KOICC} ${objs_native} ${NATIVE_LINK} -lm -o ${out})
+      set(deps ${objs_native} ${KOI_HEADER})
     else()
       set(out ${TBIN}/${tc}/${name}.mjs)
       # node links at -O1: Binaryen's -O2 passes more than double the link
       # time. Browser builds keep them.
-      set(link ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} ${objs_wasm} ${WASM_FLAGS}
+      set(link ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${objs_wasm} ${WASM_FLAGS}
                -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH)
       if(tc MATCHES "^web-")
         list(APPEND link -O2 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=ENV,FS)
@@ -143,12 +143,12 @@ function(cw_test_binary name)
         list(APPEND link -sASYNCIFY)
       endif()
       list(APPEND link -o ${out})
-      set(deps ${objs_wasm} ${CWUA_HEADER} ${CWUA_WASM_LIBDIR}/cwua_jspi.js)
+      set(deps ${objs_wasm} ${KOI_HEADER} ${KOI_WASM_LIBDIR}/koi_jspi.js)
     endif()
     add_custom_command(OUTPUT ${out}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${TBIN}/${tc}
       COMMAND ${link}
-      DEPENDS ${deps} cwuacc
+      DEPENDS ${deps} koicc
       COMMENT "link ${tc}/${name}" VERBATIM)
     list(APPEND outputs ${out})
   endforeach()
@@ -160,12 +160,12 @@ endfunction()
 # Makefiles must not build one custom command output for two targets.
 set(common_objs)
 foreach(kind native wasm)
-  if(kind STREQUAL "native" OR CWUA_WASM_LIBDIR)
+  if(kind STREQUAL "native" OR KOI_WASM_LIBDIR)
     # Unity prints through putchar; flushing after each test keeps the log
     # of a test that crashes.
-    cw_test_obj(obj ${kind} unity ${CWUA_UNITY_DIR}/src/unity.c -DUNITY_USE_FLUSH_STDOUT)
+    koi_test_obj(obj ${kind} unity ${KOI_UNITY_DIR}/src/unity.c -DUNITY_USE_FLUSH_STDOUT)
     list(APPEND common_objs ${obj})
-    cw_test_obj(obj ${kind} runner ${CMAKE_CURRENT_SOURCE_DIR}/unity/runner.c -Wall -Werror)
+    koi_test_obj(obj ${kind} runner ${CMAKE_CURRENT_SOURCE_DIR}/unity/runner.c -Wall -Werror)
     list(APPEND common_objs ${obj})
   endif()
 endforeach()
@@ -175,18 +175,18 @@ file(GLOB RUN_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c)
 file(GLOB BASIC_EXAMPLES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/examples/basics/*.c)
 list(FILTER RUN_TESTS EXCLUDE REGEX "/(errors|threads)\\.c$")
 set(BROWSER_TOOLCHAINS)
-option(CWUA_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" OFF)
-if(CWUA_BROWSER_TESTS AND CWUA_WASM_LIBDIR)
+option(KOI_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" OFF)
+if(KOI_BROWSER_TESTS AND KOI_WASM_LIBDIR)
   set(BROWSER_TOOLCHAINS web-jspi web-asyncify)
 endif()
-cw_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} TESTS ${RUN_TESTS} EXAMPLES ${BASIC_EXAMPLES})
-cw_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS}
+koi_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} TESTS ${RUN_TESTS} EXAMPLES ${BASIC_EXAMPLES})
+koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS}
                TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
-cw_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
+koi_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
 
-# cw_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
+# koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
 # test binary through runner.py, which validates the WGSL it generated.
-function(cw_unity_test test tc binary labels)
+function(koi_unity_test test tc binary labels)
   if(tc STREQUAL "native")
     set(prog ${TBIN}/native/${binary})
   else()
@@ -197,52 +197,52 @@ function(cw_unity_test test tc binary labels)
   set_tests_properties(${test} PROPERTIES LABELS "${labels}")
 endfunction()
 
-# cw_unity_suite(<variant> <toolchain> <shards> <labels> <run args...>):
+# koi_unity_suite(<variant> <toolchain> <shards> <labels> <run args...>):
 # run.<i>of<n>.<variant>, the shards of the runtime binary, and
 # run.errors.<variant>.
-function(cw_unity_suite variant tc shards labels)
+function(koi_unity_suite variant tc shards labels)
   foreach(i RANGE 1 ${shards})
-    cw_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} --args "--shard ${i}/${shards}")
+    koi_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} --args "--shard ${i}/${shards}")
   endforeach()
-  cw_unity_test(run.errors.${variant} ${tc} errors "${labels}" ${ARGN})
+  koi_unity_test(run.errors.${variant} ${tc} errors "${labels}" ${ARGN})
 endfunction()
 
 foreach(adapter ${RUN_ADAPTERS})
-  cw_adapter_arg(aarg ${adapter})
-  cw_unity_suite(${adapter} native ${SHARDS} "run;${adapter}" ${aarg})
-  cw_unity_test(run.threads.${adapter} native threads "run;${adapter}" ${aarg})
+  koi_adapter_arg(aarg ${adapter})
+  koi_unity_suite(${adapter} native ${SHARDS} "run;${adapter}" ${aarg})
+  koi_unity_test(run.threads.${adapter} native threads "run;${adapter}" ${aarg})
 endforeach()
 
-# cw_host_suite(<variant> <toolchain> <shards> <labels> <run args...>): the
-# runtime binary's shards on CPU-runtime contexts (CWUA_ADAPTER=host),
+# koi_host_suite(<variant> <toolchain> <shards> <labels> <run args...>): the
+# runtime binary's shards on CPU-runtime contexts (KOI_ADAPTER=host),
 # without the tests that need graphics or a WebGPU device.
-set(HOST_ENV --env CWUA_ADAPTER=host
-    --env CWUA_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
-function(cw_host_suite variant tc shards labels)
+set(HOST_ENV --env KOI_ADAPTER=host
+    --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+function(koi_host_suite variant tc shards labels)
   foreach(i RANGE 1 ${shards})
-    cw_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} ${HOST_ENV}
+    koi_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} ${HOST_ENV}
                   --args "--shard ${i}/${shards}")
   endforeach()
 endfunction()
-cw_host_suite(host native ${SHARDS} "run;host")
-cw_unity_test(run.threads.host native threads "run;host" --env CWUA_ADAPTER=host)
+koi_host_suite(host native ${SHARDS} "run;host")
+koi_unity_test(run.threads.host native threads "run;host" --env KOI_ADAPTER=host)
 
 # Argument blocks in a storage buffer, as on devices without immediates or
 # uniform_buffer_standard_layout (Firefox).
-cw_unity_test(run.storage-args native runtime "run;uniform" --adapter cpu --env CWUA_NO_IMMEDIATES=1
-              --env CWUA_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
+koi_unity_test(run.storage-args native runtime "run;uniform" --adapter cpu --env KOI_NO_IMMEDIATES=1
+              --env KOI_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
 
 # wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
 # on the default adapter; wasm-cpu: JSPI on lavapipe; wasm-asyncify:
 # Asyncify on lavapipe. No threads on wasm.
-set(CWUA_NODE_MODULES "${CWUA_DEPS_DIR}/node-webgpu/node_modules" CACHE PATH "node_modules with the webgpu package")
-if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
-  set(NODE_ARGS --emsdk ${CWUA_EMSDK_DIR} --node-modules ${CWUA_NODE_MODULES})
-  cw_unity_suite(wasm node-jspi ${SHARDS} "run;wasm;wasm" ${NODE_ARGS})
-  cw_unity_suite(wasm-cpu node-jspi ${SHARDS} "run;wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu)
-  cw_unity_suite(wasm-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-asyncify" ${NODE_ARGS} --adapter cpu)
-  cw_host_suite(wasm-host node-jspi ${SHARDS} "run;wasm;wasm-host" ${NODE_ARGS})
-  cw_host_suite(wasm-host-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-host" ${NODE_ARGS})
+set(KOI_NODE_MODULES "${KOI_DEPS_DIR}/node-webgpu/node_modules" CACHE PATH "node_modules with the webgpu package")
+if(KOI_WASM_LIBDIR AND EXISTS "${KOI_NODE_MODULES}/webgpu")
+  set(NODE_ARGS --emsdk ${KOI_EMSDK_DIR} --node-modules ${KOI_NODE_MODULES})
+  koi_unity_suite(wasm node-jspi ${SHARDS} "run;wasm;wasm" ${NODE_ARGS})
+  koi_unity_suite(wasm-cpu node-jspi ${SHARDS} "run;wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu)
+  koi_unity_suite(wasm-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-asyncify" ${NODE_ARGS} --adapter cpu)
+  koi_host_suite(wasm-host node-jspi ${SHARDS} "run;wasm;wasm-host" ${NODE_ARGS})
+  koi_host_suite(wasm-host-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-host" ${NODE_ARGS})
   # wasm-only programs: tests/wasm/*.c, JSPI only, each its own program.
   file(GLOB WASM_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wasm/*.c)
   foreach(src ${WASM_TESTS})
@@ -250,12 +250,12 @@ if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
     set(out ${TBIN}/node-jspi/${name}.mjs)
     add_custom_command(OUTPUT ${out}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${TBIN}/node-jspi
-      COMMAND ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} -std=c11 -O2 -Wall -Werror ${src}
+      COMMAND ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} -std=c11 -O2 -Wall -Werror ${src}
               -O1 -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH -sENVIRONMENT=node -sEXPORTED_RUNTIME_METHODS=ENV -o ${out}
-      DEPENDS ${src} cwuacc cwua-device ${CWUA_HEADER} ${CWUA_WASM_LIBDIR}/cwua_jspi.js
-      COMMENT "cwuacc (node-jspi) ${name}" VERBATIM)
+      DEPENDS ${src} koicc koi-device ${KOI_HEADER} ${KOI_WASM_LIBDIR}/koi_jspi.js
+      COMMENT "koicc (node-jspi) ${name}" VERBATIM)
     add_custom_target(tests-wasm-${name} ALL DEPENDS ${out})
-    cw_unity_test(wasm.${name}.cpu node-jspi ${name} "wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu ${src})
+    koi_unity_test(wasm.${name}.cpu node-jspi ${name} "wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu ${src})
     set_tests_properties(wasm.${name}.cpu PROPERTIES TIMEOUT 120)
   endforeach()
 endif()
@@ -264,49 +264,53 @@ endif()
 # tests/browser/harness.html: label browser-chrome (JSPI), browser-firefox
 # (JSPI) and browser-chrome-asyncify. Off by default; CI turns them on for
 # pull requests labeled gfx. Browsers come from tools/fetch-deps.sh browsers.
-set(CWUA_CHROME "${CWUA_DEPS_DIR}/chrome-stable/opt/google/chrome/chrome" CACHE FILEPATH "Chrome binary for browser tests")
-set(CWUA_FIREFOX "${CWUA_DEPS_DIR}/firefox-stable/firefox" CACHE FILEPATH "Firefox binary for browser tests")
+set(KOI_CHROME "${KOI_DEPS_DIR}/chrome-stable/opt/google/chrome/chrome" CACHE FILEPATH "Chrome binary for browser tests")
+set(KOI_FIREFOX "${KOI_DEPS_DIR}/firefox-stable/firefox" CACHE FILEPATH "Firefox binary for browser tests")
 if(BROWSER_TOOLCHAINS)
   set(BROWSER_SHARDS 3)
-  cw_unity_suite(browser-chrome web-jspi ${BROWSER_SHARDS} "run;browser;browser-chrome"
-                 --browser chrome --browser-bin ${CWUA_CHROME})
-  cw_unity_suite(browser-firefox web-jspi ${BROWSER_SHARDS} "run;browser;browser-firefox"
-                 --browser firefox --browser-bin ${CWUA_FIREFOX})
-  cw_unity_suite(browser-chrome-asyncify web-asyncify ${BROWSER_SHARDS} "run;browser;browser-chrome-asyncify"
-                 --browser chrome --browser-bin ${CWUA_CHROME})
-  cw_host_suite(browser-chrome-host web-jspi 1 "run;browser;browser-chrome-host"
-                --browser chrome --browser-bin ${CWUA_CHROME})
-  cw_host_suite(browser-firefox-host web-jspi 1 "run;browser;browser-firefox-host"
-                --browser firefox --browser-bin ${CWUA_FIREFOX})
-  cw_host_suite(browser-chrome-asyncify-host web-asyncify 1 "run;browser;browser-chrome-asyncify-host"
-                --browser chrome --browser-bin ${CWUA_CHROME})
+  koi_unity_suite(browser-chrome web-jspi ${BROWSER_SHARDS} "run;browser;browser-chrome"
+                 --browser chrome --browser-bin ${KOI_CHROME})
+  koi_unity_suite(browser-firefox web-jspi ${BROWSER_SHARDS} "run;browser;browser-firefox"
+                 --browser firefox --browser-bin ${KOI_FIREFOX})
+  koi_unity_suite(browser-chrome-asyncify web-asyncify ${BROWSER_SHARDS} "run;browser;browser-chrome-asyncify"
+                 --browser chrome --browser-bin ${KOI_CHROME})
+  koi_host_suite(browser-chrome-host web-jspi 1 "run;browser;browser-chrome-host"
+                --browser chrome --browser-bin ${KOI_CHROME})
+  koi_host_suite(browser-firefox-host web-jspi 1 "run;browser;browser-firefox-host"
+                --browser firefox --browser-bin ${KOI_FIREFOX})
+  koi_host_suite(browser-chrome-asyncify-host web-asyncify 1 "run;browser;browser-chrome-asyncify-host"
+                --browser chrome --browser-bin ${KOI_CHROME})
 endif()
+
+# No pre-M19 project name or prefix is left outside the history documents.
+add_test(NAME names COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/check-names.py ${PROJECT_SOURCE_DIR})
+set_tests_properties(names PROPERTIES LABELS driver)
 
 # Driver compatibility.
 add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver --adapter cpu)
 set_tests_properties(driver.cc_compat PROPERTIES LABELS driver)
-# cwua.h as a single header (M16): strict user code, a warning-free
+# koi.h as a single header (M16): strict user code, a warning-free
 # implementation (native and wasm), and a double include.
 set(header_emsdk)
-if(CWUA_WASM_LIBDIR)
-  set(header_emsdk --emsdk ${CWUA_EMSDK_DIR})
+if(KOI_WASM_LIBDIR)
+  set(header_emsdk --emsdk ${KOI_EMSDK_DIR})
 endif()
 add_test(NAME driver.header COMMAND ${RUNNER} header --work ${WORK}/header --include ${PROJECT_SOURCE_DIR}
-         --webgpu-include ${CWUA_DAWN_DIR}/include --llvm ${CWUA_LLVM_DIR} ${header_emsdk})
+         --webgpu-include ${KOI_DAWN_DIR}/include --llvm ${KOI_LLVM_DIR} ${header_emsdk})
 set_tests_properties(driver.header PROPERTIES LABELS driver)
-# Checks across files when cwuacc links (M13), native and wasm.
+# Checks across files when koicc links (M13), native and wasm.
 add_test(NAME driver.linkcheck COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck)
 set_tests_properties(driver.linkcheck PROPERTIES LABELS driver)
-if(CWUA_WASM_LIBDIR)
+if(KOI_WASM_LIBDIR)
   add_test(NAME driver.linkcheck.wasm COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck.wasm
-           --emsdk ${CWUA_EMSDK_DIR})
+           --emsdk ${KOI_EMSDK_DIR})
   set_tests_properties(driver.linkcheck.wasm PROPERTIES LABELS driver)
 endif()
 
 # vec.h with SIMD against plain C, bit for bit (M15): x86 (SSE2, SSE4.1,
 # AVX2 builds; gcc), AArch64 under qemu-user (tools/fetch-deps.sh arm64) and
 # wasm SIMD128 in node.
-set(CWUA_ARM64_DIR "${CWUA_DEPS_DIR}/arm64-cross" CACHE PATH "qemu-user and AArch64 sysroot (tools/fetch-deps.sh arm64)")
+set(KOI_ARM64_DIR "${KOI_DEPS_DIR}/arm64-cross" CACHE PATH "qemu-user and AArch64 sysroot (tools/fetch-deps.sh arm64)")
 set(SIMD_VARIANTS sse2 sse41)
 if(EXISTS /proc/cpuinfo)
   file(READ /proc/cpuinfo CPUINFO)
@@ -314,33 +318,33 @@ if(EXISTS /proc/cpuinfo)
     list(APPEND SIMD_VARIANTS avx2)
   endif()
 endif()
-find_program(CWUA_GCC gcc)
-if(CWUA_GCC)
+find_program(KOI_GCC gcc)
+if(KOI_GCC)
   list(APPEND SIMD_VARIANTS gcc)
 endif()
-if(CWUA_GCC AND CPUINFO MATCHES " avx2 ")
+if(KOI_GCC AND CPUINFO MATCHES " avx2 ")
   list(APPEND SIMD_VARIANTS gcc-v3) # F16C half vectors with gcc
 endif()
-if(EXISTS "${CWUA_ARM64_DIR}/.complete")
+if(EXISTS "${KOI_ARM64_DIR}/.complete")
   list(APPEND SIMD_VARIANTS neon neon-fp16)
 else()
   message(STATUS "AArch64 SIMD test skipped: run tools/fetch-deps.sh arm64")
 endif()
-if(CWUA_WASM_LIBDIR)
+if(KOI_WASM_LIBDIR)
   list(APPEND SIMD_VARIANTS wasm)
 endif()
 foreach(v ${SIMD_VARIANTS})
   add_test(NAME simd.${v} COMMAND ${RUNNER} simd --variant ${v} --work ${WORK}/simd.${v}
-           --include ${PROJECT_SOURCE_DIR} --webgpu-include ${CWUA_DAWN_DIR}/include --llvm ${CWUA_LLVM_DIR}
-           --arm64 ${CWUA_ARM64_DIR}
-           --emsdk ${CWUA_EMSDK_DIR})
+           --include ${PROJECT_SOURCE_DIR} --webgpu-include ${KOI_DAWN_DIR}/include --llvm ${KOI_LLVM_DIR}
+           --arm64 ${KOI_ARM64_DIR}
+           --emsdk ${KOI_EMSDK_DIR})
   set_tests_properties(simd.${v} PROPERTIES LABELS simd)
 endforeach()
 
-# Examples built with `make CC=cwuacc`.
+# Examples built with `make CC=koicc`.
 foreach(example multifile)
   foreach(adapter ${ADAPTERS})
-    cw_adapter_arg(aarg ${adapter})
+    koi_adapter_arg(aarg ${adapter})
     add_test(NAME example.${example}.${adapter}
       COMMAND ${RUNNER} example --bin ${BIN} --work ${WORK}/example.${example}.${adapter} ${aarg}
               ${PROJECT_SOURCE_DIR}/examples/${example})
@@ -348,12 +352,12 @@ foreach(example multifile)
   endforeach()
 endforeach()
 
-# The plugin form of cwua-device, loaded into a distribution Clang 21.
-find_program(CWUA_SYSTEM_CLANG21 NAMES clang-21)
-if(CWUA_BUILD_PLUGIN AND CWUA_SYSTEM_CLANG21)
+# The plugin form of koi-device, loaded into a distribution Clang 21.
+find_program(KOI_SYSTEM_CLANG21 NAMES clang-21)
+if(KOI_BUILD_PLUGIN AND KOI_SYSTEM_CLANG21)
   add_test(NAME plugin.vecadd
     COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/plugin.vecadd --adapter cpu
-            --plugin-clang ${CWUA_SYSTEM_CLANG21} ${PROJECT_SOURCE_DIR}/examples/basics/vecadd.c)
+            --plugin-clang ${KOI_SYSTEM_CLANG21} ${PROJECT_SOURCE_DIR}/examples/basics/vecadd.c)
   set_tests_properties(plugin.vecadd PROPERTIES LABELS plugin)
 endif()
 
@@ -368,10 +372,10 @@ endforeach()
 
 # Editor support only, never built: gives the tests and examples entries in
 # compile_commands.json (CMAKE_EXPORT_COMPILE_COMMANDS), with the include
-# paths their real builds (through cwuacc) use, so clangd resolves them.
-file(GLOB CWUA_EDITOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c
+# paths their real builds (through koicc) use, so clangd resolves them.
+file(GLOB KOI_EDITOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c
      ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c ${CMAKE_CURRENT_SOURCE_DIR}/simd/*.c ${CMAKE_CURRENT_SOURCE_DIR}/bench/*.c
      ${CMAKE_CURRENT_SOURCE_DIR}/stress/*.c ${PROJECT_SOURCE_DIR}/examples/*/*.c)
-add_library(cwua-editor OBJECT EXCLUDE_FROM_ALL ${CWUA_EDITOR_SOURCES})
-target_include_directories(cwua-editor PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include
-                           ${CWUA_UNITY_DIR}/src ${CWUA_DAWN_DIR}/include)
+add_library(koi-editor OBJECT EXCLUDE_FROM_ALL ${KOI_EDITOR_SOURCES})
+target_include_directories(koi-editor PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include
+                           ${KOI_UNITY_DIR}/src ${KOI_DAWN_DIR}/include)

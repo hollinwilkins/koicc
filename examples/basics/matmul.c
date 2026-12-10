@@ -2,9 +2,9 @@
 #include "common.h"
 #include <math.h>
 
-__compute__ cw_workgroup_size(16, 16, 1)
+__compute__ koi_workgroup_size(16, 16, 1)
 void matmul(float *c, const float *a, const float *b, int m, int n, int k) {
-  int row = cw_global_id.y, col = cw_global_id.x;
+  int row = koi_global_id.y, col = koi_global_id.x;
   if (row >= m || col >= n) return;
   float acc = 0.0f;
   for (int i = 0; i < k; ++i) acc += a[row * k + i] * b[i * n + col];
@@ -18,15 +18,15 @@ int main(void) {
   for (int i = 0; i < m * k; ++i) a[i] = (float)((i * 7) % 13) - 6.0f;
   for (int i = 0; i < k * n; ++i) b[i] = (float)((i * 5) % 11) * 0.25f;
 
-  CHECK(cw_init_default(NULL));
+  CHECK(koi_init_default(NULL));
   float *da, *db, *dc;
-  CHECK(cw_malloc((void **)&da, sizeof(float) * m * k));
-  CHECK(cw_malloc((void **)&db, sizeof(float) * k * n));
-  CHECK(cw_malloc((void **)&dc, sizeof(float) * m * n));
-  CHECK(cw_memcpy(da, a, sizeof(float) * m * k));
-  CHECK(cw_memcpy(db, b, sizeof(float) * k * n));
-  CHECK(cw_launch(matmul, cw_dim3_make((n + 15) / 16, (m + 15) / 16, 1), dc, da, db, m, n, k));
-  CHECK(cw_memcpy(c, dc, sizeof(float) * m * n));
+  CHECK(koi_malloc((void **)&da, sizeof(float) * m * k));
+  CHECK(koi_malloc((void **)&db, sizeof(float) * k * n));
+  CHECK(koi_malloc((void **)&dc, sizeof(float) * m * n));
+  CHECK(koi_memcpy(da, a, sizeof(float) * m * k));
+  CHECK(koi_memcpy(db, b, sizeof(float) * k * n));
+  CHECK(koi_launch(matmul, koi_dim3_make((n + 15) / 16, (m + 15) / 16, 1), dc, da, db, m, n, k));
+  CHECK(koi_memcpy(c, dc, sizeof(float) * m * n));
 
   /* The inputs are small multiples of 1/4, so every product and partial sum
    * is exact in float, on any GPU. */

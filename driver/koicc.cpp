@@ -1,25 +1,25 @@
-// cwuacc - the CWUA compiler driver, a drop-in replacement for cc.
+// koicc - the Koi compiler driver, a drop-in replacement for cc.
 //
-// For each C source it compiles, cwuacc runs:
-//   1. the device pass (cwua-device): CWUA checks, WGSL, a C stub file;
+// For each C source it compiles, koicc runs:
+//   1. the device pass (koi-device): Koi checks, WGSL, a C stub file;
 //   2. the host pass: the host compiler on the unmodified source;
 //   3. the host compiler on the stub;
 //   4. a relocatable link (cc -r) merging both objects into the one object
 //      file the build system asked for.
 // Linking uses the host's C++ driver (Dawn is C++) and adds the runtime (the
-// implementation part of cwua.h, compiled once and cached) and Dawn.
+// implementation part of koi.h, compiled once and cached) and Dawn.
 //
 // Environment:
-//   CWUA_HOSTCC     host C compiler (default: cc)
-//   CWUA_HOSTCXX    host C++ driver for linking (default: derived from CWUA_HOSTCC)
-//   CWUA_PLUGIN_CLANG  run the device pass as a plugin in this clang binary
-//                   instead of the standalone cwua-device
-//   CWUA_CACHE_DIR  where compiled runtimes are kept (default: $XDG_CACHE_HOME/cwua
-//                   or ~/.cache/cwua)
-//   CWUA_VERBOSE=1  print every command;  CWUA_KEEP=1 keep intermediate files
+//   KOI_HOSTCC     host C compiler (default: cc)
+//   KOI_HOSTCXX    host C++ driver for linking (default: derived from KOI_HOSTCC)
+//   KOI_PLUGIN_CLANG  run the device pass as a plugin in this clang binary
+//                   instead of the standalone koi-device
+//   KOI_CACHE_DIR  where compiled runtimes are kept (default: $XDG_CACHE_HOME/koi
+//                   or ~/.cache/koi)
+//   KOI_VERBOSE=1  print every command;  KOI_KEEP=1 keep intermediate files
 //
 // Options of its own:
-//   -Xcwua <arg>    pass <arg> to the device pass only
+//   -Xkoi <arg>    pass <arg> to the device pass only
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -45,7 +45,7 @@ namespace {
 bool g_verbose = false;
 
 [[noreturn]] void die(const std::string &msg) {
-  fprintf(stderr, "cwuacc: error: %s\n", msg.c_str());
+  fprintf(stderr, "koicc: error: %s\n", msg.c_str());
   exit(1);
 }
 
@@ -138,7 +138,7 @@ int run(const Args &cmd) {
   if (pid < 0) die("fork failed");
   if (pid == 0) {
     execvp(argv[0], argv.data());
-    fprintf(stderr, "cwuacc: error: cannot run %s: %s\n", argv[0], strerror(errno));
+    fprintf(stderr, "koicc: error: cannot run %s: %s\n", argv[0], strerror(errno));
     _exit(127);
   }
   int st;
@@ -163,7 +163,7 @@ int runStderr(const Args &cmd, const std::string &errFile, std::string &err) {
     FILE *f = fopen(errFile.c_str(), "w");
     if (f) dup2(fileno(f), 2);
     execvp(argv[0], argv.data());
-    fprintf(stderr, "cwuacc: error: cannot run %s: %s\n", argv[0], strerror(errno));
+    fprintf(stderr, "koicc: error: cannot run %s: %s\n", argv[0], strerror(errno));
     _exit(127);
   }
   int st;
@@ -204,14 +204,14 @@ struct Config {
 std::string selfPath() {
   char buf[4096];
   ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-  if (n <= 0) die("cannot locate the cwuacc executable");
+  if (n <= 0) die("cannot locate the koicc executable");
   buf[n] = 0;
   return buf;
 }
 
 Config loadConfig() {
   std::string dir = dirName(selfPath());
-  std::string path = dir + "/cwuacc.cfg";
+  std::string path = dir + "/koicc.cfg";
   std::ifstream f(path);
   if (!f) die("cannot read " + path);
   std::map<std::string, std::string> kv;
@@ -245,7 +245,7 @@ bool takesValue(const std::string &a) {
   static const char *const opts[] = {
       "-o", "-I", "-D", "-U", "-include", "-imacros", "-isystem", "-idirafter", "-iquote", "-iprefix",
       "-iwithprefix", "-iwithprefixbefore", "-isysroot", "-x", "-MF", "-MT", "-MQ", "-L", "-l", "-Xlinker",
-      "-Xpreprocessor", "-Xassembler", "-Xclang", "-Xcwua", "-target", "-arch", "-u", "-T", "-z", "-e",
+      "-Xpreprocessor", "-Xassembler", "-Xclang", "-Xkoi", "-target", "-arch", "-u", "-T", "-z", "-e",
       "--sysroot", "-aux-info", "--param", "-G", "-B", "-specs", "-wrapper",
       // Emscripten link options
       "--pre-js", "--post-js", "--js-library", "--preload-file", "--embed-file", "--shell-file",
@@ -325,7 +325,7 @@ struct Invocation {
   bool compileOnly = false, preprocessOnly = false, assembleOnly = false, depsOnly = false;
   std::string output;
   Args flags;    // all options in order, values attached as separate entries
-  Args devExtra; // -Xcwua
+  Args devExtra; // -Xkoi
   std::vector<Input> inputs;
   std::vector<size_t> inputPos; // position in the original argument order
   Args ordered;  // options and inputs in order, for the link line
@@ -353,8 +353,8 @@ Invocation parse(const Args &args) {
         inv.output = a.substr(2);
       continue;
     }
-    if (a == "-Xcwua") {
-      if (i + 1 >= args.size()) die("missing argument after '-Xcwua'");
+    if (a == "-Xkoi") {
+      if (i + 1 >= args.size()) die("missing argument after '-Xkoi'");
       inv.devExtra.push_back(args[++i]);
       continue;
     }
@@ -395,10 +395,10 @@ struct Toolchain {
 
 Toolchain hostToolchain() {
   Toolchain t;
-  t.cc = env("CWUA_HOSTCC", "cc");
+  t.cc = env("KOI_HOSTCC", "cc");
   std::string base = baseName(t.cc);
   t.emcc = startsWith(base, "emcc");
-  t.cxx = env("CWUA_HOSTCXX");
+  t.cxx = env("KOI_HOSTCXX");
   if (t.cxx.empty()) {
     std::string dir = t.cc.find('/') == std::string::npos ? "" : dirName(t.cc) + "/";
     std::string cxx;
@@ -407,7 +407,7 @@ Toolchain hostToolchain() {
     else if ((p = base.rfind("clang")) != std::string::npos) cxx = base.substr(0, p) + "clang++" + base.substr(p + 5);
     else if ((p = base.rfind("gcc")) != std::string::npos) cxx = base.substr(0, p) + "g++" + base.substr(p + 3);
     else if (base == "cc") cxx = "c++";
-    else die("cannot derive a C++ driver from CWUA_HOSTCC=" + t.cc + "; set CWUA_HOSTCXX");
+    else die("cannot derive a C++ driver from KOI_HOSTCC=" + t.cc + "; set KOI_HOSTCXX");
     t.cxx = dir + cxx;
   }
   if (t.emcc) {
@@ -429,15 +429,15 @@ Toolchain hostToolchain() {
 struct TempDir {
   std::string path;
   TempDir() {
-    std::string base = env("TMPDIR", "/tmp") + "/cwuacc-XXXXXX";
+    std::string base = env("TMPDIR", "/tmp") + "/koicc-XXXXXX";
     std::vector<char> buf(base.begin(), base.end());
     buf.push_back(0);
     if (!mkdtemp(buf.data())) die("cannot create a temporary directory");
     path = buf.data();
   }
   ~TempDir() {
-    if (!env("CWUA_KEEP").empty()) {
-      fprintf(stderr, "cwuacc: kept %s\n", path.c_str());
+    if (!env("KOI_KEEP").empty()) {
+      fprintf(stderr, "koicc: kept %s\n", path.c_str());
       return;
     }
     run({"rm", "-rf", path});
@@ -445,14 +445,14 @@ struct TempDir {
 };
 
 // Compiles one C source to `out` (pipeline steps 1-4).
-// .wgsl files read by the device pass (cw_wgsl_file), listed in the stub as
-// "// CWUA-DEP <path>", join the host pass's dependency file, so make
+// .wgsl files read by the device pass (koi_wgsl_file), listed in the stub as
+// "// KOI-DEP <path>", join the host pass's dependency file, so make
 // rebuilds the object when one changes.
 void addWgslDeps(const Invocation &inv, const std::string &stub, const std::string &out) {
   std::ifstream in(stub);
   std::vector<std::string> deps;
   for (std::string line; std::getline(in, line);) {
-    if (startsWith(line, "// CWUA-DEP ")) deps.push_back(line.substr(12));
+    if (startsWith(line, "// KOI-DEP ")) deps.push_back(line.substr(sizeof "// KOI-DEP " - 1));
     else if (!startsWith(line, "/*") && !startsWith(line, "//")) break;
   }
   if (deps.empty()) return;
@@ -496,13 +496,13 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 
   // 1. device pass
   Args dev;
-  std::string plugClang = env("CWUA_PLUGIN_CLANG");
+  std::string plugClang = env("KOI_PLUGIN_CLANG");
   if (!plugClang.empty())
-    dev = {plugClang, "-fsyntax-only", "-D__CW_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
-           "-plugin-arg-cwua", "-Xclang", "out=" + stub, "-Xclang", "-fnative-half-type", "-Xclang",
+    dev = {plugClang, "-fsyntax-only", "-D__KOI_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
+           "-plugin-arg-koi", "-Xclang", "out=" + stub, "-Xclang", "-fnative-half-type", "-Xclang",
            "-fnative-half-arguments-and-returns"};
   else
-    dev = {cfg.device, "-cwua-out=" + stub, "-resource-dir", cfg.resourceDir};
+    dev = {cfg.device, "-koi-out=" + stub, "-resource-dir", cfg.resourceDir};
   dev.insert(dev.end(), {"-w", "-I", cfg.include});
   if (!tc.emcc) dev.insert(dev.end(), {"-idirafter", cfg.webgpuInclude});
   dev.insert(dev.end(), tc.deviceTarget.begin(), tc.deviceTarget.end());
@@ -523,9 +523,9 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   //    real object rather than our temporary one.
   // WebGPU headers: Dawn's natively, emdawnwebgpu's under Emscripten.
   // Emscripten's Clang has no _Float16 for wasm32; native __fp16 gives
-  // cw_f16 the same arithmetic (and device-only code using it compiles).
+  // koi_f16 the same arithmetic (and device-only code using it compiles).
   const Args nativeHalf = {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns",
-                           "-D__CW_NATIVE_FP16__"};
+                           "-D__KOI_NATIVE_FP16__"};
   Args host = {tc.cc, "-I", cfg.include};
   if (tc.emcc) {
     host.push_back("--use-port=emdawnwebgpu");
@@ -551,7 +551,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
     const std::string &a = inv.flags[i];
     bool val = takesValue(a);
     if ((tc.emcc && emccLinkOnly(a)) || linkOnly(a) || notForStub(a) || isDepFlag(a) || a == "-x" || startsWith(a, "-W") || a == "-pedantic" ||
-        a == "-pedantic-errors" || a == "-Xcwua") {
+        a == "-pedantic-errors" || a == "-Xkoi") {
       if (val) ++i;
       continue;
     }
@@ -577,12 +577,12 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 } // namespace
 
 // ------------------------------------------------------------- runtime
-// The runtime is the implementation part of cwua.h. cwuacc compiles it
-// (CWUA_IMPLEMENTATION, _GNU_SOURCE) once per compiler, target and set of
+// The runtime is the implementation part of koi.h. koicc compiles it
+// (KOI_IMPLEMENTATION, _GNU_SOURCE) once per compiler, target and set of
 // code-generation flags taken from the link command, and caches the object
-// in $CWUA_CACHE_DIR (default $XDG_CACHE_HOME/cwua or ~/.cache/cwua).
+// in $KOI_CACHE_DIR (default $XDG_CACHE_HOME/koi or ~/.cache/koi).
 std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &link, const std::string &tmp) {
-  Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DCWUA_IMPLEMENTATION", "-w", "-I", cfg.include};
+  Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-w", "-I", cfg.include};
   if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
   else cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
   bool opt = false;
@@ -598,17 +598,17 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &li
     }
   }
   if (!opt) cmd.push_back("-O2");
-  std::ifstream h(cfg.include + "/cwua.h", std::ios::binary);
-  if (!h) die("cannot read " + cfg.include + "/cwua.h");
+  std::ifstream h(cfg.include + "/koi.h", std::ios::binary);
+  if (!h) die("cannot read " + cfg.include + "/koi.h");
   std::string key((std::istreambuf_iterator<char>(h)), std::istreambuf_iterator<char>());
   for (auto &a : cmd) key += "\n" + a;
   uint64_t x = 1469598103934665603ull; // FNV-1a
   for (unsigned char c : key) x = (x ^ c) * 1099511628211ull;
   char hex[17];
   snprintf(hex, sizeof hex, "%016llx", (unsigned long long)x);
-  std::string dir = env("CWUA_CACHE_DIR");
-  if (dir.empty() && !env("XDG_CACHE_HOME").empty()) dir = env("XDG_CACHE_HOME") + "/cwua";
-  if (dir.empty() && !env("HOME").empty()) dir = env("HOME") + "/.cache/cwua";
+  std::string dir = env("KOI_CACHE_DIR");
+  if (dir.empty() && !env("XDG_CACHE_HOME").empty()) dir = env("XDG_CACHE_HOME") + "/koi";
+  if (dir.empty() && !env("HOME").empty()) dir = env("HOME") + "/.cache/koi";
   if (dir.empty() || (mkdir(dir.c_str(), 0777) && errno != EEXIST)) dir = tmp; // no cache: build it here
   std::string obj = dir + "/runtime-" + hex + (tc.emcc ? "-wasm32" : "") + ".o";
   struct stat st;
@@ -622,10 +622,10 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &li
     return obj;
   }
   std::string part = obj + ".part" + std::to_string(getpid());
-  cmd.insert(cmd.end(), {"-x", "c", "-c", "/dev/null", "-include", cfg.include + "/cwua.h", "-o", part});
+  cmd.insert(cmd.end(), {"-x", "c", "-c", "/dev/null", "-include", cfg.include + "/koi.h", "-o", part});
   if (run(cmd)) {
     unlink(part.c_str());
-    die("compiling the CWUA runtime (cwua.h with CWUA_IMPLEMENTATION) failed");
+    die("compiling the Koi runtime (koi.h with KOI_IMPLEMENTATION) failed");
   }
   if (rename(part.c_str(), obj.c_str())) die("cannot create " + obj);
   if (lock >= 0) close(lock);
@@ -634,11 +634,11 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &li
 
 int main(int argc, char **argv) {
   Args args(argv + 1, argv + argc);
-  g_verbose = !env("CWUA_VERBOSE").empty();
+  g_verbose = !env("KOI_VERBOSE").empty();
   expandResponseFiles(args);
   if (args.empty()) die("no input files");
   if (args.size() == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "--help")) {
-    printf("cwuacc (CWUA) 0.1.0\n");
+    printf("koicc (Koi) 0.1.0\n");
     Toolchain tc = hostToolchain();
     return run({tc.cc, args[0]});
   }
@@ -705,8 +705,8 @@ int main(int argc, char **argv) {
   if (!inv.output.empty()) link.insert(link.end(), {"-o", inv.output});
   if (tc.emcc) {
     // Blocking calls need JSPI (default) or Asyncify. Under JSPI,
-    // cwua_jspi.js lets the runtime report blocking outside main clearly.
-    if (cfg.wasmLibdir.empty()) die("this CWUA build has no wasm32 runtime (emsdk was not found when it was built)");
+    // koi_jspi.js lets the runtime report blocking outside main clearly.
+    if (cfg.wasmLibdir.empty()) die("this Koi build has no wasm32 runtime (emsdk was not found when it was built)");
     bool asyncify = false, jspi = false, stackSize = false;
     for (auto &a : args) {
       asyncify |= a == "-sASYNCIFY" || a == "-sASYNCIFY=1";
@@ -722,10 +722,10 @@ int main(int argc, char **argv) {
       jspi = true;
     }
     if (jspi) {
-      link.insert(link.end(), {"--post-js", cfg.wasmLibdir + "/cwua_jspi.js"});
+      link.insert(link.end(), {"--post-js", cfg.wasmLibdir + "/koi_jspi.js"});
       // CPU contexts run each invocation of a kernel with barriers as its
       // own promising call (runtime/cpu.c): add it to the program's list.
-      std::string exports = "cw__jspi_invocation";
+      std::string exports = "koi__jspi_invocation";
       for (auto it = link.begin(); it != link.end();)
         if (startsWith(*it, "-sJSPI_EXPORTS=")) {
           exports += "," + it->substr(strlen("-sJSPI_EXPORTS="));
@@ -775,10 +775,10 @@ int main(int argc, char **argv) {
   int rc = runStderr(link, tmp.path + "/link.err", err);
   fputs(err.c_str(), stderr);
   if (rc) {
-    cwua::explainMissing(err, objs, archives);
+    koi::explainMissing(err, objs, archives);
     return rc;
   }
-  if (!map.empty() && cwua::checkLink(objs, map)) {
+  if (!map.empty() && koi::checkLink(objs, map)) {
     std::string out = inv.output.empty() ? (tc.emcc ? "a.out.js" : "a.out") : inv.output;
     unlink(out.c_str());
     if (tc.emcc) unlink((stripExt(out) + ".wasm").c_str());

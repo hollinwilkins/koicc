@@ -1,5 +1,7 @@
 # R1: Plugin and driver feasibility
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** complete (spike run 2026-12-09)
 **Question:** Can CWUA be built as a drop-in `cc` replacement on vanilla Clang, without a fork, for both native and Emscripten builds?
 **Answer:** Yes. A Clang plugin is needed for the device pass only. The host pass is the user's own compiler with no plugin.

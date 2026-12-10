@@ -3,15 +3,15 @@
 #include "common.h"
 
 /* out[i] = (in[i - 1] + in[i] + in[i + 1]) / 3 for interior points. */
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void smooth(float *out, const float *left, const float *mid, const float *right, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i < n) out[i] = (left[i] + mid[i] + right[i]) / 3.0f;
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void axpy(float *y, const float *x, float a, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i < n) y[i] = a * x[i] + y[i];
 }
 
@@ -20,15 +20,15 @@ int main(void) {
   static float h[2 * N], out[2 * N];
   for (int i = 0; i < N; ++i) h[i] = (float)(i % 10);
 
-  CHECK(cw_init_default(NULL));
+  CHECK(koi_init_default(NULL));
   float *d;
-  CHECK(cw_malloc((void **)&d, sizeof h));
-  CHECK(cw_memcpy(d, h, sizeof h));
+  CHECK(koi_malloc((void **)&d, sizeof h));
+  CHECK(koi_memcpy(d, h, sizeof h));
   /* first half -> interior of the second half, all through one allocation */
-  CHECK(cw_launch(smooth, cw_dim3_make((N + 63) / 64, 1, 1), d + N + 1, d, d + 1, d + 2, N - 2));
+  CHECK(koi_launch(smooth, koi_dim3_make((N + 63) / 64, 1, 1), d + N + 1, d, d + 1, d + 2, N - 2));
   /* y = 2y + y, in place */
-  CHECK(cw_launch(axpy, cw_dim3_make((N + 63) / 64, 1, 1), d, d, 2.0f, N));
-  CHECK(cw_memcpy(out, d, sizeof out));
+  CHECK(koi_launch(axpy, koi_dim3_make((N + 63) / 64, 1, 1), d, d, 2.0f, N));
+  CHECK(koi_memcpy(out, d, sizeof out));
 
   for (int i = 0; i < N; ++i)
     if (out[i] != 3.0f * (float)(i % 10)) { printf("inplace: axpy wrong at %d\n", i); return 1; }

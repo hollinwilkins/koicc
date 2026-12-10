@@ -1,5 +1,7 @@
 # R7: Arenas
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** complete; built in M10.
 **Question:** How can device code use untyped buffers ("arenas") that hold data of any type and pointers between it, what does untyped access cost against typed bindings, and how does a kernel receive an arena allocator?
 **Answer:** An arena binds as `array<u32>`. Every typed access becomes word loads, `bitcast`s and bit extraction, generated at compile time from the host layout. Pointers are byte offsets while code works with them, and device addresses (the host's own pointer values) when they are stored in memory. Converting between the two takes one subtraction or addition against the allocation's address, which is passed in the argument block. On the RTX 2080 and in Chrome, arena access costs the same as typed access to within run-to-run noise. Pointer chasing through an arena is as fast as chasing indices through typed arrays, or faster. On lavapipe it is about 1.7× slower. A `cw_arena_allocator` kernel parameter becomes two bindings, the arena and an `atomic<u32>` state buffer, and allocation is one `atomicAdd`.

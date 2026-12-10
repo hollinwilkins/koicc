@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-namespace cwua {
+namespace koi {
 // (archive, member) pairs the linker map file names.
 std::set<std::pair<std::string, std::string>> usedMembers(const std::string &Map);
 // After a successful link: checks the notes of the objects and of the
@@ -16,4 +16,4 @@ int checkLink(const std::vector<std::string> &Objects, const std::string &Map);
 // every member of the archives). Returns the number of missing functions.
 int explainMissing(const std::string &LinkerOutput, const std::vector<std::string> &Objects,
                    const std::vector<std::string> &Archives);
-} // namespace cwua
+} // namespace koi

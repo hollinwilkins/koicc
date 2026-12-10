@@ -1,5 +1,7 @@
 # R6: Graphics integration
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** options surveyed. The decisions are deferred to the graphics milestone (user, 2026-12-09).
 **Question:** How should `__vertex__` and `__fragment__` functions connect to WebGPU render pipelines, vertex data, render targets and textures, in the same single-source style as compute?
 **Answer:** This is mostly a design question, not a feasibility question. Everything below uses WebGPU features that work in Dawn. One thing was verified here: storage buffers are readable from vertex shaders, which "vertex pulling" relies on. This document lays out a proposed model and the decisions it needs.

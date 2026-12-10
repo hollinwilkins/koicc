@@ -1,12 +1,12 @@
-// attrs.cpp - registers the CWUA attributes with Clang.
+// attrs.cpp - registers the Koi attributes with Clang.
 //
-// cwua.h maps the CWUA keywords (__device__, __compute__, __vertex__,
-// __position__, cw_workgroup_size(...), ...) to these GNU attributes when
-// __CW_DEVICE__ is defined. Each is recorded on the declaration as an
-// AnnotateAttr ("cw_device", "cw_workgroup_size:64,1,1",
-// "cw_texture_format:rgba8unorm", "cw_texture_type:cube,f32"), which the
+// koi.h maps the Koi keywords (__device__, __compute__, __vertex__,
+// __position__, koi_workgroup_size(...), ...) to these GNU attributes when
+// __KOI_DEVICE__ is defined. Each is recorded on the declaration as an
+// AnnotateAttr ("koi_device", "koi_workgroup_size:64,1,1",
+// "koi_texture_format:rgba8unorm", "koi_texture_type:cube,f32"), which the
 // emitter reads back.
-#include "cwua_device.h"
+#include "koi_device.h"
 #include "clang/AST/Attr.h"
 #include "clang/Basic/ParsedAttrInfo.h"
 #include "clang/Sema/ParsedAttr.h"
@@ -14,17 +14,17 @@
 
 using namespace clang;
 
-namespace cwua {
-const char NDevice[] = "cw_device", NHost[] = "cw_host", NCompute[] = "cw_compute",
-           NWorkgroupSize[] = "cw_workgroup_size", NWorkgroup[] = "cw_workgroup",
-           NIntrinsic[] = "cw_intrinsic", NVertex[] = "cw_vertex", NFragment[] = "cw_fragment",
-           NInstance[] = "cw_instance", NPosition[] = "cw_position", NFlat[] = "cw_flat",
-           NLinear[] = "cw_linear", NPerspective[] = "cw_perspective", NCentroid[] = "cw_centroid",
-           NSample[] = "cw_sample", NInvariant[] = "cw_invariant", NFragDepth[] = "cw_frag_depth",
-           NSampleMask[] = "cw_sample_mask", NTextureFormat[] = "cw_texture_format",
-           NVertexFormat[] = "cw_vertex_format", NArena[] = "cw_arena",
-           NWgslFile[] = "cw_wgsl_file", NBinding[] = "cw_binding", NTextureType[] = "cw_texture_type",
-           NStorageTextureType[] = "cw_storage_texture_type", NSamplerType[] = "cw_sampler_type";
+namespace koi {
+const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_compute",
+           NWorkgroupSize[] = "koi_workgroup_size", NWorkgroup[] = "koi_workgroup",
+           NIntrinsic[] = "koi_intrinsic", NVertex[] = "koi_vertex", NFragment[] = "koi_fragment",
+           NInstance[] = "koi_instance", NPosition[] = "koi_position", NFlat[] = "koi_flat",
+           NLinear[] = "koi_linear", NPerspective[] = "koi_perspective", NCentroid[] = "koi_centroid",
+           NSample[] = "koi_sample", NInvariant[] = "koi_invariant", NFragDepth[] = "koi_frag_depth",
+           NSampleMask[] = "koi_sample_mask", NTextureFormat[] = "koi_texture_format",
+           NVertexFormat[] = "koi_vertex_format", NArena[] = "koi_arena",
+           NWgslFile[] = "koi_wgsl_file", NBinding[] = "koi_binding", NTextureType[] = "koi_texture_type",
+           NStorageTextureType[] = "koi_storage_texture_type", NSamplerType[] = "koi_sampler_type";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -58,9 +58,9 @@ namespace {
 enum Target { TFn = 1, TVar = 2, TParam = 4, TField = 8 };
 enum ArgKind { ANone, AInts3, AString, AInts2 };
 
-template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaAttr : public ParsedAttrInfo {
+template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct KoiAttr : public ParsedAttrInfo {
   Spelling S[1] = {{ParsedAttr::AS_GNU, Name}};
-  CwuaAttr() {
+  KoiAttr() {
     NumArgs = Args == AInts3 ? 3 : Args == AInts2 ? 2 : Args == AString ? 1 : 0;
     Spellings = S;
   }
@@ -90,12 +90,12 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaA
         if (!V || *V < 1) {
           Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(
                                   DiagnosticsEngine::Error,
-                                  "cw_workgroup_size arguments must be positive integer constants"));
+                                  "koi_workgroup_size arguments must be positive integer constants"));
           return AttributeNotApplied;
         }
         Ann += (i ? "," : "") + std::to_string(V->getExtValue());
       }
-    } else if (Args == AInts2) { // cw_binding(group, binding)
+    } else if (Args == AInts2) { // koi_binding(group, binding)
       Ann += ":";
       for (int i = 0; i < 2; ++i) {
         Expr *E = A.getArgAsExpr(i);
@@ -104,7 +104,7 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaA
         if (!V || *V < 0 || *V > Max) {
           Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(
                                   DiagnosticsEngine::Error,
-                                  "cw_binding takes a group from 0 to 3 and a binding from 0 to 1000 (integer "
+                                  "koi_binding takes a group from 0 to 3 and a binding from 0 to 1000 (integer "
                                   "constants)"));
           return AttributeNotApplied;
         }
@@ -131,32 +131,32 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaA
   }
 };
 
-ParsedAttrInfoRegistry::Add<CwuaAttr<NDevice, TFn>> A1(NDevice, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NHost, TFn>> A2(NHost, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NCompute, TFn>> A3(NCompute, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroupSize, TFn, AInts3>> A4(NWorkgroupSize, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroup, TVar>> A5(NWorkgroup, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NVertex, TFn | TParam>> A6(NVertex, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NFragment, TFn>> A7(NFragment, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NInstance, TParam>> A8(NInstance, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NPosition, TField>> A9(NPosition, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NFlat, TField>> A10(NFlat, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NLinear, TField>> A11(NLinear, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NPerspective, TField>> A12(NPerspective, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NCentroid, TField>> A13(NCentroid, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NSample, TField>> A14(NSample, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NInvariant, TField>> A15(NInvariant, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NFragDepth, TField>> A16(NFragDepth, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NSampleMask, TField>> A17(NSampleMask, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NTextureFormat, TParam, AString>> A18(NTextureFormat, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NVertexFormat, TField, AString>> A19(NVertexFormat, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NArena, TParam>> A20(NArena, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NWgslFile, TFn, AString>> A21(NWgslFile, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NBinding, TParam, AInts2>> A22(NBinding, "");
-// cw_texture_type(dim, sample) and friends: cwua.h passes the arguments as one
+ParsedAttrInfoRegistry::Add<KoiAttr<NDevice, TFn>> A1(NDevice, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NHost, TFn>> A2(NHost, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NCompute, TFn>> A3(NCompute, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NWorkgroupSize, TFn, AInts3>> A4(NWorkgroupSize, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NWorkgroup, TVar>> A5(NWorkgroup, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NVertex, TFn | TParam>> A6(NVertex, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NFragment, TFn>> A7(NFragment, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NInstance, TParam>> A8(NInstance, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NPosition, TField>> A9(NPosition, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NFlat, TField>> A10(NFlat, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NLinear, TField>> A11(NLinear, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NPerspective, TField>> A12(NPerspective, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NCentroid, TField>> A13(NCentroid, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NSample, TField>> A14(NSample, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NInvariant, TField>> A15(NInvariant, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NFragDepth, TField>> A16(NFragDepth, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NSampleMask, TField>> A17(NSampleMask, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NTextureFormat, TParam, AString>> A18(NTextureFormat, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NVertexFormat, TField, AString>> A19(NVertexFormat, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NArena, TParam>> A20(NArena, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NWgslFile, TFn, AString>> A21(NWgslFile, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NBinding, TParam, AInts2>> A22(NBinding, "");
+// koi_texture_type(dim, sample) and friends: koi.h passes the arguments as one
 // string ("2d,f32"), which the emitter checks.
-ParsedAttrInfoRegistry::Add<CwuaAttr<NTextureType, TParam, AString>> A23(NTextureType, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NStorageTextureType, TParam, AString>> A24(NStorageTextureType, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NSamplerType, TParam, AString>> A25(NSamplerType, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NTextureType, TParam, AString>> A23(NTextureType, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NStorageTextureType, TParam, AString>> A24(NStorageTextureType, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NSamplerType, TParam, AString>> A25(NSamplerType, "");
 } // namespace
-} // namespace cwua
+} // namespace koi

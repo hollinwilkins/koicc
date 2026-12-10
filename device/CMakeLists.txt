@@ -1,19 +1,19 @@
 # LLVM's static libraries link a static zstd (tools/fetch-deps.sh zstd).
-set(CWUA_ZSTD_DIR "${CWUA_DEPS_DIR}/zstd-1.5.7" CACHE PATH "Static zstd for LLVM")
-set(zstd_INCLUDE_DIR "${CWUA_ZSTD_DIR}/include" CACHE PATH "")
-set(zstd_LIBRARY "${CWUA_ZSTD_DIR}/lib/libzstd.a" CACHE FILEPATH "")
-find_package(Clang REQUIRED CONFIG PATHS "${CWUA_LLVM_DIR}/lib/cmake/clang" NO_DEFAULT_PATH)
-message(STATUS "cwua-device: LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
+set(KOI_ZSTD_DIR "${KOI_DEPS_DIR}/zstd-1.5.7" CACHE PATH "Static zstd for LLVM")
+set(zstd_INCLUDE_DIR "${KOI_ZSTD_DIR}/include" CACHE PATH "")
+set(zstd_LIBRARY "${KOI_ZSTD_DIR}/lib/libzstd.a" CACHE FILEPATH "")
+find_package(Clang REQUIRED CONFIG PATHS "${KOI_LLVM_DIR}/lib/cmake/clang" NO_DEFAULT_PATH)
+message(STATUS "koi-device: LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
 if(NOT LLVM_PACKAGE_VERSION VERSION_EQUAL 21.1.8)
-  message(FATAL_ERROR "cwua-device needs LLVM 21.1.8 (found ${LLVM_PACKAGE_VERSION})")
+  message(FATAL_ERROR "koi-device needs LLVM 21.1.8 (found ${LLVM_PACKAGE_VERSION})")
 endif()
 
-set(CWUA_CLANG_RESOURCE_DIR "${CWUA_LLVM_DIR}/lib/clang/21" PARENT_SCOPE)
+set(KOI_CLANG_RESOURCE_DIR "${KOI_LLVM_DIR}/lib/clang/21" PARENT_SCOPE)
 
 # The device compiler core: attributes, checks, WGSL emitter, stub writer.
-set(CWUA_DEVICE_SOURCES attrs.cpp emitter.cpp stub.cpp)
+set(KOI_DEVICE_SOURCES attrs.cpp emitter.cpp stub.cpp)
 
-function(cw_device_flags tgt)
+function(koi_device_flags tgt)
   target_include_directories(${tgt} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
   target_compile_definitions(${tgt} PRIVATE ${LLVM_DEFINITIONS_LIST})
   # LLVM release builds have no RTTI.
@@ -22,23 +22,23 @@ endfunction()
 
 # Standalone binary with Clang statically linked (release form).
 # Tint (from Dawn's libwebgpu_dawn.a) validates the generated WGSL at build time.
-add_executable(cwua-device ${CWUA_DEVICE_SOURCES} main.cpp validate.cpp)
-cw_device_flags(cwua-device)
-target_include_directories(cwua-device SYSTEM PRIVATE "${CWUA_DAWN_DIR}/include/src/tint" tint_shim)
-target_compile_definitions(cwua-device PRIVATE TINT_BUILD_WGSL_READER=1)
-target_compile_definitions(cwua-device PRIVATE CWUA_DEFAULT_RESOURCE_DIR="${CWUA_LLVM_DIR}/lib/clang/21")
+add_executable(koi-device ${KOI_DEVICE_SOURCES} main.cpp validate.cpp)
+koi_device_flags(koi-device)
+target_include_directories(koi-device SYSTEM PRIVATE "${KOI_DAWN_DIR}/include/src/tint" tint_shim)
+target_compile_definitions(koi-device PRIVATE TINT_BUILD_WGSL_READER=1)
+target_compile_definitions(koi-device PRIVATE KOI_DEFAULT_RESOURCE_DIR="${KOI_LLVM_DIR}/lib/clang/21")
 # The LTO bitcode in LLVM's static libraries needs the matching lld.
-target_link_options(cwua-device PRIVATE "--ld-path=${CWUA_LLVM_DIR}/bin/ld.lld")
-target_link_libraries(cwua-device PRIVATE clangFrontend clangDriver clangSerialization
+target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld.lld")
+target_link_libraries(koi-device PRIVATE clangFrontend clangDriver clangSerialization
   clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic
-  "${CWUA_DAWN_DIR}/lib64/libwebgpu_dawn.a" dl)
-install(TARGETS cwua-device RUNTIME DESTINATION bin)
-install(DIRECTORY "${CWUA_LLVM_DIR}/lib/clang/21/include/" DESTINATION lib/cwua/clang/21/include)
+  "${KOI_DAWN_DIR}/lib64/libwebgpu_dawn.a" dl)
+install(TARGETS koi-device RUNTIME DESTINATION bin)
+install(DIRECTORY "${KOI_LLVM_DIR}/lib/clang/21/include/" DESTINATION lib/koi/clang/21/include)
 
 # Clang plugin (development form): loaded into a Clang 21 binary with -fplugin.
-if(CWUA_BUILD_PLUGIN)
-  add_library(cwua-plugin MODULE ${CWUA_DEVICE_SOURCES} plugin.cpp)
-  cw_device_flags(cwua-plugin)
-  set_target_properties(cwua-plugin PROPERTIES PREFIX "" OUTPUT_NAME cwua-plugin)
-  install(TARGETS cwua-plugin LIBRARY DESTINATION lib)
+if(KOI_BUILD_PLUGIN)
+  add_library(koi-plugin MODULE ${KOI_DEVICE_SOURCES} plugin.cpp)
+  koi_device_flags(koi-plugin)
+  set_target_properties(koi-plugin PROPERTIES PREFIX "" OUTPUT_NAME koi-plugin)
+  install(TARGETS koi-plugin LIBRARY DESTINATION lib)
 endif()

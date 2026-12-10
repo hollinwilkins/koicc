@@ -1,13 +1,13 @@
-// Runs an Emscripten-built CWUA test program in node, with Dawn's `webgpu`
+// Runs an Emscripten-built Koi test program in node, with Dawn's `webgpu`
 // npm package standing in for a browser's navigator.gpu.
 //   node --experimental-wasm-jspi run.mjs prog.mjs [args...]
-// The program's environment is node's (CW_* variables reach getenv).
-// CWUA_NODE_MODULES names the node_modules directory holding `webgpu`.
+// The program's environment is node's (KOI_* variables reach getenv).
+// KOI_NODE_MODULES names the node_modules directory holding `webgpu`.
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
-const require = createRequire(path.join(process.env.CWUA_NODE_MODULES || '.', 'x.js'));
+const require = createRequire(path.join(process.env.KOI_NODE_MODULES || '.', 'x.js'));
 const { create, globals } = require('webgpu');
 
 Object.assign(globalThis, globals);

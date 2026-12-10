@@ -1,5 +1,7 @@
 # R5: Device standard library
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** complete (2026-12-09)
 **Question:** Which C math functions have the same semantics in WGSL? What does CWUA's own library (`<cwua/math.h>`) need to provide so that results have the same documented semantics and error bounds on CPU and GPU?
 **Answer:** Very few functions match exactly. Only operations WGSL specifies as correctly rounded can keep their `<math.h>` names in device code. Everything else, including `sqrtf`, `sinf`, `expf` and `powf`, needs a CWUA implementation with one documented contract on both sides. Even C's own `/` is not correctly rounded on the GPU (2.5 ULP). Two WGSL rules shape the whole library: implementations may assume no NaN or infinity, and may reassociate or fuse operations.

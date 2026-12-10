@@ -5,9 +5,9 @@
 
 #define CHECK(call)                                                                         \
   do {                                                                                      \
-    cw_result r_ = (call);                                                                \
-    if (r_ != CW_SUCCESS) {                                                               \
-      fprintf(stderr, "%s failed: %s: %s\n", #call, cw_result_name(r_), cw_get_error_string()); \
+    koi_result r_ = (call);                                                                \
+    if (r_ != KOI_SUCCESS) {                                                               \
+      fprintf(stderr, "%s failed: %s: %s\n", #call, koi_result_name(r_), koi_get_error_string()); \
       return 1;                                                                             \
     }                                                                                       \
   } while (0)
@@ -17,13 +17,13 @@ int main(void) {
   static float in[N], out[N], ref[N];
   for (int i = 0; i < N; ++i) in[i] = (float)((i * 37) % 101);
 
-  CHECK(cw_init_default(NULL));
+  CHECK(koi_init_default(NULL));
   float *d_in, *d_out;
-  CHECK(cw_malloc((void **)&d_in, sizeof in));
-  CHECK(cw_malloc((void **)&d_out, sizeof out));
-  CHECK(cw_memcpy(d_in, in, sizeof in));
-  CHECK(cw_launch(blur, cw_dim3_make((N + 63) / 64, 1, 1), d_out, d_in, N, R, 0.75f));
-  CHECK(cw_memcpy(out, d_out, sizeof out));
+  CHECK(koi_malloc((void **)&d_in, sizeof in));
+  CHECK(koi_malloc((void **)&d_out, sizeof out));
+  CHECK(koi_memcpy(d_in, in, sizeof in));
+  CHECK(koi_launch(blur, koi_dim3_make((N + 63) / 64, 1, 1), d_out, d_in, N, R, 0.75f));
+  CHECK(koi_memcpy(out, d_out, sizeof out));
 
   blur_ref(ref, in, N, R, 0.75f);
   /* GPUs may fuse a multiply and an add into one rounding step, so compare

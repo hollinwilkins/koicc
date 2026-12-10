@@ -18,10 +18,10 @@ jobs:
             fetch -q --depth 1 "${{ gitea.server_url }}/${{ gitea.repository }}.git" "${{ gitea.sha }}"
           git checkout -q FETCH_HEAD
           git log --oneline -1
-      - name: Dependencies (shared cache in ~/.cache/cwua-deps)
+      - name: Dependencies (shared cache in ~/.cache/koi-deps)
         run: tools/fetch-deps.sh llvm zstd dawn emsdk node unity browsers
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCWUA_BROWSER_TESTS=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKOI_BROWSER_TESTS=ON
       - name: Build
         run: cmake --build build -j "$(nproc)"
       - name: Test

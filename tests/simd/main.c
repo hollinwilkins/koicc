@@ -1,5 +1,5 @@
 /* SIMD and plain C vec.h results, bit for bit (M15). Usage: simd EXPECTED,
- * where EXPECTED is the instruction set CW_SIMD should name. */
+ * where EXPECTED is the instruction set KOI_SIMD should name. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,7 +9,7 @@ enum { CAP = 4 << 20, MARKS = 256 };
 
 int main(int argc, char **argv) {
   unsigned char *a = malloc(CAP), *b = malloc(CAP);
-  static cw__simd_mark ma[MARKS], mb[MARKS];
+  static koi__simd_mark ma[MARKS], mb[MARKS];
   size_t la, lb;
   unsigned na, nb;
   const char *set = simd_ops(a, &la, ma, &na), *none = scalar_ops(b, &lb, mb, &nb);
