@@ -357,11 +357,13 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 - **An arena is an ordinary buffer** (User): it comes from `cw_malloc` like any other, with the same size limits, and a program can have as many as it likes. Buffers have no type when allocated; a kernel decides how it binds one. A kernel parameter that is an arena binds its buffer as `array<u32>`, and the generated code reads and writes typed values through it (unpacking and `bitcast`) instead of indexing a typed array.
 - **Pointers inside an arena are byte offsets** (Claude, tentative). Within an arena: `void *`, casts between pointer types, `NULL` and null checks, pointer comparison and subtraction, pointers stored in structs and arrays (as offsets in the same arena), and `p = cond ? a : b`.
 - **Each arena is its own binding** (Claude, tentative). WebGPU has no bindless buffers and no buffer addresses, so a pointer still can't move from one arena to another at run time: which arena a pointer is in is known at compile time, as for typed buffers ([Pointer model](#pointer-model)). The rule is lifted inside each arena.
-- **No atomics in arenas for now** (User).
-- **Research first**, written up as R7 before any code: how kernels mark arena parameters, the cost of untyped access against typed bindings, and layouts for each type (packing, alignment, sub-word values).
+- **Arena parameters** (Claude → User): a `void *` parameter is always an arena, and the `__arena__` qualifier makes a typed pointer one (`__arena__ Node *head`).
+- **No atomics in arena data for now** (User).
+- **Arena allocators** (User): `cw_arena_allocator` is a struct, with functions that allocate inside an arena from device code. It needs atomics and a binding of its own for its state (such as an atomic offset), apart from the arena's data, so it is a separate thing from the arena: a kernel that is only given an arena buffer doesn't need one. How an allocator is passed to a kernel is part of the research.
+- **Research first**, written up as R7 before any code: the cost of untyped access against typed bindings, layouts for each type (packing, alignment, sub-word values), and how a kernel receives an arena allocator (its arena and its state binding).
 - Typed buffers stay the default. Programs that don't use arenas pay nothing.
 
-**Done when:** pointer-chasing kernels (linked lists and trees built and walked on the device) pass on native, wasm and both browsers, and the cost of arena access against typed buffers is measured and documented.
+**Done when:** pointer-chasing kernels (linked lists and trees built and walked on the device, with nodes from an arena allocator) pass on native, wasm and both browsers, and the cost of arena access against typed buffers is measured and documented.
 
 **Depends on:** M9.
 
@@ -377,9 +379,10 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope**
 
-- **A CPU context** (User: chosen at run time). The program picks it when it creates a context, and can hold a CPU context and a GPU context at once: compute kernels run on the CPU while graphics run on a real GPU context (User). Its device memory is host memory, so data moves to a GPU context with ordinary copies.
+- **A CPU context** (User: chosen at run time). The program picks it when it creates a context, through a `cw_init` option or `CWUA_ADAPTER=host` (Claude → User; `cpu` already means lavapipe), and can hold a CPU context and a GPU context at once: compute kernels run on the CPU while graphics run on a real GPU context (User). Its device memory is host memory, so data moves to a GPU context with ordinary copies.
 - **Compute only** (User): kernels, not vertex or fragment shaders. `cw_draw` on a CPU context returns `CW_ERROR_UNSUPPORTED`.
 - **Kernels run as compiled C** (Claude, tentative): device bodies are already compiled into the host binary, and built-ins such as `cw_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). A launch sets the built-ins and calls the kernel's host body once per invocation. Kernels can be stepped in an ordinary debugger.
+- **Workgroups run in parallel on a thread pool natively** (User), and one at a time on wasm.
 - **Barriers run on `ucontext` fibers** (User): each invocation of a workgroup that calls `cw_barrier()` runs on its own fiber, switching at each barrier. Workgroup memory is per workgroup.
 - **Native and wasm** (User). wasm has no `ucontext`, so fibers there use Emscripten's fibers under Asyncify, and under JSPI one suspended call per invocation (I11.1).
 - The device pass still runs and still rejects everything it rejects today, so kernels for the CPU are also valid GPU code. The math library computes the same documented functions on the CPU, within the same bounds ([Math library](#math-library)).
