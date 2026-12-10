@@ -85,22 +85,23 @@ def esc(t):
 
 
 # ---------------------------------------------------------------- 1. phases
-s = Svg(980, 300)
+s = Svg(980, 510)
 ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "wasm parity"),
       ("m4", "M4", "Device language"), ("m5", "M5", "Pointers, bytes,", "atomics"),
-      ("m6", "M6", "Math library"), ("m7", "M7", "Graphics"), ("m8", "M8", "Browser validation")]
+      ("m6", "M6", "Math library"), ("m7", "M7", "Graphics"), ("m8", "M8", "Browser validation"),
+      ("m9", "M9", "Fixes"), ("m10", "M10", "void * arena"), ("m11", "M11", "CPU emulation"),
+      ("m12", "M12", "Device printf,", "assert"), ("m13", "M13", "Link-time checks"), ("m14", "M14", "Release + docs")]
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
     x = 30 + col * 240
     y = 30 + row * 120
     s.box(m[0], x, y, 190, 70, [m[1]] + list(m[2:]), kind="ms")
-for i in range(3):
-    s.arrow(ms[i][0], "r", ms[i + 1][0], "l")
-s.arrow("m4", "b", "m5", "t", via=[(835, 115), (125, 115)])
-for i in range(4, 7):
-    s.arrow(ms[i][0], "r", ms[i + 1][0], "l")
-s.box("later", 30, 232, 910, 50, ["Later (unplanned)", "void * arena · CPU emulation · device printf/assert · link-time checks · release + docs"],
-      kind="later", dashed=True)
+for i in range(len(ms) - 1):
+    if i % 4 == 3:  # wrap to the next row
+        y = 30 + (i // 4) * 120 + 85
+        s.arrow(ms[i][0], "b", ms[i + 1][0], "t", via=[(835, y), (125, y)])
+    else:
+        s.arrow(ms[i][0], "r", ms[i + 1][0], "l")
 s.save("phases.svg")
 
 # ---------------------------------------------------------------- 2. compile + link pipeline

@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M8 are planned and built. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M8 are planned and built. M9–M14 are planned; their scope is tentative. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -21,7 +21,12 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M6: Device math library](#m6-device-math-library)
   - [M7: Graphics](#m7-graphics)
   - [M8: Browser validation](#m8-browser-validation)
-  - [Later](#later)
+  - [M9: Fixes](#m9-fixes)
+  - [M10: `void *` arena buffers](#m10-void--arena-buffers)
+  - [M11: CPU emulation mode](#m11-cpu-emulation-mode)
+  - [M12: Device `printf` and `assert`](#m12-device-printf-and-assert)
+  - [M13: Link-time checks across files](#m13-link-time-checks-across-files)
+  - [M14: Release packaging and public documentation](#m14-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -118,7 +123,7 @@ int main(void) {
 
 - Full C in device code. Recursion, function pointers, `double`, 64-bit integers, `goto`, mutable globals, and pointers whose target buffer depends on runtime conditions are rejected. (User)
 - Bit-identical results between CPU and GPU. "Consistent" means the same documented semantics and error bounds. (User)
-- A `void *` arena memory model. That is backlog ([Later](#later)).
+- A `void *` arena memory model. That is [M10](#m10-void--arena-buffers).
 
 ### Terms
 
@@ -161,9 +166,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M8 in order, with an unplanned backlog](diagrams/phases.svg)
+![Milestones M1 to M14 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M14 are the former backlog, in the order agreed (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -328,15 +333,145 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 **Depends on:** M7.
 
-### Later
+### M9: Fixes
 
-These items are in the backlog and not yet planned:
+**Goal:** fix the small problems found during M1–M8 before new features (User: the first order of business).
 
-- **`void *` arena buffers.** One large buffer with untyped access. Lifts the [pointer model](#pointer-model)'s rule that a pointer's buffer must be known at compile time, and the different-element-type aliasing error. (User: a research project and likely its own milestone)
-- **CPU emulation mode.** Run kernels on the host by setting the built-ins per invocation (User: interested) ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)).
-- **Device `printf` and `assert`** through a ring buffer drained at sync points (Claude).
-- **Link-time checks across files**, for recursion or conflicting definitions that span files (R1-F5).
-- **Release packaging and public documentation.**
+**Scope** (Claude, tentative)
+
+- **`cwua-device` crash after "type '<dependent type>' is not supported".** Invalid input such as calling `cw_global_id()` like a function reports that error, then crashes. It must report a clear error about the misuse and exit cleanly. Add the case to `tests/diag/`.
+- **The Asyncify stack size.** Emscripten's default of 4 KiB of unwound stack overflowed in the Unity tests and traps with `unreachable`. User programs with deep call stacks under a blocking call can hit the same trap. `cwuacc` links Asyncify programs with a larger default that a program's own `-sASYNCIFY_STACK_SIZE` overrides, and the size is documented.
+- **Split the test files into Unity cases.** Each `tests/run/*.c` file is one large test. Splitting them at their commented sections gives failures that name what broke, and finer shards.
+- **The thread-teardown driver race.** The process-wide teardown lock added in M6 (a fix for a hang inside the NVIDIA 620.x driver) doesn't stop a program's own threads from exiting during teardown, so a narrower form of the race may remain. Try to reproduce it on the current NVIDIA driver; fix it if it reproduces, or record that it doesn't.
+
+**Done when:** each item is fixed with a test that covers it, or, for the driver race, the result of the attempt is recorded.
+
+**Depends on:** M8.
+
+### M10: `void *` arena buffers
+
+**Goal:** pointers whose buffer is chosen at run time, through one large device buffer with untyped access (User: a research project, and its own milestone).
+
+**Scope** (Claude, tentative)
+
+- **Research first**, written up as R7 before any code. WebGPU has no bindless buffers and no buffer device address, so an arena is the only way for a pointer to carry its buffer at run time. R7 compares the layouts (one `array<u32>` with typed access through `bitcast` and packing, or one binding per element type over the same buffer), and measures their cost against today's typed bindings.
+- Arena allocations that hold any type, with pointers as byte offsets: `void *`, casts between pointer types, `NULL` and null checks, pointer comparison and subtraction, pointers stored in structs and arrays, and `p = cond ? a : b` across allocations.
+- Lifts the rules this milestone was deferred from: a pointer's buffer known at compile time ([Pointer model](#pointer-model)), and the launch error for aliased parameters of different element types ([Binding model and aliasing](#binding-model-and-aliasing)).
+- Typed buffers stay the default. Programs that don't use the arena pay nothing.
+
+**Done when:** pointer-chasing kernels (linked lists, trees built and walked on the device, a bump allocator) pass on native, wasm and both browsers, and the arena's cost against typed buffers is measured and documented.
+
+**Depends on:** M9.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q10.1 | How does a program get arena memory: a separate call (`cw_malloc_arena`), a context flag that puts every allocation in the arena, or the arena only when a kernel needs it? |
+| Q10.2 | Atomics in the arena. WGSL can't view one binding as both atomic and plain, and WebGPU forbids writable aliased bindings in one dispatch. Are arena atomics `u32`-only, all-atomic, or a separate region? |
+| Q10.3 | Arena size. The binding limit is 128 MiB by default and 2047 MiB on the RTX 2080 ([Appendix B](#appendix-b-measured-limits-and-costs)). Is the arena fixed at context creation, or can it grow, which invalidates bind groups? |
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I10.1 | The cost of untyped `u32` access (unpacking, `bitcast`, extra bounds) against typed bindings on the RTX 2080, lavapipe and in browsers. |
+
+### M11: CPU emulation mode
+
+**Goal:** run kernels on the host CPU, so they can be stepped in an ordinary debugger and run on machines without a GPU (User: interested).
+
+**Scope** (Claude, tentative)
+
+- Device bodies are already compiled into the host binary as dead code, and built-ins such as `cw_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). An emulated launch sets the built-ins and calls the kernel's host body once per invocation.
+- An emulating context: `cw_malloc` returns real host memory, copies are `memcpy`, and launches run synchronously or on a worker pool.
+- Workgroups: every invocation of a workgroup must be able to stop at `cw_barrier()`, so each one runs as a fiber or thread. Workgroup memory is per workgroup, and atomics map to C11 atomics.
+- The device pass still runs and still rejects everything it rejects today, so emulated code is also valid GPU code.
+- The math library computes the same documented functions on the CPU, so results stay within the same bounds ([Math library](#math-library)).
+
+**Done when:** the compute tests in the runtime suite pass under emulation natively, and a kernel can be stepped in gdb with breakpoints on its source lines.
+
+**Depends on:** M9. Independent of M10, except that M10's pointer forms must work in emulation if M10 is done first.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q11.1 | Is emulation chosen at run time (`CWUA_ADAPTER=emulate` or a `cw_init` option), at build time (`cwuacc -femulate`), or both? |
+| Q11.2 | Are graphics in scope (vertex and fragment shaders, rasterization, every texture format), or compute only? |
+| Q11.3 | Does emulation work on wasm, or only natively? |
+| Q11.4 | How do barriers run invocations: `ucontext` fibers, one thread per invocation, or a loop-splitting transform in the device pass? |
+
+### M12: Device `printf` and `assert`
+
+**Goal:** `printf` and `assert` in kernels and shaders, printed by the host (Claude).
+
+**Scope** (Claude, tentative)
+
+- A ring buffer, bound to every module that uses it. Device `printf` appends its format string's id and its arguments atomically. The host drains the buffer at sync points (`cw_device_synchronize`, blocking copies, event waits) and formats each record with the host's `printf`.
+- Format strings are checked at compile time and moved to the host, so only ids and values reach the GPU. Allowed conversions follow the device types: `%d %i %u %x %X %o %c %f %e %g %a %p`, with widths and precisions; `%s` only with string literals.
+- `assert(cond)` records the file, line, condition and invocation ids, and the next sync returns a new `CW_ERROR_DEVICE_ASSERT` naming them. The kernel keeps running, since WGSL can't abort a dispatch. `NDEBUG` removes asserts, as on the host.
+- When the buffer is full, later records are dropped, and the runtime reports how many.
+
+**Done when:** `printf` with every allowed conversion and `assert` work in kernels, vertex and fragment shaders, on native, wasm and both browsers, and a full buffer reports its dropped records.
+
+**Depends on:** M9. Takes M10's `%p` and M11's host `printf` into account if either is done first.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q12.1 | What is the buffer's default size, and can a program change it (`cw_set_printf_buffer_size`)? |
+| Q12.2 | Does a failed assert also stop later launches until the error is read, like CUDA's sticky errors? |
+| Q12.3 | Device output ordering: by invocation, or as appended (nondeterministic, as in CUDA)? |
+
+### M13: Link-time checks across files
+
+**Goal:** report problems that span files when the program links, instead of at first launch (R1-F5).
+
+**Scope** (Claude, tentative)
+
+- Each object records its device functions and their calls in a note section next to its WGSL fragments.
+- At link, `cwuacc` reads the notes from every object and static-library member the linker uses, and reports:
+  - recursion across files;
+  - conflicting definitions of the same device function, struct or constant;
+  - calls to device functions that no object defines;
+  - vertex and fragment shaders used together whose varyings don't match.
+- Each error names both source locations. The runtime keeps its checks for programs linked without `cwuacc`.
+
+**Done when:** each case above gives a link error with both locations on native and wasm, and programs that link today still link.
+
+**Depends on:** M9.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q13.1 | How does `cwuacc` know which static-library members the linker used: a linker map file, `--trace`, or reading every member? |
+
+### M14: Release packaging and public documentation
+
+**Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
+
+**Scope** (Claude, tentative)
+
+- Installable packages for Linux x86-64 (a tarball, from `cmake --install`), carrying `cwuacc`, `cwua-device`, `libcwua` (native and wasm32), Dawn and the headers.
+- Full license texts for Dawn, LLVM/Clang, zstd and emdawnwebgpu in `THIRD_PARTY_NOTICES.md`, deferred to packaging in M1.
+- Public documentation: a getting-started guide, the device language reference (what is supported and every error), the runtime API reference, and porting notes for CUDA programmers.
+- A release workflow in `.gitea/workflows/` that builds, tests and publishes the packages.
+- A version scheme and a changelog.
+
+**Done when:** a clean Ubuntu machine with only a Vulkan driver installs the package, builds the samples with `CC=cwuacc make`, and runs them.
+
+**Depends on:** M9. Last, so it documents everything before it.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q14.1 | Where are the releases and documentation published: this Gitea, a public forge, or both? |
+| Q14.2 | Which platforms ship at first: Linux x86-64 only, or also macOS and Windows (no CI runners for them today)? |
+| Q14.3 | Is the Clang plugin form of `cwua-device` part of the release, or only the standalone binary? |
 
 ---
 
@@ -521,7 +656,7 @@ The memory model is one GPU buffer per allocation (User). The design for binding
 - **One binding per distinct buffer.** Whole buffers are bound, so WebGPU's 256-byte offset alignment never applies. Element offsets travel in the argument block. (Claude → User)
 - **Every binding is `read_write`.** WebGPU requires a pointer's access mode to match exactly, so mixing `read` and `read_write` breaks calls between functions. `const` is enforced by the C front end. (Claude → User)
 - **Aliasing.** WebGPU rejects two bindings of the same buffer when either is writable. That was measured on hardware for both read_write + read_write and read_write + read. So parameters that point into the same buffer share one binding, and each alias pattern gets its own generated entry prologue and cached pipeline.
-- Aliased parameters with different element types are a launch error until the arena milestone.
+- Aliased parameters with different element types are a launch error until [M10](#m10-void--arena-buffers).
 - **Limits** (User): a launch that needs more distinct buffers than the device allows, or a buffer bigger than `maxStorageBufferBindingSize`, is a runtime error. Users can request higher limits when creating their device.
 
 #### Argument block
@@ -634,7 +769,7 @@ For structs of 4-byte scalars, nested structs and arrays, C layout and WGSL stor
 WGSL pointers can't be stored, offset, or passed with a mismatched type, and two pointers to one buffer can't both be passed when either is written. So:
 
 - A C pointer is a **(buffer, element offset)** pair. Pointer arithmetic changes only the offset, and a pointer variable becomes a fixed buffer plus a mutable offset.
-- **Each pointer's buffer must be known at compile time.** `p = cond ? a : b` across different buffers is an error (until the arena milestone).
+- **Each pointer's buffer must be known at compile time.** `p = cond ? a : b` across different buffers is an error (until [M10](#m10-void--arena-buffers)).
 - **Device functions with pointer parameters are specialized per buffer** at device link. Buffers are referenced directly as module-scope bindings, which sidesteps WGSL's aliasing and access-mode rules. Function-local and workgroup targets are passed as typed WGSL pointers plus an offset.
 - **Rejected:**
   - pointer comparison, subtraction, casts, integer conversions, `NULL` checks;
