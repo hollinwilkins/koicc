@@ -5,9 +5,10 @@ and keep the old names, and the plan's M19 section describes the rename."""
 import os, re, subprocess, sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-old = "cw" + "ua"  # split so this file doesn't match itself
+old = "cwua"
 bad = re.compile(rf"(?i:{old})|(?<![A-Za-z0-9])(?:cw_|CW_)|-DCW_")
-skip = ("docs/research/", "docs/notes/abstract.md", "docs/planning/execution-report.md", "tools/__pycache__/")
+skip = ("docs/research/", "docs/notes/abstract.md", "docs/planning/execution-report.md", "tools/__pycache__/",
+        "tools/check-names.py")
 
 files = subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True, check=True).stdout.split()
 found = 0
