@@ -92,7 +92,8 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m9", "M9", "Fixes"), ("m10", "M10", "void * arena"), ("m11", "M11", "CPU runtime"),
       ("m12", "M12", "Device printf,", "assert"), ("m13", "M13", "Link-time checks"), ("m14", "M14", "Inline WGSL"),
       ("m15", "M15", "SIMD vectors"), ("m16", "M16", "Single header"),
-      ("m17", "M17", "Raw WebGPU", "textures"), ("m18", "M18", "Release + docs")]
+      ("m17", "M17", "Raw WebGPU", "textures"), ("m18", "M18", "Thread encoders"),
+      ("m19", "M19", "Release + docs")]
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
     x = 30 + col * 240
