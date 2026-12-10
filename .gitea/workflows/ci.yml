@@ -15,7 +15,7 @@ jobs:
           git checkout -q FETCH_HEAD
           git log --oneline -1
       - name: Dependencies (shared cache in ~/.cache/cwua-deps)
-        run: tools/fetch-deps.sh llvm zstd dawn emsdk node unity
+        run: tools/fetch-deps.sh llvm zstd dawn emsdk node unity arm64
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build

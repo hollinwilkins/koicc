@@ -56,7 +56,7 @@ set(UNITY_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURC
 if(EXISTS "${CWUA_LLVM_DIR}/bin/ld.lld")
   set(NATIVE_LINK -B${CWUA_LLVM_DIR}/bin -fuse-ld=lld)
 endif()
-set(WASM_FLAGS -sSUPPORT_LONGJMP=wasm)
+set(WASM_FLAGS -sSUPPORT_LONGJMP=wasm -msimd128) # SIMD128: vec.h uses it (M15)
 set(TEST_TOOLCHAINS native)
 if(CWUA_WASM_LIBDIR)
   list(APPEND TEST_TOOLCHAINS node-jspi node-asyncify)
@@ -292,6 +292,36 @@ if(CWUA_WASM_LIBDIR)
            --emsdk ${CWUA_EMSDK_DIR})
   set_tests_properties(driver.linkcheck.wasm PROPERTIES LABELS driver)
 endif()
+
+# vec.h with SIMD against plain C, bit for bit (M15): x86 (SSE2, SSE4.1,
+# AVX2 builds; gcc), AArch64 under qemu-user (tools/fetch-deps.sh arm64) and
+# wasm SIMD128 in node.
+set(CWUA_ARM64_DIR "${CWUA_DEPS_DIR}/arm64-cross" CACHE PATH "qemu-user and AArch64 sysroot (tools/fetch-deps.sh arm64)")
+set(SIMD_VARIANTS sse2 sse41)
+if(EXISTS /proc/cpuinfo)
+  file(READ /proc/cpuinfo CPUINFO)
+  if(CPUINFO MATCHES " avx2 ")
+    list(APPEND SIMD_VARIANTS avx2)
+  endif()
+endif()
+find_program(CWUA_GCC gcc)
+if(CWUA_GCC)
+  list(APPEND SIMD_VARIANTS gcc)
+endif()
+if(EXISTS "${CWUA_ARM64_DIR}/.complete")
+  list(APPEND SIMD_VARIANTS neon)
+else()
+  message(STATUS "AArch64 SIMD test skipped: run tools/fetch-deps.sh arm64")
+endif()
+if(CWUA_WASM_LIBDIR)
+  list(APPEND SIMD_VARIANTS wasm)
+endif()
+foreach(v ${SIMD_VARIANTS})
+  add_test(NAME simd.${v} COMMAND ${RUNNER} simd --variant ${v} --work ${WORK}/simd.${v}
+           --include ${PROJECT_SOURCE_DIR}/include --llvm ${CWUA_LLVM_DIR} --arm64 ${CWUA_ARM64_DIR}
+           --emsdk ${CWUA_EMSDK_DIR})
+  set_tests_properties(simd.${v} PROPERTIES LABELS simd)
+endforeach()
 
 # Samples built with `make CC=cwuacc`.
 foreach(sample multifile)

@@ -4,7 +4,10 @@
 Each operation is written twice: as a static inline C function for the host
 pass, and as a declaration carrying a "cw_intrinsic:<wgsl>" annotation for
 the device pass, which emits the WGSL template ($0, $1, ... are the
-arguments) instead of a call. Run: tools/gen-vec.py > include/cwua/vec.h
+arguments) instead of a call. Host bodies come in two versions where it pays:
+plain C, and one using the SIMD layer (SSE2/SSE4.1, NEON, SIMD128; see the
+SIMD section of the output), chosen by CW_SIMD.
+Run: tools/gen-vec.py > include/cwua/vec.h
 """
 
 SCALARS = {  # C name -> (C scalar type, WGSL scalar, signed, float, zero, one)
@@ -30,9 +33,9 @@ def wt(s, n):
 
 
 class Fn:
-    def __init__(self, ret, name, params, wgsl, body, device_only=False):
+    def __init__(self, ret, name, params, wgsl, body, simd=None):
         self.ret, self.name, self.params, self.wgsl, self.body = ret, name, params, wgsl, body
-        self.device_only = device_only
+        self.simd = simd  # host body using the SIMD layer (CW_SIMD), or None: the scalar body
 
 
 def vec_fns(s, n):
@@ -46,38 +49,71 @@ def vec_fns(s, n):
     def ret(fmt):
         return f"{{ {T} r = {cw(fmt)}; return r; }}"
 
+    # SIMD bodies (float, int, uint): F is the lane kind for loads, stores and
+    # selects ("f" or "i"), K for comparisons, min and max ("f", "s" or "u").
+    simd = s != "half"
+    F, K = ("f", "f") if flt else ("i", "s" if signed else "u")
+    two = "2" if n == 2 else ""
+
+    def ld(x):
+        return f"cw__ld{F}{two}(&{x}.x)"
+
+    def st(v):
+        return f"{{ {T} r; cw__st{F}{two}(&r.x, {v}); return r; }}"
+
+    def sb(fmt):  # a SIMD body, or None for half
+        return fmt if simd else None
+
     args = ", ".join(f"{C} {c}" for c in cs)
     fns.append(Fn(T, f"cw_{s}{n}_make", args, f"{wt(s, n)}(" + ", ".join(f"${i}" for i in range(n)) + ")",
                   ret("{c}")))
     fns.append(Fn(T, f"cw_{s}{n}_splat", f"{C} v", f"{wt(s, n)}($0)", ret("v")))
     for op, sym in (("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")):
-        fns.append(Fn(T, f"cw_{s}{n}_{op}", f"{T} a, {T} b", f"($0 {sym} $1)", ret("a.{c} " + sym + " b.{c}")))
-    fns.append(Fn(T, f"cw_{s}{n}_scale", f"{T} a, {C} k", "($0 * $1)", ret("a.{c} * k")))
+        body = None if op == "div" and not flt else sb(st(f"cw__{op}{F}({ld('a')}, {ld('b')})"))
+        fns.append(Fn(T, f"cw_{s}{n}_{op}", f"{T} a, {T} b", f"($0 {sym} $1)", ret("a.{c} " + sym + " b.{c}"), body))
+    fns.append(Fn(T, f"cw_{s}{n}_scale", f"{T} a, {C} k", "($0 * $1)", ret("a.{c} * k"),
+                  sb(st(f"cw__mul{F}({ld('a')}, cw__splat{F}(k))"))))
     if signed:
-        fns.append(Fn(T, f"cw_{s}{n}_neg", f"{T} a", "(-$0)", ret("-a.{c}")))
+        fns.append(Fn(T, f"cw_{s}{n}_neg", f"{T} a", "(-$0)", ret("-a.{c}"), sb(st(f"cw__neg{F}({ld('a')})"))))
     dot = " + ".join(f"a.{c} * b.{c}" for c in cs)
-    fns.append(Fn(C, f"cw_{s}{n}_dot", f"{T} a, {T} b", "dot($0, $1)", f"{{ return {dot}; }}"))
-    fns.append(Fn(T, f"cw_{s}{n}_min", f"{T} a, {T} b", "min($0, $1)", ret("a.{c} < b.{c} ? a.{c} : b.{c}")))
-    fns.append(Fn(T, f"cw_{s}{n}_max", f"{T} a, {T} b", "max($0, $1)", ret("a.{c} > b.{c} ? a.{c} : b.{c}")))
+    fns.append(Fn(C, f"cw_{s}{n}_dot", f"{T} a, {T} b", "dot($0, $1)", f"{{ return {dot}; }}",
+                  sb(f"{{ return {'' if flt else '(' + C + ')'}cw__sum{F}{n}(cw__mul{F}({ld('a')}, {ld('b')})); }}")))
+    fns.append(Fn(T, f"cw_{s}{n}_min", f"{T} a, {T} b", "min($0, $1)", ret("a.{c} < b.{c} ? a.{c} : b.{c}"),
+                  sb(st(f"cw__min{K}({ld('a')}, {ld('b')})"))))
+    fns.append(Fn(T, f"cw_{s}{n}_max", f"{T} a, {T} b", "max($0, $1)", ret("a.{c} > b.{c} ? a.{c} : b.{c}"),
+                  sb(st(f"cw__max{K}({ld('a')}, {ld('b')})"))))
+    V = "cw__vf" if flt else "cw__vi"
+    clamp = (f"{{ {V} v_ = {ld('v')}, lo_ = {ld('lo')}, hi_ = {ld('hi')}; {T} r; cw__st{F}{two}(&r.x, "
+             f"cw__sel{F}(cw__lt{K}(v_, lo_), lo_, cw__sel{F}(cw__gt{K}(v_, hi_), hi_, v_))); return r; }}")
     fns.append(Fn(T, f"cw_{s}{n}_clamp", f"{T} v, {T} lo, {T} hi", "clamp($0, $1, $2)",
-                  ret("v.{c} < lo.{c} ? lo.{c} : v.{c} > hi.{c} ? hi.{c} : v.{c}")))
+                  ret("v.{c} < lo.{c} ? lo.{c} : v.{c} > hi.{c} ? hi.{c} : v.{c}"), sb(clamp)))
     if signed and not flt:
         fns.append(Fn(T, f"cw_{s}{n}_abs", f"{T} a", "abs($0)",
-                      ret("(int)(a.{c} < 0 ? 0u - (unsigned)a.{c} : (unsigned)a.{c})")))
+                      ret("(int)(a.{c} < 0 ? 0u - (unsigned)a.{c} : (unsigned)a.{c})"), st(f"cw__absi({ld('a')})")))
     if flt:
-        fns.append(Fn(T, f"cw_{s}{n}_abs", f"{T} a", "abs($0)", ret("a.{c} < 0 ? -a.{c} : a.{c}")))
+        # fabsf clears the sign of -0 and NaN, as WGSL's abs and the SIMD version do
+        absb = "fabsf(a.{c})" if s == "float" else "(cw_half)fabsf((float)a.{c})"
+        fns.append(Fn(T, f"cw_{s}{n}_abs", f"{T} a", "abs($0)", ret(absb), sb(st(f"cw__absf({ld('a')})"))))
         sq = "sqrtf" if s == "float" else "(cw_half)sqrtf"
         fns.append(Fn(C, f"cw_{s}{n}_length", f"{T} a", "length($0)",
-                      f"{{ return {sq}((float)({dot.replace('b.', 'a.')})); }}"))
+                      f"{{ return {sq}((float)({dot.replace('b.', 'a.')})); }}",
+                      sb(f"{{ return sqrtf(cw_{s}{n}_dot(a, a)); }}")))
         fns.append(Fn(T, f"cw_{s}{n}_normalize", f"{T} a", "normalize($0)",
-                      f"{{ {C} l = cw_{s}{n}_length(a); {T} r = {cw('a.{c} / l')}; return r; }}"))
+                      f"{{ {C} l = cw_{s}{n}_length(a); {T} r = {cw('a.{c} / l')}; return r; }}",
+                      sb(f"{{ float l = cw_{s}{n}_length(a); {T} r; cw__stf{two}(&r.x, cw__divf({ld('a')}, "
+                         f"cw__splatf(l))); return r; }}")))
         one = "1.0f" if s == "float" else "(cw_half)1.0f"
         fns.append(Fn(T, f"cw_{s}{n}_lerp", f"{T} a, {T} b, {C} t", "mix($0, $1, $2)",
-                      ret("a.{c} * (" + one + " - t) + b.{c} * t")))
+                      ret("a.{c} * (" + one + " - t) + b.{c} * t"),
+                      sb(st(f"cw__addf(cw__mulf({ld('a')}, cw__splatf(1.0f - t)), cw__mulf({ld('b')}, "
+                            f"cw__splatf(t)))"))))
         if n == 3:
             fns.append(Fn(T, f"cw_{s}3_cross", f"{T} a, {T} b", "cross($0, $1)",
                           f"{{ {T} r = {{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}}; "
-                          f"return r; }}"))
+                          f"return r; }}",
+                          sb(f"{{ cw__vf a_ = cw__ldf(&a.x), b_ = cw__ldf(&b.x); {T} r; cw__stf(&r.x, cw__subf("
+                             f"cw__mulf(cw__yzx(a_), cw__zxy(b_)), cw__mulf(cw__zxy(a_), cw__yzx(b_)))); "
+                             f"return r; }}")))
     return fns
 
 
@@ -94,14 +130,24 @@ def mat_fns(n):
                                                    for i in range(n)) + "}}; return m; }"))
     # m * v: sum over columns of m.c[k] * v[k]
     mv = ", ".join(" + ".join(f"m.c[{k}].{cs[r]} * v.{cs[k]}" for k in range(n)) for r in range(n))
+    two = "2" if n == 2 else ""
+    smv = f"{{ cw__vf r_ = cw__mulf(cw__ldf{two}(&m.c[0].x), cw__splatf(v.x)); " + "".join(
+        f"r_ = cw__addf(r_, cw__mulf(cw__ldf{two}(&m.c[{k}].x), cw__splatf(v.{cs[k]}))); " for k in range(1, n)) + \
+        f"{V} r; cw__stf{two}(&r.x, r_); return r; }}"
     fns.append(Fn(V, f"cw_float{n}x{n}_mul_float{n}", f"{M} m, {V} v", "($0 * $1)",
-                  f"{{ {V} r = {{{mv}}}; return r; }}"))
+                  f"{{ {V} r = {{{mv}}}; return r; }}", smv))
     fns.append(Fn(M, f"cw_float{n}x{n}_mul", f"{M} a, {M} b", "($0 * $1)",
                   f"{{ {M} r; " + " ".join(f"r.c[{k}] = cw_float{n}x{n}_mul_float{n}(a, b.c[{k}]);"
                                           for k in range(n)) + " return r; }"))
     tr = ", ".join("{" + ", ".join(f"m.c[{j}].{cs[i]}" for j in range(n)) + "}" for i in range(n))
+    if n == 2:
+        stp = f"{{ {M} r; cw__stfu(&r.c[0].x, cw__tr2(cw__ldfu(&m.c[0].x))); return r; }}"
+    else:
+        cols = ", ".join(f"c{i} = cw__ldf(&m.c[{i}].x)" for i in range(n)) + (", c3 = cw__splatf(0.0f)" if n == 3 else "")
+        stp = (f"{{ cw__vf {cols}; cw__tr4(&c0, &c1, &c2, &c3); {M} r; " +
+               " ".join(f"cw__stf(&r.c[{i}].x, c{i});" for i in range(n)) + " return r; }")
     fns.append(Fn(M, f"cw_float{n}x{n}_transpose", f"{M} m", "transpose($0)",
-                  f"{{ {M} r = {{{{{tr}}}}}; return r; }}"))
+                  f"{{ {M} r = {{{{{tr}}}}}; return r; }}", stp))
     return fns
 
 
@@ -110,6 +156,10 @@ def emit_fns(fns):
     for f in fns:
         tmpl = f.wgsl.replace("\\", "\\\\").replace('"', '\\"')
         w(f'CW__INTRINSIC("{tmpl}") {f.ret} {f.name}({f.params});')
+    if any(f.simd for f in fns):
+        w("#elif defined(CW_SIMD)")
+        for f in fns:
+            w(f"static inline {f.ret} {f.name}({f.params}) {f.simd or f.body}")
     w("#else")
     for f in fns:
         w(f"static inline {f.ret} {f.name}({f.params}) {f.body}")
@@ -159,6 +209,10 @@ w("""/*
  *   cw_uchar4_pack(v)           from a cw_uint4 (low 8 bits of each)
  *   cw_uchar4_unpack(p)         to a cw_uint4
  * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
+ *
+ * In host code the operations use SIMD instructions where the target has
+ * them (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128), with the same
+ * results as plain C; see "SIMD" below.
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
  * lerp may differ from the host in the last bits; cwua/math.h documents the
@@ -245,6 +299,249 @@ static inline float cw_half_to_float(cw_half h) {
   return v.f;
 }""")
 w("#endif\n")
+
+w(r"""/* ------------------------------------------------------------- SIMD */
+/* In the host pass, the vector and matrix functions below use SIMD
+ * instructions when the compiler targets them: SSE2 on x86-64 (with SSE4.1
+ * and SSSE3 instructions when enabled, e.g. -msse4.1 or -march=native), NEON
+ * on AArch64, and SIMD128 on WebAssembly (-msimd128). CW_SIMD is then defined
+ * as the instruction set's name ("sse2", "sse4.1", "neon", "simd128").
+ * Elsewhere, or when CW_NO_SIMD is defined before including cwua.h, they are
+ * plain C. Both give bit-identical results: lanes are computed with the same
+ * IEEE operations, selected as the C conditionals select, and summed in the
+ * same order (without FMA). Only the compiler's own contraction of the plain
+ * C (-ffp-contract) can differ. Half vectors, packed types, constructors and
+ * integer division are plain C in both. The types are unchanged. */
+#if !defined(__CW_DEVICE__) && !defined(CW_NO_SIMD)
+#  if defined(__SSE2__) || defined(_M_X64)
+#    include <emmintrin.h>
+#    if defined(__SSE4_1__)
+#      include <smmintrin.h>
+#      define CW_SIMD "sse4.1"
+#    else
+#      define CW_SIMD "sse2"
+#    endif
+#    if defined(__SSSE3__)
+#      include <tmmintrin.h>
+#    endif
+#    define CW__SSE 1
+#  elif defined(__ARM_NEON) && defined(__aarch64__)
+#    include <arm_neon.h>
+#    define CW_SIMD "neon"
+#    define CW__NEON 1
+#  elif defined(__wasm_simd128__)
+#    include <wasm_simd128.h>
+#    define CW_SIMD "simd128"
+#    define CW__WASM 1
+#  endif
+#endif
+
+/* Four f32 (cw__vf) or 32-bit integer (cw__vi) lanes. ld/st move 16 aligned
+ * bytes (a 4- or 3-component vector, padding included), ld2/st2 the low 8
+ * bytes, ldu/stu 16 unaligned bytes. Comparisons give all-ones lanes where
+ * true; sel(m, a, b) is m ? a : b per lane. min(a, b) is a < b ? a : b and
+ * max(a, b) is a > b ? a : b, NaNs and signed zeros included. Integer kinds:
+ * s signed, u unsigned. */
+#if defined(CW__SSE)
+typedef __m128 cw__vf;
+typedef __m128i cw__vi;
+static inline cw__vf cw__ldf(const void *p) { return _mm_load_ps((const float *)p); }
+static inline void cw__stf(void *p, cw__vf v) { _mm_store_ps((float *)p, v); }
+static inline cw__vf cw__ldf2(const void *p) { return _mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)p); }
+static inline void cw__stf2(void *p, cw__vf v) { _mm_storel_pi((__m64 *)p, v); }
+static inline cw__vf cw__ldfu(const void *p) { return _mm_loadu_ps((const float *)p); }
+static inline void cw__stfu(void *p, cw__vf v) { _mm_storeu_ps((float *)p, v); }
+static inline cw__vf cw__splatf(float x) { return _mm_set1_ps(x); }
+static inline cw__vf cw__addf(cw__vf a, cw__vf b) { return _mm_add_ps(a, b); }
+static inline cw__vf cw__subf(cw__vf a, cw__vf b) { return _mm_sub_ps(a, b); }
+static inline cw__vf cw__mulf(cw__vf a, cw__vf b) { return _mm_mul_ps(a, b); }
+static inline cw__vf cw__divf(cw__vf a, cw__vf b) { return _mm_div_ps(a, b); }
+static inline cw__vf cw__minf(cw__vf a, cw__vf b) { return _mm_min_ps(a, b); } /* a < b ? a : b */
+static inline cw__vf cw__maxf(cw__vf a, cw__vf b) { return _mm_max_ps(a, b); } /* a > b ? a : b */
+static inline cw__vf cw__negf(cw__vf a) { return _mm_xor_ps(a, _mm_set1_ps(-0.0f)); }
+static inline cw__vf cw__absf(cw__vf a) { return _mm_andnot_ps(_mm_set1_ps(-0.0f), a); }
+static inline cw__vf cw__ltf(cw__vf a, cw__vf b) { return _mm_cmplt_ps(a, b); }
+static inline cw__vf cw__gtf(cw__vf a, cw__vf b) { return _mm_cmpgt_ps(a, b); }
+static inline cw__vf cw__self(cw__vf m, cw__vf a, cw__vf b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+static inline void cw__lanesf(cw__vf v, float *t) { _mm_storeu_ps(t, v); }
+static inline cw__vf cw__yzx(cw__vf a) { return _mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 0, 2, 1)); }
+static inline cw__vf cw__zxy(cw__vf a) { return _mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 1, 0, 2)); }
+static inline cw__vf cw__tr2(cw__vf a) { return _mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 1, 2, 0)); }
+static inline void cw__tr4(cw__vf *a, cw__vf *b, cw__vf *c, cw__vf *d) { _MM_TRANSPOSE4_PS(*a, *b, *c, *d); }
+static inline cw__vi cw__ldi(const void *p) { return _mm_load_si128((const __m128i *)p); }
+static inline void cw__sti(void *p, cw__vi v) { _mm_store_si128((__m128i *)p, v); }
+static inline cw__vi cw__ldi2(const void *p) { return _mm_loadl_epi64((const __m128i *)p); }
+static inline void cw__sti2(void *p, cw__vi v) { _mm_storel_epi64((__m128i *)p, v); }
+static inline cw__vi cw__splati(int x) { return _mm_set1_epi32(x); }
+static inline cw__vi cw__addi(cw__vi a, cw__vi b) { return _mm_add_epi32(a, b); }
+static inline cw__vi cw__subi(cw__vi a, cw__vi b) { return _mm_sub_epi32(a, b); }
+static inline cw__vi cw__negi(cw__vi a) { return _mm_sub_epi32(_mm_setzero_si128(), a); }
+static inline cw__vi cw__seli(cw__vi m, cw__vi a, cw__vi b) {
+#  if defined(__SSE4_1__)
+  return _mm_blendv_epi8(b, a, m);
+#  else
+  return _mm_or_si128(_mm_and_si128(m, a), _mm_andnot_si128(m, b));
+#  endif
+}
+static inline cw__vi cw__lts(cw__vi a, cw__vi b) { return _mm_cmplt_epi32(a, b); }
+static inline cw__vi cw__gts(cw__vi a, cw__vi b) { return _mm_cmpgt_epi32(a, b); }
+static inline cw__vi cw__ltu(cw__vi a, cw__vi b) { /* unsigned: compare with the sign bits flipped */
+  cw__vi k = _mm_set1_epi32((int)0x80000000u);
+  return _mm_cmplt_epi32(_mm_xor_si128(a, k), _mm_xor_si128(b, k));
+}
+static inline cw__vi cw__gtu(cw__vi a, cw__vi b) { return cw__ltu(b, a); }
+#  if defined(__SSE4_1__)
+static inline cw__vi cw__muli(cw__vi a, cw__vi b) { return _mm_mullo_epi32(a, b); }
+static inline cw__vi cw__mins(cw__vi a, cw__vi b) { return _mm_min_epi32(a, b); }
+static inline cw__vi cw__maxs(cw__vi a, cw__vi b) { return _mm_max_epi32(a, b); }
+static inline cw__vi cw__minu(cw__vi a, cw__vi b) { return _mm_min_epu32(a, b); }
+static inline cw__vi cw__maxu(cw__vi a, cw__vi b) { return _mm_max_epu32(a, b); }
+#  else
+static inline cw__vi cw__muli(cw__vi a, cw__vi b) { /* low 32 bits of the even and odd lane products */
+  cw__vi e = _mm_mul_epu32(a, b), o = _mm_mul_epu32(_mm_srli_epi64(a, 32), _mm_srli_epi64(b, 32));
+  return _mm_unpacklo_epi32(_mm_shuffle_epi32(e, _MM_SHUFFLE(0, 0, 2, 0)), _mm_shuffle_epi32(o, _MM_SHUFFLE(0, 0, 2, 0)));
+}
+static inline cw__vi cw__mins(cw__vi a, cw__vi b) { return cw__seli(cw__lts(a, b), a, b); }
+static inline cw__vi cw__maxs(cw__vi a, cw__vi b) { return cw__seli(cw__gts(a, b), a, b); }
+static inline cw__vi cw__minu(cw__vi a, cw__vi b) { return cw__seli(cw__ltu(a, b), a, b); }
+static inline cw__vi cw__maxu(cw__vi a, cw__vi b) { return cw__seli(cw__gtu(a, b), a, b); }
+#  endif
+static inline cw__vi cw__absi(cw__vi a) {
+#  if defined(__SSSE3__)
+  return _mm_abs_epi32(a);
+#  else
+  cw__vi m = _mm_srai_epi32(a, 31);
+  return _mm_sub_epi32(_mm_xor_si128(a, m), m);
+#  endif
+}
+static inline void cw__lanesi(cw__vi v, unsigned *t) { _mm_storeu_si128((__m128i *)t, v); }
+#elif defined(CW__NEON)
+typedef float32x4_t cw__vf;
+typedef int32x4_t cw__vi;
+static inline cw__vf cw__ldf(const void *p) { return vld1q_f32((const float *)p); }
+static inline void cw__stf(void *p, cw__vf v) { vst1q_f32((float *)p, v); }
+static inline cw__vf cw__ldf2(const void *p) { return vcombine_f32(vld1_f32((const float *)p), vdup_n_f32(0.0f)); }
+static inline void cw__stf2(void *p, cw__vf v) { vst1_f32((float *)p, vget_low_f32(v)); }
+static inline cw__vf cw__ldfu(const void *p) { return vld1q_f32((const float *)p); }
+static inline void cw__stfu(void *p, cw__vf v) { vst1q_f32((float *)p, v); }
+static inline cw__vf cw__splatf(float x) { return vdupq_n_f32(x); }
+static inline cw__vf cw__addf(cw__vf a, cw__vf b) { return vaddq_f32(a, b); }
+static inline cw__vf cw__subf(cw__vf a, cw__vf b) { return vsubq_f32(a, b); }
+static inline cw__vf cw__mulf(cw__vf a, cw__vf b) { return vmulq_f32(a, b); }
+static inline cw__vf cw__divf(cw__vf a, cw__vf b) { return vdivq_f32(a, b); }
+static inline cw__vf cw__ltf(cw__vf a, cw__vf b) { return vreinterpretq_f32_u32(vcltq_f32(a, b)); }
+static inline cw__vf cw__gtf(cw__vf a, cw__vf b) { return vreinterpretq_f32_u32(vcgtq_f32(a, b)); }
+static inline cw__vf cw__self(cw__vf m, cw__vf a, cw__vf b) { return vbslq_f32(vreinterpretq_u32_f32(m), a, b); }
+static inline cw__vf cw__minf(cw__vf a, cw__vf b) { return cw__self(cw__ltf(a, b), a, b); } /* not vminq: NaN, -0 */
+static inline cw__vf cw__maxf(cw__vf a, cw__vf b) { return cw__self(cw__gtf(a, b), a, b); }
+static inline cw__vf cw__negf(cw__vf a) { return vnegq_f32(a); }
+static inline cw__vf cw__absf(cw__vf a) { return vabsq_f32(a); }
+static inline void cw__lanesf(cw__vf v, float *t) { vst1q_f32(t, v); }
+static inline cw__vf cw__yzx(cw__vf a) { return vsetq_lane_f32(vgetq_lane_f32(a, 0), vextq_f32(a, a, 1), 2); }
+static inline cw__vf cw__zxy(cw__vf a) { return vsetq_lane_f32(vgetq_lane_f32(a, 2), vextq_f32(a, a, 3), 0); }
+static inline cw__vf cw__tr2(cw__vf a) {
+  float32x2_t lo = vget_low_f32(a), hi = vget_high_f32(a);
+  return vcombine_f32(vzip1_f32(lo, hi), vzip2_f32(lo, hi));
+}
+static inline void cw__tr4(cw__vf *a, cw__vf *b, cw__vf *c, cw__vf *d) {
+  float64x2_t t0 = vreinterpretq_f64_f32(vtrn1q_f32(*a, *b)), t1 = vreinterpretq_f64_f32(vtrn2q_f32(*a, *b));
+  float64x2_t t2 = vreinterpretq_f64_f32(vtrn1q_f32(*c, *d)), t3 = vreinterpretq_f64_f32(vtrn2q_f32(*c, *d));
+  *a = vreinterpretq_f32_f64(vtrn1q_f64(t0, t2));
+  *b = vreinterpretq_f32_f64(vtrn1q_f64(t1, t3));
+  *c = vreinterpretq_f32_f64(vtrn2q_f64(t0, t2));
+  *d = vreinterpretq_f32_f64(vtrn2q_f64(t1, t3));
+}
+static inline cw__vi cw__ldi(const void *p) { return vld1q_s32((const int32_t *)p); }
+static inline void cw__sti(void *p, cw__vi v) { vst1q_s32((int32_t *)p, v); }
+static inline cw__vi cw__ldi2(const void *p) { return vcombine_s32(vld1_s32((const int32_t *)p), vdup_n_s32(0)); }
+static inline void cw__sti2(void *p, cw__vi v) { vst1_s32((int32_t *)p, vget_low_s32(v)); }
+static inline cw__vi cw__splati(int x) { return vdupq_n_s32(x); }
+static inline cw__vi cw__addi(cw__vi a, cw__vi b) { return vaddq_s32(a, b); }
+static inline cw__vi cw__subi(cw__vi a, cw__vi b) { return vsubq_s32(a, b); }
+static inline cw__vi cw__muli(cw__vi a, cw__vi b) { return vmulq_s32(a, b); }
+static inline cw__vi cw__negi(cw__vi a) { return vnegq_s32(a); }
+static inline cw__vi cw__absi(cw__vi a) { return vabsq_s32(a); }
+static inline cw__vi cw__seli(cw__vi m, cw__vi a, cw__vi b) { return vbslq_s32(vreinterpretq_u32_s32(m), a, b); }
+static inline cw__vi cw__lts(cw__vi a, cw__vi b) { return vreinterpretq_s32_u32(vcltq_s32(a, b)); }
+static inline cw__vi cw__gts(cw__vi a, cw__vi b) { return vreinterpretq_s32_u32(vcgtq_s32(a, b)); }
+static inline cw__vi cw__ltu(cw__vi a, cw__vi b) {
+  return vreinterpretq_s32_u32(vcltq_u32(vreinterpretq_u32_s32(a), vreinterpretq_u32_s32(b)));
+}
+static inline cw__vi cw__gtu(cw__vi a, cw__vi b) { return cw__ltu(b, a); }
+static inline cw__vi cw__mins(cw__vi a, cw__vi b) { return vminq_s32(a, b); }
+static inline cw__vi cw__maxs(cw__vi a, cw__vi b) { return vmaxq_s32(a, b); }
+static inline cw__vi cw__minu(cw__vi a, cw__vi b) {
+  return vreinterpretq_s32_u32(vminq_u32(vreinterpretq_u32_s32(a), vreinterpretq_u32_s32(b)));
+}
+static inline cw__vi cw__maxu(cw__vi a, cw__vi b) {
+  return vreinterpretq_s32_u32(vmaxq_u32(vreinterpretq_u32_s32(a), vreinterpretq_u32_s32(b)));
+}
+static inline void cw__lanesi(cw__vi v, unsigned *t) { vst1q_u32(t, vreinterpretq_u32_s32(v)); }
+#elif defined(CW__WASM)
+typedef v128_t cw__vf;
+typedef v128_t cw__vi;
+static inline cw__vf cw__ldf(const void *p) { return wasm_v128_load(p); }
+static inline void cw__stf(void *p, cw__vf v) { wasm_v128_store(p, v); }
+static inline cw__vf cw__ldf2(const void *p) { return wasm_v128_load64_zero(p); }
+static inline void cw__stf2(void *p, cw__vf v) { wasm_v128_store64_lane(p, v, 0); }
+static inline cw__vf cw__ldfu(const void *p) { return wasm_v128_load(p); }
+static inline void cw__stfu(void *p, cw__vf v) { wasm_v128_store(p, v); }
+static inline cw__vf cw__splatf(float x) { return wasm_f32x4_splat(x); }
+static inline cw__vf cw__addf(cw__vf a, cw__vf b) { return wasm_f32x4_add(a, b); }
+static inline cw__vf cw__subf(cw__vf a, cw__vf b) { return wasm_f32x4_sub(a, b); }
+static inline cw__vf cw__mulf(cw__vf a, cw__vf b) { return wasm_f32x4_mul(a, b); }
+static inline cw__vf cw__divf(cw__vf a, cw__vf b) { return wasm_f32x4_div(a, b); }
+static inline cw__vf cw__minf(cw__vf a, cw__vf b) { return wasm_f32x4_pmin(b, a); } /* pmin(b, a) = a < b ? a : b */
+static inline cw__vf cw__maxf(cw__vf a, cw__vf b) { return wasm_f32x4_pmax(b, a); } /* pmax(b, a) = b < a ? a : b */
+static inline cw__vf cw__negf(cw__vf a) { return wasm_f32x4_neg(a); }
+static inline cw__vf cw__absf(cw__vf a) { return wasm_f32x4_abs(a); }
+static inline cw__vf cw__ltf(cw__vf a, cw__vf b) { return wasm_f32x4_lt(a, b); }
+static inline cw__vf cw__gtf(cw__vf a, cw__vf b) { return wasm_f32x4_gt(a, b); }
+static inline cw__vf cw__self(cw__vf m, cw__vf a, cw__vf b) { return wasm_v128_bitselect(a, b, m); }
+static inline void cw__lanesf(cw__vf v, float *t) { wasm_v128_store(t, v); }
+static inline cw__vf cw__yzx(cw__vf a) { return wasm_i32x4_shuffle(a, a, 1, 2, 0, 3); }
+static inline cw__vf cw__zxy(cw__vf a) { return wasm_i32x4_shuffle(a, a, 2, 0, 1, 3); }
+static inline cw__vf cw__tr2(cw__vf a) { return wasm_i32x4_shuffle(a, a, 0, 2, 1, 3); }
+static inline void cw__tr4(cw__vf *a, cw__vf *b, cw__vf *c, cw__vf *d) {
+  v128_t t0 = wasm_i32x4_shuffle(*a, *b, 0, 4, 1, 5), t1 = wasm_i32x4_shuffle(*a, *b, 2, 6, 3, 7);
+  v128_t t2 = wasm_i32x4_shuffle(*c, *d, 0, 4, 1, 5), t3 = wasm_i32x4_shuffle(*c, *d, 2, 6, 3, 7);
+  *a = wasm_i32x4_shuffle(t0, t2, 0, 1, 4, 5);
+  *b = wasm_i32x4_shuffle(t0, t2, 2, 3, 6, 7);
+  *c = wasm_i32x4_shuffle(t1, t3, 0, 1, 4, 5);
+  *d = wasm_i32x4_shuffle(t1, t3, 2, 3, 6, 7);
+}
+static inline cw__vi cw__ldi(const void *p) { return wasm_v128_load(p); }
+static inline void cw__sti(void *p, cw__vi v) { wasm_v128_store(p, v); }
+static inline cw__vi cw__ldi2(const void *p) { return wasm_v128_load64_zero(p); }
+static inline void cw__sti2(void *p, cw__vi v) { wasm_v128_store64_lane(p, v, 0); }
+static inline cw__vi cw__splati(int x) { return wasm_i32x4_splat(x); }
+static inline cw__vi cw__addi(cw__vi a, cw__vi b) { return wasm_i32x4_add(a, b); }
+static inline cw__vi cw__subi(cw__vi a, cw__vi b) { return wasm_i32x4_sub(a, b); }
+static inline cw__vi cw__muli(cw__vi a, cw__vi b) { return wasm_i32x4_mul(a, b); }
+static inline cw__vi cw__negi(cw__vi a) { return wasm_i32x4_neg(a); }
+static inline cw__vi cw__absi(cw__vi a) { return wasm_i32x4_abs(a); }
+static inline cw__vi cw__seli(cw__vi m, cw__vi a, cw__vi b) { return wasm_v128_bitselect(a, b, m); }
+static inline cw__vi cw__lts(cw__vi a, cw__vi b) { return wasm_i32x4_lt(a, b); }
+static inline cw__vi cw__gts(cw__vi a, cw__vi b) { return wasm_i32x4_gt(a, b); }
+static inline cw__vi cw__ltu(cw__vi a, cw__vi b) { return wasm_u32x4_lt(a, b); }
+static inline cw__vi cw__gtu(cw__vi a, cw__vi b) { return wasm_u32x4_gt(a, b); }
+static inline cw__vi cw__mins(cw__vi a, cw__vi b) { return wasm_i32x4_min(a, b); }
+static inline cw__vi cw__maxs(cw__vi a, cw__vi b) { return wasm_i32x4_max(a, b); }
+static inline cw__vi cw__minu(cw__vi a, cw__vi b) { return wasm_u32x4_min(a, b); }
+static inline cw__vi cw__maxu(cw__vi a, cw__vi b) { return wasm_u32x4_max(a, b); }
+static inline void cw__lanesi(cw__vi v, unsigned *t) { wasm_v128_store(t, v); }
+#endif
+#if defined(CW_SIMD)
+/* Lane sums, in the order the plain C adds (x + y) + z ...; integer sums
+ * wrap. */
+static inline float cw__sumf2(cw__vf v) { float t[4]; cw__lanesf(v, t); return t[0] + t[1]; }
+static inline float cw__sumf3(cw__vf v) { float t[4]; cw__lanesf(v, t); return t[0] + t[1] + t[2]; }
+static inline float cw__sumf4(cw__vf v) { float t[4]; cw__lanesf(v, t); return t[0] + t[1] + t[2] + t[3]; }
+static inline unsigned cw__sumi2(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1]; }
+static inline unsigned cw__sumi3(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1] + t[2]; }
+static inline unsigned cw__sumi4(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1] + t[2] + t[3]; }
+#endif""")
+w("")
 
 w("/* ------------------------------------------------------------- bit casts */")
 casts = []

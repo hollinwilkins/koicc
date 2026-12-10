@@ -2,6 +2,12 @@
  * access, vectors in buffers and as by-value kernel parameters. */
 #include "cwtest.h"
 
+/* Host code here uses vec.h's SIMD versions (M15): SSE2 natively, SIMD128 on
+ * wasm (the tests build with -msimd128). */
+#if !defined(__CW_DEVICE__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__wasm__)) && !defined(CW_SIMD)
+#  error "vec.h should use SIMD on this target"
+#endif
+
 __host__ __device__ static cw_float4 fvec(int i, cw_float3 k) {
   cw_float3 a = cw_float3_make((float)i, 1.0f, -2.0f), b = cw_add(a, k);
   cw_float3 c = cw_cross(a, b);

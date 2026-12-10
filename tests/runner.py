@@ -413,10 +413,63 @@ def cmd_sample(a):
     print("PASS")
 
 
+SIMD_VARIANTS = {  # name -> (expected CW_SIMD, compiler, flags)
+    "sse2": ("sse2", "clang", []),
+    "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
+    "avx2": ("sse4.1", "clang", ["-march=x86-64-v3"]),
+    "gcc": ("sse2", "gcc", []),
+    "neon": ("neon", "aarch64", []),
+    "wasm": ("simd128", "emcc", ["-msimd128"]),
+}
+
+
+def cmd_simd(a):
+    """vec.h with SIMD against plain C, bit for bit (M15): tests/simd built
+    for one variant (--variant), run natively, under qemu or in node."""
+    expect, cc_kind, flags = SIMD_VARIANTS[a.variant]
+    work = fresh(a.work)
+    src = os.path.join(a.include, "..", "tests", "simd")
+    flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fwrapv",
+             "-I" + a.include] + flags
+    link = ["-lm"]
+    run = []
+    exe = os.path.join(work, "simd")
+    if cc_kind == "clang":
+        cc = [os.path.join(a.llvm, "bin", "clang")]
+    elif cc_kind == "gcc":
+        cc = ["gcc"]
+    elif cc_kind == "aarch64":
+        r = os.path.join(a.arm64, "root")
+        lib, gcc = os.path.join(r, "usr", "aarch64-linux-gnu", "lib"), os.path.join(r, "usr", "lib", "gcc-cross",
+                                                                                 "aarch64-linux-gnu", "current")
+        cc = [os.path.join(a.llvm, "bin", "clang"), "--target=aarch64-linux-gnu", "--sysroot=" + r,
+              "-isystem", os.path.join(r, "usr", "aarch64-linux-gnu", "include")]
+        link = ["-B" + lib, "-L" + lib, "-B" + gcc, "-L" + gcc, "-fuse-ld=lld", "-static", "-lm"]
+        run = [os.path.join(r, "usr", "bin", "qemu-aarch64")]
+    else:
+        emc = os.path.join(a.emsdk, "upstream", "emscripten")
+        cc = [os.path.join(emc, "emcc")]
+        link = ["-sALLOW_MEMORY_GROWTH"]
+        exe += ".js"
+        run = [glob.glob(os.path.join(a.emsdk, "node", "*", "bin", "node"))[0]]
+    objs = []
+    for name, extra in (("simd_ops", []), ("scalar_ops", ["-DCW_NO_SIMD"])):
+        o = os.path.join(work, name + ".o")
+        sh(cc + flags + extra + ["-DOPS=" + name, "-c", os.path.join(src, "ops.c"), "-o", o])
+        objs.append(o)
+    sh(cc + flags + [os.path.join(src, "main.c")] + objs + link + ["-o", exe])
+    r = sh(run + [exe, expect], check=False, capture=True)
+    print(r.stdout)
+    assert r.returncode == 0 and "PASS" in r.stdout, "SIMD and plain C results differ"
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "diag", "driver", "linkcheck", "sample"])
-    p.add_argument("--bin", required=True)
+    p.add_argument("mode", choices=["run", "diag", "driver", "linkcheck", "sample", "simd"])
+    p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
+    p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
+    p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
+    p.add_argument("--bin", default="")
     p.add_argument("--tint")
     p.add_argument("--include")
     p.add_argument("--webgpu-include")
@@ -446,6 +499,8 @@ def main():
         cmd_driver(a)
     elif a.mode == "linkcheck":
         cmd_linkcheck(a)
+    elif a.mode == "simd":
+        cmd_simd(a)
     else:
         a.sample = a.src[0]
         cmd_sample(a)
