@@ -245,9 +245,11 @@ cw_result cw_get_last_error(void);
  *                      constant or __workgroup__ variable, a type (typedef or
  *                      struct tag), a device function without pointer
  *                      parameters, or an explicitly bound parameter
- *                      (below). $$ is a literal $. In WGSL the fields of
- *                      your structs are named m_<field> ($p.m_count); vector
- *                      components keep .x, .y, .z, .w.
+ *                      (below). $$ is a literal $. Write struct fields
+ *                      as in C after a $name ($p.count, $b[i].count,
+ *                      $S(1).n, $m.c[0] of a matrix); the WGSL fields are
+ *                      named m_<field>, which other WGSL text (and
+ *                      cw_wgsl_file bodies) must use.
  *
  *   cw_wgsl_file("f.wgsl")  before a kernel or shader declaration: the
  *                      file is its body, found like an #include (next to the

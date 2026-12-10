@@ -43,8 +43,10 @@
  * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
  *
  * In host code the operations use SIMD instructions where the target has
- * them (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128), with the same
- * results as plain C; see "SIMD" below.
+ * them (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128; for half vectors
+ * x86 F16C or AArch64), with the same results as plain C; see "SIMD" below.
+ * Half arithmetic on x86 without F16C converts through library calls and is
+ * much slower: build with -mf16c (or -march=x86-64-v3) where it matters.
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
  * lerp may differ from the host in the last bits; cwua/math.h documents the
@@ -137,8 +139,9 @@ static inline float cw_half_to_float(cw_half h) {
  * plain C. Both give bit-identical results: lanes are computed with the same
  * IEEE operations, selected as the C conditionals select, and summed in the
  * same order (without FMA). Only the compiler's own contraction of the plain
- * C (-ffp-contract) can differ. Half vectors, packed types, constructors and
- * integer division are plain C in both. The types are unchanged. */
+ * C (-ffp-contract) can differ. Half vectors use SIMD where the target can
+ * convert f16 (CW_SIMD_HALF, below). Packed types, constructors and integer
+ * division are plain C in both. The types are unchanged. */
 #if !defined(__CW_DEVICE__) && !defined(CW_NO_SIMD)
 #  if defined(__SSE2__) || defined(_M_X64)
 #    include <emmintrin.h>
@@ -369,6 +372,101 @@ static inline unsigned cw__sumi3(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); re
 static inline unsigned cw__sumi4(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1] + t[2] + t[3]; }
 #endif
 
+/* Four f16 lanes (cw__vh), for the half vectors: CW_SIMD_HALF names how.
+ * "neon-fp16" (the Armv8.2 FP16 extension, e.g. -march=armv8.2-a+fp16)
+ * computes in f16. "f16c" (x86 F16C, e.g. -mf16c or -march=x86-64-v3) and
+ * "neon" (any AArch64) convert to f32 lanes, compute there and round the
+ * result back to f16 after every operation, which gives the f16 result
+ * exactly (f32 has 24 bits, enough for one f32 rounding not to change the
+ * f16 one). Either way each operation rounds to f16 once, as WGSL's f16 and
+ * the plain C (which casts each intermediate result to cw_half) do. ldh/sth
+ * move 8 bytes (a 3- or 4-component half vector), ldh2/sth2 4 bytes. */
+#if defined(CW_SIMD) && defined(CW_HAVE_FLOAT16) && !defined(__CW_NATIVE_FP16__)
+#  if defined(CW__SSE) && defined(__F16C__)
+#    include <immintrin.h>
+#    define CW_SIMD_HALF "f16c"
+#    define CW__HCVT 1
+static inline cw__vf cw__ldh(const void *p) { return _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)p)); }
+static inline void cw__sth(void *p, cw__vf v) { _mm_storel_epi64((__m128i *)p, _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT)); }
+static inline cw__vf cw__ldh2(const void *p) { return _mm_cvtph_ps(_mm_loadu_si32(p)); }
+static inline void cw__sth2(void *p, cw__vf v) { _mm_storeu_si32(p, _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT)); }
+static inline cw__vf cw__rh(cw__vf v) { return _mm_cvtph_ps(_mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT)); }
+#  elif defined(CW__NEON) && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+#    define CW_SIMD_HALF "neon-fp16"
+typedef float16x4_t cw__vh;
+static inline cw__vh cw__ldh(const void *p) { return vld1_f16((const float16_t *)p); }
+static inline void cw__sth(void *p, cw__vh v) { vst1_f16((float16_t *)p, v); }
+static inline cw__vh cw__ldh2(const void *p) {
+  return vreinterpret_f16_u32(vld1_lane_u32((const uint32_t *)p, vdup_n_u32(0), 0));
+}
+static inline void cw__sth2(void *p, cw__vh v) { vst1_lane_u32((uint32_t *)p, vreinterpret_u32_f16(v), 0); }
+static inline cw__vh cw__splath(cw_half x) { return vdup_n_f16((float16_t)x); }
+static inline cw__vh cw__addh(cw__vh a, cw__vh b) { return vadd_f16(a, b); }
+static inline cw__vh cw__subh(cw__vh a, cw__vh b) { return vsub_f16(a, b); }
+static inline cw__vh cw__mulh(cw__vh a, cw__vh b) { return vmul_f16(a, b); }
+static inline cw__vh cw__divh(cw__vh a, cw__vh b) { return vdiv_f16(a, b); }
+static inline cw__vh cw__lth(cw__vh a, cw__vh b) { return vreinterpret_f16_u16(vclt_f16(a, b)); }
+static inline cw__vh cw__gth(cw__vh a, cw__vh b) { return vreinterpret_f16_u16(vcgt_f16(a, b)); }
+static inline cw__vh cw__selh(cw__vh m, cw__vh a, cw__vh b) { return vbsl_f16(vreinterpret_u16_f16(m), a, b); }
+static inline cw__vh cw__minh(cw__vh a, cw__vh b) { return cw__selh(cw__lth(a, b), a, b); }
+static inline cw__vh cw__maxh(cw__vh a, cw__vh b) { return cw__selh(cw__gth(a, b), a, b); }
+static inline cw__vh cw__negh(cw__vh a) { return vneg_f16(a); }
+static inline cw__vh cw__absh(cw__vh a) { return vabs_f16(a); }
+static inline cw__vh cw__yzxh(cw__vh a) { return vset_lane_f16(vget_lane_f16(a, 0), vext_f16(a, a, 1), 2); }
+static inline cw__vh cw__zxyh(cw__vh a) { return vset_lane_f16(vget_lane_f16(a, 2), vext_f16(a, a, 3), 0); }
+static inline void cw__lanesh(cw__vh v, cw_half *t) {
+  float16_t u[4];
+  vst1_f16(u, v);
+  for (int i = 0; i < 4; ++i) t[i] = (cw_half)u[i];
+}
+#  elif defined(CW__NEON)
+#    define CW_SIMD_HALF "neon"
+#    define CW__HCVT 1
+static inline cw__vf cw__ldh(const void *p) { return vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16((const uint16_t *)p))); }
+static inline void cw__sth(void *p, cw__vf v) { vst1_u16((uint16_t *)p, vreinterpret_u16_f16(vcvt_f16_f32(v))); }
+static inline cw__vf cw__ldh2(const void *p) {
+  return vcvt_f32_f16(vreinterpret_f16_u32(vld1_lane_u32((const uint32_t *)p, vdup_n_u32(0), 0)));
+}
+static inline void cw__sth2(void *p, cw__vf v) { vst1_lane_u32((uint32_t *)p, vreinterpret_u32_f16(vcvt_f16_f32(v)), 0); }
+static inline cw__vf cw__rh(cw__vf v) { return vcvt_f32_f16(vcvt_f16_f32(v)); }
+#  endif
+#  if defined(CW__HCVT) /* f32 lanes holding f16 values */
+typedef cw__vf cw__vh;
+static inline cw__vh cw__splath(cw_half x) { return cw__splatf((float)x); }
+static inline cw__vh cw__addh(cw__vh a, cw__vh b) { return cw__rh(cw__addf(a, b)); }
+static inline cw__vh cw__subh(cw__vh a, cw__vh b) { return cw__rh(cw__subf(a, b)); }
+static inline cw__vh cw__mulh(cw__vh a, cw__vh b) { return cw__rh(cw__mulf(a, b)); }
+static inline cw__vh cw__divh(cw__vh a, cw__vh b) { return cw__rh(cw__divf(a, b)); }
+static inline cw__vh cw__lth(cw__vh a, cw__vh b) { return cw__ltf(a, b); }
+static inline cw__vh cw__gth(cw__vh a, cw__vh b) { return cw__gtf(a, b); }
+static inline cw__vh cw__selh(cw__vh m, cw__vh a, cw__vh b) { return cw__self(m, a, b); }
+static inline cw__vh cw__minh(cw__vh a, cw__vh b) { return cw__minf(a, b); }
+static inline cw__vh cw__maxh(cw__vh a, cw__vh b) { return cw__maxf(a, b); }
+static inline cw__vh cw__negh(cw__vh a) { return cw__negf(a); }
+static inline cw__vh cw__absh(cw__vh a) { return cw__absf(a); }
+static inline cw__vh cw__yzxh(cw__vh a) { return cw__yzx(a); }
+static inline cw__vh cw__zxyh(cw__vh a) { return cw__zxy(a); }
+static inline void cw__lanesh(cw__vh v, cw_half *t) {
+  float u[4];
+  cw__lanesf(v, u);
+  for (int i = 0; i < 4; ++i) t[i] = (cw_half)u[i];
+}
+#  endif
+#  if defined(CW_SIMD_HALF) /* lane sums, rounding after each addition */
+static inline cw_half cw__sumh2(cw__vh v) { cw_half t[4]; cw__lanesh(v, t); return (cw_half)(t[0] + t[1]); }
+static inline cw_half cw__sumh3(cw__vh v) {
+  cw_half t[4];
+  cw__lanesh(v, t);
+  return (cw_half)((cw_half)(t[0] + t[1]) + t[2]);
+}
+static inline cw_half cw__sumh4(cw__vh v) {
+  cw_half t[4];
+  cw__lanesh(v, t);
+  return (cw_half)((cw_half)((cw_half)(t[0] + t[1]) + t[2]) + t[3]);
+}
+#  endif
+#endif
+
 /* ------------------------------------------------------------- bit casts */
 #ifdef __CW_DEVICE__
 CW__INTRINSIC("bitcast<u32>($0)") unsigned cw_float_as_uint(float v);
@@ -435,7 +533,7 @@ static inline cw_float2 cw_float2_min(cw_float2 a, cw_float2 b) { cw_float2 r; c
 static inline cw_float2 cw_float2_max(cw_float2 a, cw_float2 b) { cw_float2 r; cw__stf2(&r.x, cw__maxf(cw__ldf2(&a.x), cw__ldf2(&b.x))); return r; }
 static inline cw_float2 cw_float2_clamp(cw_float2 v, cw_float2 lo, cw_float2 hi) { cw__vf v_ = cw__ldf2(&v.x), lo_ = cw__ldf2(&lo.x), hi_ = cw__ldf2(&hi.x); cw_float2 r; cw__stf2(&r.x, cw__self(cw__ltf(v_, lo_), lo_, cw__self(cw__gtf(v_, hi_), hi_, v_))); return r; }
 static inline cw_float2 cw_float2_abs(cw_float2 a) { cw_float2 r; cw__stf2(&r.x, cw__absf(cw__ldf2(&a.x))); return r; }
-static inline float cw_float2_length(cw_float2 a) { return sqrtf(cw_float2_dot(a, a)); }
+static inline float cw_float2_length(cw_float2 a) { return sqrtf((float)cw_float2_dot(a, a)); }
 static inline cw_float2 cw_float2_normalize(cw_float2 a) { float l = cw_float2_length(a); cw_float2 r; cw__stf2(&r.x, cw__divf(cw__ldf2(&a.x), cw__splatf(l))); return r; }
 static inline cw_float2 cw_float2_lerp(cw_float2 a, cw_float2 b, float t) { cw_float2 r; cw__stf2(&r.x, cw__addf(cw__mulf(cw__ldf2(&a.x), cw__splatf(1.0f - t)), cw__mulf(cw__ldf2(&b.x), cw__splatf(t)))); return r; }
 #else
@@ -452,7 +550,7 @@ static inline cw_float2 cw_float2_min(cw_float2 a, cw_float2 b) { cw_float2 r = 
 static inline cw_float2 cw_float2_max(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
 static inline cw_float2 cw_float2_clamp(cw_float2 v, cw_float2 lo, cw_float2 hi) { cw_float2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
 static inline cw_float2 cw_float2_abs(cw_float2 a) { cw_float2 r = {fabsf(a.x), fabsf(a.y)}; return r; }
-static inline float cw_float2_length(cw_float2 a) { return sqrtf((float)(a.x * a.x + a.y * a.y)); }
+static inline float cw_float2_length(cw_float2 a) { return sqrtf((float)cw_float2_dot(a, a)); }
 static inline cw_float2 cw_float2_normalize(cw_float2 a) { float l = cw_float2_length(a); cw_float2 r = {a.x / l, a.y / l}; return r; }
 static inline cw_float2 cw_float2_lerp(cw_float2 a, cw_float2 b, float t) { cw_float2 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t}; return r; }
 #endif
@@ -488,7 +586,7 @@ static inline cw_float3 cw_float3_min(cw_float3 a, cw_float3 b) { cw_float3 r; c
 static inline cw_float3 cw_float3_max(cw_float3 a, cw_float3 b) { cw_float3 r; cw__stf(&r.x, cw__maxf(cw__ldf(&a.x), cw__ldf(&b.x))); return r; }
 static inline cw_float3 cw_float3_clamp(cw_float3 v, cw_float3 lo, cw_float3 hi) { cw__vf v_ = cw__ldf(&v.x), lo_ = cw__ldf(&lo.x), hi_ = cw__ldf(&hi.x); cw_float3 r; cw__stf(&r.x, cw__self(cw__ltf(v_, lo_), lo_, cw__self(cw__gtf(v_, hi_), hi_, v_))); return r; }
 static inline cw_float3 cw_float3_abs(cw_float3 a) { cw_float3 r; cw__stf(&r.x, cw__absf(cw__ldf(&a.x))); return r; }
-static inline float cw_float3_length(cw_float3 a) { return sqrtf(cw_float3_dot(a, a)); }
+static inline float cw_float3_length(cw_float3 a) { return sqrtf((float)cw_float3_dot(a, a)); }
 static inline cw_float3 cw_float3_normalize(cw_float3 a) { float l = cw_float3_length(a); cw_float3 r; cw__stf(&r.x, cw__divf(cw__ldf(&a.x), cw__splatf(l))); return r; }
 static inline cw_float3 cw_float3_lerp(cw_float3 a, cw_float3 b, float t) { cw_float3 r; cw__stf(&r.x, cw__addf(cw__mulf(cw__ldf(&a.x), cw__splatf(1.0f - t)), cw__mulf(cw__ldf(&b.x), cw__splatf(t)))); return r; }
 static inline cw_float3 cw_float3_cross(cw_float3 a, cw_float3 b) { cw__vf a_ = cw__ldf(&a.x), b_ = cw__ldf(&b.x); cw_float3 r; cw__stf(&r.x, cw__subf(cw__mulf(cw__yzx(a_), cw__zxy(b_)), cw__mulf(cw__zxy(a_), cw__yzx(b_)))); return r; }
@@ -506,7 +604,7 @@ static inline cw_float3 cw_float3_min(cw_float3 a, cw_float3 b) { cw_float3 r = 
 static inline cw_float3 cw_float3_max(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
 static inline cw_float3 cw_float3_clamp(cw_float3 v, cw_float3 lo, cw_float3 hi) { cw_float3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
 static inline cw_float3 cw_float3_abs(cw_float3 a) { cw_float3 r = {fabsf(a.x), fabsf(a.y), fabsf(a.z)}; return r; }
-static inline float cw_float3_length(cw_float3 a) { return sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z)); }
+static inline float cw_float3_length(cw_float3 a) { return sqrtf((float)cw_float3_dot(a, a)); }
 static inline cw_float3 cw_float3_normalize(cw_float3 a) { float l = cw_float3_length(a); cw_float3 r = {a.x / l, a.y / l, a.z / l}; return r; }
 static inline cw_float3 cw_float3_lerp(cw_float3 a, cw_float3 b, float t) { cw_float3 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t}; return r; }
 static inline cw_float3 cw_float3_cross(cw_float3 a, cw_float3 b) { cw_float3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
@@ -542,7 +640,7 @@ static inline cw_float4 cw_float4_min(cw_float4 a, cw_float4 b) { cw_float4 r; c
 static inline cw_float4 cw_float4_max(cw_float4 a, cw_float4 b) { cw_float4 r; cw__stf(&r.x, cw__maxf(cw__ldf(&a.x), cw__ldf(&b.x))); return r; }
 static inline cw_float4 cw_float4_clamp(cw_float4 v, cw_float4 lo, cw_float4 hi) { cw__vf v_ = cw__ldf(&v.x), lo_ = cw__ldf(&lo.x), hi_ = cw__ldf(&hi.x); cw_float4 r; cw__stf(&r.x, cw__self(cw__ltf(v_, lo_), lo_, cw__self(cw__gtf(v_, hi_), hi_, v_))); return r; }
 static inline cw_float4 cw_float4_abs(cw_float4 a) { cw_float4 r; cw__stf(&r.x, cw__absf(cw__ldf(&a.x))); return r; }
-static inline float cw_float4_length(cw_float4 a) { return sqrtf(cw_float4_dot(a, a)); }
+static inline float cw_float4_length(cw_float4 a) { return sqrtf((float)cw_float4_dot(a, a)); }
 static inline cw_float4 cw_float4_normalize(cw_float4 a) { float l = cw_float4_length(a); cw_float4 r; cw__stf(&r.x, cw__divf(cw__ldf(&a.x), cw__splatf(l))); return r; }
 static inline cw_float4 cw_float4_lerp(cw_float4 a, cw_float4 b, float t) { cw_float4 r; cw__stf(&r.x, cw__addf(cw__mulf(cw__ldf(&a.x), cw__splatf(1.0f - t)), cw__mulf(cw__ldf(&b.x), cw__splatf(t)))); return r; }
 #else
@@ -559,7 +657,7 @@ static inline cw_float4 cw_float4_min(cw_float4 a, cw_float4 b) { cw_float4 r = 
 static inline cw_float4 cw_float4_max(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
 static inline cw_float4 cw_float4_clamp(cw_float4 v, cw_float4 lo, cw_float4 hi) { cw_float4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
 static inline cw_float4 cw_float4_abs(cw_float4 a) { cw_float4 r = {fabsf(a.x), fabsf(a.y), fabsf(a.z), fabsf(a.w)}; return r; }
-static inline float cw_float4_length(cw_float4 a) { return sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)); }
+static inline float cw_float4_length(cw_float4 a) { return sqrtf((float)cw_float4_dot(a, a)); }
 static inline cw_float4 cw_float4_normalize(cw_float4 a) { float l = cw_float4_length(a); cw_float4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
 static inline cw_float4 cw_float4_lerp(cw_float4 a, cw_float4 b, float t) { cw_float4 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t, a.w * (1.0f - t) + b.w * t}; return r; }
 #endif
@@ -827,6 +925,23 @@ CW__INTRINSIC("abs($0)") cw_half2 cw_half2_abs(cw_half2 a);
 CW__INTRINSIC("length($0)") cw_half cw_half2_length(cw_half2 a);
 CW__INTRINSIC("normalize($0)") cw_half2 cw_half2_normalize(cw_half2 a);
 CW__INTRINSIC("mix($0, $1, $2)") cw_half2 cw_half2_lerp(cw_half2 a, cw_half2 b, cw_half t);
+#elif defined(CW_SIMD_HALF)
+static inline cw_half2 cw_half2_make(cw_half x, cw_half y) { cw_half2 r = {x, y}; return r; }
+static inline cw_half2 cw_half2_splat(cw_half v) { cw_half2 r = {v, v}; return r; }
+static inline cw_half2 cw_half2_add(cw_half2 a, cw_half2 b) { cw_half2 r; cw__sth2(&r.x, cw__addh(cw__ldh2(&a.x), cw__ldh2(&b.x))); return r; }
+static inline cw_half2 cw_half2_sub(cw_half2 a, cw_half2 b) { cw_half2 r; cw__sth2(&r.x, cw__subh(cw__ldh2(&a.x), cw__ldh2(&b.x))); return r; }
+static inline cw_half2 cw_half2_mul(cw_half2 a, cw_half2 b) { cw_half2 r; cw__sth2(&r.x, cw__mulh(cw__ldh2(&a.x), cw__ldh2(&b.x))); return r; }
+static inline cw_half2 cw_half2_div(cw_half2 a, cw_half2 b) { cw_half2 r; cw__sth2(&r.x, cw__divh(cw__ldh2(&a.x), cw__ldh2(&b.x))); return r; }
+static inline cw_half2 cw_half2_scale(cw_half2 a, cw_half k) { cw_half2 r; cw__sth2(&r.x, cw__mulh(cw__ldh2(&a.x), cw__splath(k))); return r; }
+static inline cw_half2 cw_half2_neg(cw_half2 a) { cw_half2 r; cw__sth2(&r.x, cw__negh(cw__ldh2(&a.x))); return r; }
+static inline cw_half cw_half2_dot(cw_half2 a, cw_half2 b) { return cw__sumh2(cw__mulh(cw__ldh2(&a.x), cw__ldh2(&b.x))); }
+static inline cw_half2 cw_half2_min(cw_half2 a, cw_half2 b) { cw_half2 r; cw__sth2(&r.x, cw__minh(cw__ldh2(&a.x), cw__ldh2(&b.x))); return r; }
+static inline cw_half2 cw_half2_max(cw_half2 a, cw_half2 b) { cw_half2 r; cw__sth2(&r.x, cw__maxh(cw__ldh2(&a.x), cw__ldh2(&b.x))); return r; }
+static inline cw_half2 cw_half2_clamp(cw_half2 v, cw_half2 lo, cw_half2 hi) { cw__vh v_ = cw__ldh2(&v.x), lo_ = cw__ldh2(&lo.x), hi_ = cw__ldh2(&hi.x); cw_half2 r; cw__sth2(&r.x, cw__selh(cw__lth(v_, lo_), lo_, cw__selh(cw__gth(v_, hi_), hi_, v_))); return r; }
+static inline cw_half2 cw_half2_abs(cw_half2 a) { cw_half2 r; cw__sth2(&r.x, cw__absh(cw__ldh2(&a.x))); return r; }
+static inline cw_half cw_half2_length(cw_half2 a) { return (cw_half)sqrtf((float)cw_half2_dot(a, a)); }
+static inline cw_half2 cw_half2_normalize(cw_half2 a) { cw_half l = cw_half2_length(a); cw_half2 r; cw__sth2(&r.x, cw__divh(cw__ldh2(&a.x), cw__splath(l))); return r; }
+static inline cw_half2 cw_half2_lerp(cw_half2 a, cw_half2 b, cw_half t) { cw_half u = (cw_half)1.0f - t; cw_half2 r; cw__sth2(&r.x, cw__addh(cw__mulh(cw__ldh2(&a.x), cw__splath(u)), cw__mulh(cw__ldh2(&b.x), cw__splath(t)))); return r; }
 #else
 static inline cw_half2 cw_half2_make(cw_half x, cw_half y) { cw_half2 r = {x, y}; return r; }
 static inline cw_half2 cw_half2_splat(cw_half v) { cw_half2 r = {v, v}; return r; }
@@ -836,14 +951,14 @@ static inline cw_half2 cw_half2_mul(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x 
 static inline cw_half2 cw_half2_div(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x / b.x, a.y / b.y}; return r; }
 static inline cw_half2 cw_half2_scale(cw_half2 a, cw_half k) { cw_half2 r = {a.x * k, a.y * k}; return r; }
 static inline cw_half2 cw_half2_neg(cw_half2 a) { cw_half2 r = {-a.x, -a.y}; return r; }
-static inline cw_half cw_half2_dot(cw_half2 a, cw_half2 b) { return a.x * b.x + a.y * b.y; }
+static inline cw_half cw_half2_dot(cw_half2 a, cw_half2 b) { return (cw_half)((cw_half)(a.x * b.x) + (cw_half)(a.y * b.y)); }
 static inline cw_half2 cw_half2_min(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
 static inline cw_half2 cw_half2_max(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
 static inline cw_half2 cw_half2_clamp(cw_half2 v, cw_half2 lo, cw_half2 hi) { cw_half2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
 static inline cw_half2 cw_half2_abs(cw_half2 a) { cw_half2 r = {(cw_half)fabsf((float)a.x), (cw_half)fabsf((float)a.y)}; return r; }
-static inline cw_half cw_half2_length(cw_half2 a) { return (cw_half)sqrtf((float)(a.x * a.x + a.y * a.y)); }
+static inline cw_half cw_half2_length(cw_half2 a) { return (cw_half)sqrtf((float)cw_half2_dot(a, a)); }
 static inline cw_half2 cw_half2_normalize(cw_half2 a) { cw_half l = cw_half2_length(a); cw_half2 r = {a.x / l, a.y / l}; return r; }
-static inline cw_half2 cw_half2_lerp(cw_half2 a, cw_half2 b, cw_half t) { cw_half2 r = {a.x * ((cw_half)1.0f - t) + b.x * t, a.y * ((cw_half)1.0f - t) + b.y * t}; return r; }
+static inline cw_half2 cw_half2_lerp(cw_half2 a, cw_half2 b, cw_half t) { cw_half u = (cw_half)1.0f - t; cw_half2 r = {(cw_half)((cw_half)(a.x * u) + (cw_half)(b.x * t)), (cw_half)((cw_half)(a.y * u) + (cw_half)(b.y * t))}; return r; }
 #endif
 #ifdef __CW_DEVICE__
 CW__INTRINSIC("vec3<f16>($0, $1, $2)") cw_half3 cw_half3_make(cw_half x, cw_half y, cw_half z);
@@ -863,6 +978,24 @@ CW__INTRINSIC("length($0)") cw_half cw_half3_length(cw_half3 a);
 CW__INTRINSIC("normalize($0)") cw_half3 cw_half3_normalize(cw_half3 a);
 CW__INTRINSIC("mix($0, $1, $2)") cw_half3 cw_half3_lerp(cw_half3 a, cw_half3 b, cw_half t);
 CW__INTRINSIC("cross($0, $1)") cw_half3 cw_half3_cross(cw_half3 a, cw_half3 b);
+#elif defined(CW_SIMD_HALF)
+static inline cw_half3 cw_half3_make(cw_half x, cw_half y, cw_half z) { cw_half3 r = {x, y, z}; return r; }
+static inline cw_half3 cw_half3_splat(cw_half v) { cw_half3 r = {v, v, v}; return r; }
+static inline cw_half3 cw_half3_add(cw_half3 a, cw_half3 b) { cw_half3 r; cw__sth(&r.x, cw__addh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half3 cw_half3_sub(cw_half3 a, cw_half3 b) { cw_half3 r; cw__sth(&r.x, cw__subh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half3 cw_half3_mul(cw_half3 a, cw_half3 b) { cw_half3 r; cw__sth(&r.x, cw__mulh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half3 cw_half3_div(cw_half3 a, cw_half3 b) { cw_half3 r; cw__sth(&r.x, cw__divh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half3 cw_half3_scale(cw_half3 a, cw_half k) { cw_half3 r; cw__sth(&r.x, cw__mulh(cw__ldh(&a.x), cw__splath(k))); return r; }
+static inline cw_half3 cw_half3_neg(cw_half3 a) { cw_half3 r; cw__sth(&r.x, cw__negh(cw__ldh(&a.x))); return r; }
+static inline cw_half cw_half3_dot(cw_half3 a, cw_half3 b) { return cw__sumh3(cw__mulh(cw__ldh(&a.x), cw__ldh(&b.x))); }
+static inline cw_half3 cw_half3_min(cw_half3 a, cw_half3 b) { cw_half3 r; cw__sth(&r.x, cw__minh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half3 cw_half3_max(cw_half3 a, cw_half3 b) { cw_half3 r; cw__sth(&r.x, cw__maxh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half3 cw_half3_clamp(cw_half3 v, cw_half3 lo, cw_half3 hi) { cw__vh v_ = cw__ldh(&v.x), lo_ = cw__ldh(&lo.x), hi_ = cw__ldh(&hi.x); cw_half3 r; cw__sth(&r.x, cw__selh(cw__lth(v_, lo_), lo_, cw__selh(cw__gth(v_, hi_), hi_, v_))); return r; }
+static inline cw_half3 cw_half3_abs(cw_half3 a) { cw_half3 r; cw__sth(&r.x, cw__absh(cw__ldh(&a.x))); return r; }
+static inline cw_half cw_half3_length(cw_half3 a) { return (cw_half)sqrtf((float)cw_half3_dot(a, a)); }
+static inline cw_half3 cw_half3_normalize(cw_half3 a) { cw_half l = cw_half3_length(a); cw_half3 r; cw__sth(&r.x, cw__divh(cw__ldh(&a.x), cw__splath(l))); return r; }
+static inline cw_half3 cw_half3_lerp(cw_half3 a, cw_half3 b, cw_half t) { cw_half u = (cw_half)1.0f - t; cw_half3 r; cw__sth(&r.x, cw__addh(cw__mulh(cw__ldh(&a.x), cw__splath(u)), cw__mulh(cw__ldh(&b.x), cw__splath(t)))); return r; }
+static inline cw_half3 cw_half3_cross(cw_half3 a, cw_half3 b) { cw__vh a_ = cw__ldh(&a.x), b_ = cw__ldh(&b.x); cw_half3 r; cw__sth(&r.x, cw__subh(cw__mulh(cw__yzxh(a_), cw__zxyh(b_)), cw__mulh(cw__zxyh(a_), cw__yzxh(b_)))); return r; }
 #else
 static inline cw_half3 cw_half3_make(cw_half x, cw_half y, cw_half z) { cw_half3 r = {x, y, z}; return r; }
 static inline cw_half3 cw_half3_splat(cw_half v) { cw_half3 r = {v, v, v}; return r; }
@@ -872,15 +1005,15 @@ static inline cw_half3 cw_half3_mul(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x 
 static inline cw_half3 cw_half3_div(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
 static inline cw_half3 cw_half3_scale(cw_half3 a, cw_half k) { cw_half3 r = {a.x * k, a.y * k, a.z * k}; return r; }
 static inline cw_half3 cw_half3_neg(cw_half3 a) { cw_half3 r = {-a.x, -a.y, -a.z}; return r; }
-static inline cw_half cw_half3_dot(cw_half3 a, cw_half3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline cw_half cw_half3_dot(cw_half3 a, cw_half3 b) { return (cw_half)((cw_half)((cw_half)(a.x * b.x) + (cw_half)(a.y * b.y)) + (cw_half)(a.z * b.z)); }
 static inline cw_half3 cw_half3_min(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
 static inline cw_half3 cw_half3_max(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
 static inline cw_half3 cw_half3_clamp(cw_half3 v, cw_half3 lo, cw_half3 hi) { cw_half3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
 static inline cw_half3 cw_half3_abs(cw_half3 a) { cw_half3 r = {(cw_half)fabsf((float)a.x), (cw_half)fabsf((float)a.y), (cw_half)fabsf((float)a.z)}; return r; }
-static inline cw_half cw_half3_length(cw_half3 a) { return (cw_half)sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z)); }
+static inline cw_half cw_half3_length(cw_half3 a) { return (cw_half)sqrtf((float)cw_half3_dot(a, a)); }
 static inline cw_half3 cw_half3_normalize(cw_half3 a) { cw_half l = cw_half3_length(a); cw_half3 r = {a.x / l, a.y / l, a.z / l}; return r; }
-static inline cw_half3 cw_half3_lerp(cw_half3 a, cw_half3 b, cw_half t) { cw_half3 r = {a.x * ((cw_half)1.0f - t) + b.x * t, a.y * ((cw_half)1.0f - t) + b.y * t, a.z * ((cw_half)1.0f - t) + b.z * t}; return r; }
-static inline cw_half3 cw_half3_cross(cw_half3 a, cw_half3 b) { cw_half3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
+static inline cw_half3 cw_half3_lerp(cw_half3 a, cw_half3 b, cw_half t) { cw_half u = (cw_half)1.0f - t; cw_half3 r = {(cw_half)((cw_half)(a.x * u) + (cw_half)(b.x * t)), (cw_half)((cw_half)(a.y * u) + (cw_half)(b.y * t)), (cw_half)((cw_half)(a.z * u) + (cw_half)(b.z * t))}; return r; }
+static inline cw_half3 cw_half3_cross(cw_half3 a, cw_half3 b) { cw_half3 r = {(cw_half)((cw_half)(a.y * b.z) - (cw_half)(a.z * b.y)), (cw_half)((cw_half)(a.z * b.x) - (cw_half)(a.x * b.z)), (cw_half)((cw_half)(a.x * b.y) - (cw_half)(a.y * b.x))}; return r; }
 #endif
 #ifdef __CW_DEVICE__
 CW__INTRINSIC("vec4<f16>($0, $1, $2, $3)") cw_half4 cw_half4_make(cw_half x, cw_half y, cw_half z, cw_half w);
@@ -899,6 +1032,23 @@ CW__INTRINSIC("abs($0)") cw_half4 cw_half4_abs(cw_half4 a);
 CW__INTRINSIC("length($0)") cw_half cw_half4_length(cw_half4 a);
 CW__INTRINSIC("normalize($0)") cw_half4 cw_half4_normalize(cw_half4 a);
 CW__INTRINSIC("mix($0, $1, $2)") cw_half4 cw_half4_lerp(cw_half4 a, cw_half4 b, cw_half t);
+#elif defined(CW_SIMD_HALF)
+static inline cw_half4 cw_half4_make(cw_half x, cw_half y, cw_half z, cw_half w) { cw_half4 r = {x, y, z, w}; return r; }
+static inline cw_half4 cw_half4_splat(cw_half v) { cw_half4 r = {v, v, v, v}; return r; }
+static inline cw_half4 cw_half4_add(cw_half4 a, cw_half4 b) { cw_half4 r; cw__sth(&r.x, cw__addh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half4 cw_half4_sub(cw_half4 a, cw_half4 b) { cw_half4 r; cw__sth(&r.x, cw__subh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half4 cw_half4_mul(cw_half4 a, cw_half4 b) { cw_half4 r; cw__sth(&r.x, cw__mulh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half4 cw_half4_div(cw_half4 a, cw_half4 b) { cw_half4 r; cw__sth(&r.x, cw__divh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half4 cw_half4_scale(cw_half4 a, cw_half k) { cw_half4 r; cw__sth(&r.x, cw__mulh(cw__ldh(&a.x), cw__splath(k))); return r; }
+static inline cw_half4 cw_half4_neg(cw_half4 a) { cw_half4 r; cw__sth(&r.x, cw__negh(cw__ldh(&a.x))); return r; }
+static inline cw_half cw_half4_dot(cw_half4 a, cw_half4 b) { return cw__sumh4(cw__mulh(cw__ldh(&a.x), cw__ldh(&b.x))); }
+static inline cw_half4 cw_half4_min(cw_half4 a, cw_half4 b) { cw_half4 r; cw__sth(&r.x, cw__minh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half4 cw_half4_max(cw_half4 a, cw_half4 b) { cw_half4 r; cw__sth(&r.x, cw__maxh(cw__ldh(&a.x), cw__ldh(&b.x))); return r; }
+static inline cw_half4 cw_half4_clamp(cw_half4 v, cw_half4 lo, cw_half4 hi) { cw__vh v_ = cw__ldh(&v.x), lo_ = cw__ldh(&lo.x), hi_ = cw__ldh(&hi.x); cw_half4 r; cw__sth(&r.x, cw__selh(cw__lth(v_, lo_), lo_, cw__selh(cw__gth(v_, hi_), hi_, v_))); return r; }
+static inline cw_half4 cw_half4_abs(cw_half4 a) { cw_half4 r; cw__sth(&r.x, cw__absh(cw__ldh(&a.x))); return r; }
+static inline cw_half cw_half4_length(cw_half4 a) { return (cw_half)sqrtf((float)cw_half4_dot(a, a)); }
+static inline cw_half4 cw_half4_normalize(cw_half4 a) { cw_half l = cw_half4_length(a); cw_half4 r; cw__sth(&r.x, cw__divh(cw__ldh(&a.x), cw__splath(l))); return r; }
+static inline cw_half4 cw_half4_lerp(cw_half4 a, cw_half4 b, cw_half t) { cw_half u = (cw_half)1.0f - t; cw_half4 r; cw__sth(&r.x, cw__addh(cw__mulh(cw__ldh(&a.x), cw__splath(u)), cw__mulh(cw__ldh(&b.x), cw__splath(t)))); return r; }
 #else
 static inline cw_half4 cw_half4_make(cw_half x, cw_half y, cw_half z, cw_half w) { cw_half4 r = {x, y, z, w}; return r; }
 static inline cw_half4 cw_half4_splat(cw_half v) { cw_half4 r = {v, v, v, v}; return r; }
@@ -908,14 +1058,14 @@ static inline cw_half4 cw_half4_mul(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x 
 static inline cw_half4 cw_half4_div(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
 static inline cw_half4 cw_half4_scale(cw_half4 a, cw_half k) { cw_half4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
 static inline cw_half4 cw_half4_neg(cw_half4 a) { cw_half4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
-static inline cw_half cw_half4_dot(cw_half4 a, cw_half4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+static inline cw_half cw_half4_dot(cw_half4 a, cw_half4 b) { return (cw_half)((cw_half)((cw_half)((cw_half)(a.x * b.x) + (cw_half)(a.y * b.y)) + (cw_half)(a.z * b.z)) + (cw_half)(a.w * b.w)); }
 static inline cw_half4 cw_half4_min(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
 static inline cw_half4 cw_half4_max(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
 static inline cw_half4 cw_half4_clamp(cw_half4 v, cw_half4 lo, cw_half4 hi) { cw_half4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
 static inline cw_half4 cw_half4_abs(cw_half4 a) { cw_half4 r = {(cw_half)fabsf((float)a.x), (cw_half)fabsf((float)a.y), (cw_half)fabsf((float)a.z), (cw_half)fabsf((float)a.w)}; return r; }
-static inline cw_half cw_half4_length(cw_half4 a) { return (cw_half)sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)); }
+static inline cw_half cw_half4_length(cw_half4 a) { return (cw_half)sqrtf((float)cw_half4_dot(a, a)); }
 static inline cw_half4 cw_half4_normalize(cw_half4 a) { cw_half l = cw_half4_length(a); cw_half4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
-static inline cw_half4 cw_half4_lerp(cw_half4 a, cw_half4 b, cw_half t) { cw_half4 r = {a.x * ((cw_half)1.0f - t) + b.x * t, a.y * ((cw_half)1.0f - t) + b.y * t, a.z * ((cw_half)1.0f - t) + b.z * t, a.w * ((cw_half)1.0f - t) + b.w * t}; return r; }
+static inline cw_half4 cw_half4_lerp(cw_half4 a, cw_half4 b, cw_half t) { cw_half u = (cw_half)1.0f - t; cw_half4 r = {(cw_half)((cw_half)(a.x * u) + (cw_half)(b.x * t)), (cw_half)((cw_half)(a.y * u) + (cw_half)(b.y * t)), (cw_half)((cw_half)(a.z * u) + (cw_half)(b.z * t)), (cw_half)((cw_half)(a.w * u) + (cw_half)(b.w * t))}; return r; }
 #endif
 #endif
 

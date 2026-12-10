@@ -560,10 +560,24 @@ M15 was added by the user before the release, which moves to M16 (User).
 1. **Instruction sets** (Claude): SSE2 on x86-64, the baseline every x86-64 CPU has, with SSE4.1 (`pmulld`, `pminsd`, `blendv`) and SSSE3 (`pabsd`) when the build enables them; NEON on AArch64 only, since 32-bit NEON has no float division; SIMD128 on wasm with `-msimd128`. The choice is made at compile time from the compiler's target macros. There's no runtime dispatch, since everything is inline.
 2. **No AVX and no FMA** (Claude). The types are 4 lanes wide, so 256-bit AVX would only help batched work, which these functions don't do. FMA would round differently from plain C.
 3. **Bit-identical results are the contract** (Claude). Sums (dot, length, normalize, matrix × vector) add lanes in the plain C's order, so SIMD and plain C agree. `cwua.h` users get the same numbers whichever path compiles.
-4. **What stays plain C** (Claude): constructors (`make`, `splat`), which compilers already turn into vector moves; integer division (no SIMD instruction); half vectors (x86 and wasm have no f16 arithmetic, and compilers promote `_Float16` to float anyway); packed types; bit casts.
+4. **What stays plain C** (Claude): constructors (`make`, `splat`), which compilers already turn into vector moves; integer division (no SIMD instruction); packed types; bit casts. Half vectors were plain C at first; see the follow-up below.
 5. **`CW_SIMD` and `CW_NO_SIMD`** (Claude). `CW_SIMD` is defined as the instruction set's name, so programs and tests can tell; `CW_NO_SIMD` before `cwua.h` forces plain C. The SIMD layer is private (`cw__vf`, `cw__vi`, `cw__addf`, ...).
 6. **The wasm tests build with `-msimd128`** (Claude), so node, Chrome and Firefox run the SIMD path. `cwuacc` passes the flag to the host compiler as given. It doesn't add the flag itself, since a program's flags are its own choice. All current browsers support SIMD128.
 7. **`tools/fetch-deps.sh arm64`** (Claude) fetches qemu-user and the AArch64 sysroot from the host's apt archive. Like `browsers`, it isn't pinned, because the archive keeps only current versions. CI fetches it. Without it, the AArch64 test is skipped with a message.
 
 Tests: `simd.sse2`, `simd.sse41`, `simd.avx2` (on CPUs with AVX2), `simd.gcc`, `simd.neon` (qemu) and `simd.wasm` (node). Each builds `tests/simd/ops.c` twice, with SIMD and with `CW_NO_SIMD`, runs 106 operations over 400 inputs each (including NaN, infinities, signed zeros, denormals, `INT_MIN`), and compares every result bit for bit. It also checks that `CW_SIMD` names the expected instruction set. The runtime tests use SIMD too: `vectors.c` fails to compile on x86-64, AArch64 and wasm if `CW_SIMD` isn't defined. All 86 tests pass.
 
+
+### Follow-up after review
+
+1. **`$x.count` in inline WGSL** (User). After a `$name`, struct fields are written as in C, and the device pass adds the `m_` prefix by following the C type through `.field`, `[...]` (pointers, arrays and bound buffers) and `(...)` (`$S(1).n`, `$f(x).n` for types and device functions). It also drops a matrix's `.c` (`$m.c[1]` becomes `m[1]`). Vector swizzles and packed types are left as written. An unknown field is an error naming the struct. WGSL text not reached from a `$name`, including `cw_wgsl_file` bodies, still uses `m_<field>`.
+2. **SIMD for half vectors** (User asked; Claude chose the details). Every path rounds each operation to f16 once, as WGSL's f16 and f16 hardware do:
+   - With the Armv8.2 FP16 extension, the lanes are native f16 (`float16x4_t`).
+   - With x86 F16C, or on any AArch64, the lanes are f32 holding f16 values and are rounded back to f16 after each operation. That gives the f16 result exactly, because f32's 24 bits are enough for double rounding to be harmless with 11-bit f16.
+   - The plain C now casts every intermediate result to `cw_half`. Before, Clang and gcc on x86 kept `_Float16` intermediates in float, so `dot`, `lerp` and `cross` rounded once at the end, and the result depended on the compiler.
+   - `CW_SIMD_HALF` names the path (`"f16c"`, `"neon"`, `"neon-fp16"`).
+   - WebAssembly and x86 without F16C stay plain C. wasm SIMD128 has no f16 conversion.
+   - AVX-512 FP16 isn't used: this machine lacks it and qemu can't emulate it, so it couldn't be tested.
+3. **Speed** (Finding): a `half4` add, lerp and dot loop takes 10.3 ns with F16C SIMD against 14.2 ns plain C (`-march=x86-64-v3`). Without F16C both take about 280 ns, because the compiler converts f16 through library calls. The header recommends `-mf16c` where half math matters.
+
+Tests: the SIMD comparison now also covers `half2`/`half3`/`half4`, 149 operations in all. Two variants are new: `simd.gcc-v3` (gcc with F16C) and `simd.neon-fp16` (native f16 under qemu). The expected strings include the half path (`sse4.1+f16c`, `neon+neon-fp16`). Removing one of the f16 roundings makes the comparison fail, as expected. `diag/inline_wgsl.c` and `run/wgsl.c` use C field names. All 88 tests pass.

@@ -49,10 +49,10 @@ def vec_fns(s, n):
     def ret(fmt):
         return f"{{ {T} r = {cw(fmt)}; return r; }}"
 
-    # SIMD bodies (float, int, uint): F is the lane kind for loads, stores and
-    # selects ("f" or "i"), K for comparisons, min and max ("f", "s" or "u").
-    simd = s != "half"
-    F, K = ("f", "f") if flt else ("i", "s" if signed else "u")
+    # SIMD bodies: F is the lane kind for loads, stores and selects ("f", "h"
+    # or "i"), K for comparisons, min and max ("f", "h", "s" or "u").
+    half = s == "half"
+    F, K = ("h", "h") if half else ("f", "f") if flt else ("i", "s" if signed else "u")
     two = "2" if n == 2 else ""
 
     def ld(x):
@@ -61,8 +61,13 @@ def vec_fns(s, n):
     def st(v):
         return f"{{ {T} r; cw__st{F}{two}(&r.x, {v}); return r; }}"
 
-    def sb(fmt):  # a SIMD body, or None for half
-        return fmt if simd else None
+    def sb(fmt):
+        return fmt
+
+    # Plain C half rounds every intermediate result to f16 (the compiler may
+    # otherwise keep it in float), as the SIMD versions and WGSL do.
+    def H(e):
+        return f"(cw_half)({e})" if half else e
 
     args = ", ".join(f"{C} {c}" for c in cs)
     fns.append(Fn(T, f"cw_{s}{n}_make", args, f"{wt(s, n)}(" + ", ".join(f"${i}" for i in range(n)) + ")",
@@ -75,14 +80,16 @@ def vec_fns(s, n):
                   sb(st(f"cw__mul{F}({ld('a')}, cw__splat{F}(k))"))))
     if signed:
         fns.append(Fn(T, f"cw_{s}{n}_neg", f"{T} a", "(-$0)", ret("-a.{c}"), sb(st(f"cw__neg{F}({ld('a')})"))))
-    dot = " + ".join(f"a.{c} * b.{c}" for c in cs)
+    dot = H(f"a.x * b.x")
+    for c in cs[1:]:
+        dot = H(f"{dot} + {H(f'a.{c} * b.{c}')}")
     fns.append(Fn(C, f"cw_{s}{n}_dot", f"{T} a, {T} b", "dot($0, $1)", f"{{ return {dot}; }}",
                   sb(f"{{ return {'' if flt else '(' + C + ')'}cw__sum{F}{n}(cw__mul{F}({ld('a')}, {ld('b')})); }}")))
     fns.append(Fn(T, f"cw_{s}{n}_min", f"{T} a, {T} b", "min($0, $1)", ret("a.{c} < b.{c} ? a.{c} : b.{c}"),
                   sb(st(f"cw__min{K}({ld('a')}, {ld('b')})"))))
     fns.append(Fn(T, f"cw_{s}{n}_max", f"{T} a, {T} b", "max($0, $1)", ret("a.{c} > b.{c} ? a.{c} : b.{c}"),
                   sb(st(f"cw__max{K}({ld('a')}, {ld('b')})"))))
-    V = "cw__vf" if flt else "cw__vi"
+    V = "cw__vh" if half else "cw__vf" if flt else "cw__vi"
     clamp = (f"{{ {V} v_ = {ld('v')}, lo_ = {ld('lo')}, hi_ = {ld('hi')}; {T} r; cw__st{F}{two}(&r.x, "
              f"cw__sel{F}(cw__lt{K}(v_, lo_), lo_, cw__sel{F}(cw__gt{K}(v_, hi_), hi_, v_))); return r; }}")
     fns.append(Fn(T, f"cw_{s}{n}_clamp", f"{T} v, {T} lo, {T} hi", "clamp($0, $1, $2)",
@@ -93,27 +100,34 @@ def vec_fns(s, n):
     if flt:
         # fabsf clears the sign of -0 and NaN, as WGSL's abs and the SIMD version do
         absb = "fabsf(a.{c})" if s == "float" else "(cw_half)fabsf((float)a.{c})"
-        fns.append(Fn(T, f"cw_{s}{n}_abs", f"{T} a", "abs($0)", ret(absb), sb(st(f"cw__absf({ld('a')})"))))
+        fns.append(Fn(T, f"cw_{s}{n}_abs", f"{T} a", "abs($0)", ret(absb), sb(st(f"cw__abs{F}({ld('a')})"))))
         sq = "sqrtf" if s == "float" else "(cw_half)sqrtf"
-        fns.append(Fn(C, f"cw_{s}{n}_length", f"{T} a", "length($0)",
-                      f"{{ return {sq}((float)({dot.replace('b.', 'a.')})); }}",
-                      sb(f"{{ return sqrtf(cw_{s}{n}_dot(a, a)); }}")))
+        length = f"{{ return {sq}((float)cw_{s}{n}_dot(a, a)); }}"
+        fns.append(Fn(C, f"cw_{s}{n}_length", f"{T} a", "length($0)", length, length))
         fns.append(Fn(T, f"cw_{s}{n}_normalize", f"{T} a", "normalize($0)",
                       f"{{ {C} l = cw_{s}{n}_length(a); {T} r = {cw('a.{c} / l')}; return r; }}",
-                      sb(f"{{ float l = cw_{s}{n}_length(a); {T} r; cw__stf{two}(&r.x, cw__divf({ld('a')}, "
-                         f"cw__splatf(l))); return r; }}")))
-        one = "1.0f" if s == "float" else "(cw_half)1.0f"
-        fns.append(Fn(T, f"cw_{s}{n}_lerp", f"{T} a, {T} b, {C} t", "mix($0, $1, $2)",
-                      ret("a.{c} * (" + one + " - t) + b.{c} * t"),
-                      sb(st(f"cw__addf(cw__mulf({ld('a')}, cw__splatf(1.0f - t)), cw__mulf({ld('b')}, "
-                            f"cw__splatf(t)))"))))
+                      sb(f"{{ {C} l = cw_{s}{n}_length(a); {T} r; cw__st{F}{two}(&r.x, cw__div{F}({ld('a')}, "
+                         f"cw__splat{F}(l))); return r; }}")))
+        if half:  # 1 - t rounds to f16 first
+            fns.append(Fn(T, f"cw_{s}{n}_lerp", f"{T} a, {T} b, {C} t", "mix($0, $1, $2)",
+                          f"{{ cw_half u = (cw_half)1.0f - t; {T} r = "
+                          f"{cw('(cw_half)((cw_half)(a.{c} * u) + (cw_half)(b.{c} * t))')}; return r; }}",
+                          f"{{ cw_half u = (cw_half)1.0f - t; {T} r; cw__sth{two}(&r.x, cw__addh(cw__mulh("
+                          f"{ld('a')}, cw__splath(u)), cw__mulh({ld('b')}, cw__splath(t)))); return r; }}"))
+        else:
+            fns.append(Fn(T, f"cw_{s}{n}_lerp", f"{T} a, {T} b, {C} t", "mix($0, $1, $2)",
+                          ret("a.{c} * (1.0f - t) + b.{c} * t"),
+                          st(f"cw__addf(cw__mulf({ld('a')}, cw__splatf(1.0f - t)), cw__mulf({ld('b')}, "
+                             f"cw__splatf(t)))")))
         if n == 3:
+            def x(p, q):
+                return H(f"{H(f'a.{p} * b.{q}')} - {H(f'a.{q} * b.{p}')}")
+            sx = "h" if half else ""
             fns.append(Fn(T, f"cw_{s}3_cross", f"{T} a, {T} b", "cross($0, $1)",
-                          f"{{ {T} r = {{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}}; "
-                          f"return r; }}",
-                          sb(f"{{ cw__vf a_ = cw__ldf(&a.x), b_ = cw__ldf(&b.x); {T} r; cw__stf(&r.x, cw__subf("
-                             f"cw__mulf(cw__yzx(a_), cw__zxy(b_)), cw__mulf(cw__zxy(a_), cw__yzx(b_)))); "
-                             f"return r; }}")))
+                          f"{{ {T} r = {{{x('y', 'z')}, {x('z', 'x')}, {x('x', 'y')}}}; return r; }}",
+                          f"{{ {V} a_ = {ld('a')}, b_ = {ld('b')}; {T} r; cw__st{F}(&r.x, cw__sub{F}("
+                          f"cw__mul{F}(cw__yzx{sx}(a_), cw__zxy{sx}(b_)), cw__mul{F}(cw__zxy{sx}(a_), "
+                          f"cw__yzx{sx}(b_)))); return r; }}"))
     return fns
 
 
@@ -151,13 +165,13 @@ def mat_fns(n):
     return fns
 
 
-def emit_fns(fns):
+def emit_fns(fns, simd="CW_SIMD"):
     w("#ifdef __CW_DEVICE__")
     for f in fns:
         tmpl = f.wgsl.replace("\\", "\\\\").replace('"', '\\"')
         w(f'CW__INTRINSIC("{tmpl}") {f.ret} {f.name}({f.params});')
     if any(f.simd for f in fns):
-        w("#elif defined(CW_SIMD)")
+        w(f"#elif defined({simd})")
         for f in fns:
             w(f"static inline {f.ret} {f.name}({f.params}) {f.simd or f.body}")
     w("#else")
@@ -211,8 +225,10 @@ w("""/*
  * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
  *
  * In host code the operations use SIMD instructions where the target has
- * them (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128), with the same
- * results as plain C; see "SIMD" below.
+ * them (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128; for half vectors
+ * x86 F16C or AArch64), with the same results as plain C; see "SIMD" below.
+ * Half arithmetic on x86 without F16C converts through library calls and is
+ * much slower: build with -mf16c (or -march=x86-64-v3) where it matters.
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
  * lerp may differ from the host in the last bits; cwua/math.h documents the
@@ -310,8 +326,9 @@ w(r"""/* ------------------------------------------------------------- SIMD */
  * plain C. Both give bit-identical results: lanes are computed with the same
  * IEEE operations, selected as the C conditionals select, and summed in the
  * same order (without FMA). Only the compiler's own contraction of the plain
- * C (-ffp-contract) can differ. Half vectors, packed types, constructors and
- * integer division are plain C in both. The types are unchanged. */
+ * C (-ffp-contract) can differ. Half vectors use SIMD where the target can
+ * convert f16 (CW_SIMD_HALF, below). Packed types, constructors and integer
+ * division are plain C in both. The types are unchanged. */
 #if !defined(__CW_DEVICE__) && !defined(CW_NO_SIMD)
 #  if defined(__SSE2__) || defined(_M_X64)
 #    include <emmintrin.h>
@@ -540,6 +557,101 @@ static inline float cw__sumf4(cw__vf v) { float t[4]; cw__lanesf(v, t); return t
 static inline unsigned cw__sumi2(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1]; }
 static inline unsigned cw__sumi3(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1] + t[2]; }
 static inline unsigned cw__sumi4(cw__vi v) { unsigned t[4]; cw__lanesi(v, t); return t[0] + t[1] + t[2] + t[3]; }
+#endif
+
+/* Four f16 lanes (cw__vh), for the half vectors: CW_SIMD_HALF names how.
+ * "neon-fp16" (the Armv8.2 FP16 extension, e.g. -march=armv8.2-a+fp16)
+ * computes in f16. "f16c" (x86 F16C, e.g. -mf16c or -march=x86-64-v3) and
+ * "neon" (any AArch64) convert to f32 lanes, compute there and round the
+ * result back to f16 after every operation, which gives the f16 result
+ * exactly (f32 has 24 bits, enough for one f32 rounding not to change the
+ * f16 one). Either way each operation rounds to f16 once, as WGSL's f16 and
+ * the plain C (which casts each intermediate result to cw_half) do. ldh/sth
+ * move 8 bytes (a 3- or 4-component half vector), ldh2/sth2 4 bytes. */
+#if defined(CW_SIMD) && defined(CW_HAVE_FLOAT16) && !defined(__CW_NATIVE_FP16__)
+#  if defined(CW__SSE) && defined(__F16C__)
+#    include <immintrin.h>
+#    define CW_SIMD_HALF "f16c"
+#    define CW__HCVT 1
+static inline cw__vf cw__ldh(const void *p) { return _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)p)); }
+static inline void cw__sth(void *p, cw__vf v) { _mm_storel_epi64((__m128i *)p, _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT)); }
+static inline cw__vf cw__ldh2(const void *p) { return _mm_cvtph_ps(_mm_loadu_si32(p)); }
+static inline void cw__sth2(void *p, cw__vf v) { _mm_storeu_si32(p, _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT)); }
+static inline cw__vf cw__rh(cw__vf v) { return _mm_cvtph_ps(_mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT)); }
+#  elif defined(CW__NEON) && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+#    define CW_SIMD_HALF "neon-fp16"
+typedef float16x4_t cw__vh;
+static inline cw__vh cw__ldh(const void *p) { return vld1_f16((const float16_t *)p); }
+static inline void cw__sth(void *p, cw__vh v) { vst1_f16((float16_t *)p, v); }
+static inline cw__vh cw__ldh2(const void *p) {
+  return vreinterpret_f16_u32(vld1_lane_u32((const uint32_t *)p, vdup_n_u32(0), 0));
+}
+static inline void cw__sth2(void *p, cw__vh v) { vst1_lane_u32((uint32_t *)p, vreinterpret_u32_f16(v), 0); }
+static inline cw__vh cw__splath(cw_half x) { return vdup_n_f16((float16_t)x); }
+static inline cw__vh cw__addh(cw__vh a, cw__vh b) { return vadd_f16(a, b); }
+static inline cw__vh cw__subh(cw__vh a, cw__vh b) { return vsub_f16(a, b); }
+static inline cw__vh cw__mulh(cw__vh a, cw__vh b) { return vmul_f16(a, b); }
+static inline cw__vh cw__divh(cw__vh a, cw__vh b) { return vdiv_f16(a, b); }
+static inline cw__vh cw__lth(cw__vh a, cw__vh b) { return vreinterpret_f16_u16(vclt_f16(a, b)); }
+static inline cw__vh cw__gth(cw__vh a, cw__vh b) { return vreinterpret_f16_u16(vcgt_f16(a, b)); }
+static inline cw__vh cw__selh(cw__vh m, cw__vh a, cw__vh b) { return vbsl_f16(vreinterpret_u16_f16(m), a, b); }
+static inline cw__vh cw__minh(cw__vh a, cw__vh b) { return cw__selh(cw__lth(a, b), a, b); }
+static inline cw__vh cw__maxh(cw__vh a, cw__vh b) { return cw__selh(cw__gth(a, b), a, b); }
+static inline cw__vh cw__negh(cw__vh a) { return vneg_f16(a); }
+static inline cw__vh cw__absh(cw__vh a) { return vabs_f16(a); }
+static inline cw__vh cw__yzxh(cw__vh a) { return vset_lane_f16(vget_lane_f16(a, 0), vext_f16(a, a, 1), 2); }
+static inline cw__vh cw__zxyh(cw__vh a) { return vset_lane_f16(vget_lane_f16(a, 2), vext_f16(a, a, 3), 0); }
+static inline void cw__lanesh(cw__vh v, cw_half *t) {
+  float16_t u[4];
+  vst1_f16(u, v);
+  for (int i = 0; i < 4; ++i) t[i] = (cw_half)u[i];
+}
+#  elif defined(CW__NEON)
+#    define CW_SIMD_HALF "neon"
+#    define CW__HCVT 1
+static inline cw__vf cw__ldh(const void *p) { return vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16((const uint16_t *)p))); }
+static inline void cw__sth(void *p, cw__vf v) { vst1_u16((uint16_t *)p, vreinterpret_u16_f16(vcvt_f16_f32(v))); }
+static inline cw__vf cw__ldh2(const void *p) {
+  return vcvt_f32_f16(vreinterpret_f16_u32(vld1_lane_u32((const uint32_t *)p, vdup_n_u32(0), 0)));
+}
+static inline void cw__sth2(void *p, cw__vf v) { vst1_lane_u32((uint32_t *)p, vreinterpret_u32_f16(vcvt_f16_f32(v)), 0); }
+static inline cw__vf cw__rh(cw__vf v) { return vcvt_f32_f16(vcvt_f16_f32(v)); }
+#  endif
+#  if defined(CW__HCVT) /* f32 lanes holding f16 values */
+typedef cw__vf cw__vh;
+static inline cw__vh cw__splath(cw_half x) { return cw__splatf((float)x); }
+static inline cw__vh cw__addh(cw__vh a, cw__vh b) { return cw__rh(cw__addf(a, b)); }
+static inline cw__vh cw__subh(cw__vh a, cw__vh b) { return cw__rh(cw__subf(a, b)); }
+static inline cw__vh cw__mulh(cw__vh a, cw__vh b) { return cw__rh(cw__mulf(a, b)); }
+static inline cw__vh cw__divh(cw__vh a, cw__vh b) { return cw__rh(cw__divf(a, b)); }
+static inline cw__vh cw__lth(cw__vh a, cw__vh b) { return cw__ltf(a, b); }
+static inline cw__vh cw__gth(cw__vh a, cw__vh b) { return cw__gtf(a, b); }
+static inline cw__vh cw__selh(cw__vh m, cw__vh a, cw__vh b) { return cw__self(m, a, b); }
+static inline cw__vh cw__minh(cw__vh a, cw__vh b) { return cw__minf(a, b); }
+static inline cw__vh cw__maxh(cw__vh a, cw__vh b) { return cw__maxf(a, b); }
+static inline cw__vh cw__negh(cw__vh a) { return cw__negf(a); }
+static inline cw__vh cw__absh(cw__vh a) { return cw__absf(a); }
+static inline cw__vh cw__yzxh(cw__vh a) { return cw__yzx(a); }
+static inline cw__vh cw__zxyh(cw__vh a) { return cw__zxy(a); }
+static inline void cw__lanesh(cw__vh v, cw_half *t) {
+  float u[4];
+  cw__lanesf(v, u);
+  for (int i = 0; i < 4; ++i) t[i] = (cw_half)u[i];
+}
+#  endif
+#  if defined(CW_SIMD_HALF) /* lane sums, rounding after each addition */
+static inline cw_half cw__sumh2(cw__vh v) { cw_half t[4]; cw__lanesh(v, t); return (cw_half)(t[0] + t[1]); }
+static inline cw_half cw__sumh3(cw__vh v) {
+  cw_half t[4];
+  cw__lanesh(v, t);
+  return (cw_half)((cw_half)(t[0] + t[1]) + t[2]);
+}
+static inline cw_half cw__sumh4(cw__vh v) {
+  cw_half t[4];
+  cw__lanesh(v, t);
+  return (cw_half)((cw_half)((cw_half)(t[0] + t[1]) + t[2]) + t[3]);
+}
+#  endif
 #endif""")
 w("")
 
@@ -598,7 +710,7 @@ for s in ("float", "int", "uint"):
 w("/* ------------------------------------------------------------- half vectors */")
 w("#if defined(CW_HAVE_FLOAT16)")
 for n in (2, 3, 4):
-    emit_fns(vec_fns("half", n))
+    emit_fns(vec_fns("half", n), "CW_SIMD_HALF")
 w("#endif\n")
 w("/* ------------------------------------------------------------- packed types */")
 for p in PACKED:

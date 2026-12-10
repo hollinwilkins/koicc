@@ -44,6 +44,22 @@ static int ri(void) {
   return (int)next() >> (next() % 24);
 }
 
+#ifdef CW_HAVE_FLOAT16
+static cw_half rh(void) { /* mostly ordinary f16 values, some special ones */
+  static const float sp[] = {0.0f, -0.0f, 1.0f, -1.0f, INFINITY, -INFINITY, NAN, 6e-8f, -6e-8f, 65504.0f, 1e-3f};
+  uint32_t r = next();
+  if (r % 8 == 0) return (cw_half)sp[(r >> 3) % (sizeof sp / sizeof *sp)];
+  return (cw_half)(((float)(int)(next() % 2001) - 1000.0f) / (float)(1 + next() % 100));
+}
+static void puth(cw_half h) { putf((float)h); }
+#define H2(a) puth(a.x), puth(a.y)
+#define H3(a) puth(a.x), puth(a.y), puth(a.z)
+#define H4(a) puth(a.x), puth(a.y), puth(a.z), puth(a.w)
+#define RH2() cw_half2_make(rh(), rh())
+#define RH3() cw_half3_make(rh(), rh(), rh())
+#define RH4() cw_half4_make(rh(), rh(), rh(), rh())
+#endif
+
 #define F2(a) putf(a.x), putf(a.y)
 #define F3(a) putf(a.x), putf(a.y), putf(a.z)
 #define F4(a) putf(a.x), putf(a.y), putf(a.z), putf(a.w)
@@ -74,14 +90,16 @@ enum { N = 400 };
   mark(#T " max"); for (int i = 0; i < N; ++i) { T a = R(), b = R(); P(T##_max(a, b)); }   \
   mark(#T " clamp"); for (int i = 0; i < N; ++i) { T a = R(), b = R(), c = R(); P(T##_clamp(a, b, c)); }
 
-#define FLOATS(T, R, P)                                                                      \
-  COMMON(T, R, P, putf, float, rf())                                                          \
+#define FLOATS(T, R, P) FLOATLIKE(T, R, P, putf, float, rf)
+#define HALVES(T, R, P) FLOATLIKE(T, R, P, puth, cw_half, rh)
+#define FLOATLIKE(T, R, P, PS, S, RS)                                                        \
+  COMMON(T, R, P, PS, S, RS())                                                                \
   mark(#T " div"); for (int i = 0; i < N; ++i) { T a = R(), b = R(); P(T##_div(a, b)); }    \
   mark(#T " neg"); for (int i = 0; i < N; ++i) { T a = R(); P(T##_neg(a)); }                \
   mark(#T " abs"); for (int i = 0; i < N; ++i) { T a = R(); P(T##_abs(a)); }                \
-  mark(#T " length"); for (int i = 0; i < N; ++i) { T a = R(); putf(T##_length(a)); }       \
+  mark(#T " length"); for (int i = 0; i < N; ++i) { T a = R(); PS(T##_length(a)); }       \
   mark(#T " normalize"); for (int i = 0; i < N; ++i) { T a = R(); P(T##_normalize(a)); }    \
-  mark(#T " lerp"); for (int i = 0; i < N; ++i) { T a = R(), b = R(); P(T##_lerp(a, b, rf())); }
+  mark(#T " lerp"); for (int i = 0; i < N; ++i) { T a = R(), b = R(); P(T##_lerp(a, b, RS())); }
 
 #define INTS(T, R, P)                                                                        \
   COMMON(T, R, P, puti, int, ri())                                                            \
@@ -108,10 +126,16 @@ const char *OPS(unsigned char *out, size_t *len, cw__simd_mark *marks, unsigned 
   INTS(cw_int2, RI2, I2) INTS(cw_int3, RI3, I3) INTS(cw_int4, RI4, I4)
   UINTS(cw_uint2, RU2, I2) UINTS(cw_uint3, RU3, I3) UINTS(cw_uint4, RU4, I4)
   MATS(2, RF2, F2) MATS(3, RF3, F3) MATS(4, RF4, F4)
+#ifdef CW_HAVE_FLOAT16
+  HALVES(cw_half2, RH2, H2) HALVES(cw_half3, RH3, H3) HALVES(cw_half4, RH4, H4)
+  mark("cw_half3 cross"); for (int i = 0; i < N; ++i) { cw_half3 a = RH3(), b = RH3(); H3(cw_half3_cross(a, b)); }
+#endif
   mark("end");
   *len = len_;
   *nmarks = nmarks_;
-#ifdef CW_SIMD
+#if defined(CW_SIMD_HALF)
+  return CW_SIMD "+" CW_SIMD_HALF;
+#elif defined(CW_SIMD)
   return CW_SIMD;
 #else
   return "none";

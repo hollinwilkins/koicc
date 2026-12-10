@@ -2,6 +2,8 @@
 #include <cwua.h>
 
 typedef struct { int n; } S;
+typedef struct { S inner; cw_float2x2 m; } O;
+static const O glob = {{1}, {{{1.0f, 0.0f}, {0.0f, 1.0f}}}};
 __device__ static int add(int *p, int v) { return p[0] + v; }
 __device__ int helper(int v) { return v; }
 int host_fn(int v) { return v; }
@@ -18,7 +20,8 @@ void k_names(int *p, cw_float4 v) {
   cw_wgsl("$x = $1;");                   // expected-error {{'$' in inline WGSL must be followed by a C name}}
   cw_wgsl("if ($x > 0) { $x = 1;");      // expected-error {{unclosed '{' in inline WGSL}}
   cw_wgsl("$x = (1));");                 // expected-error {{unmatched ')' in inline WGSL}}
-  cw_wgsl("$x = $helper($x) + i32($v.x) + $S(1).m_n;"); // fine
+  cw_wgsl("$x = $helper($x) + i32($v.x) + $S(1).n + $glob.inner.n + i32($glob.m.c[1].y);"); // fine
+  cw_wgsl("$x = $glob.inner.count;");    // expected-error {{'count' is not a field of 'S'}}
   p[0] = x;
 }
 

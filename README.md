@@ -60,7 +60,8 @@ What works:
   ... in `<cwua/vec.h>`) with the same layout on host and device, and
   operations as typed functions, `cw_<type>_<op>` (`cw_float4_dot`), and
   generic macros (`cw_dot(a, b)`). In host code they use SIMD instructions
-  (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`)
+  (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`;
+  half vectors with x86 F16C or AArch64, natively with its FP16 extension)
   with the same results as plain C, which is the fallback elsewhere or with
   `CW_NO_SIMD`.
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
