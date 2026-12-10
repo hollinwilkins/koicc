@@ -11,24 +11,24 @@
 
 /* Writes a gradient into a storage texture. */
 __compute__ cw_workgroup_size(8, 8, 1) void fill_texture(__texture_format__(rgba8unorm) cw_storage_texture2d out) {
-  cw_uint3 g = cw_global_id;
-  cw_float4 c = cw_float4_make((float)g.x / 7.0f, (float)g.y / 7.0f, 0.0f, 1.0f);
-  cw_storage_texture2d_store(out, cw_int2_make((int)g.x, (int)g.y), c);
+  cw_u32_3 g = cw_global_id;
+  cw_f32_4 c = cw_f32_4_make((float)g.x / 7.0f, (float)g.y / 7.0f, 0.0f, 1.0f);
+  cw_storage_texture2d_store(out, cw_i32_2_make((int)g.x, (int)g.y), c);
 }
 
 /* Read-write storage texture: doubles each texel. */
 __compute__ cw_workgroup_size(8, 8, 1) void twice(__texture_format__(r32float) cw_storage_texture2d t) {
-  cw_int2 p = cw_int2_make((int)cw_global_id.x, (int)cw_global_id.y);
-  cw_float4 v = cw_storage_texture2d_load(t, p);
-  cw_storage_texture2d_store(t, p, cw_float4_make(v.x * 2.0f, 0.0f, 0.0f, 1.0f));
+  cw_i32_2 p = cw_i32_2_make((int)cw_global_id.x, (int)cw_global_id.y);
+  cw_f32_4 v = cw_storage_texture2d_load(t, p);
+  cw_storage_texture2d_store(t, p, cw_f32_4_make(v.x * 2.0f, 0.0f, 0.0f, 1.0f));
 }
 
 /* Loads and samples into a buffer; textures passed on to a device function. */
-__device__ cw_float4 at(cw_texture2d t, int x, int y) { return cw_texture2d_load(t, cw_int2_make(x, y), 0); }
+__device__ cw_f32_4 at(cw_texture2d t, int x, int y) { return cw_texture2d_load(t, cw_i32_2_make(x, y), 0); }
 __compute__ cw_workgroup_size(1, 1, 1) void probe(cw_texture2d t, cw_sampler s, float *out) {
-  cw_float4 a = at(t, 7, 0);
-  cw_float4 b = cw_texture2d_sample_level(t, s, cw_float2_make(0.5f / 8.0f, 7.5f / 8.0f), 0.0f);
-  cw_uint2 d = cw_texture2d_dimensions(t);
+  cw_f32_4 a = at(t, 7, 0);
+  cw_f32_4 b = cw_texture2d_sample_level(t, s, cw_f32_2_make(0.5f / 8.0f, 7.5f / 8.0f), 0.0f);
+  cw_u32_2 d = cw_texture2d_dimensions(t);
   out[0] = a.x;
   out[1] = b.y;
   out[2] = (float)d.x;
@@ -36,15 +36,15 @@ __compute__ cw_workgroup_size(1, 1, 1) void probe(cw_texture2d t, cw_sampler s, 
 }
 
 __compute__ cw_workgroup_size(1, 1, 1) void probe_int(cw_utexture2d u, cw_itexture2d_array a, int *out) {
-  out[0] = (int)cw_utexture2d_load(u, cw_int2_make(1, 0), 0).x;
-  out[1] = cw_itexture2d_array_load(a, cw_int2_make(0, 0), 1, 0).x;
+  out[0] = (int)cw_utexture2d_load(u, cw_i32_2_make(1, 0), 0).x;
+  out[1] = cw_itexture2d_array_load(a, cw_i32_2_make(0, 0), 1, 0).x;
   out[2] = (int)cw_itexture2d_array_num_layers(a);
 }
 
 __compute__ cw_workgroup_size(1, 1, 1) void probe_depth(cw_depth_texture2d d, cw_sampler_comparison s, float *out) {
-  out[0] = cw_depth_texture2d_load(d, cw_int2_make(0, 0), 0);
-  out[1] = cw_depth_texture2d_sample_compare_level(d, s, cw_float2_make(0.5f, 0.5f), 0.75f);
-  out[2] = cw_depth_texture2d_sample_compare_level(d, s, cw_float2_make(0.5f, 0.5f), 0.25f);
+  out[0] = cw_depth_texture2d_load(d, cw_i32_2_make(0, 0), 0);
+  out[1] = cw_depth_texture2d_sample_compare_level(d, s, cw_f32_2_make(0.5f, 0.5f), 0.75f);
+  out[2] = cw_depth_texture2d_sample_compare_level(d, s, cw_f32_2_make(0.5f, 0.5f), 0.25f);
 }
 
 /* An NxN RGBA8 texture filled by fill_texture. */

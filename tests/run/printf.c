@@ -46,17 +46,17 @@ void k_assert_off(int *out) {
 #include <assert.h>
 
 typedef struct {
-  cw_float4 pos __position__;
+  cw_f32_4 pos __position__;
 } Pos;
 __vertex__ Pos vs_cover(void) {
   unsigned i = cw_vertex_index;
   Pos o;
-  o.pos = cw_float4_make((float)((i << 1) & 2u) * 2.0f - 1.0f, 1.0f - (float)(i & 2u) * 2.0f, 0.0f, 1.0f);
+  o.pos = cw_f32_4_make((float)((i << 1) & 2u) * 2.0f - 1.0f, 1.0f - (float)(i & 2u) * 2.0f, 0.0f, 1.0f);
   return o;
 }
-__fragment__ cw_float4 fs_print(Pos in) {
+__fragment__ cw_f32_4 fs_print(Pos in) {
   if (in.pos.x < 1.0f && in.pos.y < 1.0f) printf("frag %.1f %.1f\n", in.pos.x, in.pos.y);
-  return cw_float4_make(0, 0, 0, 1);
+  return cw_f32_4_make(0, 0, 0, 1);
 }
 
 static int on_host(void) { return cw_context_get_device(cw_get_context()) == NULL; }

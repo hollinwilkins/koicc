@@ -2,14 +2,14 @@
 #include <cwua.h>
 
 typedef struct { int n; } S;
-typedef struct { S inner; cw_float2x2 m; } O;
+typedef struct { S inner; cw_f32_2x2 m; } O;
 static const O glob = {{1}, {{{1.0f, 0.0f}, {0.0f, 1.0f}}}};
 __device__ static int add(int *p, int v) { return p[0] + v; }
 __device__ int helper(int v) { return v; }
 int host_fn(int v) { return v; }
 
 __compute__ cw_workgroup_size(1, 1, 1)
-void k_names(int *p, cw_float4 v) {
+void k_names(int *p, cw_f32_4 v) {
   int x = 0;
   short s = 2;
   cw_wgsl("$x = $nope;");                // expected-error {{'$nope' does not name a parameter, local variable, built-in, constant, type or device function here}}
@@ -52,9 +52,9 @@ void k_print(cw_binding(0, 127) int *p) { p[0] = 1; } // expected-error {{bindin
 __compute__ cw_workgroup_size(1, 1, 1)
 void k_range(cw_binding(4, 0) int *p) { p[0] = 1; } // expected-error {{cw_binding takes a group from 0 to 3}}
 
-typedef struct { cw_float4 pos __position__; } Pos;
+typedef struct { cw_f32_4 pos __position__; } Pos;
 __vertex__ Pos vs_mixed(cw_binding(0, 0) const float *a, const float *b) { // expected-error {{a shader binds all its parameters or none}}
   Pos o;
-  o.pos = cw_float4_make(a[0], b[0], 0, 1);
+  o.pos = cw_f32_4_make(a[0], b[0], 0, 1);
   return o;
 }

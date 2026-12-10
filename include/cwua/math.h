@@ -97,13 +97,13 @@ CW__INTRINSIC("sqrt($0)") float cw__sqrt_approx(float x);
 CW__INTRINSIC("bitcast<f32>(bitcast<u32>($0) | (cw_num_workgroups.x >> 31u))") float cw__opaque(float x);
 #else
 static inline float cw__opaque(float x) { return x; } /* C compilers keep the order (without -ffast-math) */
-static inline float cw__fabsf(float x) { return cw_uint_as_float(cw_float_as_uint(x) & 0x7fffffffu); }
+static inline float cw__fabsf(float x) { return cw_u32_as_f32(cw_f32_as_u32(x) & 0x7fffffffu); }
 static inline float cw__truncf(float x) {
-  unsigned u = cw_float_as_uint(x);
+  unsigned u = cw_f32_as_u32(x);
   int e = (int)((u >> 23) & 0xffu) - 127;
   if (e >= 23) return x;
-  if (e < 0) return cw_uint_as_float(u & 0x80000000u);
-  return cw_uint_as_float(u & ~(0x7fffffu >> e));
+  if (e < 0) return cw_u32_as_f32(u & 0x80000000u);
+  return cw_u32_as_f32(u & ~(0x7fffffu >> e));
 }
 static inline float cw__floorf(float x) {
   float t = cw__truncf(x);
@@ -120,10 +120,10 @@ static inline float cw__ldexpf(float x, int n) {
   if (n < -126) { x *= 1.1754944e-38f; n += 126; if (n < -126) { x *= 1.1754944e-38f; n += 126; } }
   if (n > 127) n = 127;
   if (n < -126) n = -126;
-  return x * cw_uint_as_float((unsigned)(n + 127) << 23);
+  return x * cw_u32_as_f32((unsigned)(n + 127) << 23);
 }
 static inline int cw__frexp_e(float x) {
-  unsigned u = cw_float_as_uint(x);
+  unsigned u = cw_f32_as_u32(x);
   int e = (int)((u >> 23) & 0xffu);
   if (e == 0) {
     if ((u & 0x7fffffffu) == 0) return 0;
@@ -137,7 +137,7 @@ static inline float cw__frexp_m(float x) {
 }
 static inline float cw__sqrt_approx(float x) { /* within a few ULP; refined by the caller */
   if (!(x > 0.0f)) return x == 0.0f ? x : (x - x) / (x - x);
-  float y = cw_uint_as_float(0x1fbd1df5u + (cw_float_as_uint(x) >> 1));
+  float y = cw_u32_as_f32(0x1fbd1df5u + (cw_f32_as_u32(x) >> 1));
   for (int i = 0; i < 4; ++i) y = 0.5f * (y + x / y);
   return y;
 }
@@ -155,7 +155,7 @@ CW__F cw__ff cw__ff_make(float hi, float lo) {
   r.lo = lo;
   return r;
 }
-CW__F float cw__split(float a) { return cw_uint_as_float(cw_float_as_uint(a) & 0xfffff000u); }
+CW__F float cw__split(float a) { return cw_u32_as_f32(cw_f32_as_u32(a) & 0xfffff000u); }
 /* a * b exactly. */
 CW__F cw__ff cw__two_prod(float a, float b) {
   float p = cw__opaque(a * b);
@@ -202,10 +202,10 @@ CW__F float cw__horner(const float *c, int n, float x) { /* c[0] x^(n-1) + ... +
 /* ------------------------------------------------------------- classification */
 /* Bit tests: reliable for values loaded from memory; for computed values
  * WebGPU's finite-math rules apply. */
-CW__F int cw__isnanf(float x) { return (cw_float_as_uint(x) & 0x7fffffffu) > 0x7f800000u; }
-CW__F int cw__isinff(float x) { return (cw_float_as_uint(x) & 0x7fffffffu) == 0x7f800000u; }
-CW__F int cw__isfinitef(float x) { return (cw_float_as_uint(x) & 0x7fffffffu) < 0x7f800000u; }
-CW__F int cw__signbitf(float x) { return (int)(cw_float_as_uint(x) >> 31); }
+CW__F int cw__isnanf(float x) { return (cw_f32_as_u32(x) & 0x7fffffffu) > 0x7f800000u; }
+CW__F int cw__isinff(float x) { return (cw_f32_as_u32(x) & 0x7fffffffu) == 0x7f800000u; }
+CW__F int cw__isfinitef(float x) { return (cw_f32_as_u32(x) & 0x7fffffffu) < 0x7f800000u; }
+CW__F int cw__signbitf(float x) { return (int)(cw_f32_as_u32(x) >> 31); }
 
 /* ------------------------------------------------------------- exact functions */
 /* Rounds half-way cases away from zero, as C's roundf. */
@@ -217,10 +217,10 @@ CW__F float cw__roundf(float x) {
 CW__F float cw__fdimf(float x, float y) { return x > y ? x - y : 0.0f; }
 CW__F float cw__nextafterf(float x, float y) {
   if (x == y) return y;
-  if (x == 0.0f) return cw_uint_as_float((cw_float_as_uint(y) & 0x80000000u) | 1u);
-  unsigned u = cw_float_as_uint(x);
+  if (x == 0.0f) return cw_u32_as_f32((cw_f32_as_u32(y) & 0x80000000u) | 1u);
+  unsigned u = cw_f32_as_u32(x);
   u = ((x < y) == (x > 0.0f)) ? u + 1u : u - 1u;
-  return cw_uint_as_float(u);
+  return cw_u32_as_f32(u);
 }
 /* x - n * y with n = trunc(x / y), computed exactly. */
 CW__F float cw__fmodf(float x, float y) {

@@ -2,7 +2,7 @@
 #include <cwua.h>
 #include <stdatomic.h>
 
-struct node { int value; struct node *next; unsigned char tag[4]; cw_half h; };
+struct node { int value; struct node *next; unsigned char tag[4]; cw_f16 h; };
 
 __device__ static int typed_only(struct node *n) { return n->value; }
 __device__ struct node *first(void *a, __arena__ struct node *b) { return b; } // expected-error {{must return a pointer into its first arena parameter}}
@@ -17,7 +17,7 @@ void k_bad(void *a, __arena__ struct node *b, struct node **heads, int *out, cw_
   struct node *h = heads[0];                                // expected-error {{several arenas}}
   out[0] = typed_only(n);                                   // expected-error {{an arena pointer can only be passed to a void * or __arena__ parameter}}
   n->tag[1] = 3;                                            // expected-error {{storing a single byte or 16-bit value}}
-  n->h = (cw_half)1.0f;                                     // expected-error {{storing a single cw_half}}
+  n->h = (cw_f16)1.0f;                                     // expected-error {{storing a single cw_f16}}
   void *v = (void *)out;                                    // expected-error {{only arena pointers}}
   out[1] = h->value + (v != 0);
   out[2] = takes_alloc(al);                                 // expected-error {{can only be used with cw_arena_alloc}}
@@ -28,6 +28,6 @@ void k_none(struct node **heads, int *out) {
   out[0] = heads[0]->value;                                 // expected-error {{the function has no arena parameter}}
 }
 
-__vertex__ cw_float4 vs(__arena__ const struct node *n) {    // expected-error {{supported in kernels only}}
-  return cw_float4_make(0, 0, 0, 1);
+__vertex__ cw_f32_4 vs(__arena__ const struct node *n) {    // expected-error {{supported in kernels only}}
+  return cw_f32_4_make(0, 0, 0, 1);
 }

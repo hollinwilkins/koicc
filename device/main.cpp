@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
   }
   Args.push_back("-fsyntax-only");
   Args.push_back("-D__CW_DEVICE__");
-  // cw_half is __fp16 on targets without _Float16 (wasm32); make it a real
+  // cw_f16 is __fp16 on targets without _Float16 (wasm32); make it a real
   // arithmetic type there, like _Float16.
   for (const char *A : {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns"})
     Args.push_back(A);

@@ -237,7 +237,7 @@ struct rec {
   float f;
   unsigned char tag[4];
   int arr[3];
-  cw_float4 v;
+  cw_f32_4 v;
 };
 struct pair {
   int x, y;
@@ -293,7 +293,7 @@ void test_arena_access(void) {
   r[1].arr[0] = 100;
   r[1].arr[1] = 101;
   r[1].arr[2] = 102;
-  r[1].v = cw_float4_make(1, 2, 3, 4);
+  r[1].v = cw_f32_4_make(1, 2, 3, 4);
   struct pair *pp = (struct pair *)(host + 3 * sizeof(struct rec));
   pp[0].x = 6;
   pp[0].y = 7;

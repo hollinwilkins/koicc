@@ -14,7 +14,7 @@ __device__ static unsigned sum_bytes(const unsigned char *p, int n) {
 
 __compute__ cw_workgroup_size(16, 1, 1)
 void k_bytes(const unsigned char *ub, const signed char *sb, const unsigned short *uh, const short *sh,
-             cw_uchar4 *packed, cw_short2 *pairs, int *out, _Atomic unsigned char *flags) {
+             cw_u8_4 *packed, cw_i16_2 *pairs, int *out, _Atomic unsigned char *flags) {
   unsigned g = cw_global_id.x;
   int a = ub[g] + sb[g] * 1000;      /* sign extension */
   int b = uh[g] - sh[g];
@@ -23,15 +23,15 @@ void k_bytes(const unsigned char *ub, const signed char *sb, const unsigned shor
   out[g * 3 + 1] = b;
   out[g * 3 + 2] = (int)c + (unsigned char)(ub[g] + 250) + (signed char)sb[g];
 
-  cw_uchar4 v = cw_uchar4_make(g, g + 1, 300, ub[g]); /* 300 wraps to 44 */
+  cw_u8_4 v = cw_u8_4_make(g, g + 1, 300, ub[g]); /* 300 wraps to 44 */
   v.z = (unsigned char)(v.z + 1);
-  cw_uint4 w = cw_uchar4_unpack(v);
-  packed[g] = cw_uchar4_pack(cw_uint4_make(w.w, w.z, w.y, w.x)); /* reversed */
+  cw_u32_4 w = cw_u8_4_unpack(v);
+  packed[g] = cw_u8_4_pack(cw_u32_4_make(w.w, w.z, w.y, w.x)); /* reversed */
   packed[g].y += 2;
 
-  cw_short2 s = pairs[g];
+  cw_i16_2 s = pairs[g];
   int lo = s.x, hi = s.y;
-  pairs[g] = cw_short2_make(hi, -lo);
+  pairs[g] = cw_i16_2_make(hi, -lo);
   pairs[g].x = (short)(pairs[g].x * 2);
 
   unsigned before = atomic_load_explicit(&flags[g ^ 1u], memory_order_relaxed); /* 0xee or g^1 * 17 */
@@ -46,15 +46,15 @@ void test_bytes(void) {
   static signed char sb[N];
   static unsigned short uh[N];
   static short sh[N];
-  static cw_uchar4 packed[N];
-  static cw_short2 pairs[N];
+  static cw_u8_4 packed[N];
+  static cw_i16_2 pairs[N];
   static int out[N * 3];
   for (int i = 0; i < N + 3; ++i) ub[i] = (unsigned char)(i * 29 + 7);
   for (int i = 0; i < N; ++i) {
     sb[i] = (signed char)(i * 23 - 128);
     uh[i] = (unsigned short)(i * 4099 + 1);
     sh[i] = (short)(i * -2111 + 77);
-    pairs[i] = cw_short2_make(i * 1000 - 9000, -i * 3);
+    pairs[i] = cw_i16_2_make(i * 1000 - 9000, -i * 3);
   }
   void *d[8];
   size_t sz[8] = {sizeof ub, sizeof sb, sizeof uh, sizeof sh, sizeof packed, sizeof pairs, sizeof out, sizeof flags};

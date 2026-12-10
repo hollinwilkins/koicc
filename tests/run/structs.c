@@ -5,10 +5,10 @@
 #include <string.h>
 
 typedef struct {
-  cw_float3 pos; /* 16-byte aligned, 12 bytes of data: next field at 16 on the host */
+  cw_f32_3 pos; /* 16-byte aligned, 12 bytes of data: next field at 16 on the host */
   float mass;
   int id;
-  cw_float2 uv;
+  cw_f32_2 uv;
 } Particle;
 
 typedef struct {
@@ -16,10 +16,10 @@ typedef struct {
   _Alignas(16) float wide; /* forces padding */
   Particle p;
   float hist[3];
-  cw_half h; /* f16 storage */
+  cw_f16 h; /* f16 storage */
 } Big;
 
-typedef struct { float scale; int bias[4]; cw_int3 off; } Params;
+typedef struct { float scale; int bias[4]; cw_i32_3 off; } Params;
 
 __host__ __device__ static Particle step(Particle p, float dt, Params q) {
   p.pos.x += dt * p.mass * q.scale;
@@ -59,7 +59,7 @@ void test_structs(void) {
     b.wide = 1.5f;
     b.p = p;
     b.hist[0] = 1.0f, b.hist[1] = 2.0f, b.hist[2] = (float)i;
-    b.h = cw_half_from_float(0.5f);
+    b.h = cw_f16_from_f32(0.5f);
     bs[i] = b;
     b.tag = i * 2 + 1;
     b.wide += 3.0f + (float)i;
@@ -82,6 +82,6 @@ void test_structs(void) {
     CHECK(bs[i].tag == be[i].tag && bs[i].wide == be[i].wide);
     CHECK(bs[i].p.pos.x == be[i].p.pos.x && bs[i].p.id == be[i].p.id && bs[i].p.uv.y == be[i].p.uv.y);
     CHECK(bs[i].hist[0] == be[i].hist[0] && bs[i].hist[1] == be[i].hist[1] && bs[i].hist[2] == be[i].hist[2]);
-    CHECK(memcmp(&bs[i].h, &be[i].h, sizeof(cw_half)) == 0);
+    CHECK(memcmp(&bs[i].h, &be[i].h, sizeof(cw_f16)) == 0);
   }
 }

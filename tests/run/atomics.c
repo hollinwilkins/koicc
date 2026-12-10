@@ -14,7 +14,7 @@ __device__ static void bump(_Atomic unsigned *h, unsigned bin) {
 /* Atomic float add through a compare-exchange loop on the bits. */
 __device__ static void add_float(_Atomic unsigned *p, float v) {
   unsigned old = atomic_load_explicit(p, memory_order_relaxed);
-  while (!atomic_compare_exchange_weak_explicit(p, &old, cw_float_as_uint(cw_uint_as_float(old) + v),
+  while (!atomic_compare_exchange_weak_explicit(p, &old, cw_f32_as_u32(cw_u32_as_f32(old) + v),
                                                 memory_order_relaxed, memory_order_relaxed)) {
   }
 }

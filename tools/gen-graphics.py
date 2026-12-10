@@ -38,19 +38,19 @@ STORAGE = {
     "storage_texture3d": ("texture_storage_3d", 3, False),
 }
 # Channel prefix -> (WGSL scalar, C scalar, C vector stem)
-CHAN = {"": ("f32", "float", "float"), "i": ("i32", "int", "int"), "u": ("u32", "unsigned", "uint")}
+CHAN = {"": ("f32", "float", "f32"), "i": ("i32", "int", "i32"), "u": ("u32", "unsigned", "u32")}
 
 
 def fvec(n):
-    return "float" if n == 1 else f"cw_float{n}"
+    return "float" if n == 1 else f"cw_f32_{n}"
 
 
 def ivec(n):
-    return "int" if n == 1 else f"cw_int{n}"
+    return "int" if n == 1 else f"cw_i32_{n}"
 
 
 def uvec(n):
-    return "unsigned" if n == 1 else f"cw_uint{n}"
+    return "unsigned" if n == 1 else f"cw_u32_{n}"
 
 
 fns = []  # (ret, name, [(type, name)], wgsl)
@@ -64,9 +64,9 @@ def sampled_fns(pfx, kind, info):
     stem, dim, arr, cube, ms = info
     T = f"cw_{pfx}{kind}"
     s, cs, vs = CHAN[pfx]
-    ret4 = f"cw_{vs}4"
-    fc = [("float" if dim == 1 else f"cw_float{dim}", "coords")]
-    ic = [("int" if dim == 1 else f"cw_int{dim}", "coords")]
+    ret4 = f"cw_{vs}_4"
+    fc = [("float" if dim == 1 else f"cw_f32_{dim}", "coords")]
+    ic = [("int" if dim == 1 else f"cw_i32_{dim}", "coords")]
     lay = [("int", "layer")] if arr else []
     la = ", $3" if arr else ""
     n = 3 + (1 if arr else 0)  # index of the argument after coords[, layer]
@@ -96,15 +96,15 @@ def sampled_fns(pfx, kind, info):
             fn("unsigned", f"{T}_num_layers", [(T, "t")], "textureNumLayers($0)")
     else:
         fn(ret4, f"{T}_load", [(T, "t")] + ic + [("int", "sample")], "textureLoad($0, $1, $2)")
-        fn("cw_uint2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
+        fn("cw_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
         fn("unsigned", f"{T}_num_samples", [(T, "t")], "textureNumSamples($0)")
 
 
 def depth_fns(kind, info):
     stem, dim, arr, cube, ms = info
     T = f"cw_{kind}"
-    fc = [(f"cw_float{dim}", "coords")]
-    ic = [(f"cw_int{dim}", "coords")]
+    fc = [(f"cw_f32_{dim}", "coords")]
+    ic = [(f"cw_i32_{dim}", "coords")]
     lay = [("int", "layer")] if arr else []
     la = ", $3" if arr else ""
     n = 3 + (1 if arr else 0)
@@ -117,20 +117,20 @@ def depth_fns(kind, info):
         fn("float", f"{T}_sample_compare_level",
            [(T, "t"), ("cw_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
            f"textureSampleCompareLevel($0, $1, $2{la}, ${n})")
-        fn("cw_float4", f"{T}_gather", [(T, "t"), ("cw_sampler", "s")] + fc + lay, f"textureGather($0, $1, $2{la})")
-        fn("cw_float4", f"{T}_gather_compare", [(T, "t"), ("cw_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
+        fn("cw_f32_4", f"{T}_gather", [(T, "t"), ("cw_sampler", "s")] + fc + lay, f"textureGather($0, $1, $2{la})")
+        fn("cw_f32_4", f"{T}_gather_compare", [(T, "t"), ("cw_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
            f"textureGatherCompare($0, $1, $2{la}, ${n})")
         if not cube:
             fn("float", f"{T}_load", [(T, "t")] + ic + lay + [("int", "level")],
                f"textureLoad($0, $1{', $2' if arr else ''}, ${2 + (1 if arr else 0)})")
-        fn("cw_uint2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
-        fn("cw_uint2", f"{T}_dimensions_level", [(T, "t"), ("int", "level")], "textureDimensions($0, $1)")
+        fn("cw_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
+        fn("cw_u32_2", f"{T}_dimensions_level", [(T, "t"), ("int", "level")], "textureDimensions($0, $1)")
         fn("unsigned", f"{T}_num_levels", [(T, "t")], "textureNumLevels($0)")
         if arr:
             fn("unsigned", f"{T}_num_layers", [(T, "t")], "textureNumLayers($0)")
     else:
         fn("float", f"{T}_load", [(T, "t")] + ic + [("int", "sample")], "textureLoad($0, $1, $2)")
-        fn("cw_uint2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
+        fn("cw_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
         fn("unsigned", f"{T}_num_samples", [(T, "t")], "textureNumSamples($0)")
 
 
@@ -138,8 +138,8 @@ def storage_fns(pfx, kind, info):
     stem, dim, arr = info
     T = f"cw_{pfx}{kind}"
     s, cs, vs = CHAN[pfx]
-    ret4 = f"cw_{vs}4"
-    ic = [("int" if dim == 1 else f"cw_int{dim}", "coords")]
+    ret4 = f"cw_{vs}_4"
+    ic = [("int" if dim == 1 else f"cw_i32_{dim}", "coords")]
     lay = [("int", "layer")] if arr else []
     fn(ret4, f"{T}_load", [(T, "t")] + ic + lay, f"textureLoad($0, $1{', $2' if arr else ''})")
     fn("void", f"{T}_store", [(T, "t")] + ic + lay + [(ret4, "value")],
@@ -162,8 +162,8 @@ for pfx in ["", "i", "u"]:
 for op, wg in [("dpdx", "dpdx"), ("dpdy", "dpdy"), ("fwidth", "fwidth"), ("dpdx_coarse", "dpdxCoarse"),
                ("dpdy_coarse", "dpdyCoarse"), ("fwidth_coarse", "fwidthCoarse"), ("dpdx_fine", "dpdxFine"),
                ("dpdy_fine", "dpdyFine"), ("fwidth_fine", "fwidthFine")]:
-    for t in ["float", "float2", "float3", "float4"]:
-        ct = "float" if t == "float" else f"cw_{t}"
+    for t in ["f32", "f32_2", "f32_3", "f32_4"]:
+        ct = "float" if t == "f32" else f"cw_{t}"
         fn(ct, f"cw_{t}_{op}", [(ct, "v")], f"{wg}($0)")
 
 # ------------------------------------------------------------------ packed formats
@@ -194,32 +194,32 @@ def vf(name, read, store, size, align):
     VFMT.append((name, read, store, size, align))
 
 
-for sgn, sc, cv in [("uint", "unsigned char", "uint"), ("sint", "signed char", "int")]:
+for sgn, sc, cv in [("uint", "unsigned char", "u32"), ("sint", "signed char", "i32")]:
     vf(f"{sgn}8", "unsigned" if sgn == "uint" else "int", sc, 1, 1)
-    vf(f"{sgn}8x2", f"cw_{cv}2", f"{sc} v[2]", 2, 2)
-    vf(f"{sgn}8x4", f"cw_{cv}4", f"{sc} v[4]", 4, 4)
+    vf(f"{sgn}8x2", f"cw_{cv}_2", f"{sc} v[2]", 2, 2)
+    vf(f"{sgn}8x4", f"cw_{cv}_4", f"{sc} v[4]", 4, 4)
 for sgn, sc in [("unorm", "unsigned char"), ("snorm", "signed char")]:
     vf(f"{sgn}8", "float", sc, 1, 1)
-    vf(f"{sgn}8x2", "cw_float2", f"{sc} v[2]", 2, 2)
-    vf(f"{sgn}8x4", "cw_float4", f"{sc} v[4]", 4, 4)
-for sgn, sc, cv in [("uint", "unsigned short", "uint"), ("sint", "short", "int")]:
+    vf(f"{sgn}8x2", "cw_f32_2", f"{sc} v[2]", 2, 2)
+    vf(f"{sgn}8x4", "cw_f32_4", f"{sc} v[4]", 4, 4)
+for sgn, sc, cv in [("uint", "unsigned short", "u32"), ("sint", "short", "i32")]:
     vf(f"{sgn}16", "unsigned" if sgn == "uint" else "int", sc, 2, 2)
-    vf(f"{sgn}16x2", f"cw_{cv}2", f"{sc} v[2]", 4, 4)
-    vf(f"{sgn}16x4", f"cw_{cv}4", f"{sc} v[4]", 8, 4)
+    vf(f"{sgn}16x2", f"cw_{cv}_2", f"{sc} v[2]", 4, 4)
+    vf(f"{sgn}16x4", f"cw_{cv}_4", f"{sc} v[4]", 8, 4)
 for sgn, sc in [("unorm", "unsigned short"), ("snorm", "short")]:
     vf(f"{sgn}16", "float", sc, 2, 2)
-    vf(f"{sgn}16x2", "cw_float2", f"{sc} v[2]", 4, 4)
-    vf(f"{sgn}16x4", "cw_float4", f"{sc} v[4]", 8, 4)
-vf("float16", "float", "cw_half", 2, 2)
-vf("float16x2", "cw_float2", "cw_half v[2]", 4, 4)
-vf("float16x4", "cw_float4", "cw_half v[4]", 8, 4)
-for sgn, sc, cv in [("float32", "float", "float"), ("uint32", "unsigned", "uint"), ("sint32", "int", "int")]:
+    vf(f"{sgn}16x2", "cw_f32_2", f"{sc} v[2]", 4, 4)
+    vf(f"{sgn}16x4", "cw_f32_4", f"{sc} v[4]", 8, 4)
+vf("float16", "float", "cw_f16", 2, 2)
+vf("float16x2", "cw_f32_2", "cw_f16 v[2]", 4, 4)
+vf("float16x4", "cw_f32_4", "cw_f16 v[4]", 8, 4)
+for sgn, sc, cv in [("float32", "float", "f32"), ("uint32", "unsigned", "u32"), ("sint32", "int", "i32")]:
     vf(sgn, sc, sc, 4, 4)
     for n in (2, 3, 4):
-        vf(f"{sgn}x{n}", f"cw_{cv}{n}", f"{sc} v[{n}]", 4 * n, 4)
-vf("unorm10_10_10_2", "cw_float4", "unsigned", 4, 4)
-vf("unorm8x4_bgra", "cw_float4", "unsigned char v[4]", 4, 4)
-vf("snorm10_10_10_2", "cw_float4", "unsigned", 4, 4)
+        vf(f"{sgn}x{n}", f"cw_{cv}_{n}", f"{sc} v[{n}]", 4 * n, 4)
+vf("unorm10_10_10_2", "cw_f32_4", "unsigned", 4, 4)
+vf("unorm8x4_bgra", "cw_f32_4", "unsigned char v[4]", 4, 4)
+vf("snorm10_10_10_2", "cw_f32_4", "unsigned", 4, 4)
 
 # ------------------------------------------------------------------ output
 w("""/*
@@ -260,20 +260,20 @@ w("""/*
  * requires them in uniform control flow; use _sample_level elsewhere.
  *
  * Derivatives (fragment shaders): cw_dpdx(v), cw_dpdy(v), cw_fwidth(v)
- * and their _coarse and _fine variants, for float and cw_float2/3/4; also
+ * and their _coarse and _fine variants, for float and cw_f32_2/3/4; also
  * as cw_<type>_<op>. cw_discard() ends the fragment invocation without
  * writing.
  *
  * Vertex formats
  *   A field of a vertex attribute record (see cwua.h) has the vertex format
- *   of its type: float, int, unsigned and their vectors (32-bit), cw_half2/4
+ *   of its type: float, int, unsigned and their vectors (32-bit), cw_f16_2/4
  *   (float16x2/x4), matrices (one attribute per column), and the 32-bit
  *   packed types (uint32). Other formats come two ways:
  *
  *   cw_vertex_field(unorm8x4) color;
  *       4 bytes (the storage type cw_vertex_unorm8x4, a struct holding
  *       unsigned char v[4]), read in the shader with
- *       cw_vertex_unpack(v->color): a cw_float4 converted by the GPU.
+ *       cw_vertex_unpack(v->color): a cw_f32_4 converted by the GPU.
  *       Every WebGPU vertex format is available. A struct with such fields
  *       can only be used as a vertex attribute record in device code.
  *   cw_unorm8x4 color;   (also snorm8x4, unorm16x2/x4, snorm16x2/x4,
@@ -333,8 +333,8 @@ def emit_fns(lst):
 emit_fns(fns)
 
 w("""
-#define CW__DERIV(op, v) _Generic((v), float: cw_float_##op, cw_float2: cw_float2_##op, \\
-                                    cw_float3: cw_float3_##op, cw_float4: cw_float4_##op)(v)""")
+#define CW__DERIV(op, v) _Generic((v), float: cw_f32_##op, cw_f32_2: cw_f32_2_##op, \\
+                                    cw_f32_3: cw_f32_3_##op, cw_f32_4: cw_f32_4_##op)(v)""")
 for op in ["dpdx", "dpdy", "fwidth", "dpdx_coarse", "dpdy_coarse", "fwidth_coarse", "dpdx_fine", "dpdy_fine",
            "fwidth_fine"]:
     w(f"#define cw_{op}(v) CW__DERIV({op}, v)")
@@ -348,7 +348,7 @@ static inline void cw_discard(void) {}
 /* ------------------------------------------------------------- packed formats */""")
 for name, words, unp, pk, n in WRAP:
     T = f"cw_{name}"
-    V = f"cw_float{n}"
+    V = f"cw_f32_{n}"
     if words == 1:
         w(f"typedef struct {T} {{ unsigned bits; }} {T};")
     else:
@@ -356,7 +356,7 @@ for name, words, unp, pk, n in WRAP:
 w("#ifdef __CW_DEVICE__")
 for name, words, unp, pk, n in WRAP:
     T = f"cw_{name}"
-    V = f"cw_float{n}"
+    V = f"cw_f32_{n}"
     w(f'CW__INTRINSIC("{unp}") {V} {T}_unpack({T} p);')
     w(f'CW__INTRINSIC("{pk}") {T} {T}_pack({V} v);')
 w("#else")
@@ -373,7 +373,7 @@ static inline float cw__unpacks(unsigned bits, unsigned width, float scale) {
 }""")
 for name, words, unp, pk, n in WRAP:
     T = f"cw_{name}"
-    V = f"cw_float{n}"
+    V = f"cw_f32_{n}"
     if name in ("unorm8x4", "snorm8x4"):
         s = name.startswith("s")
         comps = []
@@ -445,7 +445,7 @@ def conv(name, e):
     if name.startswith("snorm16"):
         return f"cw__clampf((float){e} / 32767.0f, -1.0f, 1.0f)"
     if name.startswith("float16"):
-        return f"cw_half_to_float({e})"
+        return f"cw_f16_to_f32({e})"
     if name.startswith("uint"):
         return f"(unsigned){e}"
     if name.startswith("sint"):

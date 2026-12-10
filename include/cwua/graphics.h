@@ -36,20 +36,20 @@
  * requires them in uniform control flow; use _sample_level elsewhere.
  *
  * Derivatives (fragment shaders): cw_dpdx(v), cw_dpdy(v), cw_fwidth(v)
- * and their _coarse and _fine variants, for float and cw_float2/3/4; also
+ * and their _coarse and _fine variants, for float and cw_f32_2/3/4; also
  * as cw_<type>_<op>. cw_discard() ends the fragment invocation without
  * writing.
  *
  * Vertex formats
  *   A field of a vertex attribute record (see cwua.h) has the vertex format
- *   of its type: float, int, unsigned and their vectors (32-bit), cw_half2/4
+ *   of its type: float, int, unsigned and their vectors (32-bit), cw_f16_2/4
  *   (float16x2/x4), matrices (one attribute per column), and the 32-bit
  *   packed types (uint32). Other formats come two ways:
  *
  *   cw_vertex_field(unorm8x4) color;
  *       4 bytes (the storage type cw_vertex_unorm8x4, a struct holding
  *       unsigned char v[4]), read in the shader with
- *       cw_vertex_unpack(v->color): a cw_float4 converted by the GPU.
+ *       cw_vertex_unpack(v->color): a cw_f32_4 converted by the GPU.
  *       Every WebGPU vertex format is available. A struct with such fields
  *       can only be used as a vertex attribute record in device code.
  *   cw_unorm8x4 color;   (also snorm8x4, unorm16x2/x4, snorm16x2/x4,
@@ -79,475 +79,475 @@ typedef cw_texture cw_ustorage_texture2d_array, cw_ustorage_texture3d;
 
 /* ------------------------------------------------------------- texture functions */
 #ifdef __CW_DEVICE__
-CW__INTRINSIC("textureSample($0, $1, $2)") cw_float4 cw_texture1d_sample(cw_texture1d t, cw_sampler s, float coords);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_float4 cw_texture1d_load(cw_texture1d t, int coords, int level);
+CW__INTRINSIC("textureSample($0, $1, $2)") cw_f32_4 cw_texture1d_sample(cw_texture1d t, cw_sampler s, float coords);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_f32_4 cw_texture1d_load(cw_texture1d t, int coords, int level);
 CW__INTRINSIC("textureDimensions($0)") unsigned cw_texture1d_dimensions(cw_texture1d t);
 CW__INTRINSIC("textureDimensions($0, $1)") unsigned cw_texture1d_dimensions_level(cw_texture1d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_texture1d_num_levels(cw_texture1d t);
-CW__INTRINSIC("textureSample($0, $1, $2)") cw_float4 cw_texture2d_sample(cw_texture2d t, cw_sampler s, cw_float2 coords);
-CW__INTRINSIC("textureSampleBias($0, $1, $2, $3)") cw_float4 cw_texture2d_sample_bias(cw_texture2d t, cw_sampler s, cw_float2 coords, float bias);
-CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4)") cw_float4 cw_texture2d_sample_grad(cw_texture2d t, cw_sampler s, cw_float2 coords, cw_float2 ddx, cw_float2 ddy);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") cw_float4 cw_texture2d_sample_level(cw_texture2d t, cw_sampler s, cw_float2 coords, float level);
-CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_float4 cw_texture2d_gather(cw_texture2d t, cw_sampler s, cw_float2 coords, int component);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_float4 cw_texture2d_load(cw_texture2d t, cw_int2 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_texture2d_dimensions(cw_texture2d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_texture2d_dimensions_level(cw_texture2d t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2)") cw_f32_4 cw_texture2d_sample(cw_texture2d t, cw_sampler s, cw_f32_2 coords);
+CW__INTRINSIC("textureSampleBias($0, $1, $2, $3)") cw_f32_4 cw_texture2d_sample_bias(cw_texture2d t, cw_sampler s, cw_f32_2 coords, float bias);
+CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4)") cw_f32_4 cw_texture2d_sample_grad(cw_texture2d t, cw_sampler s, cw_f32_2 coords, cw_f32_2 ddx, cw_f32_2 ddy);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") cw_f32_4 cw_texture2d_sample_level(cw_texture2d t, cw_sampler s, cw_f32_2 coords, float level);
+CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_f32_4 cw_texture2d_gather(cw_texture2d t, cw_sampler s, cw_f32_2 coords, int component);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_f32_4 cw_texture2d_load(cw_texture2d t, cw_i32_2 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_texture2d_dimensions(cw_texture2d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_texture2d_dimensions_level(cw_texture2d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_texture2d_num_levels(cw_texture2d t);
-CW__INTRINSIC("textureSample($0, $1, $2, $3)") cw_float4 cw_texture2d_array_sample(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer);
-CW__INTRINSIC("textureSampleBias($0, $1, $2, $3, $4)") cw_float4 cw_texture2d_array_sample_bias(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, float bias);
-CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4, $5)") cw_float4 cw_texture2d_array_sample_grad(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, cw_float2 ddx, cw_float2 ddy);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") cw_float4 cw_texture2d_array_sample_level(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, float level);
-CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_float4 cw_texture2d_array_gather(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, int component);
-CW__INTRINSIC("textureLoad($0, $1, $2, $3)") cw_float4 cw_texture2d_array_load(cw_texture2d_array t, cw_int2 coords, int layer, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_texture2d_array_dimensions(cw_texture2d_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_texture2d_array_dimensions_level(cw_texture2d_array t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2, $3)") cw_f32_4 cw_texture2d_array_sample(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer);
+CW__INTRINSIC("textureSampleBias($0, $1, $2, $3, $4)") cw_f32_4 cw_texture2d_array_sample_bias(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, float bias);
+CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4, $5)") cw_f32_4 cw_texture2d_array_sample_grad(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, cw_f32_2 ddx, cw_f32_2 ddy);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") cw_f32_4 cw_texture2d_array_sample_level(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, float level);
+CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_f32_4 cw_texture2d_array_gather(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int component);
+CW__INTRINSIC("textureLoad($0, $1, $2, $3)") cw_f32_4 cw_texture2d_array_load(cw_texture2d_array t, cw_i32_2 coords, int layer, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_texture2d_array_dimensions(cw_texture2d_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_texture2d_array_dimensions_level(cw_texture2d_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_texture2d_array_num_levels(cw_texture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_texture2d_array_num_layers(cw_texture2d_array t);
-CW__INTRINSIC("textureSample($0, $1, $2)") cw_float4 cw_texture3d_sample(cw_texture3d t, cw_sampler s, cw_float3 coords);
-CW__INTRINSIC("textureSampleBias($0, $1, $2, $3)") cw_float4 cw_texture3d_sample_bias(cw_texture3d t, cw_sampler s, cw_float3 coords, float bias);
-CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4)") cw_float4 cw_texture3d_sample_grad(cw_texture3d t, cw_sampler s, cw_float3 coords, cw_float3 ddx, cw_float3 ddy);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") cw_float4 cw_texture3d_sample_level(cw_texture3d t, cw_sampler s, cw_float3 coords, float level);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_float4 cw_texture3d_load(cw_texture3d t, cw_int3 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint3 cw_texture3d_dimensions(cw_texture3d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint3 cw_texture3d_dimensions_level(cw_texture3d t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2)") cw_f32_4 cw_texture3d_sample(cw_texture3d t, cw_sampler s, cw_f32_3 coords);
+CW__INTRINSIC("textureSampleBias($0, $1, $2, $3)") cw_f32_4 cw_texture3d_sample_bias(cw_texture3d t, cw_sampler s, cw_f32_3 coords, float bias);
+CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4)") cw_f32_4 cw_texture3d_sample_grad(cw_texture3d t, cw_sampler s, cw_f32_3 coords, cw_f32_3 ddx, cw_f32_3 ddy);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") cw_f32_4 cw_texture3d_sample_level(cw_texture3d t, cw_sampler s, cw_f32_3 coords, float level);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_f32_4 cw_texture3d_load(cw_texture3d t, cw_i32_3 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_3 cw_texture3d_dimensions(cw_texture3d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_3 cw_texture3d_dimensions_level(cw_texture3d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_texture3d_num_levels(cw_texture3d t);
-CW__INTRINSIC("textureSample($0, $1, $2)") cw_float4 cw_texture_cube_sample(cw_texture_cube t, cw_sampler s, cw_float3 coords);
-CW__INTRINSIC("textureSampleBias($0, $1, $2, $3)") cw_float4 cw_texture_cube_sample_bias(cw_texture_cube t, cw_sampler s, cw_float3 coords, float bias);
-CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4)") cw_float4 cw_texture_cube_sample_grad(cw_texture_cube t, cw_sampler s, cw_float3 coords, cw_float3 ddx, cw_float3 ddy);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") cw_float4 cw_texture_cube_sample_level(cw_texture_cube t, cw_sampler s, cw_float3 coords, float level);
-CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_float4 cw_texture_cube_gather(cw_texture_cube t, cw_sampler s, cw_float3 coords, int component);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_texture_cube_dimensions(cw_texture_cube t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_texture_cube_dimensions_level(cw_texture_cube t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2)") cw_f32_4 cw_texture_cube_sample(cw_texture_cube t, cw_sampler s, cw_f32_3 coords);
+CW__INTRINSIC("textureSampleBias($0, $1, $2, $3)") cw_f32_4 cw_texture_cube_sample_bias(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, float bias);
+CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4)") cw_f32_4 cw_texture_cube_sample_grad(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, cw_f32_3 ddx, cw_f32_3 ddy);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") cw_f32_4 cw_texture_cube_sample_level(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, float level);
+CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_f32_4 cw_texture_cube_gather(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, int component);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_texture_cube_dimensions(cw_texture_cube t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_texture_cube_dimensions_level(cw_texture_cube t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_texture_cube_num_levels(cw_texture_cube t);
-CW__INTRINSIC("textureSample($0, $1, $2, $3)") cw_float4 cw_texture_cube_array_sample(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer);
-CW__INTRINSIC("textureSampleBias($0, $1, $2, $3, $4)") cw_float4 cw_texture_cube_array_sample_bias(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, float bias);
-CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4, $5)") cw_float4 cw_texture_cube_array_sample_grad(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, cw_float3 ddx, cw_float3 ddy);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") cw_float4 cw_texture_cube_array_sample_level(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, float level);
-CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_float4 cw_texture_cube_array_gather(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int component);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_texture_cube_array_dimensions(cw_texture_cube_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_texture_cube_array_dimensions_level(cw_texture_cube_array t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2, $3)") cw_f32_4 cw_texture_cube_array_sample(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer);
+CW__INTRINSIC("textureSampleBias($0, $1, $2, $3, $4)") cw_f32_4 cw_texture_cube_array_sample_bias(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, float bias);
+CW__INTRINSIC("textureSampleGrad($0, $1, $2, $3, $4, $5)") cw_f32_4 cw_texture_cube_array_sample_grad(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, cw_f32_3 ddx, cw_f32_3 ddy);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") cw_f32_4 cw_texture_cube_array_sample_level(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, float level);
+CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_f32_4 cw_texture_cube_array_gather(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int component);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_texture_cube_array_dimensions(cw_texture_cube_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_texture_cube_array_dimensions_level(cw_texture_cube_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_texture_cube_array_num_levels(cw_texture_cube_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_texture_cube_array_num_layers(cw_texture_cube_array t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_float4 cw_texture2d_ms_load(cw_texture2d_ms t, cw_int2 coords, int sample);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_texture2d_ms_dimensions(cw_texture2d_ms t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_f32_4 cw_texture2d_ms_load(cw_texture2d_ms t, cw_i32_2 coords, int sample);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_texture2d_ms_dimensions(cw_texture2d_ms t);
 CW__INTRINSIC("textureNumSamples($0)") unsigned cw_texture2d_ms_num_samples(cw_texture2d_ms t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_int4 cw_itexture1d_load(cw_itexture1d t, int coords, int level);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_i32_4 cw_itexture1d_load(cw_itexture1d t, int coords, int level);
 CW__INTRINSIC("textureDimensions($0)") unsigned cw_itexture1d_dimensions(cw_itexture1d t);
 CW__INTRINSIC("textureDimensions($0, $1)") unsigned cw_itexture1d_dimensions_level(cw_itexture1d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_itexture1d_num_levels(cw_itexture1d t);
-CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_int4 cw_itexture2d_gather(cw_itexture2d t, cw_sampler s, cw_float2 coords, int component);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_int4 cw_itexture2d_load(cw_itexture2d t, cw_int2 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_itexture2d_dimensions(cw_itexture2d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_itexture2d_dimensions_level(cw_itexture2d t, int level);
+CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_i32_4 cw_itexture2d_gather(cw_itexture2d t, cw_sampler s, cw_f32_2 coords, int component);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_i32_4 cw_itexture2d_load(cw_itexture2d t, cw_i32_2 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_itexture2d_dimensions(cw_itexture2d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_itexture2d_dimensions_level(cw_itexture2d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_itexture2d_num_levels(cw_itexture2d t);
-CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_int4 cw_itexture2d_array_gather(cw_itexture2d_array t, cw_sampler s, cw_float2 coords, int layer, int component);
-CW__INTRINSIC("textureLoad($0, $1, $2, $3)") cw_int4 cw_itexture2d_array_load(cw_itexture2d_array t, cw_int2 coords, int layer, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_itexture2d_array_dimensions(cw_itexture2d_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_itexture2d_array_dimensions_level(cw_itexture2d_array t, int level);
+CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_i32_4 cw_itexture2d_array_gather(cw_itexture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int component);
+CW__INTRINSIC("textureLoad($0, $1, $2, $3)") cw_i32_4 cw_itexture2d_array_load(cw_itexture2d_array t, cw_i32_2 coords, int layer, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_itexture2d_array_dimensions(cw_itexture2d_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_itexture2d_array_dimensions_level(cw_itexture2d_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_itexture2d_array_num_levels(cw_itexture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_itexture2d_array_num_layers(cw_itexture2d_array t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_int4 cw_itexture3d_load(cw_itexture3d t, cw_int3 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint3 cw_itexture3d_dimensions(cw_itexture3d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint3 cw_itexture3d_dimensions_level(cw_itexture3d t, int level);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_i32_4 cw_itexture3d_load(cw_itexture3d t, cw_i32_3 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_3 cw_itexture3d_dimensions(cw_itexture3d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_3 cw_itexture3d_dimensions_level(cw_itexture3d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_itexture3d_num_levels(cw_itexture3d t);
-CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_int4 cw_itexture_cube_gather(cw_itexture_cube t, cw_sampler s, cw_float3 coords, int component);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_itexture_cube_dimensions(cw_itexture_cube t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_itexture_cube_dimensions_level(cw_itexture_cube t, int level);
+CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_i32_4 cw_itexture_cube_gather(cw_itexture_cube t, cw_sampler s, cw_f32_3 coords, int component);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_itexture_cube_dimensions(cw_itexture_cube t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_itexture_cube_dimensions_level(cw_itexture_cube t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_itexture_cube_num_levels(cw_itexture_cube t);
-CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_int4 cw_itexture_cube_array_gather(cw_itexture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int component);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_itexture_cube_array_dimensions(cw_itexture_cube_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_itexture_cube_array_dimensions_level(cw_itexture_cube_array t, int level);
+CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_i32_4 cw_itexture_cube_array_gather(cw_itexture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int component);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_itexture_cube_array_dimensions(cw_itexture_cube_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_itexture_cube_array_dimensions_level(cw_itexture_cube_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_itexture_cube_array_num_levels(cw_itexture_cube_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_itexture_cube_array_num_layers(cw_itexture_cube_array t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_int4 cw_itexture2d_ms_load(cw_itexture2d_ms t, cw_int2 coords, int sample);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_itexture2d_ms_dimensions(cw_itexture2d_ms t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_i32_4 cw_itexture2d_ms_load(cw_itexture2d_ms t, cw_i32_2 coords, int sample);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_itexture2d_ms_dimensions(cw_itexture2d_ms t);
 CW__INTRINSIC("textureNumSamples($0)") unsigned cw_itexture2d_ms_num_samples(cw_itexture2d_ms t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_uint4 cw_utexture1d_load(cw_utexture1d t, int coords, int level);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_u32_4 cw_utexture1d_load(cw_utexture1d t, int coords, int level);
 CW__INTRINSIC("textureDimensions($0)") unsigned cw_utexture1d_dimensions(cw_utexture1d t);
 CW__INTRINSIC("textureDimensions($0, $1)") unsigned cw_utexture1d_dimensions_level(cw_utexture1d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_utexture1d_num_levels(cw_utexture1d t);
-CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_uint4 cw_utexture2d_gather(cw_utexture2d t, cw_sampler s, cw_float2 coords, int component);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_uint4 cw_utexture2d_load(cw_utexture2d t, cw_int2 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_utexture2d_dimensions(cw_utexture2d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_utexture2d_dimensions_level(cw_utexture2d t, int level);
+CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_u32_4 cw_utexture2d_gather(cw_utexture2d t, cw_sampler s, cw_f32_2 coords, int component);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_u32_4 cw_utexture2d_load(cw_utexture2d t, cw_i32_2 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_utexture2d_dimensions(cw_utexture2d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_utexture2d_dimensions_level(cw_utexture2d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_utexture2d_num_levels(cw_utexture2d t);
-CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_uint4 cw_utexture2d_array_gather(cw_utexture2d_array t, cw_sampler s, cw_float2 coords, int layer, int component);
-CW__INTRINSIC("textureLoad($0, $1, $2, $3)") cw_uint4 cw_utexture2d_array_load(cw_utexture2d_array t, cw_int2 coords, int layer, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_utexture2d_array_dimensions(cw_utexture2d_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_utexture2d_array_dimensions_level(cw_utexture2d_array t, int level);
+CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_u32_4 cw_utexture2d_array_gather(cw_utexture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int component);
+CW__INTRINSIC("textureLoad($0, $1, $2, $3)") cw_u32_4 cw_utexture2d_array_load(cw_utexture2d_array t, cw_i32_2 coords, int layer, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_utexture2d_array_dimensions(cw_utexture2d_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_utexture2d_array_dimensions_level(cw_utexture2d_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_utexture2d_array_num_levels(cw_utexture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_utexture2d_array_num_layers(cw_utexture2d_array t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_uint4 cw_utexture3d_load(cw_utexture3d t, cw_int3 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint3 cw_utexture3d_dimensions(cw_utexture3d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint3 cw_utexture3d_dimensions_level(cw_utexture3d t, int level);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_u32_4 cw_utexture3d_load(cw_utexture3d t, cw_i32_3 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_3 cw_utexture3d_dimensions(cw_utexture3d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_3 cw_utexture3d_dimensions_level(cw_utexture3d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_utexture3d_num_levels(cw_utexture3d t);
-CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_uint4 cw_utexture_cube_gather(cw_utexture_cube t, cw_sampler s, cw_float3 coords, int component);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_utexture_cube_dimensions(cw_utexture_cube t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_utexture_cube_dimensions_level(cw_utexture_cube t, int level);
+CW__INTRINSIC("textureGather($3, $0, $1, $2)") cw_u32_4 cw_utexture_cube_gather(cw_utexture_cube t, cw_sampler s, cw_f32_3 coords, int component);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_utexture_cube_dimensions(cw_utexture_cube t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_utexture_cube_dimensions_level(cw_utexture_cube t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_utexture_cube_num_levels(cw_utexture_cube t);
-CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_uint4 cw_utexture_cube_array_gather(cw_utexture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int component);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_utexture_cube_array_dimensions(cw_utexture_cube_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_utexture_cube_array_dimensions_level(cw_utexture_cube_array t, int level);
+CW__INTRINSIC("textureGather($4, $0, $1, $2, $3)") cw_u32_4 cw_utexture_cube_array_gather(cw_utexture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int component);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_utexture_cube_array_dimensions(cw_utexture_cube_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_utexture_cube_array_dimensions_level(cw_utexture_cube_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_utexture_cube_array_num_levels(cw_utexture_cube_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_utexture_cube_array_num_layers(cw_utexture_cube_array t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_uint4 cw_utexture2d_ms_load(cw_utexture2d_ms t, cw_int2 coords, int sample);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_utexture2d_ms_dimensions(cw_utexture2d_ms t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_u32_4 cw_utexture2d_ms_load(cw_utexture2d_ms t, cw_i32_2 coords, int sample);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_utexture2d_ms_dimensions(cw_utexture2d_ms t);
 CW__INTRINSIC("textureNumSamples($0)") unsigned cw_utexture2d_ms_num_samples(cw_utexture2d_ms t);
-CW__INTRINSIC("textureSample($0, $1, $2)") float cw_depth_texture2d_sample(cw_depth_texture2d t, cw_sampler s, cw_float2 coords);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") float cw_depth_texture2d_sample_level(cw_depth_texture2d t, cw_sampler s, cw_float2 coords, int level);
-CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3)") float cw_depth_texture2d_sample_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_float2 coords, float ref);
-CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3)") float cw_depth_texture2d_sample_compare_level(cw_depth_texture2d t, cw_sampler_comparison s, cw_float2 coords, float ref);
-CW__INTRINSIC("textureGather($0, $1, $2)") cw_float4 cw_depth_texture2d_gather(cw_depth_texture2d t, cw_sampler s, cw_float2 coords);
-CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3)") cw_float4 cw_depth_texture2d_gather_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_float2 coords, float ref);
-CW__INTRINSIC("textureLoad($0, $1, $2)") float cw_depth_texture2d_load(cw_depth_texture2d t, cw_int2 coords, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_depth_texture2d_dimensions(cw_depth_texture2d t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_depth_texture2d_dimensions_level(cw_depth_texture2d t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2)") float cw_depth_texture2d_sample(cw_depth_texture2d t, cw_sampler s, cw_f32_2 coords);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") float cw_depth_texture2d_sample_level(cw_depth_texture2d t, cw_sampler s, cw_f32_2 coords, int level);
+CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3)") float cw_depth_texture2d_sample_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_f32_2 coords, float ref);
+CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3)") float cw_depth_texture2d_sample_compare_level(cw_depth_texture2d t, cw_sampler_comparison s, cw_f32_2 coords, float ref);
+CW__INTRINSIC("textureGather($0, $1, $2)") cw_f32_4 cw_depth_texture2d_gather(cw_depth_texture2d t, cw_sampler s, cw_f32_2 coords);
+CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3)") cw_f32_4 cw_depth_texture2d_gather_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_f32_2 coords, float ref);
+CW__INTRINSIC("textureLoad($0, $1, $2)") float cw_depth_texture2d_load(cw_depth_texture2d t, cw_i32_2 coords, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_depth_texture2d_dimensions(cw_depth_texture2d t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_depth_texture2d_dimensions_level(cw_depth_texture2d t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_depth_texture2d_num_levels(cw_depth_texture2d t);
-CW__INTRINSIC("textureSample($0, $1, $2, $3)") float cw_depth_texture2d_array_sample(cw_depth_texture2d_array t, cw_sampler s, cw_float2 coords, int layer);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") float cw_depth_texture2d_array_sample_level(cw_depth_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, int level);
-CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3, $4)") float cw_depth_texture2d_array_sample_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_float2 coords, int layer, float ref);
-CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3, $4)") float cw_depth_texture2d_array_sample_compare_level(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_float2 coords, int layer, float ref);
-CW__INTRINSIC("textureGather($0, $1, $2, $3)") cw_float4 cw_depth_texture2d_array_gather(cw_depth_texture2d_array t, cw_sampler s, cw_float2 coords, int layer);
-CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3, $4)") cw_float4 cw_depth_texture2d_array_gather_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_float2 coords, int layer, float ref);
-CW__INTRINSIC("textureLoad($0, $1, $2, $3)") float cw_depth_texture2d_array_load(cw_depth_texture2d_array t, cw_int2 coords, int layer, int level);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_depth_texture2d_array_dimensions(cw_depth_texture2d_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_depth_texture2d_array_dimensions_level(cw_depth_texture2d_array t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2, $3)") float cw_depth_texture2d_array_sample(cw_depth_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") float cw_depth_texture2d_array_sample_level(cw_depth_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int level);
+CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3, $4)") float cw_depth_texture2d_array_sample_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_f32_2 coords, int layer, float ref);
+CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3, $4)") float cw_depth_texture2d_array_sample_compare_level(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_f32_2 coords, int layer, float ref);
+CW__INTRINSIC("textureGather($0, $1, $2, $3)") cw_f32_4 cw_depth_texture2d_array_gather(cw_depth_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer);
+CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3, $4)") cw_f32_4 cw_depth_texture2d_array_gather_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_f32_2 coords, int layer, float ref);
+CW__INTRINSIC("textureLoad($0, $1, $2, $3)") float cw_depth_texture2d_array_load(cw_depth_texture2d_array t, cw_i32_2 coords, int layer, int level);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_depth_texture2d_array_dimensions(cw_depth_texture2d_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_depth_texture2d_array_dimensions_level(cw_depth_texture2d_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_depth_texture2d_array_num_levels(cw_depth_texture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_depth_texture2d_array_num_layers(cw_depth_texture2d_array t);
-CW__INTRINSIC("textureSample($0, $1, $2)") float cw_depth_texture_cube_sample(cw_depth_texture_cube t, cw_sampler s, cw_float3 coords);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") float cw_depth_texture_cube_sample_level(cw_depth_texture_cube t, cw_sampler s, cw_float3 coords, int level);
-CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3)") float cw_depth_texture_cube_sample_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_float3 coords, float ref);
-CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3)") float cw_depth_texture_cube_sample_compare_level(cw_depth_texture_cube t, cw_sampler_comparison s, cw_float3 coords, float ref);
-CW__INTRINSIC("textureGather($0, $1, $2)") cw_float4 cw_depth_texture_cube_gather(cw_depth_texture_cube t, cw_sampler s, cw_float3 coords);
-CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3)") cw_float4 cw_depth_texture_cube_gather_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_float3 coords, float ref);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_depth_texture_cube_dimensions(cw_depth_texture_cube t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_depth_texture_cube_dimensions_level(cw_depth_texture_cube t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2)") float cw_depth_texture_cube_sample(cw_depth_texture_cube t, cw_sampler s, cw_f32_3 coords);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3)") float cw_depth_texture_cube_sample_level(cw_depth_texture_cube t, cw_sampler s, cw_f32_3 coords, int level);
+CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3)") float cw_depth_texture_cube_sample_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_f32_3 coords, float ref);
+CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3)") float cw_depth_texture_cube_sample_compare_level(cw_depth_texture_cube t, cw_sampler_comparison s, cw_f32_3 coords, float ref);
+CW__INTRINSIC("textureGather($0, $1, $2)") cw_f32_4 cw_depth_texture_cube_gather(cw_depth_texture_cube t, cw_sampler s, cw_f32_3 coords);
+CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3)") cw_f32_4 cw_depth_texture_cube_gather_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_f32_3 coords, float ref);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_depth_texture_cube_dimensions(cw_depth_texture_cube t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_depth_texture_cube_dimensions_level(cw_depth_texture_cube t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_depth_texture_cube_num_levels(cw_depth_texture_cube t);
-CW__INTRINSIC("textureSample($0, $1, $2, $3)") float cw_depth_texture_cube_array_sample(cw_depth_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer);
-CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") float cw_depth_texture_cube_array_sample_level(cw_depth_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int level);
-CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3, $4)") float cw_depth_texture_cube_array_sample_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_float3 coords, int layer, float ref);
-CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3, $4)") float cw_depth_texture_cube_array_sample_compare_level(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_float3 coords, int layer, float ref);
-CW__INTRINSIC("textureGather($0, $1, $2, $3)") cw_float4 cw_depth_texture_cube_array_gather(cw_depth_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer);
-CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3, $4)") cw_float4 cw_depth_texture_cube_array_gather_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_float3 coords, int layer, float ref);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_depth_texture_cube_array_dimensions(cw_depth_texture_cube_array t);
-CW__INTRINSIC("textureDimensions($0, $1)") cw_uint2 cw_depth_texture_cube_array_dimensions_level(cw_depth_texture_cube_array t, int level);
+CW__INTRINSIC("textureSample($0, $1, $2, $3)") float cw_depth_texture_cube_array_sample(cw_depth_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer);
+CW__INTRINSIC("textureSampleLevel($0, $1, $2, $3, $4)") float cw_depth_texture_cube_array_sample_level(cw_depth_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int level);
+CW__INTRINSIC("textureSampleCompare($0, $1, $2, $3, $4)") float cw_depth_texture_cube_array_sample_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_f32_3 coords, int layer, float ref);
+CW__INTRINSIC("textureSampleCompareLevel($0, $1, $2, $3, $4)") float cw_depth_texture_cube_array_sample_compare_level(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_f32_3 coords, int layer, float ref);
+CW__INTRINSIC("textureGather($0, $1, $2, $3)") cw_f32_4 cw_depth_texture_cube_array_gather(cw_depth_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer);
+CW__INTRINSIC("textureGatherCompare($0, $1, $2, $3, $4)") cw_f32_4 cw_depth_texture_cube_array_gather_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_f32_3 coords, int layer, float ref);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_depth_texture_cube_array_dimensions(cw_depth_texture_cube_array t);
+CW__INTRINSIC("textureDimensions($0, $1)") cw_u32_2 cw_depth_texture_cube_array_dimensions_level(cw_depth_texture_cube_array t, int level);
 CW__INTRINSIC("textureNumLevels($0)") unsigned cw_depth_texture_cube_array_num_levels(cw_depth_texture_cube_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_depth_texture_cube_array_num_layers(cw_depth_texture_cube_array t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") float cw_depth_texture2d_ms_load(cw_depth_texture2d_ms t, cw_int2 coords, int sample);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_depth_texture2d_ms_dimensions(cw_depth_texture2d_ms t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") float cw_depth_texture2d_ms_load(cw_depth_texture2d_ms t, cw_i32_2 coords, int sample);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_depth_texture2d_ms_dimensions(cw_depth_texture2d_ms t);
 CW__INTRINSIC("textureNumSamples($0)") unsigned cw_depth_texture2d_ms_num_samples(cw_depth_texture2d_ms t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_float4 cw_storage_texture1d_load(cw_storage_texture1d t, int coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_storage_texture1d_store(cw_storage_texture1d t, int coords, cw_float4 value);
+CW__INTRINSIC("textureLoad($0, $1)") cw_f32_4 cw_storage_texture1d_load(cw_storage_texture1d t, int coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_storage_texture1d_store(cw_storage_texture1d t, int coords, cw_f32_4 value);
 CW__INTRINSIC("textureDimensions($0)") unsigned cw_storage_texture1d_dimensions(cw_storage_texture1d t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_float4 cw_storage_texture2d_load(cw_storage_texture2d t, cw_int2 coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_storage_texture2d_store(cw_storage_texture2d t, cw_int2 coords, cw_float4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_storage_texture2d_dimensions(cw_storage_texture2d t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_float4 cw_storage_texture2d_array_load(cw_storage_texture2d_array t, cw_int2 coords, int layer);
-CW__INTRINSIC("textureStore($0, $1, $2, $3)") void cw_storage_texture2d_array_store(cw_storage_texture2d_array t, cw_int2 coords, int layer, cw_float4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_storage_texture2d_array_dimensions(cw_storage_texture2d_array t);
+CW__INTRINSIC("textureLoad($0, $1)") cw_f32_4 cw_storage_texture2d_load(cw_storage_texture2d t, cw_i32_2 coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_storage_texture2d_store(cw_storage_texture2d t, cw_i32_2 coords, cw_f32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_storage_texture2d_dimensions(cw_storage_texture2d t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_f32_4 cw_storage_texture2d_array_load(cw_storage_texture2d_array t, cw_i32_2 coords, int layer);
+CW__INTRINSIC("textureStore($0, $1, $2, $3)") void cw_storage_texture2d_array_store(cw_storage_texture2d_array t, cw_i32_2 coords, int layer, cw_f32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_storage_texture2d_array_dimensions(cw_storage_texture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_storage_texture2d_array_num_layers(cw_storage_texture2d_array t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_float4 cw_storage_texture3d_load(cw_storage_texture3d t, cw_int3 coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_storage_texture3d_store(cw_storage_texture3d t, cw_int3 coords, cw_float4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint3 cw_storage_texture3d_dimensions(cw_storage_texture3d t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_int4 cw_istorage_texture1d_load(cw_istorage_texture1d t, int coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_istorage_texture1d_store(cw_istorage_texture1d t, int coords, cw_int4 value);
+CW__INTRINSIC("textureLoad($0, $1)") cw_f32_4 cw_storage_texture3d_load(cw_storage_texture3d t, cw_i32_3 coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_storage_texture3d_store(cw_storage_texture3d t, cw_i32_3 coords, cw_f32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_3 cw_storage_texture3d_dimensions(cw_storage_texture3d t);
+CW__INTRINSIC("textureLoad($0, $1)") cw_i32_4 cw_istorage_texture1d_load(cw_istorage_texture1d t, int coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_istorage_texture1d_store(cw_istorage_texture1d t, int coords, cw_i32_4 value);
 CW__INTRINSIC("textureDimensions($0)") unsigned cw_istorage_texture1d_dimensions(cw_istorage_texture1d t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_int4 cw_istorage_texture2d_load(cw_istorage_texture2d t, cw_int2 coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_istorage_texture2d_store(cw_istorage_texture2d t, cw_int2 coords, cw_int4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_istorage_texture2d_dimensions(cw_istorage_texture2d t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_int4 cw_istorage_texture2d_array_load(cw_istorage_texture2d_array t, cw_int2 coords, int layer);
-CW__INTRINSIC("textureStore($0, $1, $2, $3)") void cw_istorage_texture2d_array_store(cw_istorage_texture2d_array t, cw_int2 coords, int layer, cw_int4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_istorage_texture2d_array_dimensions(cw_istorage_texture2d_array t);
+CW__INTRINSIC("textureLoad($0, $1)") cw_i32_4 cw_istorage_texture2d_load(cw_istorage_texture2d t, cw_i32_2 coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_istorage_texture2d_store(cw_istorage_texture2d t, cw_i32_2 coords, cw_i32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_istorage_texture2d_dimensions(cw_istorage_texture2d t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_i32_4 cw_istorage_texture2d_array_load(cw_istorage_texture2d_array t, cw_i32_2 coords, int layer);
+CW__INTRINSIC("textureStore($0, $1, $2, $3)") void cw_istorage_texture2d_array_store(cw_istorage_texture2d_array t, cw_i32_2 coords, int layer, cw_i32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_istorage_texture2d_array_dimensions(cw_istorage_texture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_istorage_texture2d_array_num_layers(cw_istorage_texture2d_array t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_int4 cw_istorage_texture3d_load(cw_istorage_texture3d t, cw_int3 coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_istorage_texture3d_store(cw_istorage_texture3d t, cw_int3 coords, cw_int4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint3 cw_istorage_texture3d_dimensions(cw_istorage_texture3d t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_uint4 cw_ustorage_texture1d_load(cw_ustorage_texture1d t, int coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_ustorage_texture1d_store(cw_ustorage_texture1d t, int coords, cw_uint4 value);
+CW__INTRINSIC("textureLoad($0, $1)") cw_i32_4 cw_istorage_texture3d_load(cw_istorage_texture3d t, cw_i32_3 coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_istorage_texture3d_store(cw_istorage_texture3d t, cw_i32_3 coords, cw_i32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_3 cw_istorage_texture3d_dimensions(cw_istorage_texture3d t);
+CW__INTRINSIC("textureLoad($0, $1)") cw_u32_4 cw_ustorage_texture1d_load(cw_ustorage_texture1d t, int coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_ustorage_texture1d_store(cw_ustorage_texture1d t, int coords, cw_u32_4 value);
 CW__INTRINSIC("textureDimensions($0)") unsigned cw_ustorage_texture1d_dimensions(cw_ustorage_texture1d t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_uint4 cw_ustorage_texture2d_load(cw_ustorage_texture2d t, cw_int2 coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_ustorage_texture2d_store(cw_ustorage_texture2d t, cw_int2 coords, cw_uint4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_ustorage_texture2d_dimensions(cw_ustorage_texture2d t);
-CW__INTRINSIC("textureLoad($0, $1, $2)") cw_uint4 cw_ustorage_texture2d_array_load(cw_ustorage_texture2d_array t, cw_int2 coords, int layer);
-CW__INTRINSIC("textureStore($0, $1, $2, $3)") void cw_ustorage_texture2d_array_store(cw_ustorage_texture2d_array t, cw_int2 coords, int layer, cw_uint4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint2 cw_ustorage_texture2d_array_dimensions(cw_ustorage_texture2d_array t);
+CW__INTRINSIC("textureLoad($0, $1)") cw_u32_4 cw_ustorage_texture2d_load(cw_ustorage_texture2d t, cw_i32_2 coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_ustorage_texture2d_store(cw_ustorage_texture2d t, cw_i32_2 coords, cw_u32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_ustorage_texture2d_dimensions(cw_ustorage_texture2d t);
+CW__INTRINSIC("textureLoad($0, $1, $2)") cw_u32_4 cw_ustorage_texture2d_array_load(cw_ustorage_texture2d_array t, cw_i32_2 coords, int layer);
+CW__INTRINSIC("textureStore($0, $1, $2, $3)") void cw_ustorage_texture2d_array_store(cw_ustorage_texture2d_array t, cw_i32_2 coords, int layer, cw_u32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_2 cw_ustorage_texture2d_array_dimensions(cw_ustorage_texture2d_array t);
 CW__INTRINSIC("textureNumLayers($0)") unsigned cw_ustorage_texture2d_array_num_layers(cw_ustorage_texture2d_array t);
-CW__INTRINSIC("textureLoad($0, $1)") cw_uint4 cw_ustorage_texture3d_load(cw_ustorage_texture3d t, cw_int3 coords);
-CW__INTRINSIC("textureStore($0, $1, $2)") void cw_ustorage_texture3d_store(cw_ustorage_texture3d t, cw_int3 coords, cw_uint4 value);
-CW__INTRINSIC("textureDimensions($0)") cw_uint3 cw_ustorage_texture3d_dimensions(cw_ustorage_texture3d t);
-CW__INTRINSIC("dpdx($0)") float cw_float_dpdx(float v);
-CW__INTRINSIC("dpdx($0)") cw_float2 cw_float2_dpdx(cw_float2 v);
-CW__INTRINSIC("dpdx($0)") cw_float3 cw_float3_dpdx(cw_float3 v);
-CW__INTRINSIC("dpdx($0)") cw_float4 cw_float4_dpdx(cw_float4 v);
-CW__INTRINSIC("dpdy($0)") float cw_float_dpdy(float v);
-CW__INTRINSIC("dpdy($0)") cw_float2 cw_float2_dpdy(cw_float2 v);
-CW__INTRINSIC("dpdy($0)") cw_float3 cw_float3_dpdy(cw_float3 v);
-CW__INTRINSIC("dpdy($0)") cw_float4 cw_float4_dpdy(cw_float4 v);
-CW__INTRINSIC("fwidth($0)") float cw_float_fwidth(float v);
-CW__INTRINSIC("fwidth($0)") cw_float2 cw_float2_fwidth(cw_float2 v);
-CW__INTRINSIC("fwidth($0)") cw_float3 cw_float3_fwidth(cw_float3 v);
-CW__INTRINSIC("fwidth($0)") cw_float4 cw_float4_fwidth(cw_float4 v);
-CW__INTRINSIC("dpdxCoarse($0)") float cw_float_dpdx_coarse(float v);
-CW__INTRINSIC("dpdxCoarse($0)") cw_float2 cw_float2_dpdx_coarse(cw_float2 v);
-CW__INTRINSIC("dpdxCoarse($0)") cw_float3 cw_float3_dpdx_coarse(cw_float3 v);
-CW__INTRINSIC("dpdxCoarse($0)") cw_float4 cw_float4_dpdx_coarse(cw_float4 v);
-CW__INTRINSIC("dpdyCoarse($0)") float cw_float_dpdy_coarse(float v);
-CW__INTRINSIC("dpdyCoarse($0)") cw_float2 cw_float2_dpdy_coarse(cw_float2 v);
-CW__INTRINSIC("dpdyCoarse($0)") cw_float3 cw_float3_dpdy_coarse(cw_float3 v);
-CW__INTRINSIC("dpdyCoarse($0)") cw_float4 cw_float4_dpdy_coarse(cw_float4 v);
-CW__INTRINSIC("fwidthCoarse($0)") float cw_float_fwidth_coarse(float v);
-CW__INTRINSIC("fwidthCoarse($0)") cw_float2 cw_float2_fwidth_coarse(cw_float2 v);
-CW__INTRINSIC("fwidthCoarse($0)") cw_float3 cw_float3_fwidth_coarse(cw_float3 v);
-CW__INTRINSIC("fwidthCoarse($0)") cw_float4 cw_float4_fwidth_coarse(cw_float4 v);
-CW__INTRINSIC("dpdxFine($0)") float cw_float_dpdx_fine(float v);
-CW__INTRINSIC("dpdxFine($0)") cw_float2 cw_float2_dpdx_fine(cw_float2 v);
-CW__INTRINSIC("dpdxFine($0)") cw_float3 cw_float3_dpdx_fine(cw_float3 v);
-CW__INTRINSIC("dpdxFine($0)") cw_float4 cw_float4_dpdx_fine(cw_float4 v);
-CW__INTRINSIC("dpdyFine($0)") float cw_float_dpdy_fine(float v);
-CW__INTRINSIC("dpdyFine($0)") cw_float2 cw_float2_dpdy_fine(cw_float2 v);
-CW__INTRINSIC("dpdyFine($0)") cw_float3 cw_float3_dpdy_fine(cw_float3 v);
-CW__INTRINSIC("dpdyFine($0)") cw_float4 cw_float4_dpdy_fine(cw_float4 v);
-CW__INTRINSIC("fwidthFine($0)") float cw_float_fwidth_fine(float v);
-CW__INTRINSIC("fwidthFine($0)") cw_float2 cw_float2_fwidth_fine(cw_float2 v);
-CW__INTRINSIC("fwidthFine($0)") cw_float3 cw_float3_fwidth_fine(cw_float3 v);
-CW__INTRINSIC("fwidthFine($0)") cw_float4 cw_float4_fwidth_fine(cw_float4 v);
+CW__INTRINSIC("textureLoad($0, $1)") cw_u32_4 cw_ustorage_texture3d_load(cw_ustorage_texture3d t, cw_i32_3 coords);
+CW__INTRINSIC("textureStore($0, $1, $2)") void cw_ustorage_texture3d_store(cw_ustorage_texture3d t, cw_i32_3 coords, cw_u32_4 value);
+CW__INTRINSIC("textureDimensions($0)") cw_u32_3 cw_ustorage_texture3d_dimensions(cw_ustorage_texture3d t);
+CW__INTRINSIC("dpdx($0)") float cw_f32_dpdx(float v);
+CW__INTRINSIC("dpdx($0)") cw_f32_2 cw_f32_2_dpdx(cw_f32_2 v);
+CW__INTRINSIC("dpdx($0)") cw_f32_3 cw_f32_3_dpdx(cw_f32_3 v);
+CW__INTRINSIC("dpdx($0)") cw_f32_4 cw_f32_4_dpdx(cw_f32_4 v);
+CW__INTRINSIC("dpdy($0)") float cw_f32_dpdy(float v);
+CW__INTRINSIC("dpdy($0)") cw_f32_2 cw_f32_2_dpdy(cw_f32_2 v);
+CW__INTRINSIC("dpdy($0)") cw_f32_3 cw_f32_3_dpdy(cw_f32_3 v);
+CW__INTRINSIC("dpdy($0)") cw_f32_4 cw_f32_4_dpdy(cw_f32_4 v);
+CW__INTRINSIC("fwidth($0)") float cw_f32_fwidth(float v);
+CW__INTRINSIC("fwidth($0)") cw_f32_2 cw_f32_2_fwidth(cw_f32_2 v);
+CW__INTRINSIC("fwidth($0)") cw_f32_3 cw_f32_3_fwidth(cw_f32_3 v);
+CW__INTRINSIC("fwidth($0)") cw_f32_4 cw_f32_4_fwidth(cw_f32_4 v);
+CW__INTRINSIC("dpdxCoarse($0)") float cw_f32_dpdx_coarse(float v);
+CW__INTRINSIC("dpdxCoarse($0)") cw_f32_2 cw_f32_2_dpdx_coarse(cw_f32_2 v);
+CW__INTRINSIC("dpdxCoarse($0)") cw_f32_3 cw_f32_3_dpdx_coarse(cw_f32_3 v);
+CW__INTRINSIC("dpdxCoarse($0)") cw_f32_4 cw_f32_4_dpdx_coarse(cw_f32_4 v);
+CW__INTRINSIC("dpdyCoarse($0)") float cw_f32_dpdy_coarse(float v);
+CW__INTRINSIC("dpdyCoarse($0)") cw_f32_2 cw_f32_2_dpdy_coarse(cw_f32_2 v);
+CW__INTRINSIC("dpdyCoarse($0)") cw_f32_3 cw_f32_3_dpdy_coarse(cw_f32_3 v);
+CW__INTRINSIC("dpdyCoarse($0)") cw_f32_4 cw_f32_4_dpdy_coarse(cw_f32_4 v);
+CW__INTRINSIC("fwidthCoarse($0)") float cw_f32_fwidth_coarse(float v);
+CW__INTRINSIC("fwidthCoarse($0)") cw_f32_2 cw_f32_2_fwidth_coarse(cw_f32_2 v);
+CW__INTRINSIC("fwidthCoarse($0)") cw_f32_3 cw_f32_3_fwidth_coarse(cw_f32_3 v);
+CW__INTRINSIC("fwidthCoarse($0)") cw_f32_4 cw_f32_4_fwidth_coarse(cw_f32_4 v);
+CW__INTRINSIC("dpdxFine($0)") float cw_f32_dpdx_fine(float v);
+CW__INTRINSIC("dpdxFine($0)") cw_f32_2 cw_f32_2_dpdx_fine(cw_f32_2 v);
+CW__INTRINSIC("dpdxFine($0)") cw_f32_3 cw_f32_3_dpdx_fine(cw_f32_3 v);
+CW__INTRINSIC("dpdxFine($0)") cw_f32_4 cw_f32_4_dpdx_fine(cw_f32_4 v);
+CW__INTRINSIC("dpdyFine($0)") float cw_f32_dpdy_fine(float v);
+CW__INTRINSIC("dpdyFine($0)") cw_f32_2 cw_f32_2_dpdy_fine(cw_f32_2 v);
+CW__INTRINSIC("dpdyFine($0)") cw_f32_3 cw_f32_3_dpdy_fine(cw_f32_3 v);
+CW__INTRINSIC("dpdyFine($0)") cw_f32_4 cw_f32_4_dpdy_fine(cw_f32_4 v);
+CW__INTRINSIC("fwidthFine($0)") float cw_f32_fwidth_fine(float v);
+CW__INTRINSIC("fwidthFine($0)") cw_f32_2 cw_f32_2_fwidth_fine(cw_f32_2 v);
+CW__INTRINSIC("fwidthFine($0)") cw_f32_3 cw_f32_3_fwidth_fine(cw_f32_3 v);
+CW__INTRINSIC("fwidthFine($0)") cw_f32_4 cw_f32_4_fwidth_fine(cw_f32_4 v);
 #else
-static inline cw_float4 cw_texture1d_sample(cw_texture1d t, cw_sampler s, float coords) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture1d_load(cw_texture1d t, int coords, int level) { cw_float4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture1d_sample(cw_texture1d t, cw_sampler s, float coords) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture1d_load(cw_texture1d t, int coords, int level) { cw_f32_4 r = {0}; return r; }
 static inline unsigned cw_texture1d_dimensions(cw_texture1d t) { return 0; }
 static inline unsigned cw_texture1d_dimensions_level(cw_texture1d t, int level) { return 0; }
 static inline unsigned cw_texture1d_num_levels(cw_texture1d t) { return 0; }
-static inline cw_float4 cw_texture2d_sample(cw_texture2d t, cw_sampler s, cw_float2 coords) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_sample_bias(cw_texture2d t, cw_sampler s, cw_float2 coords, float bias) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_sample_grad(cw_texture2d t, cw_sampler s, cw_float2 coords, cw_float2 ddx, cw_float2 ddy) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_sample_level(cw_texture2d t, cw_sampler s, cw_float2 coords, float level) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_gather(cw_texture2d t, cw_sampler s, cw_float2 coords, int component) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_load(cw_texture2d t, cw_int2 coords, int level) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_texture2d_dimensions(cw_texture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_texture2d_dimensions_level(cw_texture2d t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_sample(cw_texture2d t, cw_sampler s, cw_f32_2 coords) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_sample_bias(cw_texture2d t, cw_sampler s, cw_f32_2 coords, float bias) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_sample_grad(cw_texture2d t, cw_sampler s, cw_f32_2 coords, cw_f32_2 ddx, cw_f32_2 ddy) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_sample_level(cw_texture2d t, cw_sampler s, cw_f32_2 coords, float level) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_gather(cw_texture2d t, cw_sampler s, cw_f32_2 coords, int component) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_load(cw_texture2d t, cw_i32_2 coords, int level) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_texture2d_dimensions(cw_texture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_texture2d_dimensions_level(cw_texture2d t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_texture2d_num_levels(cw_texture2d t) { return 0; }
-static inline cw_float4 cw_texture2d_array_sample(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_array_sample_bias(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, float bias) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_array_sample_grad(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, cw_float2 ddx, cw_float2 ddy) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_array_sample_level(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, float level) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_array_gather(cw_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, int component) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture2d_array_load(cw_texture2d_array t, cw_int2 coords, int layer, int level) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_texture2d_array_dimensions(cw_texture2d_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_texture2d_array_dimensions_level(cw_texture2d_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_array_sample(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_array_sample_bias(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, float bias) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_array_sample_grad(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, cw_f32_2 ddx, cw_f32_2 ddy) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_array_sample_level(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, float level) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_array_gather(cw_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int component) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_array_load(cw_texture2d_array t, cw_i32_2 coords, int layer, int level) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_texture2d_array_dimensions(cw_texture2d_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_texture2d_array_dimensions_level(cw_texture2d_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_texture2d_array_num_levels(cw_texture2d_array t) { return 0; }
 static inline unsigned cw_texture2d_array_num_layers(cw_texture2d_array t) { return 0; }
-static inline cw_float4 cw_texture3d_sample(cw_texture3d t, cw_sampler s, cw_float3 coords) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture3d_sample_bias(cw_texture3d t, cw_sampler s, cw_float3 coords, float bias) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture3d_sample_grad(cw_texture3d t, cw_sampler s, cw_float3 coords, cw_float3 ddx, cw_float3 ddy) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture3d_sample_level(cw_texture3d t, cw_sampler s, cw_float3 coords, float level) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture3d_load(cw_texture3d t, cw_int3 coords, int level) { cw_float4 r = {0}; return r; }
-static inline cw_uint3 cw_texture3d_dimensions(cw_texture3d t) { cw_uint3 r = {0}; return r; }
-static inline cw_uint3 cw_texture3d_dimensions_level(cw_texture3d t, int level) { cw_uint3 r = {0}; return r; }
+static inline cw_f32_4 cw_texture3d_sample(cw_texture3d t, cw_sampler s, cw_f32_3 coords) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture3d_sample_bias(cw_texture3d t, cw_sampler s, cw_f32_3 coords, float bias) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture3d_sample_grad(cw_texture3d t, cw_sampler s, cw_f32_3 coords, cw_f32_3 ddx, cw_f32_3 ddy) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture3d_sample_level(cw_texture3d t, cw_sampler s, cw_f32_3 coords, float level) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture3d_load(cw_texture3d t, cw_i32_3 coords, int level) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_3 cw_texture3d_dimensions(cw_texture3d t) { cw_u32_3 r = {0}; return r; }
+static inline cw_u32_3 cw_texture3d_dimensions_level(cw_texture3d t, int level) { cw_u32_3 r = {0}; return r; }
 static inline unsigned cw_texture3d_num_levels(cw_texture3d t) { return 0; }
-static inline cw_float4 cw_texture_cube_sample(cw_texture_cube t, cw_sampler s, cw_float3 coords) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_sample_bias(cw_texture_cube t, cw_sampler s, cw_float3 coords, float bias) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_sample_grad(cw_texture_cube t, cw_sampler s, cw_float3 coords, cw_float3 ddx, cw_float3 ddy) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_sample_level(cw_texture_cube t, cw_sampler s, cw_float3 coords, float level) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_gather(cw_texture_cube t, cw_sampler s, cw_float3 coords, int component) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_texture_cube_dimensions(cw_texture_cube t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_texture_cube_dimensions_level(cw_texture_cube t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_sample(cw_texture_cube t, cw_sampler s, cw_f32_3 coords) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_sample_bias(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, float bias) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_sample_grad(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, cw_f32_3 ddx, cw_f32_3 ddy) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_sample_level(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, float level) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_gather(cw_texture_cube t, cw_sampler s, cw_f32_3 coords, int component) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_texture_cube_dimensions(cw_texture_cube t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_texture_cube_dimensions_level(cw_texture_cube t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_texture_cube_num_levels(cw_texture_cube t) { return 0; }
-static inline cw_float4 cw_texture_cube_array_sample(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_array_sample_bias(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, float bias) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_array_sample_grad(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, cw_float3 ddx, cw_float3 ddy) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_array_sample_level(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, float level) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_texture_cube_array_gather(cw_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int component) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_texture_cube_array_dimensions(cw_texture_cube_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_texture_cube_array_dimensions_level(cw_texture_cube_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_array_sample(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_array_sample_bias(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, float bias) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_array_sample_grad(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, cw_f32_3 ddx, cw_f32_3 ddy) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_array_sample_level(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, float level) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_texture_cube_array_gather(cw_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int component) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_texture_cube_array_dimensions(cw_texture_cube_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_texture_cube_array_dimensions_level(cw_texture_cube_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_texture_cube_array_num_levels(cw_texture_cube_array t) { return 0; }
 static inline unsigned cw_texture_cube_array_num_layers(cw_texture_cube_array t) { return 0; }
-static inline cw_float4 cw_texture2d_ms_load(cw_texture2d_ms t, cw_int2 coords, int sample) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_texture2d_ms_dimensions(cw_texture2d_ms t) { cw_uint2 r = {0}; return r; }
+static inline cw_f32_4 cw_texture2d_ms_load(cw_texture2d_ms t, cw_i32_2 coords, int sample) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_texture2d_ms_dimensions(cw_texture2d_ms t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_texture2d_ms_num_samples(cw_texture2d_ms t) { return 0; }
-static inline cw_int4 cw_itexture1d_load(cw_itexture1d t, int coords, int level) { cw_int4 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture1d_load(cw_itexture1d t, int coords, int level) { cw_i32_4 r = {0}; return r; }
 static inline unsigned cw_itexture1d_dimensions(cw_itexture1d t) { return 0; }
 static inline unsigned cw_itexture1d_dimensions_level(cw_itexture1d t, int level) { return 0; }
 static inline unsigned cw_itexture1d_num_levels(cw_itexture1d t) { return 0; }
-static inline cw_int4 cw_itexture2d_gather(cw_itexture2d t, cw_sampler s, cw_float2 coords, int component) { cw_int4 r = {0}; return r; }
-static inline cw_int4 cw_itexture2d_load(cw_itexture2d t, cw_int2 coords, int level) { cw_int4 r = {0}; return r; }
-static inline cw_uint2 cw_itexture2d_dimensions(cw_itexture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_itexture2d_dimensions_level(cw_itexture2d t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture2d_gather(cw_itexture2d t, cw_sampler s, cw_f32_2 coords, int component) { cw_i32_4 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture2d_load(cw_itexture2d t, cw_i32_2 coords, int level) { cw_i32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture2d_dimensions(cw_itexture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture2d_dimensions_level(cw_itexture2d t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_itexture2d_num_levels(cw_itexture2d t) { return 0; }
-static inline cw_int4 cw_itexture2d_array_gather(cw_itexture2d_array t, cw_sampler s, cw_float2 coords, int layer, int component) { cw_int4 r = {0}; return r; }
-static inline cw_int4 cw_itexture2d_array_load(cw_itexture2d_array t, cw_int2 coords, int layer, int level) { cw_int4 r = {0}; return r; }
-static inline cw_uint2 cw_itexture2d_array_dimensions(cw_itexture2d_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_itexture2d_array_dimensions_level(cw_itexture2d_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture2d_array_gather(cw_itexture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int component) { cw_i32_4 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture2d_array_load(cw_itexture2d_array t, cw_i32_2 coords, int layer, int level) { cw_i32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture2d_array_dimensions(cw_itexture2d_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture2d_array_dimensions_level(cw_itexture2d_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_itexture2d_array_num_levels(cw_itexture2d_array t) { return 0; }
 static inline unsigned cw_itexture2d_array_num_layers(cw_itexture2d_array t) { return 0; }
-static inline cw_int4 cw_itexture3d_load(cw_itexture3d t, cw_int3 coords, int level) { cw_int4 r = {0}; return r; }
-static inline cw_uint3 cw_itexture3d_dimensions(cw_itexture3d t) { cw_uint3 r = {0}; return r; }
-static inline cw_uint3 cw_itexture3d_dimensions_level(cw_itexture3d t, int level) { cw_uint3 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture3d_load(cw_itexture3d t, cw_i32_3 coords, int level) { cw_i32_4 r = {0}; return r; }
+static inline cw_u32_3 cw_itexture3d_dimensions(cw_itexture3d t) { cw_u32_3 r = {0}; return r; }
+static inline cw_u32_3 cw_itexture3d_dimensions_level(cw_itexture3d t, int level) { cw_u32_3 r = {0}; return r; }
 static inline unsigned cw_itexture3d_num_levels(cw_itexture3d t) { return 0; }
-static inline cw_int4 cw_itexture_cube_gather(cw_itexture_cube t, cw_sampler s, cw_float3 coords, int component) { cw_int4 r = {0}; return r; }
-static inline cw_uint2 cw_itexture_cube_dimensions(cw_itexture_cube t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_itexture_cube_dimensions_level(cw_itexture_cube t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture_cube_gather(cw_itexture_cube t, cw_sampler s, cw_f32_3 coords, int component) { cw_i32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture_cube_dimensions(cw_itexture_cube t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture_cube_dimensions_level(cw_itexture_cube t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_itexture_cube_num_levels(cw_itexture_cube t) { return 0; }
-static inline cw_int4 cw_itexture_cube_array_gather(cw_itexture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int component) { cw_int4 r = {0}; return r; }
-static inline cw_uint2 cw_itexture_cube_array_dimensions(cw_itexture_cube_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_itexture_cube_array_dimensions_level(cw_itexture_cube_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture_cube_array_gather(cw_itexture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int component) { cw_i32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture_cube_array_dimensions(cw_itexture_cube_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture_cube_array_dimensions_level(cw_itexture_cube_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_itexture_cube_array_num_levels(cw_itexture_cube_array t) { return 0; }
 static inline unsigned cw_itexture_cube_array_num_layers(cw_itexture_cube_array t) { return 0; }
-static inline cw_int4 cw_itexture2d_ms_load(cw_itexture2d_ms t, cw_int2 coords, int sample) { cw_int4 r = {0}; return r; }
-static inline cw_uint2 cw_itexture2d_ms_dimensions(cw_itexture2d_ms t) { cw_uint2 r = {0}; return r; }
+static inline cw_i32_4 cw_itexture2d_ms_load(cw_itexture2d_ms t, cw_i32_2 coords, int sample) { cw_i32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_itexture2d_ms_dimensions(cw_itexture2d_ms t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_itexture2d_ms_num_samples(cw_itexture2d_ms t) { return 0; }
-static inline cw_uint4 cw_utexture1d_load(cw_utexture1d t, int coords, int level) { cw_uint4 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture1d_load(cw_utexture1d t, int coords, int level) { cw_u32_4 r = {0}; return r; }
 static inline unsigned cw_utexture1d_dimensions(cw_utexture1d t) { return 0; }
 static inline unsigned cw_utexture1d_dimensions_level(cw_utexture1d t, int level) { return 0; }
 static inline unsigned cw_utexture1d_num_levels(cw_utexture1d t) { return 0; }
-static inline cw_uint4 cw_utexture2d_gather(cw_utexture2d t, cw_sampler s, cw_float2 coords, int component) { cw_uint4 r = {0}; return r; }
-static inline cw_uint4 cw_utexture2d_load(cw_utexture2d t, cw_int2 coords, int level) { cw_uint4 r = {0}; return r; }
-static inline cw_uint2 cw_utexture2d_dimensions(cw_utexture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_utexture2d_dimensions_level(cw_utexture2d t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture2d_gather(cw_utexture2d t, cw_sampler s, cw_f32_2 coords, int component) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture2d_load(cw_utexture2d t, cw_i32_2 coords, int level) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture2d_dimensions(cw_utexture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture2d_dimensions_level(cw_utexture2d t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_utexture2d_num_levels(cw_utexture2d t) { return 0; }
-static inline cw_uint4 cw_utexture2d_array_gather(cw_utexture2d_array t, cw_sampler s, cw_float2 coords, int layer, int component) { cw_uint4 r = {0}; return r; }
-static inline cw_uint4 cw_utexture2d_array_load(cw_utexture2d_array t, cw_int2 coords, int layer, int level) { cw_uint4 r = {0}; return r; }
-static inline cw_uint2 cw_utexture2d_array_dimensions(cw_utexture2d_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_utexture2d_array_dimensions_level(cw_utexture2d_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture2d_array_gather(cw_utexture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int component) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture2d_array_load(cw_utexture2d_array t, cw_i32_2 coords, int layer, int level) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture2d_array_dimensions(cw_utexture2d_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture2d_array_dimensions_level(cw_utexture2d_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_utexture2d_array_num_levels(cw_utexture2d_array t) { return 0; }
 static inline unsigned cw_utexture2d_array_num_layers(cw_utexture2d_array t) { return 0; }
-static inline cw_uint4 cw_utexture3d_load(cw_utexture3d t, cw_int3 coords, int level) { cw_uint4 r = {0}; return r; }
-static inline cw_uint3 cw_utexture3d_dimensions(cw_utexture3d t) { cw_uint3 r = {0}; return r; }
-static inline cw_uint3 cw_utexture3d_dimensions_level(cw_utexture3d t, int level) { cw_uint3 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture3d_load(cw_utexture3d t, cw_i32_3 coords, int level) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_3 cw_utexture3d_dimensions(cw_utexture3d t) { cw_u32_3 r = {0}; return r; }
+static inline cw_u32_3 cw_utexture3d_dimensions_level(cw_utexture3d t, int level) { cw_u32_3 r = {0}; return r; }
 static inline unsigned cw_utexture3d_num_levels(cw_utexture3d t) { return 0; }
-static inline cw_uint4 cw_utexture_cube_gather(cw_utexture_cube t, cw_sampler s, cw_float3 coords, int component) { cw_uint4 r = {0}; return r; }
-static inline cw_uint2 cw_utexture_cube_dimensions(cw_utexture_cube t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_utexture_cube_dimensions_level(cw_utexture_cube t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture_cube_gather(cw_utexture_cube t, cw_sampler s, cw_f32_3 coords, int component) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture_cube_dimensions(cw_utexture_cube t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture_cube_dimensions_level(cw_utexture_cube t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_utexture_cube_num_levels(cw_utexture_cube t) { return 0; }
-static inline cw_uint4 cw_utexture_cube_array_gather(cw_utexture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int component) { cw_uint4 r = {0}; return r; }
-static inline cw_uint2 cw_utexture_cube_array_dimensions(cw_utexture_cube_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_utexture_cube_array_dimensions_level(cw_utexture_cube_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture_cube_array_gather(cw_utexture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int component) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture_cube_array_dimensions(cw_utexture_cube_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture_cube_array_dimensions_level(cw_utexture_cube_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_utexture_cube_array_num_levels(cw_utexture_cube_array t) { return 0; }
 static inline unsigned cw_utexture_cube_array_num_layers(cw_utexture_cube_array t) { return 0; }
-static inline cw_uint4 cw_utexture2d_ms_load(cw_utexture2d_ms t, cw_int2 coords, int sample) { cw_uint4 r = {0}; return r; }
-static inline cw_uint2 cw_utexture2d_ms_dimensions(cw_utexture2d_ms t) { cw_uint2 r = {0}; return r; }
+static inline cw_u32_4 cw_utexture2d_ms_load(cw_utexture2d_ms t, cw_i32_2 coords, int sample) { cw_u32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_utexture2d_ms_dimensions(cw_utexture2d_ms t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_utexture2d_ms_num_samples(cw_utexture2d_ms t) { return 0; }
-static inline float cw_depth_texture2d_sample(cw_depth_texture2d t, cw_sampler s, cw_float2 coords) { return 0; }
-static inline float cw_depth_texture2d_sample_level(cw_depth_texture2d t, cw_sampler s, cw_float2 coords, int level) { return 0; }
-static inline float cw_depth_texture2d_sample_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_float2 coords, float ref) { return 0; }
-static inline float cw_depth_texture2d_sample_compare_level(cw_depth_texture2d t, cw_sampler_comparison s, cw_float2 coords, float ref) { return 0; }
-static inline cw_float4 cw_depth_texture2d_gather(cw_depth_texture2d t, cw_sampler s, cw_float2 coords) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_depth_texture2d_gather_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_float2 coords, float ref) { cw_float4 r = {0}; return r; }
-static inline float cw_depth_texture2d_load(cw_depth_texture2d t, cw_int2 coords, int level) { return 0; }
-static inline cw_uint2 cw_depth_texture2d_dimensions(cw_depth_texture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_depth_texture2d_dimensions_level(cw_depth_texture2d t, int level) { cw_uint2 r = {0}; return r; }
+static inline float cw_depth_texture2d_sample(cw_depth_texture2d t, cw_sampler s, cw_f32_2 coords) { return 0; }
+static inline float cw_depth_texture2d_sample_level(cw_depth_texture2d t, cw_sampler s, cw_f32_2 coords, int level) { return 0; }
+static inline float cw_depth_texture2d_sample_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_f32_2 coords, float ref) { return 0; }
+static inline float cw_depth_texture2d_sample_compare_level(cw_depth_texture2d t, cw_sampler_comparison s, cw_f32_2 coords, float ref) { return 0; }
+static inline cw_f32_4 cw_depth_texture2d_gather(cw_depth_texture2d t, cw_sampler s, cw_f32_2 coords) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_depth_texture2d_gather_compare(cw_depth_texture2d t, cw_sampler_comparison s, cw_f32_2 coords, float ref) { cw_f32_4 r = {0}; return r; }
+static inline float cw_depth_texture2d_load(cw_depth_texture2d t, cw_i32_2 coords, int level) { return 0; }
+static inline cw_u32_2 cw_depth_texture2d_dimensions(cw_depth_texture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_depth_texture2d_dimensions_level(cw_depth_texture2d t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_depth_texture2d_num_levels(cw_depth_texture2d t) { return 0; }
-static inline float cw_depth_texture2d_array_sample(cw_depth_texture2d_array t, cw_sampler s, cw_float2 coords, int layer) { return 0; }
-static inline float cw_depth_texture2d_array_sample_level(cw_depth_texture2d_array t, cw_sampler s, cw_float2 coords, int layer, int level) { return 0; }
-static inline float cw_depth_texture2d_array_sample_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_float2 coords, int layer, float ref) { return 0; }
-static inline float cw_depth_texture2d_array_sample_compare_level(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_float2 coords, int layer, float ref) { return 0; }
-static inline cw_float4 cw_depth_texture2d_array_gather(cw_depth_texture2d_array t, cw_sampler s, cw_float2 coords, int layer) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_depth_texture2d_array_gather_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_float2 coords, int layer, float ref) { cw_float4 r = {0}; return r; }
-static inline float cw_depth_texture2d_array_load(cw_depth_texture2d_array t, cw_int2 coords, int layer, int level) { return 0; }
-static inline cw_uint2 cw_depth_texture2d_array_dimensions(cw_depth_texture2d_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_depth_texture2d_array_dimensions_level(cw_depth_texture2d_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline float cw_depth_texture2d_array_sample(cw_depth_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer) { return 0; }
+static inline float cw_depth_texture2d_array_sample_level(cw_depth_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer, int level) { return 0; }
+static inline float cw_depth_texture2d_array_sample_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_f32_2 coords, int layer, float ref) { return 0; }
+static inline float cw_depth_texture2d_array_sample_compare_level(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_f32_2 coords, int layer, float ref) { return 0; }
+static inline cw_f32_4 cw_depth_texture2d_array_gather(cw_depth_texture2d_array t, cw_sampler s, cw_f32_2 coords, int layer) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_depth_texture2d_array_gather_compare(cw_depth_texture2d_array t, cw_sampler_comparison s, cw_f32_2 coords, int layer, float ref) { cw_f32_4 r = {0}; return r; }
+static inline float cw_depth_texture2d_array_load(cw_depth_texture2d_array t, cw_i32_2 coords, int layer, int level) { return 0; }
+static inline cw_u32_2 cw_depth_texture2d_array_dimensions(cw_depth_texture2d_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_depth_texture2d_array_dimensions_level(cw_depth_texture2d_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_depth_texture2d_array_num_levels(cw_depth_texture2d_array t) { return 0; }
 static inline unsigned cw_depth_texture2d_array_num_layers(cw_depth_texture2d_array t) { return 0; }
-static inline float cw_depth_texture_cube_sample(cw_depth_texture_cube t, cw_sampler s, cw_float3 coords) { return 0; }
-static inline float cw_depth_texture_cube_sample_level(cw_depth_texture_cube t, cw_sampler s, cw_float3 coords, int level) { return 0; }
-static inline float cw_depth_texture_cube_sample_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_float3 coords, float ref) { return 0; }
-static inline float cw_depth_texture_cube_sample_compare_level(cw_depth_texture_cube t, cw_sampler_comparison s, cw_float3 coords, float ref) { return 0; }
-static inline cw_float4 cw_depth_texture_cube_gather(cw_depth_texture_cube t, cw_sampler s, cw_float3 coords) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_depth_texture_cube_gather_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_float3 coords, float ref) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_depth_texture_cube_dimensions(cw_depth_texture_cube t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_depth_texture_cube_dimensions_level(cw_depth_texture_cube t, int level) { cw_uint2 r = {0}; return r; }
+static inline float cw_depth_texture_cube_sample(cw_depth_texture_cube t, cw_sampler s, cw_f32_3 coords) { return 0; }
+static inline float cw_depth_texture_cube_sample_level(cw_depth_texture_cube t, cw_sampler s, cw_f32_3 coords, int level) { return 0; }
+static inline float cw_depth_texture_cube_sample_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_f32_3 coords, float ref) { return 0; }
+static inline float cw_depth_texture_cube_sample_compare_level(cw_depth_texture_cube t, cw_sampler_comparison s, cw_f32_3 coords, float ref) { return 0; }
+static inline cw_f32_4 cw_depth_texture_cube_gather(cw_depth_texture_cube t, cw_sampler s, cw_f32_3 coords) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_depth_texture_cube_gather_compare(cw_depth_texture_cube t, cw_sampler_comparison s, cw_f32_3 coords, float ref) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_depth_texture_cube_dimensions(cw_depth_texture_cube t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_depth_texture_cube_dimensions_level(cw_depth_texture_cube t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_depth_texture_cube_num_levels(cw_depth_texture_cube t) { return 0; }
-static inline float cw_depth_texture_cube_array_sample(cw_depth_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer) { return 0; }
-static inline float cw_depth_texture_cube_array_sample_level(cw_depth_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer, int level) { return 0; }
-static inline float cw_depth_texture_cube_array_sample_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_float3 coords, int layer, float ref) { return 0; }
-static inline float cw_depth_texture_cube_array_sample_compare_level(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_float3 coords, int layer, float ref) { return 0; }
-static inline cw_float4 cw_depth_texture_cube_array_gather(cw_depth_texture_cube_array t, cw_sampler s, cw_float3 coords, int layer) { cw_float4 r = {0}; return r; }
-static inline cw_float4 cw_depth_texture_cube_array_gather_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_float3 coords, int layer, float ref) { cw_float4 r = {0}; return r; }
-static inline cw_uint2 cw_depth_texture_cube_array_dimensions(cw_depth_texture_cube_array t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint2 cw_depth_texture_cube_array_dimensions_level(cw_depth_texture_cube_array t, int level) { cw_uint2 r = {0}; return r; }
+static inline float cw_depth_texture_cube_array_sample(cw_depth_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer) { return 0; }
+static inline float cw_depth_texture_cube_array_sample_level(cw_depth_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer, int level) { return 0; }
+static inline float cw_depth_texture_cube_array_sample_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_f32_3 coords, int layer, float ref) { return 0; }
+static inline float cw_depth_texture_cube_array_sample_compare_level(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_f32_3 coords, int layer, float ref) { return 0; }
+static inline cw_f32_4 cw_depth_texture_cube_array_gather(cw_depth_texture_cube_array t, cw_sampler s, cw_f32_3 coords, int layer) { cw_f32_4 r = {0}; return r; }
+static inline cw_f32_4 cw_depth_texture_cube_array_gather_compare(cw_depth_texture_cube_array t, cw_sampler_comparison s, cw_f32_3 coords, int layer, float ref) { cw_f32_4 r = {0}; return r; }
+static inline cw_u32_2 cw_depth_texture_cube_array_dimensions(cw_depth_texture_cube_array t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_2 cw_depth_texture_cube_array_dimensions_level(cw_depth_texture_cube_array t, int level) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_depth_texture_cube_array_num_levels(cw_depth_texture_cube_array t) { return 0; }
 static inline unsigned cw_depth_texture_cube_array_num_layers(cw_depth_texture_cube_array t) { return 0; }
-static inline float cw_depth_texture2d_ms_load(cw_depth_texture2d_ms t, cw_int2 coords, int sample) { return 0; }
-static inline cw_uint2 cw_depth_texture2d_ms_dimensions(cw_depth_texture2d_ms t) { cw_uint2 r = {0}; return r; }
+static inline float cw_depth_texture2d_ms_load(cw_depth_texture2d_ms t, cw_i32_2 coords, int sample) { return 0; }
+static inline cw_u32_2 cw_depth_texture2d_ms_dimensions(cw_depth_texture2d_ms t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_depth_texture2d_ms_num_samples(cw_depth_texture2d_ms t) { return 0; }
-static inline cw_float4 cw_storage_texture1d_load(cw_storage_texture1d t, int coords) { cw_float4 r = {0}; return r; }
-static inline void cw_storage_texture1d_store(cw_storage_texture1d t, int coords, cw_float4 value) {}
+static inline cw_f32_4 cw_storage_texture1d_load(cw_storage_texture1d t, int coords) { cw_f32_4 r = {0}; return r; }
+static inline void cw_storage_texture1d_store(cw_storage_texture1d t, int coords, cw_f32_4 value) {}
 static inline unsigned cw_storage_texture1d_dimensions(cw_storage_texture1d t) { return 0; }
-static inline cw_float4 cw_storage_texture2d_load(cw_storage_texture2d t, cw_int2 coords) { cw_float4 r = {0}; return r; }
-static inline void cw_storage_texture2d_store(cw_storage_texture2d t, cw_int2 coords, cw_float4 value) {}
-static inline cw_uint2 cw_storage_texture2d_dimensions(cw_storage_texture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_float4 cw_storage_texture2d_array_load(cw_storage_texture2d_array t, cw_int2 coords, int layer) { cw_float4 r = {0}; return r; }
-static inline void cw_storage_texture2d_array_store(cw_storage_texture2d_array t, cw_int2 coords, int layer, cw_float4 value) {}
-static inline cw_uint2 cw_storage_texture2d_array_dimensions(cw_storage_texture2d_array t) { cw_uint2 r = {0}; return r; }
+static inline cw_f32_4 cw_storage_texture2d_load(cw_storage_texture2d t, cw_i32_2 coords) { cw_f32_4 r = {0}; return r; }
+static inline void cw_storage_texture2d_store(cw_storage_texture2d t, cw_i32_2 coords, cw_f32_4 value) {}
+static inline cw_u32_2 cw_storage_texture2d_dimensions(cw_storage_texture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_f32_4 cw_storage_texture2d_array_load(cw_storage_texture2d_array t, cw_i32_2 coords, int layer) { cw_f32_4 r = {0}; return r; }
+static inline void cw_storage_texture2d_array_store(cw_storage_texture2d_array t, cw_i32_2 coords, int layer, cw_f32_4 value) {}
+static inline cw_u32_2 cw_storage_texture2d_array_dimensions(cw_storage_texture2d_array t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_storage_texture2d_array_num_layers(cw_storage_texture2d_array t) { return 0; }
-static inline cw_float4 cw_storage_texture3d_load(cw_storage_texture3d t, cw_int3 coords) { cw_float4 r = {0}; return r; }
-static inline void cw_storage_texture3d_store(cw_storage_texture3d t, cw_int3 coords, cw_float4 value) {}
-static inline cw_uint3 cw_storage_texture3d_dimensions(cw_storage_texture3d t) { cw_uint3 r = {0}; return r; }
-static inline cw_int4 cw_istorage_texture1d_load(cw_istorage_texture1d t, int coords) { cw_int4 r = {0}; return r; }
-static inline void cw_istorage_texture1d_store(cw_istorage_texture1d t, int coords, cw_int4 value) {}
+static inline cw_f32_4 cw_storage_texture3d_load(cw_storage_texture3d t, cw_i32_3 coords) { cw_f32_4 r = {0}; return r; }
+static inline void cw_storage_texture3d_store(cw_storage_texture3d t, cw_i32_3 coords, cw_f32_4 value) {}
+static inline cw_u32_3 cw_storage_texture3d_dimensions(cw_storage_texture3d t) { cw_u32_3 r = {0}; return r; }
+static inline cw_i32_4 cw_istorage_texture1d_load(cw_istorage_texture1d t, int coords) { cw_i32_4 r = {0}; return r; }
+static inline void cw_istorage_texture1d_store(cw_istorage_texture1d t, int coords, cw_i32_4 value) {}
 static inline unsigned cw_istorage_texture1d_dimensions(cw_istorage_texture1d t) { return 0; }
-static inline cw_int4 cw_istorage_texture2d_load(cw_istorage_texture2d t, cw_int2 coords) { cw_int4 r = {0}; return r; }
-static inline void cw_istorage_texture2d_store(cw_istorage_texture2d t, cw_int2 coords, cw_int4 value) {}
-static inline cw_uint2 cw_istorage_texture2d_dimensions(cw_istorage_texture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_int4 cw_istorage_texture2d_array_load(cw_istorage_texture2d_array t, cw_int2 coords, int layer) { cw_int4 r = {0}; return r; }
-static inline void cw_istorage_texture2d_array_store(cw_istorage_texture2d_array t, cw_int2 coords, int layer, cw_int4 value) {}
-static inline cw_uint2 cw_istorage_texture2d_array_dimensions(cw_istorage_texture2d_array t) { cw_uint2 r = {0}; return r; }
+static inline cw_i32_4 cw_istorage_texture2d_load(cw_istorage_texture2d t, cw_i32_2 coords) { cw_i32_4 r = {0}; return r; }
+static inline void cw_istorage_texture2d_store(cw_istorage_texture2d t, cw_i32_2 coords, cw_i32_4 value) {}
+static inline cw_u32_2 cw_istorage_texture2d_dimensions(cw_istorage_texture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_i32_4 cw_istorage_texture2d_array_load(cw_istorage_texture2d_array t, cw_i32_2 coords, int layer) { cw_i32_4 r = {0}; return r; }
+static inline void cw_istorage_texture2d_array_store(cw_istorage_texture2d_array t, cw_i32_2 coords, int layer, cw_i32_4 value) {}
+static inline cw_u32_2 cw_istorage_texture2d_array_dimensions(cw_istorage_texture2d_array t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_istorage_texture2d_array_num_layers(cw_istorage_texture2d_array t) { return 0; }
-static inline cw_int4 cw_istorage_texture3d_load(cw_istorage_texture3d t, cw_int3 coords) { cw_int4 r = {0}; return r; }
-static inline void cw_istorage_texture3d_store(cw_istorage_texture3d t, cw_int3 coords, cw_int4 value) {}
-static inline cw_uint3 cw_istorage_texture3d_dimensions(cw_istorage_texture3d t) { cw_uint3 r = {0}; return r; }
-static inline cw_uint4 cw_ustorage_texture1d_load(cw_ustorage_texture1d t, int coords) { cw_uint4 r = {0}; return r; }
-static inline void cw_ustorage_texture1d_store(cw_ustorage_texture1d t, int coords, cw_uint4 value) {}
+static inline cw_i32_4 cw_istorage_texture3d_load(cw_istorage_texture3d t, cw_i32_3 coords) { cw_i32_4 r = {0}; return r; }
+static inline void cw_istorage_texture3d_store(cw_istorage_texture3d t, cw_i32_3 coords, cw_i32_4 value) {}
+static inline cw_u32_3 cw_istorage_texture3d_dimensions(cw_istorage_texture3d t) { cw_u32_3 r = {0}; return r; }
+static inline cw_u32_4 cw_ustorage_texture1d_load(cw_ustorage_texture1d t, int coords) { cw_u32_4 r = {0}; return r; }
+static inline void cw_ustorage_texture1d_store(cw_ustorage_texture1d t, int coords, cw_u32_4 value) {}
 static inline unsigned cw_ustorage_texture1d_dimensions(cw_ustorage_texture1d t) { return 0; }
-static inline cw_uint4 cw_ustorage_texture2d_load(cw_ustorage_texture2d t, cw_int2 coords) { cw_uint4 r = {0}; return r; }
-static inline void cw_ustorage_texture2d_store(cw_ustorage_texture2d t, cw_int2 coords, cw_uint4 value) {}
-static inline cw_uint2 cw_ustorage_texture2d_dimensions(cw_ustorage_texture2d t) { cw_uint2 r = {0}; return r; }
-static inline cw_uint4 cw_ustorage_texture2d_array_load(cw_ustorage_texture2d_array t, cw_int2 coords, int layer) { cw_uint4 r = {0}; return r; }
-static inline void cw_ustorage_texture2d_array_store(cw_ustorage_texture2d_array t, cw_int2 coords, int layer, cw_uint4 value) {}
-static inline cw_uint2 cw_ustorage_texture2d_array_dimensions(cw_ustorage_texture2d_array t) { cw_uint2 r = {0}; return r; }
+static inline cw_u32_4 cw_ustorage_texture2d_load(cw_ustorage_texture2d t, cw_i32_2 coords) { cw_u32_4 r = {0}; return r; }
+static inline void cw_ustorage_texture2d_store(cw_ustorage_texture2d t, cw_i32_2 coords, cw_u32_4 value) {}
+static inline cw_u32_2 cw_ustorage_texture2d_dimensions(cw_ustorage_texture2d t) { cw_u32_2 r = {0}; return r; }
+static inline cw_u32_4 cw_ustorage_texture2d_array_load(cw_ustorage_texture2d_array t, cw_i32_2 coords, int layer) { cw_u32_4 r = {0}; return r; }
+static inline void cw_ustorage_texture2d_array_store(cw_ustorage_texture2d_array t, cw_i32_2 coords, int layer, cw_u32_4 value) {}
+static inline cw_u32_2 cw_ustorage_texture2d_array_dimensions(cw_ustorage_texture2d_array t) { cw_u32_2 r = {0}; return r; }
 static inline unsigned cw_ustorage_texture2d_array_num_layers(cw_ustorage_texture2d_array t) { return 0; }
-static inline cw_uint4 cw_ustorage_texture3d_load(cw_ustorage_texture3d t, cw_int3 coords) { cw_uint4 r = {0}; return r; }
-static inline void cw_ustorage_texture3d_store(cw_ustorage_texture3d t, cw_int3 coords, cw_uint4 value) {}
-static inline cw_uint3 cw_ustorage_texture3d_dimensions(cw_ustorage_texture3d t) { cw_uint3 r = {0}; return r; }
-static inline float cw_float_dpdx(float v) { return 0; }
-static inline cw_float2 cw_float2_dpdx(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_dpdx(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_dpdx(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_dpdy(float v) { return 0; }
-static inline cw_float2 cw_float2_dpdy(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_dpdy(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_dpdy(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_fwidth(float v) { return 0; }
-static inline cw_float2 cw_float2_fwidth(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_fwidth(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_fwidth(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_dpdx_coarse(float v) { return 0; }
-static inline cw_float2 cw_float2_dpdx_coarse(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_dpdx_coarse(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_dpdx_coarse(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_dpdy_coarse(float v) { return 0; }
-static inline cw_float2 cw_float2_dpdy_coarse(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_dpdy_coarse(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_dpdy_coarse(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_fwidth_coarse(float v) { return 0; }
-static inline cw_float2 cw_float2_fwidth_coarse(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_fwidth_coarse(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_fwidth_coarse(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_dpdx_fine(float v) { return 0; }
-static inline cw_float2 cw_float2_dpdx_fine(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_dpdx_fine(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_dpdx_fine(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_dpdy_fine(float v) { return 0; }
-static inline cw_float2 cw_float2_dpdy_fine(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_dpdy_fine(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_dpdy_fine(cw_float4 v) { cw_float4 r = {0}; return r; }
-static inline float cw_float_fwidth_fine(float v) { return 0; }
-static inline cw_float2 cw_float2_fwidth_fine(cw_float2 v) { cw_float2 r = {0}; return r; }
-static inline cw_float3 cw_float3_fwidth_fine(cw_float3 v) { cw_float3 r = {0}; return r; }
-static inline cw_float4 cw_float4_fwidth_fine(cw_float4 v) { cw_float4 r = {0}; return r; }
+static inline cw_u32_4 cw_ustorage_texture3d_load(cw_ustorage_texture3d t, cw_i32_3 coords) { cw_u32_4 r = {0}; return r; }
+static inline void cw_ustorage_texture3d_store(cw_ustorage_texture3d t, cw_i32_3 coords, cw_u32_4 value) {}
+static inline cw_u32_3 cw_ustorage_texture3d_dimensions(cw_ustorage_texture3d t) { cw_u32_3 r = {0}; return r; }
+static inline float cw_f32_dpdx(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_dpdx(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_dpdx(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_dpdx(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_dpdy(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_dpdy(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_dpdy(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_dpdy(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_fwidth(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_fwidth(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_fwidth(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_fwidth(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_dpdx_coarse(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_dpdx_coarse(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_dpdx_coarse(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_dpdx_coarse(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_dpdy_coarse(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_dpdy_coarse(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_dpdy_coarse(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_dpdy_coarse(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_fwidth_coarse(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_fwidth_coarse(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_fwidth_coarse(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_fwidth_coarse(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_dpdx_fine(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_dpdx_fine(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_dpdx_fine(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_dpdx_fine(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_dpdy_fine(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_dpdy_fine(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_dpdy_fine(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_dpdy_fine(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
+static inline float cw_f32_fwidth_fine(float v) { return 0; }
+static inline cw_f32_2 cw_f32_2_fwidth_fine(cw_f32_2 v) { cw_f32_2 r = {0}; return r; }
+static inline cw_f32_3 cw_f32_3_fwidth_fine(cw_f32_3 v) { cw_f32_3 r = {0}; return r; }
+static inline cw_f32_4 cw_f32_4_fwidth_fine(cw_f32_4 v) { cw_f32_4 r = {0}; return r; }
 #endif
 
-#define CW__DERIV(op, v) _Generic((v), float: cw_float_##op, cw_float2: cw_float2_##op, \
-                                    cw_float3: cw_float3_##op, cw_float4: cw_float4_##op)(v)
+#define CW__DERIV(op, v) _Generic((v), float: cw_f32_##op, cw_f32_2: cw_f32_2_##op, \
+                                    cw_f32_3: cw_f32_3_##op, cw_f32_4: cw_f32_4_##op)(v)
 #define cw_dpdx(v) CW__DERIV(dpdx, v)
 #define cw_dpdy(v) CW__DERIV(dpdy, v)
 #define cw_fwidth(v) CW__DERIV(fwidth, v)
@@ -573,20 +573,20 @@ typedef struct cw_unorm16x4 { _Alignas(8) unsigned bits[2]; } cw_unorm16x4;
 typedef struct cw_snorm16x4 { _Alignas(8) unsigned bits[2]; } cw_snorm16x4;
 typedef struct cw_unorm10_10_10_2 { unsigned bits; } cw_unorm10_10_10_2;
 #ifdef __CW_DEVICE__
-CW__INTRINSIC("unpack4x8unorm($0)") cw_float4 cw_unorm8x4_unpack(cw_unorm8x4 p);
-CW__INTRINSIC("pack4x8unorm($0)") cw_unorm8x4 cw_unorm8x4_pack(cw_float4 v);
-CW__INTRINSIC("unpack4x8snorm($0)") cw_float4 cw_snorm8x4_unpack(cw_snorm8x4 p);
-CW__INTRINSIC("pack4x8snorm($0)") cw_snorm8x4 cw_snorm8x4_pack(cw_float4 v);
-CW__INTRINSIC("unpack2x16unorm($0)") cw_float2 cw_unorm16x2_unpack(cw_unorm16x2 p);
-CW__INTRINSIC("pack2x16unorm($0)") cw_unorm16x2 cw_unorm16x2_pack(cw_float2 v);
-CW__INTRINSIC("unpack2x16snorm($0)") cw_float2 cw_snorm16x2_unpack(cw_snorm16x2 p);
-CW__INTRINSIC("pack2x16snorm($0)") cw_snorm16x2 cw_snorm16x2_pack(cw_float2 v);
-CW__INTRINSIC("vec4<f32>(unpack2x16unorm($0.x), unpack2x16unorm($0.y))") cw_float4 cw_unorm16x4_unpack(cw_unorm16x4 p);
-CW__INTRINSIC("vec2<u32>(pack2x16unorm($0.xy), pack2x16unorm($0.zw))") cw_unorm16x4 cw_unorm16x4_pack(cw_float4 v);
-CW__INTRINSIC("vec4<f32>(unpack2x16snorm($0.x), unpack2x16snorm($0.y))") cw_float4 cw_snorm16x4_unpack(cw_snorm16x4 p);
-CW__INTRINSIC("vec2<u32>(pack2x16snorm($0.xy), pack2x16snorm($0.zw))") cw_snorm16x4 cw_snorm16x4_pack(cw_float4 v);
-CW__INTRINSIC("(vec4<f32>(vec4<u32>($0 & 1023u, ($0 >> 10u) & 1023u, ($0 >> 20u) & 1023u, $0 >> 30u)) / vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))") cw_float4 cw_unorm10_10_10_2_unpack(cw_unorm10_10_10_2 p);
-CW__INTRINSIC("dot(vec4<u32>(round(clamp($0, vec4<f32>(0.0f), vec4<f32>(1.0f)) * vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))), vec4<u32>(1u, 1024u, 1048576u, 1073741824u))") cw_unorm10_10_10_2 cw_unorm10_10_10_2_pack(cw_float4 v);
+CW__INTRINSIC("unpack4x8unorm($0)") cw_f32_4 cw_unorm8x4_unpack(cw_unorm8x4 p);
+CW__INTRINSIC("pack4x8unorm($0)") cw_unorm8x4 cw_unorm8x4_pack(cw_f32_4 v);
+CW__INTRINSIC("unpack4x8snorm($0)") cw_f32_4 cw_snorm8x4_unpack(cw_snorm8x4 p);
+CW__INTRINSIC("pack4x8snorm($0)") cw_snorm8x4 cw_snorm8x4_pack(cw_f32_4 v);
+CW__INTRINSIC("unpack2x16unorm($0)") cw_f32_2 cw_unorm16x2_unpack(cw_unorm16x2 p);
+CW__INTRINSIC("pack2x16unorm($0)") cw_unorm16x2 cw_unorm16x2_pack(cw_f32_2 v);
+CW__INTRINSIC("unpack2x16snorm($0)") cw_f32_2 cw_snorm16x2_unpack(cw_snorm16x2 p);
+CW__INTRINSIC("pack2x16snorm($0)") cw_snorm16x2 cw_snorm16x2_pack(cw_f32_2 v);
+CW__INTRINSIC("vec4<f32>(unpack2x16unorm($0.x), unpack2x16unorm($0.y))") cw_f32_4 cw_unorm16x4_unpack(cw_unorm16x4 p);
+CW__INTRINSIC("vec2<u32>(pack2x16unorm($0.xy), pack2x16unorm($0.zw))") cw_unorm16x4 cw_unorm16x4_pack(cw_f32_4 v);
+CW__INTRINSIC("vec4<f32>(unpack2x16snorm($0.x), unpack2x16snorm($0.y))") cw_f32_4 cw_snorm16x4_unpack(cw_snorm16x4 p);
+CW__INTRINSIC("vec2<u32>(pack2x16snorm($0.xy), pack2x16snorm($0.zw))") cw_snorm16x4 cw_snorm16x4_pack(cw_f32_4 v);
+CW__INTRINSIC("(vec4<f32>(vec4<u32>($0 & 1023u, ($0 >> 10u) & 1023u, ($0 >> 20u) & 1023u, $0 >> 30u)) / vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))") cw_f32_4 cw_unorm10_10_10_2_unpack(cw_unorm10_10_10_2 p);
+CW__INTRINSIC("dot(vec4<u32>(round(clamp($0, vec4<f32>(0.0f), vec4<f32>(1.0f)) * vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))), vec4<u32>(1u, 1024u, 1048576u, 1073741824u))") cw_unorm10_10_10_2 cw_unorm10_10_10_2_pack(cw_f32_4 v);
 #else
 static inline float cw__clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 /* WGSL pack rounding: floor(0.5 + x) after scaling. */
@@ -599,20 +599,20 @@ static inline float cw__unpacks(unsigned bits, unsigned width, float scale) {
   float f = (float)v / scale;
   return f < -1.0f ? -1.0f : f;
 }
-static inline cw_float4 cw_unorm8x4_unpack(cw_unorm8x4 p) { cw_float4 r = {(float)((p.bits >> 0) & 0xffu) / 255.0f, (float)((p.bits >> 8) & 0xffu) / 255.0f, (float)((p.bits >> 16) & 0xffu) / 255.0f, (float)((p.bits >> 24) & 0xffu) / 255.0f}; return r; }
-static inline cw_unorm8x4 cw_unorm8x4_pack(cw_float4 v) { cw_unorm8x4 r = {(cw__packn(v.x, 0.0f, 255.0f, 0xffu) << 0) | (cw__packn(v.y, 0.0f, 255.0f, 0xffu) << 8) | (cw__packn(v.z, 0.0f, 255.0f, 0xffu) << 16) | (cw__packn(v.w, 0.0f, 255.0f, 0xffu) << 24)}; return r; }
-static inline cw_float4 cw_snorm8x4_unpack(cw_snorm8x4 p) { cw_float4 r = {cw__unpacks(p.bits >> 0, 8, 127.0f), cw__unpacks(p.bits >> 8, 8, 127.0f), cw__unpacks(p.bits >> 16, 8, 127.0f), cw__unpacks(p.bits >> 24, 8, 127.0f)}; return r; }
-static inline cw_snorm8x4 cw_snorm8x4_pack(cw_float4 v) { cw_snorm8x4 r = {(cw__packn(v.x, -1.0f, 127.0f, 0xffu) << 0) | (cw__packn(v.y, -1.0f, 127.0f, 0xffu) << 8) | (cw__packn(v.z, -1.0f, 127.0f, 0xffu) << 16) | (cw__packn(v.w, -1.0f, 127.0f, 0xffu) << 24)}; return r; }
-static inline cw_float2 cw_unorm16x2_unpack(cw_unorm16x2 p) { cw_float2 r = {(float)((p.bits >> 0) & 0xffffu) / 65535.0f, (float)((p.bits >> 16) & 0xffffu) / 65535.0f}; return r; }
-static inline cw_unorm16x2 cw_unorm16x2_pack(cw_float2 v) { cw_unorm16x2 r = {(cw__packn(v.x, 0.0f, 65535.0f, 0xffffu) << 0) | (cw__packn(v.y, 0.0f, 65535.0f, 0xffffu) << 16)}; return r; }
-static inline cw_float2 cw_snorm16x2_unpack(cw_snorm16x2 p) { cw_float2 r = {cw__unpacks(p.bits >> 0, 16, 32767.0f), cw__unpacks(p.bits >> 16, 16, 32767.0f)}; return r; }
-static inline cw_snorm16x2 cw_snorm16x2_pack(cw_float2 v) { cw_snorm16x2 r = {(cw__packn(v.x, -1.0f, 32767.0f, 0xffffu) << 0) | (cw__packn(v.y, -1.0f, 32767.0f, 0xffffu) << 16)}; return r; }
-static inline cw_float4 cw_unorm16x4_unpack(cw_unorm16x4 p) { cw_float4 r = {(float)((p.bits[0] >> 0) & 0xffffu) / 65535.0f, (float)((p.bits[0] >> 16) & 0xffffu) / 65535.0f, (float)((p.bits[1] >> 0) & 0xffffu) / 65535.0f, (float)((p.bits[1] >> 16) & 0xffffu) / 65535.0f}; return r; }
-static inline cw_unorm16x4 cw_unorm16x4_pack(cw_float4 v) { cw_unorm16x4 r = {{(cw__packn(v.x, 0.0f, 65535.0f, 0xffffu) | (cw__packn(v.y, 0.0f, 65535.0f, 0xffffu) << 16)), (cw__packn(v.z, 0.0f, 65535.0f, 0xffffu) | (cw__packn(v.w, 0.0f, 65535.0f, 0xffffu) << 16))}}; return r; }
-static inline cw_float4 cw_snorm16x4_unpack(cw_snorm16x4 p) { cw_float4 r = {cw__unpacks(p.bits[0] >> 0, 16, 32767.0f), cw__unpacks(p.bits[0] >> 16, 16, 32767.0f), cw__unpacks(p.bits[1] >> 0, 16, 32767.0f), cw__unpacks(p.bits[1] >> 16, 16, 32767.0f)}; return r; }
-static inline cw_snorm16x4 cw_snorm16x4_pack(cw_float4 v) { cw_snorm16x4 r = {{(cw__packn(v.x, -1.0f, 32767.0f, 0xffffu) | (cw__packn(v.y, -1.0f, 32767.0f, 0xffffu) << 16)), (cw__packn(v.z, -1.0f, 32767.0f, 0xffffu) | (cw__packn(v.w, -1.0f, 32767.0f, 0xffffu) << 16))}}; return r; }
-static inline cw_float4 cw_unorm10_10_10_2_unpack(cw_unorm10_10_10_2 p) { cw_float4 r = {(float)(p.bits & 1023u) / 1023.0f, (float)((p.bits >> 10) & 1023u) / 1023.0f, (float)((p.bits >> 20) & 1023u) / 1023.0f, (float)(p.bits >> 30) / 3.0f}; return r; }
-static inline cw_unorm10_10_10_2 cw_unorm10_10_10_2_pack(cw_float4 v) { cw_unorm10_10_10_2 r = {cw__packn(v.x, 0.0f, 1023.0f, 1023u) | (cw__packn(v.y, 0.0f, 1023.0f, 1023u) << 10) | (cw__packn(v.z, 0.0f, 1023.0f, 1023u) << 20) | (cw__packn(v.w, 0.0f, 3.0f, 3u) << 30)}; return r; }
+static inline cw_f32_4 cw_unorm8x4_unpack(cw_unorm8x4 p) { cw_f32_4 r = {(float)((p.bits >> 0) & 0xffu) / 255.0f, (float)((p.bits >> 8) & 0xffu) / 255.0f, (float)((p.bits >> 16) & 0xffu) / 255.0f, (float)((p.bits >> 24) & 0xffu) / 255.0f}; return r; }
+static inline cw_unorm8x4 cw_unorm8x4_pack(cw_f32_4 v) { cw_unorm8x4 r = {(cw__packn(v.x, 0.0f, 255.0f, 0xffu) << 0) | (cw__packn(v.y, 0.0f, 255.0f, 0xffu) << 8) | (cw__packn(v.z, 0.0f, 255.0f, 0xffu) << 16) | (cw__packn(v.w, 0.0f, 255.0f, 0xffu) << 24)}; return r; }
+static inline cw_f32_4 cw_snorm8x4_unpack(cw_snorm8x4 p) { cw_f32_4 r = {cw__unpacks(p.bits >> 0, 8, 127.0f), cw__unpacks(p.bits >> 8, 8, 127.0f), cw__unpacks(p.bits >> 16, 8, 127.0f), cw__unpacks(p.bits >> 24, 8, 127.0f)}; return r; }
+static inline cw_snorm8x4 cw_snorm8x4_pack(cw_f32_4 v) { cw_snorm8x4 r = {(cw__packn(v.x, -1.0f, 127.0f, 0xffu) << 0) | (cw__packn(v.y, -1.0f, 127.0f, 0xffu) << 8) | (cw__packn(v.z, -1.0f, 127.0f, 0xffu) << 16) | (cw__packn(v.w, -1.0f, 127.0f, 0xffu) << 24)}; return r; }
+static inline cw_f32_2 cw_unorm16x2_unpack(cw_unorm16x2 p) { cw_f32_2 r = {(float)((p.bits >> 0) & 0xffffu) / 65535.0f, (float)((p.bits >> 16) & 0xffffu) / 65535.0f}; return r; }
+static inline cw_unorm16x2 cw_unorm16x2_pack(cw_f32_2 v) { cw_unorm16x2 r = {(cw__packn(v.x, 0.0f, 65535.0f, 0xffffu) << 0) | (cw__packn(v.y, 0.0f, 65535.0f, 0xffffu) << 16)}; return r; }
+static inline cw_f32_2 cw_snorm16x2_unpack(cw_snorm16x2 p) { cw_f32_2 r = {cw__unpacks(p.bits >> 0, 16, 32767.0f), cw__unpacks(p.bits >> 16, 16, 32767.0f)}; return r; }
+static inline cw_snorm16x2 cw_snorm16x2_pack(cw_f32_2 v) { cw_snorm16x2 r = {(cw__packn(v.x, -1.0f, 32767.0f, 0xffffu) << 0) | (cw__packn(v.y, -1.0f, 32767.0f, 0xffffu) << 16)}; return r; }
+static inline cw_f32_4 cw_unorm16x4_unpack(cw_unorm16x4 p) { cw_f32_4 r = {(float)((p.bits[0] >> 0) & 0xffffu) / 65535.0f, (float)((p.bits[0] >> 16) & 0xffffu) / 65535.0f, (float)((p.bits[1] >> 0) & 0xffffu) / 65535.0f, (float)((p.bits[1] >> 16) & 0xffffu) / 65535.0f}; return r; }
+static inline cw_unorm16x4 cw_unorm16x4_pack(cw_f32_4 v) { cw_unorm16x4 r = {{(cw__packn(v.x, 0.0f, 65535.0f, 0xffffu) | (cw__packn(v.y, 0.0f, 65535.0f, 0xffffu) << 16)), (cw__packn(v.z, 0.0f, 65535.0f, 0xffffu) | (cw__packn(v.w, 0.0f, 65535.0f, 0xffffu) << 16))}}; return r; }
+static inline cw_f32_4 cw_snorm16x4_unpack(cw_snorm16x4 p) { cw_f32_4 r = {cw__unpacks(p.bits[0] >> 0, 16, 32767.0f), cw__unpacks(p.bits[0] >> 16, 16, 32767.0f), cw__unpacks(p.bits[1] >> 0, 16, 32767.0f), cw__unpacks(p.bits[1] >> 16, 16, 32767.0f)}; return r; }
+static inline cw_snorm16x4 cw_snorm16x4_pack(cw_f32_4 v) { cw_snorm16x4 r = {{(cw__packn(v.x, -1.0f, 32767.0f, 0xffffu) | (cw__packn(v.y, -1.0f, 32767.0f, 0xffffu) << 16)), (cw__packn(v.z, -1.0f, 32767.0f, 0xffffu) | (cw__packn(v.w, -1.0f, 32767.0f, 0xffffu) << 16))}}; return r; }
+static inline cw_f32_4 cw_unorm10_10_10_2_unpack(cw_unorm10_10_10_2 p) { cw_f32_4 r = {(float)(p.bits & 1023u) / 1023.0f, (float)((p.bits >> 10) & 1023u) / 1023.0f, (float)((p.bits >> 20) & 1023u) / 1023.0f, (float)(p.bits >> 30) / 3.0f}; return r; }
+static inline cw_unorm10_10_10_2 cw_unorm10_10_10_2_pack(cw_f32_4 v) { cw_unorm10_10_10_2 r = {cw__packn(v.x, 0.0f, 1023.0f, 1023u) | (cw__packn(v.y, 0.0f, 1023.0f, 1023u) << 10) | (cw__packn(v.z, 0.0f, 1023.0f, 1023u) << 20) | (cw__packn(v.w, 0.0f, 3.0f, 3u) << 30)}; return r; }
 #endif
 
 /* ------------------------------------------------------------- vertex fields */
@@ -642,9 +642,9 @@ typedef struct cw_vertex_unorm16x4 { _Alignas(4) unsigned short v[4]; } cw_verte
 typedef struct cw_vertex_snorm16 { short v; } cw_vertex_snorm16;
 typedef struct cw_vertex_snorm16x2 { _Alignas(4) short v[2]; } cw_vertex_snorm16x2;
 typedef struct cw_vertex_snorm16x4 { _Alignas(4) short v[4]; } cw_vertex_snorm16x4;
-typedef struct cw_vertex_float16 { cw_half v; } cw_vertex_float16;
-typedef struct cw_vertex_float16x2 { _Alignas(4) cw_half v[2]; } cw_vertex_float16x2;
-typedef struct cw_vertex_float16x4 { _Alignas(4) cw_half v[4]; } cw_vertex_float16x4;
+typedef struct cw_vertex_float16 { cw_f16 v; } cw_vertex_float16;
+typedef struct cw_vertex_float16x2 { _Alignas(4) cw_f16 v[2]; } cw_vertex_float16x2;
+typedef struct cw_vertex_float16x4 { _Alignas(4) cw_f16 v[4]; } cw_vertex_float16x4;
 typedef struct cw_vertex_float32 { float v; } cw_vertex_float32;
 typedef struct cw_vertex_float32x2 { _Alignas(4) float v[2]; } cw_vertex_float32x2;
 typedef struct cw_vertex_float32x3 { _Alignas(4) float v[3]; } cw_vertex_float32x3;
@@ -669,90 +669,90 @@ typedef struct cw_vertex_snorm10_10_10_2 { unsigned v; } cw_vertex_snorm10_10_10
  * converted as the GPU converts the format (in a shader, the attribute). */
 #ifdef __CW_DEVICE__
 CW__INTRINSIC("$0") unsigned cw_vertex_uint8_unpack(cw_vertex_uint8 x);
-CW__INTRINSIC("$0") cw_uint2 cw_vertex_uint8x2_unpack(cw_vertex_uint8x2 x);
-CW__INTRINSIC("$0") cw_uint4 cw_vertex_uint8x4_unpack(cw_vertex_uint8x4 x);
+CW__INTRINSIC("$0") cw_u32_2 cw_vertex_uint8x2_unpack(cw_vertex_uint8x2 x);
+CW__INTRINSIC("$0") cw_u32_4 cw_vertex_uint8x4_unpack(cw_vertex_uint8x4 x);
 CW__INTRINSIC("$0") int cw_vertex_sint8_unpack(cw_vertex_sint8 x);
-CW__INTRINSIC("$0") cw_int2 cw_vertex_sint8x2_unpack(cw_vertex_sint8x2 x);
-CW__INTRINSIC("$0") cw_int4 cw_vertex_sint8x4_unpack(cw_vertex_sint8x4 x);
+CW__INTRINSIC("$0") cw_i32_2 cw_vertex_sint8x2_unpack(cw_vertex_sint8x2 x);
+CW__INTRINSIC("$0") cw_i32_4 cw_vertex_sint8x4_unpack(cw_vertex_sint8x4 x);
 CW__INTRINSIC("$0") float cw_vertex_unorm8_unpack(cw_vertex_unorm8 x);
-CW__INTRINSIC("$0") cw_float2 cw_vertex_unorm8x2_unpack(cw_vertex_unorm8x2 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_unorm8x4_unpack(cw_vertex_unorm8x4 x);
+CW__INTRINSIC("$0") cw_f32_2 cw_vertex_unorm8x2_unpack(cw_vertex_unorm8x2 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_unorm8x4_unpack(cw_vertex_unorm8x4 x);
 CW__INTRINSIC("$0") float cw_vertex_snorm8_unpack(cw_vertex_snorm8 x);
-CW__INTRINSIC("$0") cw_float2 cw_vertex_snorm8x2_unpack(cw_vertex_snorm8x2 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_snorm8x4_unpack(cw_vertex_snorm8x4 x);
+CW__INTRINSIC("$0") cw_f32_2 cw_vertex_snorm8x2_unpack(cw_vertex_snorm8x2 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_snorm8x4_unpack(cw_vertex_snorm8x4 x);
 CW__INTRINSIC("$0") unsigned cw_vertex_uint16_unpack(cw_vertex_uint16 x);
-CW__INTRINSIC("$0") cw_uint2 cw_vertex_uint16x2_unpack(cw_vertex_uint16x2 x);
-CW__INTRINSIC("$0") cw_uint4 cw_vertex_uint16x4_unpack(cw_vertex_uint16x4 x);
+CW__INTRINSIC("$0") cw_u32_2 cw_vertex_uint16x2_unpack(cw_vertex_uint16x2 x);
+CW__INTRINSIC("$0") cw_u32_4 cw_vertex_uint16x4_unpack(cw_vertex_uint16x4 x);
 CW__INTRINSIC("$0") int cw_vertex_sint16_unpack(cw_vertex_sint16 x);
-CW__INTRINSIC("$0") cw_int2 cw_vertex_sint16x2_unpack(cw_vertex_sint16x2 x);
-CW__INTRINSIC("$0") cw_int4 cw_vertex_sint16x4_unpack(cw_vertex_sint16x4 x);
+CW__INTRINSIC("$0") cw_i32_2 cw_vertex_sint16x2_unpack(cw_vertex_sint16x2 x);
+CW__INTRINSIC("$0") cw_i32_4 cw_vertex_sint16x4_unpack(cw_vertex_sint16x4 x);
 CW__INTRINSIC("$0") float cw_vertex_unorm16_unpack(cw_vertex_unorm16 x);
-CW__INTRINSIC("$0") cw_float2 cw_vertex_unorm16x2_unpack(cw_vertex_unorm16x2 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_unorm16x4_unpack(cw_vertex_unorm16x4 x);
+CW__INTRINSIC("$0") cw_f32_2 cw_vertex_unorm16x2_unpack(cw_vertex_unorm16x2 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_unorm16x4_unpack(cw_vertex_unorm16x4 x);
 CW__INTRINSIC("$0") float cw_vertex_snorm16_unpack(cw_vertex_snorm16 x);
-CW__INTRINSIC("$0") cw_float2 cw_vertex_snorm16x2_unpack(cw_vertex_snorm16x2 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_snorm16x4_unpack(cw_vertex_snorm16x4 x);
+CW__INTRINSIC("$0") cw_f32_2 cw_vertex_snorm16x2_unpack(cw_vertex_snorm16x2 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_snorm16x4_unpack(cw_vertex_snorm16x4 x);
 CW__INTRINSIC("$0") float cw_vertex_float16_unpack(cw_vertex_float16 x);
-CW__INTRINSIC("$0") cw_float2 cw_vertex_float16x2_unpack(cw_vertex_float16x2 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_float16x4_unpack(cw_vertex_float16x4 x);
+CW__INTRINSIC("$0") cw_f32_2 cw_vertex_float16x2_unpack(cw_vertex_float16x2 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_float16x4_unpack(cw_vertex_float16x4 x);
 CW__INTRINSIC("$0") float cw_vertex_float32_unpack(cw_vertex_float32 x);
-CW__INTRINSIC("$0") cw_float2 cw_vertex_float32x2_unpack(cw_vertex_float32x2 x);
-CW__INTRINSIC("$0") cw_float3 cw_vertex_float32x3_unpack(cw_vertex_float32x3 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_float32x4_unpack(cw_vertex_float32x4 x);
+CW__INTRINSIC("$0") cw_f32_2 cw_vertex_float32x2_unpack(cw_vertex_float32x2 x);
+CW__INTRINSIC("$0") cw_f32_3 cw_vertex_float32x3_unpack(cw_vertex_float32x3 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_float32x4_unpack(cw_vertex_float32x4 x);
 CW__INTRINSIC("$0") unsigned cw_vertex_uint32_unpack(cw_vertex_uint32 x);
-CW__INTRINSIC("$0") cw_uint2 cw_vertex_uint32x2_unpack(cw_vertex_uint32x2 x);
-CW__INTRINSIC("$0") cw_uint3 cw_vertex_uint32x3_unpack(cw_vertex_uint32x3 x);
-CW__INTRINSIC("$0") cw_uint4 cw_vertex_uint32x4_unpack(cw_vertex_uint32x4 x);
+CW__INTRINSIC("$0") cw_u32_2 cw_vertex_uint32x2_unpack(cw_vertex_uint32x2 x);
+CW__INTRINSIC("$0") cw_u32_3 cw_vertex_uint32x3_unpack(cw_vertex_uint32x3 x);
+CW__INTRINSIC("$0") cw_u32_4 cw_vertex_uint32x4_unpack(cw_vertex_uint32x4 x);
 CW__INTRINSIC("$0") int cw_vertex_sint32_unpack(cw_vertex_sint32 x);
-CW__INTRINSIC("$0") cw_int2 cw_vertex_sint32x2_unpack(cw_vertex_sint32x2 x);
-CW__INTRINSIC("$0") cw_int3 cw_vertex_sint32x3_unpack(cw_vertex_sint32x3 x);
-CW__INTRINSIC("$0") cw_int4 cw_vertex_sint32x4_unpack(cw_vertex_sint32x4 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_unorm10_10_10_2_unpack(cw_vertex_unorm10_10_10_2 x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_unorm8x4_bgra_unpack(cw_vertex_unorm8x4_bgra x);
-CW__INTRINSIC("$0") cw_float4 cw_vertex_snorm10_10_10_2_unpack(cw_vertex_snorm10_10_10_2 x);
+CW__INTRINSIC("$0") cw_i32_2 cw_vertex_sint32x2_unpack(cw_vertex_sint32x2 x);
+CW__INTRINSIC("$0") cw_i32_3 cw_vertex_sint32x3_unpack(cw_vertex_sint32x3 x);
+CW__INTRINSIC("$0") cw_i32_4 cw_vertex_sint32x4_unpack(cw_vertex_sint32x4 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_unorm10_10_10_2_unpack(cw_vertex_unorm10_10_10_2 x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_unorm8x4_bgra_unpack(cw_vertex_unorm8x4_bgra x);
+CW__INTRINSIC("$0") cw_f32_4 cw_vertex_snorm10_10_10_2_unpack(cw_vertex_snorm10_10_10_2 x);
 #else
 static inline unsigned cw_vertex_uint8_unpack(cw_vertex_uint8 x) { return (unsigned)x.v; }
-static inline cw_uint2 cw_vertex_uint8x2_unpack(cw_vertex_uint8x2 x) { cw_uint2 r = {(unsigned)x.v[0], (unsigned)x.v[1]}; return r; }
-static inline cw_uint4 cw_vertex_uint8x4_unpack(cw_vertex_uint8x4 x) { cw_uint4 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2], (unsigned)x.v[3]}; return r; }
+static inline cw_u32_2 cw_vertex_uint8x2_unpack(cw_vertex_uint8x2 x) { cw_u32_2 r = {(unsigned)x.v[0], (unsigned)x.v[1]}; return r; }
+static inline cw_u32_4 cw_vertex_uint8x4_unpack(cw_vertex_uint8x4 x) { cw_u32_4 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2], (unsigned)x.v[3]}; return r; }
 static inline int cw_vertex_sint8_unpack(cw_vertex_sint8 x) { return (int)x.v; }
-static inline cw_int2 cw_vertex_sint8x2_unpack(cw_vertex_sint8x2 x) { cw_int2 r = {(int)x.v[0], (int)x.v[1]}; return r; }
-static inline cw_int4 cw_vertex_sint8x4_unpack(cw_vertex_sint8x4 x) { cw_int4 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2], (int)x.v[3]}; return r; }
+static inline cw_i32_2 cw_vertex_sint8x2_unpack(cw_vertex_sint8x2 x) { cw_i32_2 r = {(int)x.v[0], (int)x.v[1]}; return r; }
+static inline cw_i32_4 cw_vertex_sint8x4_unpack(cw_vertex_sint8x4 x) { cw_i32_4 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2], (int)x.v[3]}; return r; }
 static inline float cw_vertex_unorm8_unpack(cw_vertex_unorm8 x) { return (float)x.v / 255.0f; }
-static inline cw_float2 cw_vertex_unorm8x2_unpack(cw_vertex_unorm8x2 x) { cw_float2 r = {(float)x.v[0] / 255.0f, (float)x.v[1] / 255.0f}; return r; }
-static inline cw_float4 cw_vertex_unorm8x4_unpack(cw_vertex_unorm8x4 x) { cw_float4 r = {(float)x.v[0] / 255.0f, (float)x.v[1] / 255.0f, (float)x.v[2] / 255.0f, (float)x.v[3] / 255.0f}; return r; }
+static inline cw_f32_2 cw_vertex_unorm8x2_unpack(cw_vertex_unorm8x2 x) { cw_f32_2 r = {(float)x.v[0] / 255.0f, (float)x.v[1] / 255.0f}; return r; }
+static inline cw_f32_4 cw_vertex_unorm8x4_unpack(cw_vertex_unorm8x4 x) { cw_f32_4 r = {(float)x.v[0] / 255.0f, (float)x.v[1] / 255.0f, (float)x.v[2] / 255.0f, (float)x.v[3] / 255.0f}; return r; }
 static inline float cw_vertex_snorm8_unpack(cw_vertex_snorm8 x) { return cw__clampf((float)x.v / 127.0f, -1.0f, 1.0f); }
-static inline cw_float2 cw_vertex_snorm8x2_unpack(cw_vertex_snorm8x2 x) { cw_float2 r = {cw__clampf((float)x.v[0] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 127.0f, -1.0f, 1.0f)}; return r; }
-static inline cw_float4 cw_vertex_snorm8x4_unpack(cw_vertex_snorm8x4 x) { cw_float4 r = {cw__clampf((float)x.v[0] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[2] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[3] / 127.0f, -1.0f, 1.0f)}; return r; }
+static inline cw_f32_2 cw_vertex_snorm8x2_unpack(cw_vertex_snorm8x2 x) { cw_f32_2 r = {cw__clampf((float)x.v[0] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 127.0f, -1.0f, 1.0f)}; return r; }
+static inline cw_f32_4 cw_vertex_snorm8x4_unpack(cw_vertex_snorm8x4 x) { cw_f32_4 r = {cw__clampf((float)x.v[0] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[2] / 127.0f, -1.0f, 1.0f), cw__clampf((float)x.v[3] / 127.0f, -1.0f, 1.0f)}; return r; }
 static inline unsigned cw_vertex_uint16_unpack(cw_vertex_uint16 x) { return (unsigned)x.v; }
-static inline cw_uint2 cw_vertex_uint16x2_unpack(cw_vertex_uint16x2 x) { cw_uint2 r = {(unsigned)x.v[0], (unsigned)x.v[1]}; return r; }
-static inline cw_uint4 cw_vertex_uint16x4_unpack(cw_vertex_uint16x4 x) { cw_uint4 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2], (unsigned)x.v[3]}; return r; }
+static inline cw_u32_2 cw_vertex_uint16x2_unpack(cw_vertex_uint16x2 x) { cw_u32_2 r = {(unsigned)x.v[0], (unsigned)x.v[1]}; return r; }
+static inline cw_u32_4 cw_vertex_uint16x4_unpack(cw_vertex_uint16x4 x) { cw_u32_4 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2], (unsigned)x.v[3]}; return r; }
 static inline int cw_vertex_sint16_unpack(cw_vertex_sint16 x) { return (int)x.v; }
-static inline cw_int2 cw_vertex_sint16x2_unpack(cw_vertex_sint16x2 x) { cw_int2 r = {(int)x.v[0], (int)x.v[1]}; return r; }
-static inline cw_int4 cw_vertex_sint16x4_unpack(cw_vertex_sint16x4 x) { cw_int4 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2], (int)x.v[3]}; return r; }
+static inline cw_i32_2 cw_vertex_sint16x2_unpack(cw_vertex_sint16x2 x) { cw_i32_2 r = {(int)x.v[0], (int)x.v[1]}; return r; }
+static inline cw_i32_4 cw_vertex_sint16x4_unpack(cw_vertex_sint16x4 x) { cw_i32_4 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2], (int)x.v[3]}; return r; }
 static inline float cw_vertex_unorm16_unpack(cw_vertex_unorm16 x) { return (float)x.v / 65535.0f; }
-static inline cw_float2 cw_vertex_unorm16x2_unpack(cw_vertex_unorm16x2 x) { cw_float2 r = {(float)x.v[0] / 65535.0f, (float)x.v[1] / 65535.0f}; return r; }
-static inline cw_float4 cw_vertex_unorm16x4_unpack(cw_vertex_unorm16x4 x) { cw_float4 r = {(float)x.v[0] / 65535.0f, (float)x.v[1] / 65535.0f, (float)x.v[2] / 65535.0f, (float)x.v[3] / 65535.0f}; return r; }
+static inline cw_f32_2 cw_vertex_unorm16x2_unpack(cw_vertex_unorm16x2 x) { cw_f32_2 r = {(float)x.v[0] / 65535.0f, (float)x.v[1] / 65535.0f}; return r; }
+static inline cw_f32_4 cw_vertex_unorm16x4_unpack(cw_vertex_unorm16x4 x) { cw_f32_4 r = {(float)x.v[0] / 65535.0f, (float)x.v[1] / 65535.0f, (float)x.v[2] / 65535.0f, (float)x.v[3] / 65535.0f}; return r; }
 static inline float cw_vertex_snorm16_unpack(cw_vertex_snorm16 x) { return cw__clampf((float)x.v / 32767.0f, -1.0f, 1.0f); }
-static inline cw_float2 cw_vertex_snorm16x2_unpack(cw_vertex_snorm16x2 x) { cw_float2 r = {cw__clampf((float)x.v[0] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 32767.0f, -1.0f, 1.0f)}; return r; }
-static inline cw_float4 cw_vertex_snorm16x4_unpack(cw_vertex_snorm16x4 x) { cw_float4 r = {cw__clampf((float)x.v[0] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[2] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[3] / 32767.0f, -1.0f, 1.0f)}; return r; }
-static inline float cw_vertex_float16_unpack(cw_vertex_float16 x) { return cw_half_to_float(x.v); }
-static inline cw_float2 cw_vertex_float16x2_unpack(cw_vertex_float16x2 x) { cw_float2 r = {cw_half_to_float(x.v[0]), cw_half_to_float(x.v[1])}; return r; }
-static inline cw_float4 cw_vertex_float16x4_unpack(cw_vertex_float16x4 x) { cw_float4 r = {cw_half_to_float(x.v[0]), cw_half_to_float(x.v[1]), cw_half_to_float(x.v[2]), cw_half_to_float(x.v[3])}; return r; }
+static inline cw_f32_2 cw_vertex_snorm16x2_unpack(cw_vertex_snorm16x2 x) { cw_f32_2 r = {cw__clampf((float)x.v[0] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 32767.0f, -1.0f, 1.0f)}; return r; }
+static inline cw_f32_4 cw_vertex_snorm16x4_unpack(cw_vertex_snorm16x4 x) { cw_f32_4 r = {cw__clampf((float)x.v[0] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[1] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[2] / 32767.0f, -1.0f, 1.0f), cw__clampf((float)x.v[3] / 32767.0f, -1.0f, 1.0f)}; return r; }
+static inline float cw_vertex_float16_unpack(cw_vertex_float16 x) { return cw_f16_to_f32(x.v); }
+static inline cw_f32_2 cw_vertex_float16x2_unpack(cw_vertex_float16x2 x) { cw_f32_2 r = {cw_f16_to_f32(x.v[0]), cw_f16_to_f32(x.v[1])}; return r; }
+static inline cw_f32_4 cw_vertex_float16x4_unpack(cw_vertex_float16x4 x) { cw_f32_4 r = {cw_f16_to_f32(x.v[0]), cw_f16_to_f32(x.v[1]), cw_f16_to_f32(x.v[2]), cw_f16_to_f32(x.v[3])}; return r; }
 static inline float cw_vertex_float32_unpack(cw_vertex_float32 x) { return x.v; }
-static inline cw_float2 cw_vertex_float32x2_unpack(cw_vertex_float32x2 x) { cw_float2 r = {x.v[0], x.v[1]}; return r; }
-static inline cw_float3 cw_vertex_float32x3_unpack(cw_vertex_float32x3 x) { cw_float3 r = {x.v[0], x.v[1], x.v[2]}; return r; }
-static inline cw_float4 cw_vertex_float32x4_unpack(cw_vertex_float32x4 x) { cw_float4 r = {x.v[0], x.v[1], x.v[2], x.v[3]}; return r; }
+static inline cw_f32_2 cw_vertex_float32x2_unpack(cw_vertex_float32x2 x) { cw_f32_2 r = {x.v[0], x.v[1]}; return r; }
+static inline cw_f32_3 cw_vertex_float32x3_unpack(cw_vertex_float32x3 x) { cw_f32_3 r = {x.v[0], x.v[1], x.v[2]}; return r; }
+static inline cw_f32_4 cw_vertex_float32x4_unpack(cw_vertex_float32x4 x) { cw_f32_4 r = {x.v[0], x.v[1], x.v[2], x.v[3]}; return r; }
 static inline unsigned cw_vertex_uint32_unpack(cw_vertex_uint32 x) { return (unsigned)x.v; }
-static inline cw_uint2 cw_vertex_uint32x2_unpack(cw_vertex_uint32x2 x) { cw_uint2 r = {(unsigned)x.v[0], (unsigned)x.v[1]}; return r; }
-static inline cw_uint3 cw_vertex_uint32x3_unpack(cw_vertex_uint32x3 x) { cw_uint3 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2]}; return r; }
-static inline cw_uint4 cw_vertex_uint32x4_unpack(cw_vertex_uint32x4 x) { cw_uint4 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2], (unsigned)x.v[3]}; return r; }
+static inline cw_u32_2 cw_vertex_uint32x2_unpack(cw_vertex_uint32x2 x) { cw_u32_2 r = {(unsigned)x.v[0], (unsigned)x.v[1]}; return r; }
+static inline cw_u32_3 cw_vertex_uint32x3_unpack(cw_vertex_uint32x3 x) { cw_u32_3 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2]}; return r; }
+static inline cw_u32_4 cw_vertex_uint32x4_unpack(cw_vertex_uint32x4 x) { cw_u32_4 r = {(unsigned)x.v[0], (unsigned)x.v[1], (unsigned)x.v[2], (unsigned)x.v[3]}; return r; }
 static inline int cw_vertex_sint32_unpack(cw_vertex_sint32 x) { return (int)x.v; }
-static inline cw_int2 cw_vertex_sint32x2_unpack(cw_vertex_sint32x2 x) { cw_int2 r = {(int)x.v[0], (int)x.v[1]}; return r; }
-static inline cw_int3 cw_vertex_sint32x3_unpack(cw_vertex_sint32x3 x) { cw_int3 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2]}; return r; }
-static inline cw_int4 cw_vertex_sint32x4_unpack(cw_vertex_sint32x4 x) { cw_int4 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2], (int)x.v[3]}; return r; }
-static inline cw_float4 cw_vertex_unorm10_10_10_2_unpack(cw_vertex_unorm10_10_10_2 x) { cw_float4 r = {(float)(x.v & 1023u) / 1023.0f, (float)((x.v >> 10) & 1023u) / 1023.0f, (float)((x.v >> 20) & 1023u) / 1023.0f, (float)(x.v >> 30) / 3.0f}; return r; }
-static inline cw_float4 cw_vertex_unorm8x4_bgra_unpack(cw_vertex_unorm8x4_bgra x) { cw_float4 r = {x.v[2] / 255.0f, x.v[1] / 255.0f, x.v[0] / 255.0f, x.v[3] / 255.0f}; return r; }
-static inline cw_float4 cw_vertex_snorm10_10_10_2_unpack(cw_vertex_snorm10_10_10_2 x) { cw_float4 r = {cw__clampf((float)((int)(x.v << 22) >> 22) / 511.0f, -1.0f, 1.0f), cw__clampf((float)((int)(x.v << 12) >> 22) / 511.0f, -1.0f, 1.0f), cw__clampf((float)((int)(x.v << 2) >> 22) / 511.0f, -1.0f, 1.0f), cw__clampf((float)((int)x.v >> 30), -1.0f, 1.0f)}; return r; }
+static inline cw_i32_2 cw_vertex_sint32x2_unpack(cw_vertex_sint32x2 x) { cw_i32_2 r = {(int)x.v[0], (int)x.v[1]}; return r; }
+static inline cw_i32_3 cw_vertex_sint32x3_unpack(cw_vertex_sint32x3 x) { cw_i32_3 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2]}; return r; }
+static inline cw_i32_4 cw_vertex_sint32x4_unpack(cw_vertex_sint32x4 x) { cw_i32_4 r = {(int)x.v[0], (int)x.v[1], (int)x.v[2], (int)x.v[3]}; return r; }
+static inline cw_f32_4 cw_vertex_unorm10_10_10_2_unpack(cw_vertex_unorm10_10_10_2 x) { cw_f32_4 r = {(float)(x.v & 1023u) / 1023.0f, (float)((x.v >> 10) & 1023u) / 1023.0f, (float)((x.v >> 20) & 1023u) / 1023.0f, (float)(x.v >> 30) / 3.0f}; return r; }
+static inline cw_f32_4 cw_vertex_unorm8x4_bgra_unpack(cw_vertex_unorm8x4_bgra x) { cw_f32_4 r = {x.v[2] / 255.0f, x.v[1] / 255.0f, x.v[0] / 255.0f, x.v[3] / 255.0f}; return r; }
+static inline cw_f32_4 cw_vertex_snorm10_10_10_2_unpack(cw_vertex_snorm10_10_10_2 x) { cw_f32_4 r = {cw__clampf((float)((int)(x.v << 22) >> 22) / 511.0f, -1.0f, 1.0f), cw__clampf((float)((int)(x.v << 12) >> 22) / 511.0f, -1.0f, 1.0f), cw__clampf((float)((int)(x.v << 2) >> 22) / 511.0f, -1.0f, 1.0f), cw__clampf((float)((int)x.v >> 30), -1.0f, 1.0f)}; return r; }
 #endif
 #define cw_vertex_unpack(x) _Generic((x), \
     cw_vertex_uint8: cw_vertex_uint8_unpack, \
