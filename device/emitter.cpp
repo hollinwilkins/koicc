@@ -39,17 +39,17 @@ uint64_t roundUp(uint64_t A, uint64_t V) { return (V + A - 1) / A * A; }
 // Names of the device built-ins (see cwua.h) and their WGSL private variables.
 const std::map<std::string, std::string> &builtinVars() {
   static const std::map<std::string, std::string> M = {
-      {"__cwua_builtin_global_id", "cw_global_id"},
-      {"__cwua_builtin_local_id", "cw_local_id"},
-      {"__cwua_builtin_workgroup_id", "cw_workgroup_id"},
-      {"__cwua_builtin_num_workgroups", "cw_num_workgroups"},
-      {"__cwua_builtin_local_index", "cw_local_index"},
-      {"__cwua_builtin_vertex_index", "cw_vertex_index"},
-      {"__cwua_builtin_instance_index", "cw_instance_index"},
-      {"__cwua_builtin_frag_coord", "cw_frag_coord"},
-      {"__cwua_builtin_front_facing", "cw_front_facing"},
-      {"__cwua_builtin_sample_index", "cw_sample_index"},
-      {"__cwua_builtin_sample_mask", "cw_sample_mask"},
+      {"__cw_builtin_global_id", "cw_global_id"},
+      {"__cw_builtin_local_id", "cw_local_id"},
+      {"__cw_builtin_workgroup_id", "cw_workgroup_id"},
+      {"__cw_builtin_num_workgroups", "cw_num_workgroups"},
+      {"__cw_builtin_local_index", "cw_local_index"},
+      {"__cw_builtin_vertex_index", "cw_vertex_index"},
+      {"__cw_builtin_instance_index", "cw_instance_index"},
+      {"__cw_builtin_frag_coord", "cw_frag_coord"},
+      {"__cw_builtin_front_facing", "cw_front_facing"},
+      {"__cw_builtin_sample_index", "cw_sample_index"},
+      {"__cw_builtin_sample_mask", "cw_sample_mask"},
   };
   return M;
 }
@@ -62,11 +62,11 @@ unsigned builtinStage(const std::string &W) {
     return StageFragment;
   return StageCompute;
 }
-std::string builtinCName(const std::string &W) { return W[0] == '!' ? W.substr(1) : "cwua_" + W.substr(3); }
+std::string builtinCName(const std::string &W) { return W[0] == '!' ? W.substr(1) : "cw_" + W.substr(3); }
 // Intrinsics WGSL allows in fragment shaders only: discard, derivatives and
 // sampling with implicit derivatives.
 bool fragmentOnly(StringRef N) {
-  return N == "cwua_discard" || N.contains("_dpdx") || N.contains("_dpdy") || N.contains("_fwidth") ||
+  return N == "cw_discard" || N.contains("_dpdx") || N.contains("_dpdy") || N.contains("_fwidth") ||
          N.ends_with("_sample") || N.ends_with("_sample_bias") || N.ends_with("_sample_compare");
 }
 const char *stageName(unsigned S) {
@@ -92,14 +92,14 @@ const HandleInfo *handleInfo(QualType T) {
     const char *Pfx[] = {"", "i", "u"}, *Sc[] = {"f32", "i32", "u32"};
     for (int c = 0; c < 3; ++c)
       for (auto &k : Sampled)
-        R[std::string("cwua_") + Pfx[c] + k.C] = {PTexture, std::string(k.W) + "<" + Sc[c] + ">", k.Dim,
+        R[std::string("cw_") + Pfx[c] + k.C] = {PTexture, std::string(k.W) + "<" + Sc[c] + ">", k.Dim,
                                                   (unsigned)(c + 1), k.MS ? (unsigned)PFMultisampled : 0u};
     const K Depth[] = {{"depth_texture2d", "texture_depth_2d", 2, false},
                        {"depth_texture2d_array", "texture_depth_2d_array", 3, false},
                        {"depth_texture_cube", "texture_depth_cube", 4, false},
                        {"depth_texture_cube_array", "texture_depth_cube_array", 5, false},
                        {"depth_texture2d_ms", "texture_depth_multisampled_2d", 2, true}};
-    for (auto &k : Depth) R[std::string("cwua_") + k.C] = {PTexture, k.W, k.Dim, 4, k.MS ? (unsigned)PFMultisampled : 0u};
+    for (auto &k : Depth) R[std::string("cw_") + k.C] = {PTexture, k.W, k.Dim, 4, k.MS ? (unsigned)PFMultisampled : 0u};
     const K Storage[] = {{"storage_texture1d", "texture_storage_1d", 1, false},
                          {"storage_texture2d", "texture_storage_2d", 2, false},
                          {"storage_texture2d_array", "texture_storage_2d_array", 3, false},
@@ -109,11 +109,11 @@ const HandleInfo *handleInfo(QualType T) {
       for (auto &k : Storage) {
         HandleInfo H{PStorageTexture, k.W, k.Dim, 0, 0};
         H.Chan = Ch[c];
-        R[std::string("cwua_") + Pfx[c] + k.C] = H;
+        R[std::string("cw_") + Pfx[c] + k.C] = H;
       }
-    R["cwua_sampler"] = {PSampler, "sampler", 0, 0, 0};
-    R["cwua_sampler_comparison"] = {PSampler, "sampler_comparison", 0, 0, PFComparison};
-    R["cwua_texture"] = {0, "", 0, 0, 0}; // the generic host handle
+    R["cw_sampler"] = {PSampler, "sampler", 0, 0, 0};
+    R["cw_sampler_comparison"] = {PSampler, "sampler_comparison", 0, 0, PFComparison};
+    R["cw_texture"] = {0, "", 0, 0, 0}; // the generic host handle
     return R;
   }();
   while (!T.isNull()) {
@@ -133,7 +133,7 @@ bool isHandleType(QualType T) {
   if (auto *PT = T.getCanonicalType()->getAs<PointerType>())
     if (auto *RT = PT->getPointeeType()->getAs<RecordType>()) {
       StringRef N = RT->getDecl()->getName();
-      return N == "cwua__texture" || N == "cwua__sampler";
+      return N == "cw__texture" || N == "cw__sampler";
     }
   return false;
 }
@@ -154,7 +154,7 @@ char storageFormatChan(const std::string &F) {
   return It == M.end() ? 0 : It->second;
 }
 
-// Vertex formats for cwua_vertex_field(fmt): host size and alignment of the
+// Vertex formats for cw_vertex_field(fmt): host size and alignment of the
 // storage type (cwua/graphics.h).
 bool vertexFormatHost(const std::string &F, unsigned &Size, unsigned &Align) {
   static const std::map<std::string, std::pair<unsigned, unsigned>> M = [] {
@@ -207,7 +207,7 @@ const char Prelude[] = "// Generated by the CWUA runtime.\n"
                        "var<private> cw_sample_mask: u32;\n\n";
 
 // CWUA's vector and matrix types (cwua/vec.h) and their WGSL equivalents.
-// Packed types (cwua_uchar4, ...) are one u32 word on the device; their
+// Packed types (cw_uchar4, ...) are one u32 word on the device; their
 // components are bit fields of PackBits bits.
 struct VecInfo {
   const char *Wgsl;
@@ -218,21 +218,21 @@ struct VecInfo {
 };
 const VecInfo *vecInfo(const RecordDecl *RD) {
   static const std::map<std::string, VecInfo> M = {
-      {"cwua_float2", {"vec2<f32>", 8, 8, false, false}},    {"cwua_float3", {"vec3<f32>", 12, 16, false, false}},
-      {"cwua_float4", {"vec4<f32>", 16, 16, false, false}},  {"cwua_int2", {"vec2<i32>", 8, 8, false, false}},
-      {"cwua_int3", {"vec3<i32>", 12, 16, false, false}},    {"cwua_int4", {"vec4<i32>", 16, 16, false, false}},
-      {"cwua_uint2", {"vec2<u32>", 8, 8, false, false}},     {"cwua_uint3", {"vec3<u32>", 12, 16, false, false}},
-      {"cwua_uint4", {"vec4<u32>", 16, 16, false, false}},   {"cwua_half2", {"vec2<f16>", 4, 4, true, false}},
-      {"cwua_half3", {"vec3<f16>", 6, 8, true, false}},      {"cwua_half4", {"vec4<f16>", 8, 8, true, false}},
-      {"cwua_float2x2", {"mat2x2<f32>", 16, 8, false, true}}, {"cwua_float3x3", {"mat3x3<f32>", 48, 16, false, true}},
-      {"cwua_float4x4", {"mat4x4<f32>", 64, 16, false, true}},
-      {"cwua_uchar4", {"u32", 4, 4, false, false, 8, false}}, {"cwua_char4", {"u32", 4, 4, false, false, 8, true}},
-      {"cwua_ushort2", {"u32", 4, 4, false, false, 16, false}}, {"cwua_short2", {"u32", 4, 4, false, false, 16, true}},
+      {"cw_float2", {"vec2<f32>", 8, 8, false, false}},    {"cw_float3", {"vec3<f32>", 12, 16, false, false}},
+      {"cw_float4", {"vec4<f32>", 16, 16, false, false}},  {"cw_int2", {"vec2<i32>", 8, 8, false, false}},
+      {"cw_int3", {"vec3<i32>", 12, 16, false, false}},    {"cw_int4", {"vec4<i32>", 16, 16, false, false}},
+      {"cw_uint2", {"vec2<u32>", 8, 8, false, false}},     {"cw_uint3", {"vec3<u32>", 12, 16, false, false}},
+      {"cw_uint4", {"vec4<u32>", 16, 16, false, false}},   {"cw_half2", {"vec2<f16>", 4, 4, true, false}},
+      {"cw_half3", {"vec3<f16>", 6, 8, true, false}},      {"cw_half4", {"vec4<f16>", 8, 8, true, false}},
+      {"cw_float2x2", {"mat2x2<f32>", 16, 8, false, true}}, {"cw_float3x3", {"mat3x3<f32>", 48, 16, false, true}},
+      {"cw_float4x4", {"mat4x4<f32>", 64, 16, false, true}},
+      {"cw_uchar4", {"u32", 4, 4, false, false, 8, false}}, {"cw_char4", {"u32", 4, 4, false, false, 8, true}},
+      {"cw_ushort2", {"u32", 4, 4, false, false, 16, false}}, {"cw_short2", {"u32", 4, 4, false, false, 16, true}},
       // Packed vertex formats (cwua/graphics.h): opaque words.
-      {"cwua_unorm8x4", {"u32", 4, 4, false, false}},   {"cwua_snorm8x4", {"u32", 4, 4, false, false}},
-      {"cwua_unorm16x2", {"u32", 4, 4, false, false}},  {"cwua_snorm16x2", {"u32", 4, 4, false, false}},
-      {"cwua_unorm10_10_10_2", {"u32", 4, 4, false, false}},
-      {"cwua_unorm16x4", {"vec2<u32>", 8, 8, false, false}}, {"cwua_snorm16x4", {"vec2<u32>", 8, 8, false, false}},
+      {"cw_unorm8x4", {"u32", 4, 4, false, false}},   {"cw_snorm8x4", {"u32", 4, 4, false, false}},
+      {"cw_unorm16x2", {"u32", 4, 4, false, false}},  {"cw_snorm16x2", {"u32", 4, 4, false, false}},
+      {"cw_unorm10_10_10_2", {"u32", 4, 4, false, false}},
+      {"cw_unorm16x4", {"vec2<u32>", 8, 8, false, false}}, {"cw_snorm16x4", {"vec2<u32>", 8, 8, false, false}},
   };
   auto It = M.find(RD->getName().str());
   return It == M.end() ? nullptr : &It->second;
@@ -385,7 +385,7 @@ public:
           if (TN == "size_t" || TN == "ssize_t" || TN == "uintptr_t" || TN == "ptrdiff_t" || TN == "intptr_t") {
             bool U = TN == "size_t" || TN == "uintptr_t";
             err(L, "'" + TN + "' is 64-bit on this host, which device code does not support; use '" +
-                       (U ? "cwua_size" : "cwua_ptrdiff") + "' (32-bit on the host and the device)");
+                       (U ? "cw_size" : "cw_ptrdiff") + "' (32-bit on the host and the device)");
             return U ? "u32" : "i32";
           }
         }
@@ -479,9 +479,9 @@ public:
   // (for buffers and kernel arguments) with @size/@align where they differ;
   // the struct is marked unshareable if no attributes can make them match.
   std::string structType(RecordDecl *RD, SourceLocation L) {
-    if (RD->getName().starts_with("cwua_vertex_")) { // vertex format storage
+    if (RD->getName().starts_with("cw_vertex_")) { // vertex format storage
       err(L, "'" + RD->getName().str() + "' values exist only in vertex attribute records in device code; read the "
-                 "field with cwua_vertex_unpack");
+                 "field with cw_vertex_unpack");
       return "u32";
     }
     if (auto It = StructName.find(RD); It != StructName.end()) {
@@ -568,7 +568,7 @@ public:
     SL.Size = HostSize;
     SL.Align = MaxA;
     if (HasVertexField)
-      SL.Bad = "it has cwua_vertex_field members, which only vertex attribute records can have";
+      SL.Bad = "it has cw_vertex_field members, which only vertex attribute records can have";
 
     std::string Body;
     for (size_t i = 0; i < NF; ++i) {
@@ -1155,11 +1155,11 @@ public:
     return "0i";
   }
 
-  bool AllowVertexField = false; // inside cwua_vertex_unpack
+  bool AllowVertexField = false; // inside cw_vertex_unpack
   std::string field(const MemberExpr *ME) {
     if (auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl()); FD && !AllowVertexField &&
                                                                hasOwnAnnotation(FD, NVertexFormat))
-      err(ME->getExprLoc(), "read cwua_vertex_field members with cwua_vertex_unpack(" +
+      err(ME->getExprLoc(), "read cw_vertex_field members with cw_vertex_unpack(" +
                                 std::string(ME->isArrow() ? "p->" : "r.") + FD->getName().str() + ")");
     QualType BT = ME->getBase()->getType();
     if (ME->isArrow()) BT = BT->getPointeeType();
@@ -1167,12 +1167,12 @@ public:
     if (isWrapType(BT)) return ""; // p.bits is the word(s) itself
     return isVecType(BT) ? "." + F : ".m_" + F;
   }
-  // The packed vertex-format types (cwua_unorm8x4, ...): one or two opaque words.
+  // The packed vertex-format types (cw_unorm8x4, ...): one or two opaque words.
   static bool isWrapType(QualType T) {
     if (auto *RT = T.getCanonicalType()->getAs<RecordType>()) {
       StringRef N = RT->getDecl()->getName();
-      return N == "cwua_unorm8x4" || N == "cwua_snorm8x4" || N == "cwua_unorm16x2" || N == "cwua_snorm16x2" ||
-             N == "cwua_unorm16x4" || N == "cwua_snorm16x4" || N == "cwua_unorm10_10_10_2";
+      return N == "cw_unorm8x4" || N == "cw_snorm8x4" || N == "cw_unorm16x2" || N == "cw_snorm16x2" ||
+             N == "cw_unorm16x4" || N == "cw_snorm16x4" || N == "cw_unorm10_10_10_2";
     }
     return false;
   }
@@ -1244,7 +1244,7 @@ public:
   static const char *SmallStoreMsg() {
     return "storing a single byte or 16-bit value is not supported in device code: GPU memory is written in "
            "32-bit words, so stores by neighboring invocations would overwrite each other. Store whole words "
-           "through a packed type (cwua_uchar4, cwua_ushort2, ...), or use _Atomic unsigned char/short with "
+           "through a packed type (cw_uchar4, cw_ushort2, ...), or use _Atomic unsigned char/short with "
            "atomic_store_explicit";
   }
 
@@ -1756,22 +1756,22 @@ public:
     }
     Kind K = kindOf(FD);
     if (K == KCompute) {
-      err(L, "kernels cannot be called directly; use cwua_launch");
+      err(L, "kernels cannot be called directly; use cw_launch");
       return "0i";
     }
     if (K == KVertex || K == KFragment) {
-      err(L, "shaders cannot be called; draw them with cwua_draw");
+      err(L, "shaders cannot be called; draw them with cw_draw");
       return "0i";
     }
     std::string Intr;
     bool IsIntr = hasAnnotation(FD, NIntrinsic, &Intr);
-    if (IsIntr && FD->getName().starts_with("cwua_vertex_") && FD->getName().ends_with("_unpack") &&
+    if (IsIntr && FD->getName().starts_with("cw_vertex_") && FD->getName().ends_with("_unpack") &&
         C->getNumArgs() == 1) { // the attribute already holds the converted value
       const Expr *AE = skipParens(C->getArg(0)->IgnoreImpCasts());
       auto *ME = dyn_cast<MemberExpr>(AE);
       auto *VF = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
       if (!VF || !hasOwnAnnotation(VF, NVertexFormat)) {
-        err(L, "cwua_vertex_unpack takes a cwua_vertex_field member of a vertex attribute record (v->field)");
+        err(L, "cw_vertex_unpack takes a cw_vertex_field member of a vertex attribute record (v->field)");
         return "0i";
       }
       AllowVertexField = true;
@@ -1848,7 +1848,7 @@ public:
     }
     if (!isSmall(C->getType())) type(C->getType(), L);
     if (IsIntr && fragmentOnly(FD->getName())) CurBuiltins.insert("!" + FD->getName().str());
-    if (IsIntr) { // "cwua_intrinsic:<template>" with $0, $1, ...
+    if (IsIntr) { // "cw_intrinsic:<template>" with $0, $1, ...
       std::string T = Intr.substr(strlen(NIntrinsic) + 1), R;
       for (size_t N = 0; N < A.size(); ++N) { // an argument used twice is evaluated once
         std::string Tok = "$" + std::to_string(N);
@@ -1897,11 +1897,11 @@ public:
     };
     // No WGSL built-in: the cwua/math.h implementation.
     static const std::map<std::string, std::string> Impl = {
-        {"expm1f", "cwua_safe_expm1f"}, {"log10f", "cwua_safe_log10f"}, {"log1pf", "cwua_safe_log1pf"},
-        {"cbrtf", "cwua_safe_cbrtf"},   {"hypotf", "cwua_safe_hypotf"}, {"erff", "cwua_safe_erff"},
-        {"erfcf", "cwua_safe_erfcf"},   {"tgammaf", "cwua_safe_tgammaf"}, {"lgammaf", "cwua_safe_lgammaf"},
-        {"roundf", "cwua__roundf"},     {"fmodf", "cwua__fmodf"},       {"remainderf", "cwua__remainderf"},
-        {"nextafterf", "cwua__nextafterf"}, {"fdimf", "cwua__fdimf"},
+        {"expm1f", "cw_safe_expm1f"}, {"log10f", "cw_safe_log10f"}, {"log1pf", "cw_safe_log1pf"},
+        {"cbrtf", "cw_safe_cbrtf"},   {"hypotf", "cw_safe_hypotf"}, {"erff", "cw_safe_erff"},
+        {"erfcf", "cw_safe_erfcf"},   {"tgammaf", "cw_safe_tgammaf"}, {"lgammaf", "cw_safe_lgammaf"},
+        {"roundf", "cw__roundf"},     {"fmodf", "cw__fmodf"},       {"remainderf", "cw__remainderf"},
+        {"nextafterf", "cw__nextafterf"}, {"fdimf", "cw__fdimf"},
     };
     static const std::set<std::string> Classify = {"isnan", "isinf", "isinf_sign", "isfinite", "isnormal",
                                                    "signbit", "signbitf"};
@@ -2418,7 +2418,7 @@ public:
     const HandleInfo *H = handleInfo(P->getType());
     SourceLocation L = P->getLocation();
     if (!H || !H->Kind) {
-      err(L, "texture and sampler parameters need a specific type, such as cwua_texture2d or cwua_sampler");
+      err(L, "texture and sampler parameters need a specific type, such as cw_texture2d or cw_sampler");
       return "sampler";
     }
     std::string Fmt;
@@ -2436,7 +2436,7 @@ public:
     if (!C) err(L, "'" + Fmt + "' is not a storage texture format");
     else if (C != H->Chan)
       err(L, "format '" + Fmt + "' holds " + (C == 'f' ? "float" : C == 'i' ? "signed integer" : "unsigned integer") +
-                 " texels; use cwua_" + (C == 'f' ? "" : C == 'i' ? "i" : "u") + "storage_texture" +
+                 " texels; use cw_" + (C == 'f' ? "" : C == 'i' ? "i" : "u") + "storage_texture" +
                  H->Wgsl.substr(strlen("texture_storage_")));
     unsigned A = storageAccess(P);
     return H->Wgsl + "<" + Fmt + ", " + (A == (PFRead | PFWrite) ? "read_write" : A == PFRead ? "read" : "write") + ">";
@@ -2520,7 +2520,7 @@ public:
       case BuiltinType::Long: return "long";
       case BuiltinType::ULong: return "unsigned long";
       case BuiltinType::Float: return "float";
-      case BuiltinType::Float16: case BuiltinType::Half: return "cwua_half";
+      case BuiltinType::Float16: case BuiltinType::Half: return "cw_half";
       default: return "int";
       }
     }
@@ -2528,7 +2528,7 @@ public:
     if (!RT) return "int";
     RecordDecl *RD = RT->getDecl();
     if (vecInfo(RD)) return RD->getName().str();
-    std::string N = "cwua__s_" + type(T, L);
+    std::string N = "cw__s_" + type(T, L);
     if (StubTypeDone.insert(N).second) {
       const ASTRecordLayout &RL = Ctx.getASTRecordLayout(RD);
       std::string Def = "struct " + N + " {";
@@ -2554,7 +2554,7 @@ public:
   // ---- entry points: kernels and shaders
 
   // Field offsets and stride of a vertex attribute record (the host layout:
-  // cwua_vertex_field members have their storage types in both passes).
+  // cw_vertex_field members have their storage types in both passes).
   bool recordLayout(const RecordDecl *RD, std::vector<uint64_t> &Off, uint64_t &Stride) {
     const ASTRecordLayout &RL = Ctx.getASTRecordLayout(RD);
     for (unsigned i = 0; i < RL.getFieldCount(); ++i) Off.push_back(RL.getFieldOffset(i) / 8);
@@ -2597,8 +2597,8 @@ public:
         A.push_back({"float32x" + std::to_string(N), "vec" + std::to_string(N) + "<f32>", i * Stride});
       return true;
     }
-    err(L, "type '" + T.getAsString() + "' has no vertex format; use a 32-bit scalar, vector or matrix, cwua_half2/4, "
-           "a packed type, or cwua_vertex_field(format)");
+    err(L, "type '" + T.getAsString() + "' has no vertex format; use a 32-bit scalar, vector or matrix, cw_half2/4, "
+           "a packed type, or cw_vertex_field(format)");
     return false;
   }
 
@@ -2712,7 +2712,7 @@ public:
       if (Depth || Mask) err(FL, "__frag_depth__ and __sample_mask__ apply to fragment shader outputs");
       if (Pos) {
         ++NPos;
-        if (X.Type != "vec4<f32>") err(FL, "the __position__ field must be a cwua_float4");
+        if (X.Type != "vec4<f32>") err(FL, "the __position__ field must be a cw_float4");
         if (Interp) err(FL, "the __position__ field is not interpolated like other fields");
         X.Attr = std::string("@builtin(position)") + (Inv ? " @invariant" : "");
         X.Position = true;
@@ -2734,7 +2734,7 @@ public:
     }
     if (!FragOut && NPos != 1)
       err(L, NPos ? "a shader input/output struct has one __position__ field"
-                  : "the vertex shader's output struct needs a cwua_float4 field marked __position__ (the clip-space "
+                  : "the vertex shader's output struct needs a cw_float4 field marked __position__ (the clip-space "
                     "position)");
     return R;
   }
@@ -2762,11 +2762,11 @@ public:
       if (!FD->getReturnType()->isVoidType()) err(L, "kernels must return void");
       std::string Wg;
       if (hasAnnotation(FD, NWorkgroupSize, &Wg))
-        sscanf(Wg.c_str(), "cwua_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
+        sscanf(Wg.c_str(), "cw_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
       else
-        err(L, "kernel '" + K.Name + "' needs a cwua_workgroup_size(x, y, z) attribute");
+        err(L, "kernel '" + K.Name + "' needs a cw_workgroup_size(x, y, z) attribute");
     } else if (hasAnnotation(FD, NWorkgroupSize)) {
-      err(L, "cwua_workgroup_size applies to kernels only");
+      err(L, "cw_workgroup_size applies to kernels only");
     }
     ShaderParts SP;
 
@@ -2778,14 +2778,14 @@ public:
     uint64_t End = 0, MaxA = 4;
     if (Stage == StageFragment) {
       const char *Msg = "the first parameter of a fragment shader is its input, the vertex shader's return type (a "
-                        "cwua_float4 position or a struct with a __position__ field)";
+                        "cw_float4 position or a struct with a __position__ field)";
       if (FD->getNumParams() == 0) err(L, Msg);
       else {
         const ParmVarDecl *P = FD->getParamDecl(0);
         First = 1;
         QualType T = P->getType();
         auto *RT = T->getAs<RecordType>();
-        bool Float4 = RT && RT->getDecl()->getName() == "cwua_float4";
+        bool Float4 = RT && RT->getDecl()->getName() == "cw_float4";
         if (!RT || (vecInfo(RT->getDecl()) && !Float4) || hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance))
           err(P->getLocation(), Msg);
         else {
@@ -2820,7 +2820,7 @@ public:
         PI.WgslType = handleType(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Kind == PSampler ? "cwua_sampler" : "cwua_texture";
+        PI.CType = H->Kind == PSampler ? "cw_sampler" : "cw_texture";
         PI.Offset = NHandle;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;
@@ -2892,10 +2892,10 @@ public:
       SP.Ret = RQ;
       if (Stage == StageVertex) {
         auto *RRT = RQ->getAs<RecordType>();
-        bool Float4 = RRT && RRT->getDecl()->getName() == "cwua_float4";
+        bool Float4 = RRT && RRT->getDecl()->getName() == "cw_float4";
         if (!RRT || (vecInfo(RRT->getDecl()) && !Float4))
-          err(L, "a vertex shader returns its output: a cwua_float4 clip-space position, or a struct with a "
-                 "cwua_float4 field marked __position__");
+          err(L, "a vertex shader returns its output: a cw_float4 clip-space position, or a struct with a "
+                 "cw_float4 field marked __position__");
         else if (!Float4) ioFields(RQ, false, L);
         K.IoType = RT;
       } else if (!RT.empty()) {
@@ -2963,7 +2963,7 @@ public:
         M += "@vertex\nfn cw_main(@builtin(vertex_index) cw_vi: u32, @builtin(instance_index) cw_ii: u32" +
              SP.AttrIO + ") -> " + Ret + " {\n" +
              "  cw_vertex_index = cw_vi; cw_instance_index = cw_ii;\n"
-             "  cw_num_workgroups = vec3<u32>(cw_vi >> 31u);\n" + // opaque zero (cwua__opaque)
+             "  cw_num_workgroups = vec3<u32>(cw_vi >> 31u);\n" + // opaque zero (cw__opaque)
              SP.AttrAssign + Make + "}\n";
       } else {
         bool InStruct = !SP.In.isNull() && SP.In->getAs<RecordType>() && !vecInfo(SP.In->getAs<RecordType>()->getDecl());
@@ -3116,7 +3116,7 @@ public:
     return M;
   }
 
-  // Template instantiation, as the runtime does it (see CWUA__TEMPLATE in
+  // Template instantiation, as the runtime does it (see CW__TEMPLATE in
   // cwua/internal.h).
   static bool targLocal(const std::string &A, std::string &Ty, std::string &Ex) {
     if (A.compare(0, 2, "F:") != 0) return false;
@@ -3212,7 +3212,7 @@ public:
     std::string R = std::regex_replace(M, Fn, "'$1'");
     R = std::regex_replace(R, Var, "'$1'");
     R = std::regex_replace(R, St, "'$1'");
-    R = std::regex_replace(R, Bi, "'cwua_$1'");
+    R = std::regex_replace(R, Bi, "'cw_$1'");
     std::smatch Mt;
     std::string Out;
     while (std::regex_search(R, Mt, Buf)) {
@@ -3286,21 +3286,21 @@ public:
     if (auto *FD = C->getDirectCallee()) {
       Kind K = kindOf(FD);
       if (K == KCompute)
-        E.err(C->getExprLoc(), "kernels cannot be called directly; use cwua_launch(kernel, groups, ...)");
+        E.err(C->getExprLoc(), "kernels cannot be called directly; use cw_launch(kernel, groups, ...)");
       else if (K == KVertex || K == KFragment)
-        E.err(C->getExprLoc(), "shaders cannot be called directly; draw them with cwua_draw");
+        E.err(C->getExprLoc(), "shaders cannot be called directly; draw them with cw_draw");
       else if (!onHost(K))
         E.err(C->getExprLoc(), "cannot call __device__ function '" + FD->getName().str() + "' from host code");
     }
     return true;
   }
-  // __typeof__(vs (args)) in cwua_draw names the vertex shader's output type
+  // __typeof__(vs (args)) in cw_draw names the vertex shader's output type
   // without calling it.
   bool TraverseTypeOfExprTypeLoc(TypeOfExprTypeLoc) { return true; }
   bool TraverseTypeOfExprType(TypeOfExprType *) { return true; }
   bool VisitDeclRefExpr(DeclRefExpr *D) {
     if (builtinVars().count(D->getDecl()->getName().str()))
-      E.err(D->getLocation(), "device built-ins (cwua_global_id etc.) cannot be used in host code");
+      E.err(D->getLocation(), "device built-ins (cw_global_id etc.) cannot be used in host code");
     if (auto *VD = dyn_cast<VarDecl>(D->getDecl()); VD && hasAnnotation(VD, NWorkgroup))
       E.err(D->getLocation(), "__workgroup__ variables cannot be used in host code");
     return true;
@@ -3331,7 +3331,7 @@ public:
     const FunctionDecl *FD = C->getDirectCallee();
     if (!FD) return true;
     StringRef N = FD->getName();
-    if (N.starts_with("cwua_") && N.contains("storage_texture") && C->getNumArgs() > 0) {
+    if (N.starts_with("cw_") && N.contains("storage_texture") && C->getNumArgs() > 0) {
       if (const ParmVarDecl *P = storageParam(C->getArg(0))) {
         Parent.emplace(P, P);
         if (N.ends_with("_load")) Bits[P] |= PFRead;

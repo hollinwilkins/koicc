@@ -233,12 +233,12 @@ def cmd_driver(a):
         with open(os.path.join(src, name), "w") as f:
             f.write(text)
 
-    write("k.h", "#include <cwua.h>\n__compute__ cwua_workgroup_size(1, 1, 1) void k(int *p);\n")
-    write("k.c", '#include "k.h"\n__compute__ cwua_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 7; }\n')
+    write("k.h", "#include <cwua.h>\n__compute__ cw_workgroup_size(1, 1, 1) void k(int *p);\n")
+    write("k.c", '#include "k.h"\n__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 7; }\n')
     write("main.c", '#include "k.h"\n#include <stdio.h>\nint main(void) {\n'
-          '  int *d, h = 0;\n  if (cwua_init_default(NULL)) return 2;\n'
-          '  cwua_malloc((void **)&d, 4);\n  cwua_launch(k, cwua_dim3_make(1, 1, 1), d);\n'
-          '  cwua_memcpy(&h, d, 4);\n  printf("h=%d\\n", h);\n  return h != 7;\n}\n')
+          '  int *d, h = 0;\n  if (cw_init_default(NULL)) return 2;\n'
+          '  cw_malloc((void **)&d, 4);\n  cw_launch(k, cw_dim3_make(1, 1, 1), d);\n'
+          '  cw_memcpy(&h, d, 4);\n  printf("h=%d\\n", h);\n  return h != 7;\n}\n')
     write("bad.c", "#include <cwua.h>\n__device__ double f(double x) { return x; }\n")
 
     # Dependency files land next to the real object and name it as target.
@@ -253,7 +253,7 @@ def cmd_driver(a):
 
     # -E and -S go straight to the host compiler.
     r = sh([cc, "-E", os.path.join(src, "k.c")], capture=True)
-    assert "cwua_launch" not in r.stdout and "void k(int *p)" in r.stdout
+    assert "cw_launch" not in r.stdout and "void k(int *p)" in r.stdout
     sh([cc, "-S", os.path.join(src, "k.c"), "-o", os.path.join(work, "k.s")])
     assert os.path.exists(os.path.join(work, "k.s"))
 

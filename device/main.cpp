@@ -3,7 +3,7 @@
 //   cwua-device [-cwua-out=foo.stub.c] [clang driver flags] foo.c
 //
 // Takes ordinary clang driver flags, always adds -fsyntax-only,
-// -D__CWUA_DEVICE__ and native half-precision arithmetic, and runs the CWUA device pass in-process. Without
+// -D__CW_DEVICE__ and native half-precision arithmetic, and runs the CWUA device pass in-process. Without
 // -cwua-out only diagnostics are produced (useful with -Xclang -verify).
 #include "cwua_device.h"
 #include "clang/Basic/DiagnosticOptions.h"
@@ -59,8 +59,8 @@ int main(int argc, char **argv) {
     Args.push_back(ResourceDir.c_str());
   }
   Args.push_back("-fsyntax-only");
-  Args.push_back("-D__CWUA_DEVICE__");
-  // cwua_half is __fp16 on targets without _Float16 (wasm32); make it a real
+  Args.push_back("-D__CW_DEVICE__");
+  // cw_half is __fp16 on targets without _Float16 (wasm32); make it a real
   // arithmetic type there, like _Float16.
   for (const char *A : {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns"})
     Args.push_back(A);

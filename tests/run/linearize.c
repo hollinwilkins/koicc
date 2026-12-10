@@ -49,9 +49,9 @@ __host__ __device__ static float fields(int x) {
   return r.f + g * 2.0f + (float)(r.v[0] + r.v[1] * 10 + r.v[2] * 100 + i);
 }
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void linearize(int *out_i, float *out_f, int *slots, int n) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i >= n) return;
   out_i[4 * i] = chain(i);
   out_i[4 * i + 1] = logic(i);
@@ -67,17 +67,17 @@ int main(void) {
   enum { N = 100 };
   static int oi[4 * N], slots[2 * N];
   static float of[N];
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   int *di, *ds;
   float *df;
-  OK(cwua_malloc((void **)&di, sizeof oi));
-  OK(cwua_malloc((void **)&df, sizeof of));
-  OK(cwua_malloc((void **)&ds, sizeof slots));
-  OK(cwua_memset(ds, 0, sizeof slots));
-  OK(cwua_launch(linearize, cwua_dim3_make((N + 63) / 64, 1, 1), di, df, ds, N));
-  OK(cwua_memcpy(oi, di, sizeof oi));
-  OK(cwua_memcpy(of, df, sizeof of));
-  OK(cwua_memcpy(slots, ds, sizeof slots));
+  OK(cw_malloc((void **)&di, sizeof oi));
+  OK(cw_malloc((void **)&df, sizeof of));
+  OK(cw_malloc((void **)&ds, sizeof slots));
+  OK(cw_memset(ds, 0, sizeof slots));
+  OK(cw_launch(linearize, cw_dim3_make((N + 63) / 64, 1, 1), di, df, ds, N));
+  OK(cw_memcpy(oi, di, sizeof oi));
+  OK(cw_memcpy(of, df, sizeof of));
+  OK(cw_memcpy(slots, ds, sizeof slots));
   for (int i = 0; i < N; ++i) {
     CHECK(oi[4 * i] == chain(i));
     CHECK(oi[4 * i + 1] == logic(i));

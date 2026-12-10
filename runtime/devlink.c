@@ -10,26 +10,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static const cwua__module **g_modules;
-static size_t g_nmodules, g_cap;
+static pthread_mutex_t cw__lock = PTHREAD_MUTEX_INITIALIZER;
+static const cw__module **cw__modules;
+static size_t cw__nmodules, cw__cap;
 
-void cwua__register_module(const cwua__module *m) {
-  if (m->abi_version != CWUA__ABI_VERSION) {
+void cw__register_module(const cw__module *m) {
+  if (m->abi_version != CW__ABI_VERSION) {
     fprintf(stderr, "cwua: %s was built for runtime ABI %u, this runtime is ABI %u; rebuild it\n", m->source,
-            m->abi_version, CWUA__ABI_VERSION);
+            m->abi_version, CW__ABI_VERSION);
     abort();
   }
-  pthread_mutex_lock(&g_lock);
-  if (g_nmodules == g_cap) {
-    size_t n = g_cap ? 2 * g_cap : 64;
-    const cwua__module **p = realloc(g_modules, n * sizeof *p);
+  pthread_mutex_lock(&cw__lock);
+  if (cw__nmodules == cw__cap) {
+    size_t n = cw__cap ? 2 * cw__cap : 64;
+    const cw__module **p = realloc(cw__modules, n * sizeof *p);
     if (!p) abort();
-    g_modules = p;
-    g_cap = n;
+    cw__modules = p;
+    cw__cap = n;
   }
-  g_modules[g_nmodules++] = m;
-  pthread_mutex_unlock(&g_lock);
+  cw__modules[cw__nmodules++] = m;
+  pthread_mutex_unlock(&cw__lock);
 }
 
 /* ------------------------------------------------------------- strings */
@@ -37,9 +37,9 @@ typedef struct {
   char *s;
   size_t n, cap;
   int oom;
-} sbuf;
+} cw__sbuf;
 
-static void sb_put(sbuf *b, const char *s, size_t n) {
+static void cw__sb_put(cw__sbuf *b, const char *s, size_t n) {
   if (b->oom) return;
   if (b->n + n + 1 > b->cap) {
     size_t c = b->cap ? b->cap : 4096;
@@ -56,39 +56,39 @@ static void sb_put(sbuf *b, const char *s, size_t n) {
   b->n += n;
   b->s[b->n] = 0;
 }
-static void sb_puts(sbuf *b, const char *s) { sb_put(b, s, strlen(s)); }
-static void sb_printf(sbuf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static void sb_printf(sbuf *b, const char *fmt, ...) {
+static void cw__sb_puts(cw__sbuf *b, const char *s) { cw__sb_put(b, s, strlen(s)); }
+static void cw__sb_printf(cw__sbuf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void cw__sb_printf(cw__sbuf *b, const char *fmt, ...) {
   char tmp[512];
   va_list ap;
   va_start(ap, fmt);
   int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
   va_end(ap);
-  if (n > 0) sb_put(b, tmp, (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1);
+  if (n > 0) cw__sb_put(b, tmp, (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1);
 }
 
 /* ------------------------------------------------------------- linking */
 typedef struct {
-  const cwua__item **items;
+  const cw__item **items;
   const char **sources;
   size_t n, cap;
-} itemset;
+} cw__itemset;
 
 /* Finds the item called name[0..len). Identical definitions from different
  * files (structs from a shared header) are merged; different ones are an
  * error. */
-static const cwua__item *find_item(const char *name, size_t len, const char **source, cwua_result *r) {
-  const cwua__item *found = NULL;
-  for (size_t i = 0; i < g_nmodules; ++i) {
-    const cwua__module *m = g_modules[i];
+static const cw__item *cw__find_item(const char *name, size_t len, const char **source, cw_result *r) {
+  const cw__item *found = NULL;
+  for (size_t i = 0; i < cw__nmodules; ++i) {
+    const cw__module *m = cw__modules[i];
     for (unsigned j = 0; j < m->nitems; ++j) {
-      const cwua__item *it = &m->items[j];
+      const cw__item *it = &m->items[j];
       if (strlen(it->name) != len || strncmp(it->name, name, len)) continue;
       if (!found) {
         found = it;
         *source = m->source;
       } else if (strcmp(found->wgsl, it->wgsl)) {
-        *r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s", it->name, *source,
+        *r = cw__fail(CW_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s", it->name, *source,
                      m->source);
         return NULL;
       }
@@ -97,54 +97,54 @@ static const cwua__item *find_item(const char *name, size_t len, const char **so
   return found;
 }
 
-static cwua_result closure(const cwua__kernel *k, const char *deps, itemset *set) {
+static cw_result cw__closure(const cw__kernel *k, const char *deps, cw__itemset *set) {
   while (deps && *deps) {
     const char *e = strchr(deps, ',');
     size_t len = e ? (size_t)(e - deps) : strlen(deps);
-    cwua_result r = CWUA_SUCCESS;
+    cw_result r = CW_SUCCESS;
     const char *src = NULL;
-    const cwua__item *it = find_item(deps, len, &src, &r);
-    if (r != CWUA_SUCCESS) return r;
+    const cw__item *it = cw__find_item(deps, len, &src, &r);
+    if (r != CW_SUCCESS) return r;
     if (!it)
-      return rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered", k->name, (int)len,
+      return cw__fail(CW_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered", k->name, (int)len,
                      deps);
     int seen = 0;
     for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it;
     if (!seen) {
       if (set->n == set->cap) {
         size_t n = set->cap ? 2 * set->cap : 32;
-        const cwua__item **p = realloc(set->items, n * sizeof *p);
-        if (!p) return rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+        const cw__item **p = realloc(set->items, n * sizeof *p);
+        if (!p) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
         set->items = p;
         set->cap = n;
       }
       set->items[set->n++] = it;
-      if ((r = closure(k, it->deps, set)) != CWUA_SUCCESS) return r;
+      if ((r = cw__closure(k, it->deps, set)) != CW_SUCCESS) return r;
     }
     deps = e ? e + 1 : NULL;
   }
-  return CWUA_SUCCESS;
+  return CW_SUCCESS;
 }
 
-int rt_kernel_flags(const cwua__kernel *k, unsigned *flags) {
-  itemset set = {0};
-  pthread_mutex_lock(&g_lock);
-  cwua_result r = closure(k, k->deps, &set);
-  pthread_mutex_unlock(&g_lock);
+int cw__kernel_flags(const cw__kernel *k, unsigned *flags) {
+  cw__itemset set = {0};
+  pthread_mutex_lock(&cw__lock);
+  cw_result r = cw__closure(k, k->deps, &set);
+  pthread_mutex_unlock(&cw__lock);
   *flags = k->flags;
   for (size_t i = 0; i < set.n; ++i) *flags |= set.items[i]->flags;
   free(set.items);
-  return r == CWUA_SUCCESS ? 0 : -1;
+  return r == CW_SUCCESS ? 0 : -1;
 }
 
 /* ------------------------------------------------------------- templates */
-/* See CWUA__TEMPLATE in cwua/internal.h. */
+/* See CW__TEMPLATE in cwua/internal.h. */
 typedef struct {
   char **names;
   size_t n, cap;
-} strset;
+} cw__strset;
 
-static int strset_add(strset *s, const char *name) { /* 1 if added, 0 if present, -1 on OOM */
+static int cw__strset_add(cw__strset *s, const char *name) { /* 1 if added, 0 if present, -1 on OOM */
   for (size_t i = 0; i < s->n; ++i)
     if (!strcmp(s->names[i], name)) return 0;
   if (s->n == s->cap) {
@@ -159,16 +159,16 @@ static int strset_add(strset *s, const char *name) { /* 1 if added, 0 if present
   return 1;
 }
 
-#define MAX_TARGS 32
+#define CW__MAX_TARGS 32
 typedef struct {
-  const char *s[MAX_TARGS];
-  size_t len[MAX_TARGS];
+  const char *s[CW__MAX_TARGS];
+  size_t len[CW__MAX_TARGS];
   unsigned n;
-} targs;
+} cw__targs;
 
 /* Is template argument a[0..len) local storage ("F:<type>:<expr>")? Sets
  * the type and expression parts. */
-static int targ_local(const char *a, size_t len, const char **ty, size_t *tylen, const char **ex, size_t *exlen) {
+static int cw__targ_local(const char *a, size_t len, const char **ty, size_t *tylen, const char **ex, size_t *exlen) {
   if (len < 2 || a[0] != 'F' || a[1] != ':') return 0;
   const char *c = memchr(a + 2, ':', len - 2);
   if (!c) return 0;
@@ -179,47 +179,47 @@ static int targ_local(const char *a, size_t len, const char **ty, size_t *tylen,
   return 1;
 }
 
-static void instance_name(sbuf *b, const char *name, size_t nlen, const targs *a) {
+static void cw__instance_name(cw__sbuf *b, const char *name, size_t nlen, const cw__targs *a) {
   uint32_t h = 2166136261u;
   for (unsigned i = 0; i < a->n; ++i) {
     const char *t, *e;
     size_t tl, el;
-    size_t kl = targ_local(a->s[i], a->len[i], &t, &tl, &e, &el) ? tl + 2 : a->len[i];
+    size_t kl = cw__targ_local(a->s[i], a->len[i], &t, &tl, &e, &el) ? tl + 2 : a->len[i];
     if (i) h = (h ^ '|') * 16777619u;
     for (size_t j = 0; j < kl; ++j) h = (h ^ (unsigned char)a->s[i][j]) * 16777619u;
   }
-  sb_put(b, name, nlen);
-  sb_printf(b, "_%08x", h);
+  cw__sb_put(b, name, nlen);
+  cw__sb_printf(b, "_%08x", h);
 }
 
-static cwua_result expand(const cwua__kernel *k, sbuf *out, const char *text, const itemset *set, strset *done,
-                          sbuf *insts, int depth);
+static cw_result cw__expand(const cw__kernel *k, cw__sbuf *out, const char *text, const cw__itemset *set, cw__strset *done,
+                          cw__sbuf *insts, int depth);
 
 /* Writes the instance of template item `it` for arguments a to insts. */
-static cwua_result instantiate(const cwua__kernel *k, const cwua__item *it, const char *iname, const targs *a,
-                               const itemset *set, strset *done, sbuf *insts, int depth) {
-  sbuf t = {0};
+static cw_result cw__instantiate(const cw__kernel *k, const cw__item *it, const char *iname, const cw__targs *a,
+                               const cw__itemset *set, cw__strset *done, cw__sbuf *insts, int depth) {
+  cw__sbuf t = {0};
   const char *p = it->wgsl;
   while (*p) {
     const char *d = strchr(p, '$');
     if (!d) {
-      sb_puts(&t, p);
+      cw__sb_puts(&t, p);
       break;
     }
-    sb_put(&t, p, (size_t)(d - p));
+    cw__sb_put(&t, p, (size_t)(d - p));
     if (!strncmp(d, "$fn{", 4) && d[4] && !strncmp(d + 5, "}$", 2)) {
-      sb_printf(&t, "%s(", iname);
+      cw__sb_printf(&t, "%s(", iname);
       unsigned nloc = 0;
       for (unsigned i = 0; i < a->n; ++i) {
         const char *ty, *ex;
         size_t tl, el;
-        if (targ_local(a->s[i], a->len[i], &ty, &tl, &ex, &el)) {
-          sb_printf(&t, "%spk_%u: ptr<function, ", nloc++ ? ", " : "", i);
-          sb_put(&t, ty, tl);
-          sb_puts(&t, ">");
+        if (cw__targ_local(a->s[i], a->len[i], &ty, &tl, &ex, &el)) {
+          cw__sb_printf(&t, "%spk_%u: ptr<function, ", nloc++ ? ", " : "", i);
+          cw__sb_put(&t, ty, tl);
+          cw__sb_puts(&t, ">");
         }
       }
-      if (nloc && d[4] == '1') sb_puts(&t, ", ");
+      if (nloc && d[4] == '1') cw__sb_puts(&t, ", ");
       p = d + 7;
       continue;
     }
@@ -229,55 +229,55 @@ static cwua_result instantiate(const cwua__kernel *k, const cwua__item *it, cons
       if (*end == '$' && i < a->n) {
         const char *ty, *ex;
         size_t tl, el;
-        if (!targ_local(a->s[i], a->len[i], &ty, &tl, &ex, &el)) sb_put(&t, a->s[i], a->len[i]);
-        else if (d[1] == 'p') sb_printf(&t, "(*pk_%lu)", i);
+        if (!cw__targ_local(a->s[i], a->len[i], &ty, &tl, &ex, &el)) cw__sb_put(&t, a->s[i], a->len[i]);
+        else if (d[1] == 'p') cw__sb_printf(&t, "(*pk_%lu)", i);
         else {
-          sb_puts(&t, "F:");
-          sb_put(&t, ty, tl);
-          sb_printf(&t, ":(*pk_%lu)", i);
+          cw__sb_puts(&t, "F:");
+          cw__sb_put(&t, ty, tl);
+          cw__sb_printf(&t, ":(*pk_%lu)", i);
         }
         p = end + 1;
         continue;
       }
     }
-    sb_put(&t, d, 1);
+    cw__sb_put(&t, d, 1);
     p = d + 1;
   }
   if (t.oom) {
     free(t.s);
-    return rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
   }
-  cwua_result r = expand(k, insts, t.s, set, done, insts, depth + 1);
-  sb_puts(insts, "\n");
+  cw_result r = cw__expand(k, insts, t.s, set, done, insts, depth + 1);
+  cw__sb_puts(insts, "\n");
   free(t.s);
   return r;
 }
 
 /* Copies text to out, replacing each template call by a call of its
  * instance; new instances go to insts. */
-static cwua_result expand(const cwua__kernel *k, sbuf *out, const char *text, const itemset *set, strset *done,
-                          sbuf *insts, int depth) {
-  if (depth > 64) return rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: device function templates nest too deeply", k->name);
-  sbuf pend = {0}; /* instance text is appended after the caller's, so build it separately */
+static cw_result cw__expand(const cw__kernel *k, cw__sbuf *out, const char *text, const cw__itemset *set, cw__strset *done,
+                          cw__sbuf *insts, int depth) {
+  if (depth > 64) return cw__fail(CW_ERROR_INVALID_KERNEL, "kernel %s: device function templates nest too deeply", k->name);
+  cw__sbuf pend = {0}; /* instance text is appended after the caller's, so build it separately */
   const char *p = text;
-  cwua_result r = CWUA_SUCCESS;
-  while (r == CWUA_SUCCESS) {
+  cw_result r = CW_SUCCESS;
+  while (r == CW_SUCCESS) {
     const char *d = strstr(p, "$call{");
     if (!d) {
-      sb_puts(out, p);
+      cw__sb_puts(out, p);
       break;
     }
-    sb_put(out, p, (size_t)(d - p));
+    cw__sb_put(out, p, (size_t)(d - p));
     const char *e = strstr(d, "}$");
     if (!e) {
-      r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: malformed template call", k->name);
+      r = cw__fail(CW_ERROR_INVALID_KERNEL, "kernel %s: malformed template call", k->name);
       break;
     }
     /* NAME|H|A0|A1... */
-    const char *f[MAX_TARGS + 2];
-    size_t fl[MAX_TARGS + 2];
+    const char *f[CW__MAX_TARGS + 2];
+    size_t fl[CW__MAX_TARGS + 2];
     unsigned nf = 0;
-    for (const char *q = d + 6; q <= e && nf < MAX_TARGS + 2;) {
+    for (const char *q = d + 6; q <= e && nf < CW__MAX_TARGS + 2;) {
       const char *bar = memchr(q, '|', (size_t)(e - q));
       const char *stop = bar ? bar : e;
       f[nf] = q;
@@ -285,52 +285,52 @@ static cwua_result expand(const cwua__kernel *k, sbuf *out, const char *text, co
       q = stop + 1;
     }
     if (nf < 2) {
-      r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: malformed template call", k->name);
+      r = cw__fail(CW_ERROR_INVALID_KERNEL, "kernel %s: malformed template call", k->name);
       break;
     }
-    targs a = {.n = nf - 2};
+    cw__targs a = {.n = nf - 2};
     for (unsigned i = 0; i < a.n; ++i) a.s[i] = f[i + 2], a.len[i] = fl[i + 2];
-    const cwua__item *it = NULL;
+    const cw__item *it = NULL;
     for (size_t i = 0; i < set->n && !it; ++i)
       if (strlen(set->items[i]->name) == fl[0] && !strncmp(set->items[i]->name, f[0], fl[0])) it = set->items[i];
     if (!it) {
-      r = rt_fail(CWUA_ERROR_INVALID_KERNEL, "kernel %s: device function %.*s is not registered", k->name, (int)fl[0],
+      r = cw__fail(CW_ERROR_INVALID_KERNEL, "kernel %s: device function %.*s is not registered", k->name, (int)fl[0],
                   f[0]);
       break;
     }
-    sbuf nm = {0};
-    instance_name(&nm, f[0], fl[0], &a);
+    cw__sbuf nm = {0};
+    cw__instance_name(&nm, f[0], fl[0], &a);
     if (nm.oom) {
-      r = rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+      r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
       break;
     }
-    sb_printf(out, "%s(", nm.s);
+    cw__sb_printf(out, "%s(", nm.s);
     unsigned nloc = 0;
     for (unsigned i = 0; i < a.n; ++i) {
       const char *ty, *ex;
       size_t tl, el;
-      if (targ_local(a.s[i], a.len[i], &ty, &tl, &ex, &el)) {
-        sb_puts(out, nloc++ ? ", &(" : "&(");
-        sb_put(out, ex, el);
-        sb_puts(out, ")");
+      if (cw__targ_local(a.s[i], a.len[i], &ty, &tl, &ex, &el)) {
+        cw__sb_puts(out, nloc++ ? ", &(" : "&(");
+        cw__sb_put(out, ex, el);
+        cw__sb_puts(out, ")");
       }
     }
-    if (nloc && f[1][0] == '1') sb_puts(out, ", ");
-    int added = strset_add(done, nm.s);
-    if (added < 0) r = rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
-    else if (added) r = instantiate(k, it, nm.s, &a, set, done, &pend, depth);
+    if (nloc && f[1][0] == '1') cw__sb_puts(out, ", ");
+    int added = cw__strset_add(done, nm.s);
+    if (added < 0) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else if (added) r = cw__instantiate(k, it, nm.s, &a, set, done, &pend, depth);
     free(nm.s);
     p = e + 2;
   }
-  if (pend.s) sb_puts(insts, pend.s);
+  if (pend.s) cw__sb_puts(insts, pend.s);
   free(pend.s);
   return r;
 }
 
-static char *finish_module(const cwua__kernel *k, char *m, const itemset *set, const unsigned *binding_of);
+static char *cw__finish_module(const cw__kernel *k, char *m, const cw__itemset *set, const unsigned *binding_of);
 
 /* Must match the device pass's prelude (device/emitter.cpp). */
-static const char k_prelude[] =
+static const char cw__prelude[] =
     "// Generated by the CWUA runtime.\n"
     "var<private> cw_global_id: vec3<u32>;\n"
     "var<private> cw_local_id: vec3<u32>;\n"
@@ -344,43 +344,43 @@ static const char k_prelude[] =
     "var<private> cw_sample_index: u32;\n"
     "var<private> cw_sample_mask: u32;\n\n";
 
-char *rt_link_module(const rt_stage *s) {
-  const cwua__kernel *k = s->k;
-  itemset set = {0};
-  pthread_mutex_lock(&g_lock);
-  cwua_result r = closure(k, k->deps, &set);
-  sbuf b = {0};
-  if (r == CWUA_SUCCESS) {
+char *cw__link_module(const cw__bound_stage *s) {
+  const cw__kernel *k = s->k;
+  cw__itemset set = {0};
+  pthread_mutex_lock(&cw__lock);
+  cw_result r = cw__closure(k, k->deps, &set);
+  cw__sbuf b = {0};
+  if (r == CW_SUCCESS) {
     unsigned flags = k->flags;
     for (size_t i = 0; i < set.n; ++i) flags |= set.items[i]->flags;
-    if (flags & CWUA__F16) sb_puts(&b, "enable f16;\n");
-    sb_puts(&b, k_prelude);
+    if (flags & CW__F16) cw__sb_puts(&b, "enable f16;\n");
+    cw__sb_puts(&b, cw__prelude);
     for (size_t i = 0; i < set.n; ++i) {
-      if (set.items[i]->flags & CWUA__TEMPLATE) continue; /* instantiated where called */
-      sb_puts(&b, set.items[i]->wgsl);
-      sb_puts(&b, "\n");
+      if (set.items[i]->flags & CW__TEMPLATE) continue; /* instantiated where called */
+      cw__sb_puts(&b, set.items[i]->wgsl);
+      cw__sb_puts(&b, "\n");
     }
   }
-  pthread_mutex_unlock(&g_lock);
-  if (r != CWUA_SUCCESS) {
+  pthread_mutex_unlock(&cw__lock);
+  if (r != CW_SUCCESS) {
     free(set.items);
     free(b.s);
     return NULL;
   }
 
-  unsigned g = k->stage == CWUA__STAGE_FRAGMENT ? 2 : 0;
+  unsigned g = k->stage == CW__STAGE_FRAGMENT ? 2 : 0;
   for (unsigned j = 0; j < s->nbind; ++j)
-    sb_printf(&b, "@group(%u) @binding(%u) var<storage, %s> cw_b%u: array<%s>;\n", g, j,
+    cw__sb_printf(&b, "@group(%u) @binding(%u) var<storage, %s> cw_b%u: array<%s>;\n", g, j,
               s->readonly[j] ? "read" : "read_write", j, s->elem_of[j]);
   if (k->args_decl[0]) {
-    sb_puts(&b, k->args_decl);
-    if (s->imm) sb_puts(&b, "var<immediate> cw_args: CwArgs;\n");
-    else sb_printf(&b, "@group(%u) @binding(%u) var<%s> cw_args: CwArgs;\n", g, s->nbind,
+    cw__sb_puts(&b, k->args_decl);
+    if (s->imm) cw__sb_puts(&b, "var<immediate> cw_args: CwArgs;\n");
+    else cw__sb_printf(&b, "@group(%u) @binding(%u) var<%s> cw_args: CwArgs;\n", g, s->nbind,
                    s->args_storage ? "storage, read" : "uniform");
   }
-  sb_puts(&b, k->handles_decl);
-  if (k->stage == CWUA__STAGE_COMPUTE) {
-    sb_printf(&b,
+  cw__sb_puts(&b, k->handles_decl);
+  if (k->stage == CW__STAGE_COMPUTE) {
+    cw__sb_printf(&b,
               "\n@compute @workgroup_size(%u, %u, %u)\n"
               "fn cw_main(@builtin(global_invocation_id) gid: vec3<u32>,\n"
               "           @builtin(local_invocation_id) lid: vec3<u32>,\n"
@@ -390,62 +390,62 @@ char *rt_link_module(const rt_stage *s) {
               "  cw_global_id = gid; cw_local_id = lid; cw_workgroup_id = wid;\n"
               "  cw_num_workgroups = nwg; cw_local_index = lidx;\n",
               k->wg[0], k->wg[1], k->wg[2]);
-    sb_puts(&b, k->body);
-    sb_puts(&b, "}\n");
+    cw__sb_puts(&b, k->body);
+    cw__sb_puts(&b, "}\n");
   } else {
-    sb_puts(&b, "\n");
-    sb_puts(&b, k->body);
+    cw__sb_puts(&b, "\n");
+    cw__sb_puts(&b, k->body);
   }
   if (b.oom) {
     free(set.items);
     free(b.s);
-    rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+    cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
     return NULL;
   }
-  char *m = finish_module(k, b.s, &set, s->binding_of);
+  char *m = cw__finish_module(k, b.s, &set, s->binding_of);
   free(set.items);
   return m;
 }
 
 /* Expands the templates used by the module text m (items and kernel), then
  * replaces each $bK$ by the binding chosen for buffer param K. */
-static char *finish_module(const cwua__kernel *k, char *m, const itemset *set, const unsigned *binding_of) {
-  sbuf x = {0}, insts = {0};
-  strset done = {0};
-  cwua_result r = expand(k, &x, m, set, &done, &insts, 0);
+static char *cw__finish_module(const cw__kernel *k, char *m, const cw__itemset *set, const unsigned *binding_of) {
+  cw__sbuf x = {0}, insts = {0};
+  cw__strset done = {0};
+  cw_result r = cw__expand(k, &x, m, set, &done, &insts, 0);
   for (size_t i = 0; i < done.n; ++i) free(done.names[i]);
   free(done.names);
   free(m);
-  if (insts.s) sb_puts(&x, insts.s);
+  if (insts.s) cw__sb_puts(&x, insts.s);
   free(insts.s);
-  if (r != CWUA_SUCCESS || x.oom) {
-    if (x.oom) rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (r != CW_SUCCESS || x.oom) {
+    if (x.oom) cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
     free(x.s);
     return NULL;
   }
-  sbuf b = {0};
+  cw__sbuf b = {0};
   const char *p = x.s;
   while (*p) {
     const char *d = strstr(p, "$b");
     if (!d) {
-      sb_puts(&b, p);
+      cw__sb_puts(&b, p);
       break;
     }
-    sb_put(&b, p, (size_t)(d - p));
+    cw__sb_put(&b, p, (size_t)(d - p));
     char *end;
     unsigned long idx = strtoul(d + 2, &end, 10);
     if (*end != '$') { /* not a placeholder */
-      sb_put(&b, d, 2);
+      cw__sb_put(&b, d, 2);
       p = d + 2;
       continue;
     }
-    sb_printf(&b, "cw_b%u", binding_of[idx]);
+    cw__sb_printf(&b, "cw_b%u", binding_of[idx]);
     p = end + 1;
   }
   free(x.s);
   if (b.oom) {
     free(b.s);
-    rt_fail(CWUA_ERROR_OUT_OF_MEMORY, "out of host memory");
+    cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
     return NULL;
   }
   return b.s;

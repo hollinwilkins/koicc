@@ -14,22 +14,22 @@ the browser through WebAssembly.
 ```c
 #include <cwua.h>
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void saxpy(float *y, const float *x, float a, int n) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i < n) y[i] = a * x[i] + y[i];
 }
 
 int main(void) {
   float hx[1024], hy[1024], *x, *y;
   /* ... fill hx, hy ... */
-  cwua_init_default(NULL);
-  cwua_malloc((void **)&x, sizeof hx);
-  cwua_malloc((void **)&y, sizeof hy);
-  cwua_memcpy(x, hx, sizeof hx);
-  cwua_memcpy(y, hy, sizeof hy);
-  cwua_launch(saxpy, cwua_dim3_make(1024 / 64, 1, 1), y, x, 2.0f, 1024);
-  cwua_memcpy(hy, y, sizeof hy);   /* waits for the kernel */
+  cw_init_default(NULL);
+  cw_malloc((void **)&x, sizeof hx);
+  cw_malloc((void **)&y, sizeof hy);
+  cw_memcpy(x, hx, sizeof hx);
+  cw_memcpy(y, hy, sizeof hy);
+  cw_launch(saxpy, cw_dim3_make(1024 / 64, 1, 1), y, x, 2.0f, 1024);
+  cw_memcpy(hy, y, sizeof hy);   /* waits for the kernel */
   return 0;
 }
 ```
@@ -49,15 +49,15 @@ What works:
 - `cwuacc` as a `cc` replacement: compile, link, multiple sources,
   dependency files (`-MD`), response files, `-E`/`-S`, static libraries of
   device functions, `CC=cwuacc make`.
-- The device language: `int`, `unsigned`, `float`, `cwua_half`, enums,
+- The device language: `int`, `unsigned`, `float`, `cw_half`, enums,
   structs and arrays; `char` and `short` locals, parameters and return values
-  (wrapping as in C); `cwua_size` and `cwua_ptrdiff`, 32-bit on both sides; all operators, including side effects inside
+  (wrapping as in C); `cw_size` and `cw_ptrdiff`, 32-bit on both sides; all operators, including side effects inside
   expressions; `if`, loops, `switch`; constants; device functions calling
   each other across files; `__host__ __device__` functions.
-- Vector and matrix types (`cwua_float4`, `cwua_int3`, `cwua_float4x4`,
+- Vector and matrix types (`cw_float4`, `cw_int3`, `cw_float4x4`,
   ... in `<cwua/vec.h>`) with the same layout on host and device, and
-  operations as typed functions, `cwua_<type>_<op>` (`cwua_float4_dot`), and
-  generic macros (`cwua_dot(a, b)`).
+  operations as typed functions, `cw_<type>_<op>` (`cw_float4_dot`), and
+  generic macros (`cw_dot(a, b)`).
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
 - Pointers in device code: pointer variables and arithmetic, `p[i]`, `*p`,
@@ -67,29 +67,29 @@ What works:
   same buffer or array, which the compiler checks; a function taking
   pointers is compiled once for each combination it is called with.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
-  writes through the packed types `cwua_uchar4`, `cwua_char4`,
-  `cwua_ushort2`, `cwua_short2` (GPU memory is written in 32-bit words).
+  writes through the packed types `cw_uchar4`, `cw_char4`,
+  `cw_ushort2`, `cw_short2` (GPU memory is written in 32-bit words).
 - Atomics: C11 `<stdatomic.h>` on `_Atomic int` and `_Atomic unsigned` in
   buffers and workgroup memory, `memory_order_relaxed`, plus
-  `cwua_atomic_fetch_min/max_explicit`; byte and 16-bit atomic loads and
+  `cw_atomic_fetch_min/max_explicit`; byte and 16-bit atomic loads and
   stores.
 - Workgroup memory (`__workgroup__`) and barriers.
 - `<math.h>` in device code: the float functions (`sinf`, `expf`, `powf`,
   ...) compile to the GPU's built-ins, with WebGPU's accuracy; functions
   WGSL lacks (`erff`, `tgammaf`, `roundf`, ...) come from `<cwua/math.h>`.
   The host uses libm as usual.
-- `<cwua/math.h>`: accurate versions, `cwua_safe_sinf`, `cwua_safe_expf`,
+- `<cwua/math.h>`: accurate versions, `cw_safe_sinf`, `cw_safe_expf`,
   ..., with the same documented error bounds on CPU and GPU (≤ 1 ULP for
   sqrt and division, ≤ 2 ULP for exp, log, pow and trig over the full range,
   ≤ 4 ULP for the others), measured on every test configuration.
 - Errors in the generated WGSL (for example a barrier in non-uniform
   control flow) are found at build time and reported at the C line.
-- The runtime: contexts (your own `WGPUDevice` or `cwua_init_default`),
+- The runtime: contexts (your own `WGPUDevice` or `cw_init_default`),
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
 
 - Graphics: `__vertex__` and `__fragment__` shaders, drawn into textures
-  with `cwua_draw(pass, vs, fs, config, (vs args), (fs args))`. Each
+  with `cw_draw(pass, vs, fs, config, (vs args), (fs args))`. Each
   argument group is type-checked against its shader, and so is the fragment
   shader's input against the vertex shader's output. Covered:
   - varyings as a returned struct (`__position__`, `__flat__`, ...);
@@ -101,11 +101,11 @@ What works:
     multisampling, several targets);
   - render passes that CWUA begins or that wrap your own encoder.
 
-  Windows and swap chains are the program's own; `cwua_wait_frame()` paces a
+  Windows and swap chains are the program's own; `cw_wait_frame()` paces a
   render loop on the web. See `samples/basics/triangle.c`.
-- Textures and samplers in kernels and shaders (`cwua_texture2d`,
-  `cwua_storage_texture2d`, `cwua_sampler`, ... with
-  `cwua_<type>_<op>` functions in `<cwua/graphics.h>`), in any WebGPU format;
+- Textures and samplers in kernels and shaders (`cw_texture2d`,
+  `cw_storage_texture2d`, `cw_sampler`, ... with
+  `cw_<type>_<op>` functions in `<cwua/graphics.h>`), in any WebGPU format;
   copies between textures and host or device memory.
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
@@ -114,7 +114,7 @@ pointers stored in memory or returned, orders other than relaxed for
 atomics, and textures or samplers stored in variables. Anything unsupported
 is a compile error, never silently mistranslated.
 
-Half precision (`cwua_half`) needs the GPU's shader-f16 feature, and host
+Half precision (`cw_half`) needs the GPU's shader-f16 feature, and host
 arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.
 
 ## Building CWUA
@@ -176,7 +176,7 @@ CWUA_HOSTCC=emcc cwuacc -O2 saxpy.c -o saxpy.js
 ```
 
 `cwuacc` links emdawnwebgpu (`--use-port=emdawnwebgpu`) and enables JSPI so
-the blocking calls (`cwua_memcpy` to the host, `cwua_device_synchronize`)
+the blocking calls (`cw_memcpy` to the host, `cw_device_synchronize`)
 work. Pass `-sASYNCIFY` to use Asyncify instead: it works in more places but
 makes the program about 50% larger. Under JSPI, blocking is only possible
 below `main`. Blocking in an `emscripten_set_main_loop` callback stops the
@@ -186,8 +186,8 @@ created it.
 Tested in Chrome and Firefox. Known gaps in Firefox: no immediates or
 `uniform_buffer_standard_layout`, so arguments travel in a uniform buffer,
 or a read-only storage buffer when they include structs or arrays; no
-`snorm10-10-10-2` vertex format (`cwua_draw` returns
-`CWUA_ERROR_UNSUPPORTED`). Safari is untested.
+`snorm10-10-10-2` vertex format (`cw_draw` returns
+`CW_ERROR_UNSUPPORTED`). Safari is untested.
 
 ## Runtime environment
 
@@ -199,16 +199,16 @@ or a read-only storage buffer when they include structs or arrays; no
 | `CWUA_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `CWUA_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
 
-Every runtime call that can fail returns a `cwua_result`;
-`cwua_get_error_string()` describes the most recent failure on the calling
+Every runtime call that can fail returns a `cw_result`;
+`cw_get_error_string()` describes the most recent failure on the calling
 thread. Launches are asynchronous; errors that happen on the GPU are reported
 by the next call that waits (a device-to-host copy,
-`cwua_device_synchronize()` or `cwua_event_wait()`).
+`cw_device_synchronize()` or `cw_event_wait()`).
 
 Contexts can be shared between threads, or each thread can have its own;
-the current context is per thread (`cwua_set_context`). Dawn's `webgpu.h` is
+the current context is per thread (`cw_set_context`). Dawn's `webgpu.h` is
 on the include path, so programs can mix CWUA with their own WebGPU code
-(`cwua_context_create`, `cwua_context_get_device`).
+(`cw_context_create`, `cw_context_get_device`).
 
 ## Repository layout
 

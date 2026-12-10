@@ -69,11 +69,11 @@ __device__ int misc(int x) {
   return y + z;
 }
 
-__compute__ cwua_workgroup_size(1, 1, 1) void flag_param(int *out, _Bool b) { out[0] = b; } // expected-error {{_Bool parameters of kernels and shaders}}
-__compute__ cwua_workgroup_size(1, 1, 1) void bool_buffer(HasBool *h) { h[0].ok = 1; }      // expected-error {{cannot be shared with the host: field 'flag': '_Bool' cannot be stored}}
-__compute__ cwua_workgroup_size(1, 1, 1) void packed(Packed *p) { p[0].a = 1; }            // expected-error {{packed structs}}
+__compute__ cw_workgroup_size(1, 1, 1) void flag_param(int *out, _Bool b) { out[0] = b; } // expected-error {{_Bool parameters of kernels and shaders}}
+__compute__ cw_workgroup_size(1, 1, 1) void bool_buffer(HasBool *h) { h[0].ok = 1; }      // expected-error {{cannot be shared with the host: field 'flag': '_Bool' cannot be stored}}
+__compute__ cw_workgroup_size(1, 1, 1) void packed(Packed *p) { p[0].a = 1; }            // expected-error {{packed structs}}
 
 void host_code(void) {
   wg_shared = 1;                                                   // expected-error {{__workgroup__ variables cannot be used in host code}}
-  cwua_workgroup_barrier();                                        // expected-error {{cannot call __device__ function 'cwua_workgroup_barrier'}}
+  cw_workgroup_barrier();                                        // expected-error {{cannot call __device__ function 'cw_workgroup_barrier'}}
 }

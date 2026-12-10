@@ -26,9 +26,9 @@ __host__ __device__ static float consts(int x) {
   return local[x % 3] + kScale * (float)kTable[x & 7] + kPair.b * (float)kPair.a + 1e-3f;
 }
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void k_consts(int *iout, float *fout, int n) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i >= n) return;
   iout[i] = folds(i);
   fout[i] = consts(i);
@@ -38,14 +38,14 @@ int main(void) {
   enum { N = 100 };
   static int iout[N];
   static float fout[N];
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   int *di;
   float *df;
-  OK(cwua_malloc((void **)&di, sizeof iout));
-  OK(cwua_malloc((void **)&df, sizeof fout));
-  OK(cwua_launch(k_consts, cwua_dim3_make((N + 63) / 64, 1, 1), di, df, N));
-  OK(cwua_memcpy(iout, di, sizeof iout));
-  OK(cwua_memcpy(fout, df, sizeof fout));
+  OK(cw_malloc((void **)&di, sizeof iout));
+  OK(cw_malloc((void **)&df, sizeof fout));
+  OK(cw_launch(k_consts, cw_dim3_make((N + 63) / 64, 1, 1), di, df, N));
+  OK(cw_memcpy(iout, di, sizeof iout));
+  OK(cw_memcpy(fout, df, sizeof fout));
   for (int i = 0; i < N; ++i) {
     CHECK(iout[i] == folds(i));
     float e = consts(i);

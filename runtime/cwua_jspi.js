@@ -3,21 +3,21 @@
 // main). The runtime checks the count before blocking: with none active, a
 // blocking call would trap with a bare SuspendError, so CWUA reports a clear
 // error instead.
-var cwuaPromisingDepth = 0;
+var cwPromisingDepth = 0;
 if (typeof Asyncify !== 'undefined' && Asyncify.makeAsyncFunction) {
-  var cwuaMakeAsyncFunction = Asyncify.makeAsyncFunction;
+  var cwMakeAsyncFunction = Asyncify.makeAsyncFunction;
   Asyncify.makeAsyncFunction = (original) => {
-    var promising = cwuaMakeAsyncFunction(original);
+    var promising = cwMakeAsyncFunction(original);
     return (...args) => {
-      cwuaPromisingDepth++;
+      cwPromisingDepth++;
       var result;
       try {
         result = promising(...args);
       } catch (e) {
-        cwuaPromisingDepth--;
+        cwPromisingDepth--;
         throw e;
       }
-      return Promise.resolve(result).finally(() => { cwuaPromisingDepth--; });
+      return Promise.resolve(result).finally(() => { cwPromisingDepth--; });
     };
   };
 }

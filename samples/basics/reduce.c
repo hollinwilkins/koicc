@@ -5,20 +5,20 @@
 
 #define WG 256
 
-__compute__ cwua_workgroup_size(WG, 1, 1)
+__compute__ cw_workgroup_size(WG, 1, 1)
 void block_sum(const unsigned *in, unsigned *out, unsigned n) {
   __workgroup__ unsigned tile[WG];
-  unsigned l = cwua_local_index, i = cwua_workgroup_id.x * (2 * WG) + l;
+  unsigned l = cw_local_index, i = cw_workgroup_id.x * (2 * WG) + l;
   unsigned v = 0;
   if (i < n) v = in[i];
   if (i + WG < n) v += in[i + WG];
   tile[l] = v;
-  cwua_workgroup_barrier();
+  cw_workgroup_barrier();
   for (unsigned s = WG / 2; s > 0; s >>= 1) {
     if (l < s) tile[l] += tile[l + s];
-    cwua_workgroup_barrier();
+    cw_workgroup_barrier();
   }
-  if (l == 0) out[cwua_workgroup_id.x] = tile[0];
+  if (l == 0) out[cw_workgroup_id.x] = tile[0];
 }
 
 int main(void) {
@@ -27,19 +27,19 @@ int main(void) {
   unsigned long long expect = 0;
   for (unsigned i = 0; i < n; ++i) { h[i] = i % 1000; expect += h[i]; }
 
-  CHECK(cwua_init_default(NULL));
+  CHECK(cw_init_default(NULL));
   unsigned *a, *b;
-  CHECK(cwua_malloc((void **)&a, n * sizeof *a));
-  CHECK(cwua_malloc((void **)&b, n * sizeof *b));
-  CHECK(cwua_memcpy(a, h, n * sizeof *a));
+  CHECK(cw_malloc((void **)&a, n * sizeof *a));
+  CHECK(cw_malloc((void **)&b, n * sizeof *b));
+  CHECK(cw_memcpy(a, h, n * sizeof *a));
   for (unsigned len = n; len > 1;) {
     unsigned groups = (len + 2 * WG - 1) / (2 * WG);
-    CHECK(cwua_launch(block_sum, cwua_dim3_make(groups, 1, 1), a, b, len));
+    CHECK(cw_launch(block_sum, cw_dim3_make(groups, 1, 1), a, b, len));
     unsigned *t = a; a = b; b = t;
     len = groups;
   }
   unsigned sum;
-  CHECK(cwua_memcpy(&sum, a, sizeof sum));
+  CHECK(cw_memcpy(&sum, a, sizeof sum));
   printf("reduce: sum %u, expected %llu: %s\n", sum, expect, sum == (unsigned)expect ? "ok" : "WRONG");
   return sum != (unsigned)expect;
 }

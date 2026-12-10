@@ -8,15 +8,15 @@
 /* Aborts the test if a CWUA call does not return the expected result. */
 #define EXPECT(expected, call)                                                        \
   do {                                                                                \
-    cwua_result r_ = (call);                                                          \
+    cw_result r_ = (call);                                                          \
     if (r_ != (expected)) {                                                           \
       fprintf(stderr, "%s:%d: %s returned %s, expected %s: %s\n", __FILE__, __LINE__, \
-              #call, cwua_result_name(r_), cwua_result_name(expected),                \
-              cwua_get_error_string());                                               \
+              #call, cw_result_name(r_), cw_result_name(expected),                \
+              cw_get_error_string());                                               \
       exit(1);                                                                        \
     }                                                                                 \
   } while (0)
-#define OK(call) EXPECT(CWUA_SUCCESS, call)
+#define OK(call) EXPECT(CW_SUCCESS, call)
 
 #define CHECK(cond)                                                       \
   do {                                                                    \

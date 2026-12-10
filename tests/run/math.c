@@ -1,7 +1,7 @@
 // cwua-test: ldflags -lm
 /* Math accuracy on the GPU and on the CPU, against double-precision libm
  * references, over sampled domains where inputs and results are finite
- * normal floats: the cwua_safe_ functions (the same C code on both sides),
+ * normal floats: the cw_safe_ functions (the same C code on both sides),
  * and <math.h> in device code (WGSL built-ins, cwua/math.h implementations
  * and exact functions; libm on the host). Fails if a measured error exceeds
  * the documented bound. Prints the maximum errors in ULP. Also checks the
@@ -24,37 +24,37 @@ __host__ __device__ static float eval(int fn, float x, float y) {
   float s, c, ip;
   int e;
   switch (fn) {
-  case F_SQRT: return cwua_safe_sqrtf(x);
-  case F_DIV: return cwua_safe_divf(x, y);
-  case F_HYPOT: return cwua_safe_hypotf(x, y);
-  case F_CBRT: return cwua_safe_cbrtf(x);
-  case F_EXP: return cwua_safe_expf(x);
-  case F_EXP2: return cwua_safe_exp2f(x);
-  case F_EXPM1: return cwua_safe_expm1f(x);
-  case F_LOG: return cwua_safe_logf(x);
-  case F_LOG2: return cwua_safe_log2f(x);
-  case F_LOG10: return cwua_safe_log10f(x);
-  case F_LOG1P: return cwua_safe_log1pf(x);
-  case F_POW: return cwua_safe_powf(x, y);
-  case F_SIN: return cwua_safe_sinf(x);
-  case F_COS: return cwua_safe_cosf(x);
-  case F_TAN: return cwua_safe_tanf(x);
-  case F_SINCOS_S: cwua_safe_sincosf(x, &s, &c); return s;
-  case F_SINCOS_C: cwua_safe_sincosf(x, &s, &c); return c;
-  case F_ASIN: return cwua_safe_asinf(x);
-  case F_ACOS: return cwua_safe_acosf(x);
-  case F_ATAN: return cwua_safe_atanf(x);
-  case F_ATAN2: return cwua_safe_atan2f(x, y);
-  case F_SINH: return cwua_safe_sinhf(x);
-  case F_COSH: return cwua_safe_coshf(x);
-  case F_TANH: return cwua_safe_tanhf(x);
-  case F_ASINH: return cwua_safe_asinhf(x);
-  case F_ACOSH: return cwua_safe_acoshf(x);
-  case F_ATANH: return cwua_safe_atanhf(x);
-  case F_ERF: return cwua_safe_erff(x);
-  case F_ERFC: return cwua_safe_erfcf(x);
-  case F_TGAMMA: return cwua_safe_tgammaf(x);
-  case F_LGAMMA: return cwua_safe_lgammaf(x);
+  case F_SQRT: return cw_safe_sqrtf(x);
+  case F_DIV: return cw_safe_divf(x, y);
+  case F_HYPOT: return cw_safe_hypotf(x, y);
+  case F_CBRT: return cw_safe_cbrtf(x);
+  case F_EXP: return cw_safe_expf(x);
+  case F_EXP2: return cw_safe_exp2f(x);
+  case F_EXPM1: return cw_safe_expm1f(x);
+  case F_LOG: return cw_safe_logf(x);
+  case F_LOG2: return cw_safe_log2f(x);
+  case F_LOG10: return cw_safe_log10f(x);
+  case F_LOG1P: return cw_safe_log1pf(x);
+  case F_POW: return cw_safe_powf(x, y);
+  case F_SIN: return cw_safe_sinf(x);
+  case F_COS: return cw_safe_cosf(x);
+  case F_TAN: return cw_safe_tanf(x);
+  case F_SINCOS_S: cw_safe_sincosf(x, &s, &c); return s;
+  case F_SINCOS_C: cw_safe_sincosf(x, &s, &c); return c;
+  case F_ASIN: return cw_safe_asinf(x);
+  case F_ACOS: return cw_safe_acosf(x);
+  case F_ATAN: return cw_safe_atanf(x);
+  case F_ATAN2: return cw_safe_atan2f(x, y);
+  case F_SINH: return cw_safe_sinhf(x);
+  case F_COSH: return cw_safe_coshf(x);
+  case F_TANH: return cw_safe_tanhf(x);
+  case F_ASINH: return cw_safe_asinhf(x);
+  case F_ACOSH: return cw_safe_acoshf(x);
+  case F_ATANH: return cw_safe_atanhf(x);
+  case F_ERF: return cw_safe_erff(x);
+  case F_ERFC: return cw_safe_erfcf(x);
+  case F_TGAMMA: return cw_safe_tgammaf(x);
+  case F_LGAMMA: return cw_safe_lgammaf(x);
   case F_ROUND: return roundf(x);
   case F_FMOD: return fmodf(x, y);
   case F_REMAINDER: return remainderf(x, y);
@@ -77,9 +77,9 @@ __host__ __device__ static float eval(int fn, float x, float y) {
   }
 }
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void k_math(const float *x, const float *y, float *out, int fn, unsigned n) {
-  unsigned i = cwua_global_id.x;
+  unsigned i = cw_global_id.x;
   if (i < n) out[i] = eval(fn, x[i], y[i]);
 }
 
@@ -89,9 +89,9 @@ __host__ __device__ static int classify(float x) {
          (signbit(x) != 0) << 4;
 }
 
-__compute__ cwua_workgroup_size(16, 1, 1)
+__compute__ cw_workgroup_size(16, 1, 1)
 void k_classify(const float *x, int *out, unsigned n) {
-  unsigned i = cwua_global_id.x;
+  unsigned i = cw_global_id.x;
   if (i < n) out[i] = classify(x[i]);
 }
 
@@ -238,11 +238,11 @@ static const Info info[F_COUNT] = {
 int main(void) {
   enum { N = 1 << 15 };
   static float x[N], y[N], gpu[N];
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   float *dx, *dy, *dout;
-  OK(cwua_malloc((void **)&dx, sizeof x));
-  OK(cwua_malloc((void **)&dy, sizeof y));
-  OK(cwua_malloc((void **)&dout, sizeof gpu));
+  OK(cw_malloc((void **)&dx, sizeof x));
+  OK(cw_malloc((void **)&dy, sizeof y));
+  OK(cw_malloc((void **)&dout, sizeof gpu));
   int failed = 0;
   printf("%-16s %10s %10s %8s\n", "function", "cpu", "gpu", "bound");
   for (int fn = 0; fn < F_COUNT; ++fn) {
@@ -253,10 +253,10 @@ int main(void) {
       if (!isfinite(r) || (r != 0 && fabs(r) < FLT_MIN) || fabs(r) > FLT_MAX) continue;
       ++n;
     }
-    OK(cwua_memcpy(dx, x, sizeof x));
-    OK(cwua_memcpy(dy, y, sizeof y));
-    OK(cwua_launch(k_math, cwua_dim3_make(N / 64, 1, 1), dx, dy, dout, fn, (unsigned)N));
-    OK(cwua_memcpy(gpu, dout, sizeof gpu));
+    OK(cw_memcpy(dx, x, sizeof x));
+    OK(cw_memcpy(dy, y, sizeof y));
+    OK(cw_launch(k_math, cw_dim3_make(N / 64, 1, 1), dx, dy, dout, fn, (unsigned)N));
+    OK(cw_memcpy(gpu, dout, sizeof gpu));
     double worst_c = 0, worst_g = 0, bound = info[fn].bound;
     int wi_c = 0, wi_g = 0;
     for (unsigned i = 0; i < N; ++i) {
@@ -297,11 +297,11 @@ int main(void) {
   memcpy(cx, bits, sizeof cx);
   float *dcx;
   int *dcg;
-  OK(cwua_malloc((void **)&dcx, sizeof cx));
-  OK(cwua_malloc((void **)&dcg, sizeof cg));
-  OK(cwua_memcpy(dcx, cx, sizeof cx));
-  OK(cwua_launch(k_classify, cwua_dim3_make(1, 1, 1), dcx, dcg, (unsigned)NC));
-  OK(cwua_memcpy(cg, dcg, sizeof cg));
+  OK(cw_malloc((void **)&dcx, sizeof cx));
+  OK(cw_malloc((void **)&dcg, sizeof cg));
+  OK(cw_memcpy(dcx, cx, sizeof cx));
+  OK(cw_launch(k_classify, cw_dim3_make(1, 1, 1), dcx, dcg, (unsigned)NC));
+  OK(cw_memcpy(cg, dcg, sizeof cg));
   for (int i = 0; i < NC; ++i)
     if (cg[i] != classify(cx[i])) {
       printf("classify(0x%08x): gpu %#x cpu %#x\n", bits[i], cg[i], classify(cx[i]));

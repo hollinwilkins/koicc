@@ -403,7 +403,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   Args dev;
   std::string plugClang = env("CWUA_PLUGIN_CLANG");
   if (!plugClang.empty())
-    dev = {plugClang, "-fsyntax-only", "-D__CWUA_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
+    dev = {plugClang, "-fsyntax-only", "-D__CW_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
            "-plugin-arg-cwua", "-Xclang", "out=" + stub, "-Xclang", "-fnative-half-type", "-Xclang",
            "-fnative-half-arguments-and-returns"};
   else
@@ -428,9 +428,9 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   //    real object rather than our temporary one.
   // WebGPU headers: Dawn's natively, emdawnwebgpu's under Emscripten.
   // Emscripten's Clang has no _Float16 for wasm32; native __fp16 gives
-  // cwua_half the same arithmetic (and device-only code using it compiles).
+  // cw_half the same arithmetic (and device-only code using it compiles).
   const Args nativeHalf = {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns",
-                           "-D__CWUA_NATIVE_FP16__"};
+                           "-D__CW_NATIVE_FP16__"};
   Args host = {tc.cc, "-I", cfg.include};
   if (tc.emcc) {
     host.push_back("--use-port=emdawnwebgpu");

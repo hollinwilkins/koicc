@@ -1,7 +1,7 @@
 // Runs an Emscripten-built CWUA test program in node, with Dawn's `webgpu`
 // npm package standing in for a browser's navigator.gpu.
 //   node --experimental-wasm-jspi run.mjs prog.mjs [args...]
-// The program's environment is node's (CWUA_* variables reach getenv).
+// The program's environment is node's (CW_* variables reach getenv).
 // CWUA_NODE_MODULES names the node_modules directory holding `webgpu`.
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';

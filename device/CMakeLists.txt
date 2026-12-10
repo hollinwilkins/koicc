@@ -13,7 +13,7 @@ set(CWUA_CLANG_RESOURCE_DIR "${CWUA_LLVM_DIR}/lib/clang/21" PARENT_SCOPE)
 # The device compiler core: attributes, checks, WGSL emitter, stub writer.
 set(CWUA_DEVICE_SOURCES attrs.cpp emitter.cpp stub.cpp)
 
-function(cwua_device_flags tgt)
+function(cw_device_flags tgt)
   target_include_directories(${tgt} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
   target_compile_definitions(${tgt} PRIVATE ${LLVM_DEFINITIONS_LIST})
   # LLVM release builds have no RTTI.
@@ -23,7 +23,7 @@ endfunction()
 # Standalone binary with Clang statically linked (release form).
 # Tint (from Dawn's libwebgpu_dawn.a) validates the generated WGSL at build time.
 add_executable(cwua-device ${CWUA_DEVICE_SOURCES} main.cpp validate.cpp)
-cwua_device_flags(cwua-device)
+cw_device_flags(cwua-device)
 target_include_directories(cwua-device SYSTEM PRIVATE "${CWUA_DAWN_DIR}/include/src/tint" tint_shim)
 target_compile_definitions(cwua-device PRIVATE TINT_BUILD_WGSL_READER=1)
 target_compile_definitions(cwua-device PRIVATE CWUA_DEFAULT_RESOURCE_DIR="${CWUA_LLVM_DIR}/lib/clang/21")
@@ -38,7 +38,7 @@ install(DIRECTORY "${CWUA_LLVM_DIR}/lib/clang/21/include/" DESTINATION lib/cwua/
 # Clang plugin (development form): loaded into a Clang 21 binary with -fplugin.
 if(CWUA_BUILD_PLUGIN)
   add_library(cwua-plugin MODULE ${CWUA_DEVICE_SOURCES} plugin.cpp)
-  cwua_device_flags(cwua-plugin)
+  cw_device_flags(cwua-plugin)
   set_target_properties(cwua-plugin PROPERTIES PREFIX "" OUTPUT_NAME cwua-plugin)
   install(TARGETS cwua-plugin LIBRARY DESTINATION lib)
 endif()
