@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M8 are planned and built. M9–M14 are planned; their scope is tentative. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M8 are planned and built. M9–M13 are planned; M14 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -23,7 +23,7 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M8: Browser validation](#m8-browser-validation)
   - [M9: Fixes](#m9-fixes)
   - [M10: `void *` arena buffers](#m10-void--arena-buffers)
-  - [M11: CPU emulation mode](#m11-cpu-emulation-mode)
+  - [M11: CPU runtime](#m11-cpu-runtime)
   - [M12: Device `printf` and `assert`](#m12-device-printf-and-assert)
   - [M13: Link-time checks across files](#m13-link-time-checks-across-files)
   - [M14: Release packaging and public documentation](#m14-release-packaging-and-public-documentation)
@@ -350,26 +350,20 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 ### M10: `void *` arena buffers
 
-**Goal:** pointers whose buffer is chosen at run time, through one large device buffer with untyped access (User: a research project, and its own milestone).
+**Goal:** untyped device buffers ("arenas") that hold data of any type and pointers between it (User: a research project, and its own milestone).
 
-**Scope** (Claude, tentative)
+**Scope**
 
-- **Research first**, written up as R7 before any code. WebGPU has no bindless buffers and no buffer device address, so an arena is the only way for a pointer to carry its buffer at run time. R7 compares the layouts (one `array<u32>` with typed access through `bitcast` and packing, or one binding per element type over the same buffer), and measures their cost against today's typed bindings.
-- Arena allocations that hold any type, with pointers as byte offsets: `void *`, casts between pointer types, `NULL` and null checks, pointer comparison and subtraction, pointers stored in structs and arrays, and `p = cond ? a : b` across allocations.
-- Lifts the rules this milestone was deferred from: a pointer's buffer known at compile time ([Pointer model](#pointer-model)), and the launch error for aliased parameters of different element types ([Binding model and aliasing](#binding-model-and-aliasing)).
-- Typed buffers stay the default. Programs that don't use the arena pay nothing.
+- **An arena is an ordinary buffer** (User): it comes from `cw_malloc` like any other, with the same size limits, and a program can have as many as it likes. Buffers have no type when allocated; a kernel decides how it binds one. A kernel parameter that is an arena binds its buffer as `array<u32>`, and the generated code reads and writes typed values through it (unpacking and `bitcast`) instead of indexing a typed array.
+- **Pointers inside an arena are byte offsets** (Claude, tentative). Within an arena: `void *`, casts between pointer types, `NULL` and null checks, pointer comparison and subtraction, pointers stored in structs and arrays (as offsets in the same arena), and `p = cond ? a : b`.
+- **Each arena is its own binding** (Claude, tentative). WebGPU has no bindless buffers and no buffer addresses, so a pointer still can't move from one arena to another at run time: which arena a pointer is in is known at compile time, as for typed buffers ([Pointer model](#pointer-model)). The rule is lifted inside each arena.
+- **No atomics in arenas for now** (User).
+- **Research first**, written up as R7 before any code: how kernels mark arena parameters, the cost of untyped access against typed bindings, and layouts for each type (packing, alignment, sub-word values).
+- Typed buffers stay the default. Programs that don't use arenas pay nothing.
 
-**Done when:** pointer-chasing kernels (linked lists, trees built and walked on the device, a bump allocator) pass on native, wasm and both browsers, and the arena's cost against typed buffers is measured and documented.
+**Done when:** pointer-chasing kernels (linked lists and trees built and walked on the device) pass on native, wasm and both browsers, and the cost of arena access against typed buffers is measured and documented.
 
 **Depends on:** M9.
-
-**Open questions**
-
-| ID | Question |
-|---|---|
-| Q10.1 | How does a program get arena memory: a separate call (`cw_malloc_arena`), a context flag that puts every allocation in the arena, or the arena only when a kernel needs it? |
-| Q10.2 | Atomics in the arena. WGSL can't view one binding as both atomic and plain, and WebGPU forbids writable aliased bindings in one dispatch. Are arena atomics `u32`-only, all-atomic, or a separate region? |
-| Q10.3 | Arena size. The binding limit is 128 MiB by default and 2047 MiB on the RTX 2080 ([Appendix B](#appendix-b-measured-limits-and-costs)). Is the arena fixed at context creation, or can it grow, which invalidates bind groups? |
 
 **Investigations**
 
@@ -377,30 +371,28 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 |---|---|
 | I10.1 | The cost of untyped `u32` access (unpacking, `bitcast`, extra bounds) against typed bindings on the RTX 2080, lavapipe and in browsers. |
 
-### M11: CPU emulation mode
+### M11: CPU runtime
 
-**Goal:** run kernels on the host CPU, so they can be stepped in an ordinary debugger and run on machines without a GPU (User: interested).
+**Goal:** run compiled compute kernels on the CPU, through the same API, chosen at run time (User). It is a runtime for the compiled C functions, not an emulator (User).
 
-**Scope** (Claude, tentative)
+**Scope**
 
-- Device bodies are already compiled into the host binary as dead code, and built-ins such as `cw_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). An emulated launch sets the built-ins and calls the kernel's host body once per invocation.
-- An emulating context: `cw_malloc` returns real host memory, copies are `memcpy`, and launches run synchronously or on a worker pool.
-- Workgroups: every invocation of a workgroup must be able to stop at `cw_barrier()`, so each one runs as a fiber or thread. Workgroup memory is per workgroup, and atomics map to C11 atomics.
-- The device pass still runs and still rejects everything it rejects today, so emulated code is also valid GPU code.
-- The math library computes the same documented functions on the CPU, so results stay within the same bounds ([Math library](#math-library)).
+- **A CPU context** (User: chosen at run time). The program picks it when it creates a context, and can hold a CPU context and a GPU context at once: compute kernels run on the CPU while graphics run on a real GPU context (User). Its device memory is host memory, so data moves to a GPU context with ordinary copies.
+- **Compute only** (User): kernels, not vertex or fragment shaders. `cw_draw` on a CPU context returns `CW_ERROR_UNSUPPORTED`.
+- **Kernels run as compiled C** (Claude, tentative): device bodies are already compiled into the host binary, and built-ins such as `cw_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). A launch sets the built-ins and calls the kernel's host body once per invocation. Kernels can be stepped in an ordinary debugger.
+- **Barriers run on `ucontext` fibers** (User): each invocation of a workgroup that calls `cw_barrier()` runs on its own fiber, switching at each barrier. Workgroup memory is per workgroup.
+- **Native and wasm** (User). wasm has no `ucontext`, so fibers there use Emscripten's fibers under Asyncify, and under JSPI one suspended call per invocation (I11.1).
+- The device pass still runs and still rejects everything it rejects today, so kernels for the CPU are also valid GPU code. The math library computes the same documented functions on the CPU, within the same bounds ([Math library](#math-library)).
 
-**Done when:** the compute tests in the runtime suite pass under emulation natively, and a kernel can be stepped in gdb with breakpoints on its source lines.
+**Done when:** the compute tests in the runtime suite pass on a CPU context natively and on wasm (node and both browsers), a program uses a CPU context and a GPU context together, and a kernel can be stepped in gdb.
 
-**Depends on:** M9. Independent of M10, except that M10's pointer forms must work in emulation if M10 is done first.
+**Depends on:** M9. If M10 is done first, arenas work on CPU contexts too.
 
-**Open questions**
+**Investigations**
 
-| ID | Question |
+| ID | Investigation |
 |---|---|
-| Q11.1 | Is emulation chosen at run time (`CWUA_ADAPTER=emulate` or a `cw_init` option), at build time (`cwuacc -femulate`), or both? |
-| Q11.2 | Are graphics in scope (vertex and fragment shaders, rasterization, every texture format), or compute only? |
-| Q11.3 | Does emulation work on wasm, or only natively? |
-| Q11.4 | How do barriers run invocations: `ucontext` fibers, one thread per invocation, or a loop-splitting transform in the device pass? |
+| I11.1 | Fibers on wasm: Emscripten fibers under Asyncify, and one JSPI-suspended call per invocation under JSPI. What does a barrier cost in each? |
 
 ### M12: Device `printf` and `assert`
 
@@ -412,18 +404,13 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 - Format strings are checked at compile time and moved to the host, so only ids and values reach the GPU. Allowed conversions follow the device types: `%d %i %u %x %X %o %c %f %e %g %a %p`, with widths and precisions; `%s` only with string literals.
 - `assert(cond)` records the file, line, condition and invocation ids, and the next sync returns a new `CW_ERROR_DEVICE_ASSERT` naming them. The kernel keeps running, since WGSL can't abort a dispatch. `NDEBUG` removes asserts, as on the host.
 - When the buffer is full, later records are dropped, and the runtime reports how many.
+- The buffer is 1 MiB by default, changeable with `cw_set_printf_buffer_size` (Claude → User).
+- A failed assert blocks later launches until the error is read, like CUDA's sticky errors (User).
+- Output appears in the order it was written, which can vary between runs, as in CUDA (User).
 
 **Done when:** `printf` with every allowed conversion and `assert` work in kernels, vertex and fragment shaders, on native, wasm and both browsers, and a full buffer reports its dropped records.
 
-**Depends on:** M9. Takes M10's `%p` and M11's host `printf` into account if either is done first.
-
-**Open questions**
-
-| ID | Question |
-|---|---|
-| Q12.1 | What is the buffer's default size, and can a program change it (`cw_set_printf_buffer_size`)? |
-| Q12.2 | Does a failed assert also stop later launches until the error is read, like CUDA's sticky errors? |
-| Q12.3 | Device output ordering: by invocation, or as appended (nondeterministic, as in CUDA)? |
+**Depends on:** M9. If M11 is done first, `printf` and `assert` on a CPU context print directly.
 
 ### M13: Link-time checks across files
 
@@ -432,7 +419,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 **Scope** (Claude, tentative)
 
 - Each object records its device functions and their calls in a note section next to its WGSL fragments.
-- At link, `cwuacc` reads the notes from every object and static-library member the linker uses, and reports:
+- At link, `cwuacc` reads the notes from every object and static-library member the linker uses, learning which members those are from a linker map file (User), and reports:
   - recursion across files;
   - conflicting definitions of the same device function, struct or constant;
   - calls to device functions that no object defines;
@@ -443,35 +430,11 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M9.
 
-**Open questions**
-
-| ID | Question |
-|---|---|
-| Q13.1 | How does `cwuacc` know which static-library members the linker used: a linker map file, `--trace`, or reading every member? |
-
 ### M14: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
-**Scope** (Claude, tentative)
-
-- Installable packages for Linux x86-64 (a tarball, from `cmake --install`), carrying `cwuacc`, `cwua-device`, `libcwua` (native and wasm32), Dawn and the headers.
-- Full license texts for Dawn, LLVM/Clang, zstd and emdawnwebgpu in `THIRD_PARTY_NOTICES.md`, deferred to packaging in M1.
-- Public documentation: a getting-started guide, the device language reference (what is supported and every error), the runtime API reference, and porting notes for CUDA programmers.
-- A release workflow in `.gitea/workflows/` that builds, tests and publishes the packages.
-- A version scheme and a changelog.
-
-**Done when:** a clean Ubuntu machine with only a Vulkan driver installs the package, builds the samples with `CC=cwuacc make`, and runs them.
-
-**Depends on:** M9. Last, so it documents everything before it.
-
-**Open questions**
-
-| ID | Question |
-|---|---|
-| Q14.1 | Where are the releases and documentation published: this Gitea, a public forge, or both? |
-| Q14.2 | Which platforms ship at first: Linux x86-64 only, or also macOS and Windows (no CI runners for them today)? |
-| Q14.3 | Is the Clang plugin form of `cwua-device` part of the release, or only the standalone binary? |
+Not planned yet (User).
 
 ---
 
@@ -517,7 +480,7 @@ For each `cwuacc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike)
 `cwua.h` defines the CWUA keywords one way for the device pass (plugin-registered attributes) and another way for the host pass (plain C). The full table is in [R1](../research/r1-toolchain.md#attributes). Consequences:
 
 - **Any C compiler can be the host compiler**, including emcc, whose Clang is a trunk build no plugin could target (Claude → User).
-- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `cw_global_id` exist on the host as `_Thread_local` variables in `libcwua`. This keeps the door open for a CPU emulation mode (User).
+- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `cw_global_id` exist on the host as `_Thread_local` variables in `libcwua`. This keeps the door open for a CPU runtime ([M11](#m11-cpu-runtime)).
 - **Kernels must have external linkage.** The launch stub is a global symbol (User).
 - **User code must also parse with Clang**, because the device pass reads every file. gcc-only extensions such as nested functions fail (R1-F3; documented limitation).
 
