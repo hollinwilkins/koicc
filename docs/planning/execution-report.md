@@ -479,3 +479,25 @@ Tests: `tests/run/arena.c` covers a host-built list, 300 device-built lists from
 
 Tests: the runtime binary on CPU contexts natively (`run.*.host`, `run.threads.host`), in node (`wasm-host`, JSPI and Asyncify), and in Chrome (JSPI and Asyncify) and Firefox. These leave out the graphics and texture tests. `tests/run/host.c` runs a kernel with workgroup memory, an atomic and a barrier on a CPU context and on the shared context, both live at once, and checks that graphics calls are unsupported. gdb stops in a kernel, steps it, shows its arguments and `__workgroup__` arrays, and moves to the next invocation at a barrier.
 
+## M12: Device printf and assert
+
+### Findings
+
+1. **WebGPU vertex shaders cannot write to memory** (Finding). A `read_write` storage binding, which atomics need, is a validation error when visible to the vertex stage. So `printf` and `assert` work in kernels, device functions and fragment shaders, but not in vertex shaders: that is a compile error when the vertex shader's file shows it, and `CW_ERROR_UNSUPPORTED` at draw time otherwise. The plan had vertex shaders in scope.
+2. **glibc's `assert` has three forms** (Finding): a GNU statement expression (`((void) sizeof (...), __extension__ ({ if (e) ; else __assert_fail (...); }))`), a conditional under `-std=c11`, and musl's (Emscripten) `(void)((e) || (__assert_fail(...), 0))`. The device pass recognizes all three around the `__assert_fail` call.
+
+### Decisions
+
+1. **Records are ids and words** (Claude). A record is its format's id and one word per value (integers as they are, floats as `f32` bits, `%p` as one device address of 1 or 2 words). One `atomicAdd` on the header reserves the whole record, so records never interleave. When it doesn't fit, the header's drop counter goes up instead. The order of output is the order of reservation.
+2. **Format ids are hashes** (Claude): FNV-1a of the kind, file, line and text. The stub registers the formats with the object's module, so ids need no link step. Identical formats from a header compiled twice share an id. A real collision prints a warning at startup.
+3. **`%s` literals go into the format at compile time** (Claude), formatted with their flags, width and precision. `%p` takes arena pointers and prints their device address: typed pointers have no address on the device. `h` and `hh` are allowed; `l`, `ll`, `z`, `j`, `t`, `L` and `*` are errors. A `double` constant passed to `%f` is narrowed to `float`; a `double` variable is an error, as everywhere in device code.
+4. **One print buffer per context, binding 127** (Claude), in group 0 for kernels and group 2 for fragment shaders. It is created at the first launch that prints and counts against the storage-buffer limit. Header: words used, records dropped, two reserved.
+5. **Synchronizing calls drain it** (Claude): `cw_device_synchronize`, device-to-host `cw_memcpy` and `cw_event_wait` (and so `cw_context_destroy`). A drain reads the header, then only the used words, then clears the header. Output that is never synchronized is lost, as in CUDA.
+6. **Assert records carry the invocation** (Claude): `num_workgroups.x` (zero outside kernels: shaders set it to an opaque zero), workgroup and local ids, and the fragment position. The message names the file, line, function and condition, and the workgroup and thread, or the fragment position.
+7. **"Until the error is read" means `cw_get_last_error()`** (Claude). It's a new call that returns and clears the sticky `CW_ERROR_DEVICE_ASSERT`. Until then launches, draws and synchronizing calls return it. `CW_ERROR_DEVICE_ASSERT` comes after `CW_ERROR_INTERNAL` in `cw_result`, so existing values don't change.
+8. **On a CPU context, `printf` and `assert` are the host's** (Claude): output appears at once and a failed assert aborts, so a debugger stops there.
+9. **Output streams can be redirected for tests** (Claude): `cw__set_print_streams` (internal). The tests capture with `open_memstream`, which works natively and on wasm.
+10. **ABI 7**: `cw__module.fmts`, `CW__PRINT` and `CW__PRINT_BINDING`.
+
+Tests: `tests/run/printf.c` covers every conversion with flags, widths and precisions (kernel and device function), 200 invocations each printing (drained by a copy), a 64-byte buffer dropping 60 of 64 records, a failed assert (message, sticky launches and syncs, `cw_get_last_error`, recovery), an `NDEBUG` assert removed, and a fragment shader printing. `tests/diag/printf.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, CPU runtime (kernels only), node (JSPI, Asyncify), Chrome (JSPI, Asyncify) and Firefox.
+

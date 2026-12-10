@@ -42,6 +42,7 @@ const char *cw_result_name(cw_result r) {
   case CW_ERROR_VALIDATION: return "CW_ERROR_VALIDATION";
   case CW_ERROR_DEVICE_LOST: return "CW_ERROR_DEVICE_LOST";
   case CW_ERROR_INTERNAL: return "CW_ERROR_INTERNAL";
+  case CW_ERROR_DEVICE_ASSERT: return "CW_ERROR_DEVICE_ASSERT";
   }
   return "CW_ERROR_UNKNOWN";
 }
@@ -437,6 +438,7 @@ void cw_context_destroy(cw_context *c) {
   cw__free_textures(c);
   cw__free_all(c);
   cw__free_staging(c);
+  if (c->print_buf) wgpuBufferRelease(c->print_buf);
   free(c->pending);
   wgpuQueueRelease(c->queue);
   if (c->owns_device) wgpuDeviceDestroy(c->device);
@@ -470,6 +472,8 @@ cw_result cw_device_synchronize(void) {
   ci.callback = cw__on_done;
   r = cw__wait(c, wgpuQueueOnSubmittedWorkDone(c->queue, ci));
   if (r == CW_SUCCESS) r = cw__flush_errors(c);
+  cw_result pr = cw__print_drain(c); /* printed even after an error */
+  if (r == CW_SUCCESS) r = pr;
   pthread_mutex_unlock(&c->lock);
   return r;
 }

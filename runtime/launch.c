@@ -324,6 +324,17 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
     *r = CW_ERROR_INVALID_KERNEL;
     return NULL;
   }
+  if ((flags & CW__PRINT) && k->stage == CW__STAGE_VERTEX) {
+    *r = cw__fail(CW_ERROR_UNSUPPORTED, "shader %s uses printf or assert, which vertex shaders cannot (WebGPU vertex "
+                                        "shaders cannot write to memory)", k->name);
+    return NULL;
+  }
+  if ((flags & CW__PRINT) && s->nbind + 1 > c->limits.maxStorageBuffersPerShaderStage) {
+    *r = cw__fail(CW_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers and printf's; the device allows %u per %s",
+                  cw__what(k), k->name, s->nbind, c->limits.maxStorageBuffersPerShaderStage,
+                  k->stage ? "stage" : "kernel");
+    return NULL;
+  }
   if ((flags & CW__F16) && !c->f16) {
     *r = cw__fail(CW_ERROR_UNSUPPORTED, "%s %s uses half precision (f16), but the device lacks shader-f16", cw__what(k),
                  k->name);
@@ -342,12 +353,13 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
     return NULL;
   }
   m->ctx = c;
+  m->print = (flags & CW__PRINT) != 0;
   snprintf(m->key, sizeof m->key, "%s", s->key);
 
   /* Explicit layouts: every buffer binding plus the argument block, whether
    * or not the body uses them; and every handle. */
   WGPUShaderStage vis = cw__stage_bit(k);
-  WGPUBindGroupLayoutEntry e[CW__MAX_BINDINGS + CW__MAX_HANDLES + 1];
+  WGPUBindGroupLayoutEntry e[CW__MAX_BINDINGS + CW__MAX_HANDLES + 2];
   unsigned ne = 0;
   for (unsigned j = 0; j < s->nbind; ++j) {
     WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
@@ -361,6 +373,13 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
     x.binding = s->nbind;
     x.visibility = vis;
     x.buffer.type = s->args_storage ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Uniform;
+    e[ne++] = x;
+  }
+  if (m->print) {
+    WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    x.binding = CW__PRINT_BINDING;
+    x.visibility = vis;
+    x.buffer.type = WGPUBufferBindingType_Storage;
     e[ne++] = x;
   }
   cw__push_scope(c);
@@ -438,7 +457,7 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
 
 void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBindGroup out[2], WGPUBuffer *ub) {
   const cw__kernel *k = s->k;
-  WGPUBindGroupEntry e[CW__MAX_BINDINGS + CW__MAX_HANDLES + 1];
+  WGPUBindGroupEntry e[CW__MAX_BINDINGS + CW__MAX_HANDLES + 2];
   unsigned ne = 0;
   *ub = NULL;
   out[0] = out[1] = NULL;
@@ -460,6 +479,14 @@ void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBin
     x.buffer = *ub;
     x.size = WGPU_WHOLE_SIZE;
     e[ne++] = x;
+  }
+  if (m->print) {
+    WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
+    x.binding = CW__PRINT_BINDING;
+    x.buffer = cw__print_buffer(c);
+    x.size = WGPU_WHOLE_SIZE;
+    e[ne++] = x;
+    c->print_dirty = 1;
   }
   WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
   if (m->bgl[0]) {
@@ -489,6 +516,7 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
                           void *const *handles, const void *frame) {
   cw_dim3 g = cw__tls_groups;
   if (c->lost) return cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return cw__fail(CW_ERROR_DEVICE_ASSERT, "%s (cw_get_last_error clears it)", c->assert_msg);
   if (k->stage != CW__STAGE_COMPUTE)
     return cw__fail(CW_ERROR_INVALID_VALUE, "%s is a shader; draw it with cw_draw", k->name);
   unsigned maxg = c->limits.maxComputeWorkgroupsPerDimension;

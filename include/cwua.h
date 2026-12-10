@@ -191,13 +191,48 @@ typedef enum cw_result {
   CW_ERROR_INVALID_KERNEL,   /* kernel WGSL failed to compile or link (a CWUA bug) */
   CW_ERROR_VALIDATION,       /* WebGPU reported a validation error */
   CW_ERROR_DEVICE_LOST,      /* the device was lost */
-  CW_ERROR_INTERNAL          /* anything else */
+  CW_ERROR_INTERNAL,         /* anything else */
+  CW_ERROR_DEVICE_ASSERT     /* an assert failed in device code (sticky: see cw_get_last_error) */
 } cw_result;
 
 /* Message describing the most recent failure on the calling thread ("" if none). */
 const char *cw_get_error_string(void);
 /* Name of a result code, e.g. "CW_ERROR_INVALID_VALUE". */
 const char *cw_result_name(cw_result r);
+
+/* ------------------------------------------------------------- printf and assert */
+/* Device code can call printf and assert (from <stdio.h> and <assert.h>)
+ * in kernels, device functions and fragment shaders (not vertex shaders:
+ * WebGPU vertex shaders cannot write to memory).
+ *
+ * printf's format must be a string literal. It is checked at compile time
+ * and stays on the host; the device writes only an id and the values to a
+ * buffer, which the host prints at the next synchronizing call
+ * (cw_device_synchronize, a device-to-host cw_memcpy, cw_event_wait), in
+ * the order the records were written. Conversions: %d %i %u %x %X %o %c with
+ * int-sized or smaller values (h and hh allowed), %f %e %g %a and their
+ * capitals with float or cw_half values, %p with arena pointers (printing
+ * the device address), %s with string literals only, and %%; flags, widths
+ * and precisions, but not '*'. printf returns nothing usable on the device.
+ * When the buffer is full, records are dropped and the runtime reports how
+ * many to stderr.
+ *
+ * A failed assert(cond) prints "file:line: function: device assertion
+ * `cond' failed" with the workgroup and thread (or the fragment position)
+ * to stderr, and the synchronizing call returns CW_ERROR_DEVICE_ASSERT.
+ * The kernel keeps running, since a GPU cannot stop a dispatch. The error
+ * is sticky: launches, draws and synchronizing calls return it until
+ * cw_get_last_error reads it. NDEBUG removes asserts, as on the host.
+ *
+ * On a CPU context (cw_init_host), printf and assert are the host's own:
+ * output appears at once and a failed assert aborts. */
+
+/* Sets the size of the current context's printf buffer (default 1 MiB).
+ * Pending output is printed first. */
+cw_result cw_set_printf_buffer_size(size_t bytes);
+/* Returns the current context's sticky error (CW_ERROR_DEVICE_ASSERT) and
+ * clears it, or CW_SUCCESS. */
+cw_result cw_get_last_error(void);
 
 /* ------------------------------------------------------------- contexts */
 typedef struct cw_context cw_context;

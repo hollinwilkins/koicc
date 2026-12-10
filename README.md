@@ -42,8 +42,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
-M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas) and M11
-(CPU runtime).
+M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
+(CPU runtime) and M12 (device `printf` and `assert`).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -82,6 +82,12 @@ What works:
   build with `-g`, `break` on the kernel, and print built-ins as
   `__cw_builtin_local_index` and so on (`cw_local_index` is a macro). It
   runs natively and on wasm (node, Chrome, Firefox; JSPI and Asyncify).
+- `printf` and `assert` in kernels, device functions and fragment shaders.
+  Formats are checked at compile time and stay on the host; the device
+  writes ids and values to a buffer (1 MiB, `cw_set_printf_buffer_size`)
+  that the host prints at the next synchronizing call. A failed assert
+  makes that call return `CW_ERROR_DEVICE_ASSERT`, which stays until
+  `cw_get_last_error()`. See "printf and assert" in `cwua.h`.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
   writes through the packed types `cw_uchar4`, `cw_char4`,
   `cw_ushort2`, `cw_short2` (GPU memory is written in 32-bit words).

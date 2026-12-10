@@ -51,6 +51,13 @@ struct cw_context {
   int lost;
   int destroying;
 
+  /* Device printf and assert (print.c). */
+  WGPUBuffer print_buf;
+  uint64_t print_size;
+  int print_dirty;   /* work that may print was submitted since the last drain */
+  int assert_failed; /* sticky until cw_get_last_error */
+  char assert_msg[1024];
+
   int float32_filterable; /* r32float etc. can be filtered */
   WGPUBindGroupLayout empty_bgl; /* for unused bind groups of render pipelines */
   WGPUBindGroup empty_bg;
@@ -146,6 +153,7 @@ typedef struct cw__compiled {
   WGPUShaderModule mod;
   WGPUComputePipeline pipe; /* compute */
   WGPUBindGroupLayout bgl[2]; /* buffers and arguments; handles (NULL if none) */
+  int print;                  /* binds the print buffer (CW__PRINT) */
 } cw__compiled;
 cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r);
 /* Bind groups for s (NULL where m has no layout), and the uniform buffer of
@@ -165,7 +173,16 @@ cw_result cw__pop_scope_now(cw_context *c, cw_result on_error, const char *cw__w
 /* Waits for pending scopes; returns and clears the first asynchronous error. */
 cw_result cw__flush_errors(cw_context *c);
 
+/* print.c */
+void cw__register_fmts(const cw__module *m);
+WGPUBuffer cw__print_buffer(cw_context *c);
+/* Prints the records in the print buffer; returns CW_ERROR_DEVICE_ASSERT
+ * while an assert failure is sticky. Caller holds the lock. */
+cw_result cw__print_drain(cw_context *c);
+
 /* memory.c */
+/* Copies n bytes at off of src to dst, waiting. Caller holds the lock. */
+cw_result cw__read_bytes(cw_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n);
 cw__alloc *cw__lookup(cw_context *c, const void *p, size_t *offset);
 void cw__free_all(cw_context *c);
 /* Starts a device-to-host copy of n bytes at off: copies the surrounding

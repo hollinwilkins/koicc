@@ -42,7 +42,8 @@ inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFrag
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum cw__flags in include/cwua/internal.h.
-enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16 };
+enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
+                  FlagPrint = 32 };
 
 // Must match enum cw__param_kind and cw__param_flags in cwua/internal.h.
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
@@ -88,6 +89,12 @@ struct Item {
   unsigned Flags = 0;
 };
 
+// A device printf format or assert (cw__fmt).
+struct FmtInfo {
+  unsigned Id = 0, Kind = 0, Line = 0;
+  std::string Text, File, Func;
+};
+
 // Everything the stub writer needs from one translation unit.
 struct TuOutput {
   std::string Source, TuHash;
@@ -95,6 +102,7 @@ struct TuOutput {
   std::vector<Item> Items;                         // functions, constants, workgroup variables
   std::set<std::string> DefinedExtern, UsedExtern; // C names of external device functions
   std::vector<KernelInfo> Kernels;
+  std::vector<FmtInfo> Fmts;
   std::string StubTypes; // C definitions of struct types used by launch stubs
 };
 

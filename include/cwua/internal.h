@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define CW__ABI_VERSION 6
+#define CW__ABI_VERSION 7
 #define CW__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define CW__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define CW__MAX_VERTEX_BUFFERS 16
@@ -23,8 +23,30 @@ enum cw__flags {
   CW__NO_IMMEDIATES = 2,    /* kernel: the argument block cannot be immediates (it has arrays) */
   CW__UNIFORM_STD = 4,      /* the argument block needs storage layout: immediates, uniform_buffer_standard_layout or a storage buffer */
   CW__TEMPLATE = 8,         /* item: a function with pointer parameters, instantiated per call (below) */
-  CW__BARRIER = 16          /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
+  CW__BARRIER = 16,         /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
+  CW__PRINT = 32            /* uses device printf or assert: the print buffer (below) */
 };
+
+/* Device printf and assert. A module that uses them declares
+ *   @group(G) @binding(CW__PRINT_BINDING) var<storage, read_write>
+ *       cw_print: array<atomic<u32>>;
+ * (G = 0 for kernels, 2 for fragment shaders). Words 0-3 are a header: [0]
+ * counts the words reserved so far (it can pass the capacity), [1] the
+ * records dropped for lack of space. Records follow from word 4, each its
+ * format id (cw__fmt.id) and then its values: one word per conversion
+ * (integers as is, floats as f32 bits), and sizeof(void *) / 4 words for %p.
+ * An assert record has nine values: num_workgroups.x (0 outside kernels),
+ * workgroup_id.xyz, local_id.xyz and frag_coord.xy (f32 bits). */
+#define CW__PRINT_BINDING 127
+enum cw__fmt_kind { CW__FMT_PRINTF = 0, CW__FMT_ASSERT = 1 };
+typedef struct cw__fmt {
+  unsigned id;       /* FNV-1a hash of kind, file, line and text */
+  unsigned kind;     /* cw__fmt_kind */
+  const char *text;  /* printf: the format (%s literals substituted); assert: the condition */
+  const char *file;
+  unsigned line;
+  const char *func;  /* assert: the function */
+} cw__fmt;
 
 /* Function templates. A device function with pointer parameters is
  * instantiated for each combination of storage its pointers refer to:
@@ -57,6 +79,8 @@ typedef struct cw__module {
   const char *source; /* source file, for messages */
   const cw__item *items;
   unsigned nitems;
+  const cw__fmt *fmts; /* printf formats and asserts */
+  unsigned nfmts;
 } cw__module;
 
 enum cw__param_kind {
@@ -142,6 +166,9 @@ typedef struct cw__kernel {
 } cw__kernel;
 
 void cw__register_module(const cw__module *m);
+/* Where drained printf output and assert/drop messages go (FILE *; NULL
+ * restores stdout and stderr). For tests. */
+void cw__set_print_streams(void *out, void *err);
 
 /* Called by generated launch stubs. `frame` holds the stub's own arguments
  * for k->host. `ptrs` holds one value per buffer
