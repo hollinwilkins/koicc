@@ -64,10 +64,13 @@ cw_result cw_arena_allocator_destroy(cw_arena_allocator *a) {
   return r;
 }
 
-/* The host body of cw_arena_alloc, for device code compiled as host code.
- * Device memory is not addressable on the host, so it never allocates. */
+/* The host body of cw_arena_alloc, which kernels run on CPU contexts
+ * (where the state is host memory), like the device version. */
 void *cw_arena_alloc(cw_arena_allocator a, unsigned size) {
-  (void)a;
-  (void)size;
-  return NULL;
+  if (!a.state) return NULL;
+  unsigned sz = (size + 15u) & ~15u;
+  unsigned o = __atomic_fetch_add(&a.state[0], sz, __ATOMIC_RELAXED);
+  unsigned end = __atomic_load_n(&a.state[1], __ATOMIC_RELAXED);
+  if (o > end || sz > end - o) return NULL;
+  return (char *)a.arena - a.state[2] + o;
 }

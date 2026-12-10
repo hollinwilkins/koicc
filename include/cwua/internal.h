@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define CW__ABI_VERSION 5
+#define CW__ABI_VERSION 6
 #define CW__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define CW__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define CW__MAX_VERTEX_BUFFERS 16
@@ -22,7 +22,8 @@ enum cw__flags {
   CW__F16 = 1,              /* uses f16: needs `enable f16;` and the shader-f16 feature */
   CW__NO_IMMEDIATES = 2,    /* kernel: the argument block cannot be immediates (it has arrays) */
   CW__UNIFORM_STD = 4,      /* the argument block needs storage layout: immediates, uniform_buffer_standard_layout or a storage buffer */
-  CW__TEMPLATE = 8          /* item: a function with pointer parameters, instantiated per call (below) */
+  CW__TEMPLATE = 8,         /* item: a function with pointer parameters, instantiated per call (below) */
+  CW__BARRIER = 16          /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
 };
 
 /* Function templates. A device function with pointer parameters is
@@ -134,17 +135,22 @@ typedef struct cw__kernel {
   unsigned args_size;    /* bytes in the argument block (multiple of 16) */
   unsigned flags;        /* cw__flags of the body and argument block */
   void **state;          /* runtime-owned per-kernel state (pipeline cache) */
+  /* CPU runtime: runs one invocation, calling the kernel's host body with
+   * the arguments in `frame` (passed to cw__launch). NULL for shaders and
+   * kernels with texture or sampler parameters. */
+  void (*host)(const void *frame);
 } cw__kernel;
 
 void cw__register_module(const cw__module *m);
 
-/* Called by generated launch stubs. `ptrs` holds one value per buffer
+/* Called by generated launch stubs. `frame` holds the stub's own arguments
+ * for k->host. `ptrs` holds one value per buffer
  * parameter in order (vertex shaders: buffer and attribute parameters, in
  * order); `args` is the argument block with the scalar slots filled in (the
  * runtime fills the offset slots); `handles` one cw_texture or
  * cw_sampler per handle parameter. The result is collected by
  * cw__take_launch_result(). */
-void cw__launch(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles);
+void cw__launch(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles, const void *frame);
 /* Called by shader stubs inside cw_draw: records the shader's arguments
  * for cw__draw_end. */
 void cw__shader_args(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles);

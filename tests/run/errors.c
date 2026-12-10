@@ -15,7 +15,7 @@ static const cw__param one_buf[] = {{"p", CW__PARAM_BUFFER, "u32", 4, 4, 0}};
 static void launch(const cw__kernel *k, void *const *ptrs) {
   unsigned char args[256] = {0};
   cw__set_launch(cw_dim3_make(1, 1, 1));
-  cw__launch(k, ptrs, args, NULL);
+  cw__launch(k, ptrs, args, NULL, NULL);
 }
 
 /* Sets or (VALUE NULL) unsets environment variable NAME, returning a copy

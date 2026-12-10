@@ -26,6 +26,7 @@ cw__alloc *cw__lookup(cw_context *c, const void *p, size_t *offset) {
 }
 
 void cw__free_all(cw_context *c) {
+  if (c->host) return cw__host_free_all(c);
   for (size_t i = 0; i < c->nallocs; ++i) {
     wgpuBufferDestroy(c->allocs[i].buf);
     wgpuBufferRelease(c->allocs[i].buf);
@@ -42,6 +43,7 @@ cw_result cw_malloc(void **dptr, size_t size) {
   cw_context *c = cw__current(&r);
   if (!c) return r;
   if (size == 0) size = 1;
+  if (c->host) return cw__host_malloc(c, dptr, size);
   uint64_t bytes = CW__ROUND_UP((uint64_t)size, 4);
   if (bytes > c->limits.maxBufferSize)
     return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "cw_malloc: %zu bytes exceeds the device's maximum buffer size (%llu)",
@@ -98,9 +100,12 @@ cw_result cw_free(void *dptr) {
     pthread_mutex_unlock(&c->lock);
     return cw__fail(CW_ERROR_INVALID_VALUE, "cw_free: %p is not the start of a device allocation", dptr);
   }
-  /* WebGPU keeps the buffer alive until queued work using it has finished. */
-  wgpuBufferDestroy(a->buf);
-  wgpuBufferRelease(a->buf);
+  if (c->host) {
+    free((void *)a->addr);
+  } else { /* WebGPU keeps the buffer alive until queued work using it has finished. */
+    wgpuBufferDestroy(a->buf);
+    wgpuBufferRelease(a->buf);
+  }
   size_t i = (size_t)(a - c->allocs);
   memmove(a, a + 1, (c->nallocs - i - 1) * sizeof *a);
   c->nallocs--;
@@ -248,7 +253,7 @@ cw_result cw_memcpy(void *dst, const void *src, size_t n) {
   }
   if (da && (r = cw__check_range(da, doff, n, "cw_memcpy (destination)")) != CW_SUCCESS) goto out;
   if (sa && (r = cw__check_range(sa, soff, n, "cw_memcpy (source)")) != CW_SUCCESS) goto out;
-  if (!da && !sa) {
+  if ((!da && !sa) || c->host) { /* CPU contexts: device memory is host memory */
     memmove(dst, src, n);
   } else if (da && !sa) {
     r = cw__write_bytes(c, da->buf, doff, src, n);
@@ -290,7 +295,9 @@ cw_result cw_memset(void *dptr, int value, size_t n) {
   if (!a) r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_memset: %p is not a device pointer", dptr);
   else if (c->lost) r = cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   else if ((r = cw__check_range(a, off, n, "cw_memset")) == CW_SUCCESS) {
-    if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
+    if (c->host)
+      memset(dptr, value, n);
+    else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
       cw__push_scope(c);
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
       wgpuCommandEncoderClearBuffer(e, a->buf, off, n);

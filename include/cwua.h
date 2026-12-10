@@ -71,7 +71,13 @@ extern "C" {
 #  define __host__
 #  define __compute__  __attribute__((unused))
 #  define cw_workgroup_size(x, y, z)
-#  define __workgroup__ static
+/* The CPU runtime runs a workgroup on one thread and zeroes section cw_wg
+ * before each workgroup. */
+#  if defined(__ELF__) || defined(__EMSCRIPTEN__)
+#    define __workgroup__ static _Thread_local __attribute__((section("cw_wg")))
+#  else
+#    define __workgroup__ static _Thread_local
+#  endif
 #  define __vertex__   __attribute__((unused))
 #  define __fragment__ __attribute__((unused))
 #  define __instance__
@@ -140,8 +146,10 @@ CW__BUILTIN unsigned __cw_builtin_sample_mask;
 __attribute__((cw_device, annotate("cw_intrinsic:workgroupBarrier()"))) void cw_workgroup_barrier(void);
 __attribute__((cw_device, annotate("cw_intrinsic:storageBarrier()"))) void cw_storage_barrier(void);
 #else
-static inline void cw_workgroup_barrier(void) {}
-static inline void cw_storage_barrier(void) {}
+/* The CPU runtime: switches to the workgroup's next invocation. */
+void cw__host_barrier(void);
+static inline void cw_workgroup_barrier(void) { cw__host_barrier(); }
+static inline void cw_storage_barrier(void) { cw__host_barrier(); }
 #endif
 
 /* ------------------------------------------------------------- atomics */
@@ -197,11 +205,20 @@ typedef struct cw_context cw_context;
 /* Creates an instance, adapter and device with the adapter's maximum buffer
  * limits, makes the new context current on this thread, and optionally
  * returns it. The CWUA_ADAPTER environment variable selects the adapter:
- * "high-performance" (default), "low-power" or "cpu" (software fallback). */
+ * "high-performance" (default), "low-power", "cpu" (software fallback,
+ * lavapipe on Linux) or "host" (the CPU runtime, see cw_init_host). */
 cw_result cw_init_default(cw_context **out);
 /* Wraps a device the program created itself. The context does not take
  * ownership of the device. */
 cw_result cw_context_create(WGPUDevice device, cw_context **out);
+/* A CPU context: kernels run on the host as their compiled C bodies (one
+ * call per invocation, workgroups in parallel on a thread pool natively and
+ * one at a time on wasm), and device memory is host memory. Compute only:
+ * cw_draw, textures and samplers return CW_ERROR_UNSUPPORTED. Kernels can be
+ * debugged like any C code. It can be used alongside GPU contexts.
+ * cw_init_default makes one when CWUA_ADAPTER=host. CWUA_HOST_THREADS sets
+ * the number of threads (default: one per CPU). */
+cw_result cw_init_host(cw_context **out);
 /* Makes ctx current on the calling thread (NULL clears it). */
 void cw_set_context(cw_context *ctx);
 cw_context *cw_get_context(void);

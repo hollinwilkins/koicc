@@ -18,6 +18,8 @@ typedef struct cw__alloc {
 } cw__alloc;
 
 struct cw_context {
+  int host;              /* a CPU context (cpu.c): no WebGPU objects */
+  struct cw__pool *pool; /* its thread pool */
   WGPUInstance instance;
   WGPUAdapter adapter;
   WGPUDevice device;
@@ -193,5 +195,18 @@ void cw__release_render(cw_context *c);
 /* Inside cw_draw (a kernel was passed as a shader): records the error and
  * returns 1. */
 int cw__in_draw(const cw__kernel *k);
+/* cpu.c: CPU contexts */
+cw_result cw__host_launch(cw_context *c, const cw__kernel *k, const void *frame, cw_dim3 g);
+cw_result cw__host_malloc(cw_context *c, void **dptr, size_t size);
+void cw__host_free_all(cw_context *c);
+void cw__host_destroy(cw_context *c);
+#ifdef __EMSCRIPTEN__
+int cw__js_can_block(void);
+#endif
+/* For APIs that need a GPU context. */
+#define CW__NEED_GPU(c, what)                                                                              \
+  do {                                                                                                     \
+    if ((c)->host) return cw__fail(CW_ERROR_UNSUPPORTED, "%s is not supported on a CPU context", what);     \
+  } while (0)
 
 #endif
