@@ -438,29 +438,20 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Goal:** write device code directly in WGSL where C can't express it, inline in a function body or from a `.wgsl` file, with the function's arguments bound to chosen groups and bindings (User).
 
-**Scope** (Claude, tentative)
+**Scope**
 
-- **Inline WGSL in device function bodies** (User): a construct in a `__device__` function's body whose text is copied into the generated WGSL. The function's parameters are reachable from the WGSL text by name.
-- **A WGSL file as a function's body** (User): a declaration names a `.wgsl` file instead of giving a C body. `cwuacc` finds it like an `#include` and lists it in dependency files, so `make` rebuilds when it changes.
-- **Arguments bound to chosen groups and bindings** (User), with macros on the parameters, for example `cw_binding(1, 0) const float *in`. The runtime binds each argument at its stated group and binding, instead of assigning bindings itself ([Binding model and aliasing](#binding-model-and-aliasing)).
-- The device pass checks what it can (the WGSL text parses, the names it uses exist), and Tint validates the module. Errors point into the C source or the `.wgsl` file, with its line numbers.
+- **Inline WGSL is a statement** (User), like inline assembly in C: `cw_wgsl("...");` can sit among the C statements of any device function, kernel or shader body, and its text is copied into the generated WGSL at that point.
+- **C names are written with a `$` prefix** (User): `$x` in the WGSL text means the C parameter or local `x`, and CWUA replaces it with the generated name (`v_x`). Inline WGSL sees values (scalars, vectors, structs); pointer and texture arguments are reachable only through explicit bindings (Claude → User).
+- **A `.wgsl` file as a function's body** (User): a declaration names a `.wgsl` file instead of giving a C body. The file holds the body, plus optional module-scope helpers (functions, structs, constants) under unique names, so they can't collide with generated code (Claude → User). `cwuacc` finds the file like an `#include` and lists it in dependency files, so `make` rebuilds when it changes.
+- **Every argument of a function with a `.wgsl` body is bound by hand** (User), with a macro on each parameter, for example `cw_binding(1, 0) const float *in`. That includes scalar and struct arguments, which are bound as `var<uniform>` at their binding; the runtime assigns no bindings for such a function.
+- **C kernels can use explicit bindings too** (Claude → User), with the same macro, for example to share bind groups with the program's own pipelines. Parameters without one are bound by the runtime as today ([Binding model and aliasing](#binding-model-and-aliasing)).
+- **Host side and the CPU runtime** (Claude → User): a function whose body is WGSL can have an optional C body, used by the CPU runtime (M11). Without one, launching it on a CPU context returns `CW_ERROR_UNSUPPORTED`.
+- The device pass checks what it can (the WGSL text parses, every `$name` exists), and Tint validates the module. Errors point into the C source or the `.wgsl` file, with its line numbers.
 - Works for kernels and for vertex and fragment shaders, on native, wasm and both browsers.
 
-**Done when:** kernels and shaders with inline WGSL bodies, with WGSL file bodies and with explicitly bound arguments pass on native, wasm and both browsers; and editing an imported `.wgsl` file rebuilds the object under `make`.
+**Done when:** kernels and shaders with inline WGSL statements, with `.wgsl` file bodies and with explicitly bound arguments pass on native, wasm and both browsers; and editing an imported `.wgsl` file rebuilds the object under `make`.
 
 **Depends on:** M9.
-
-**Open questions**
-
-| ID | Question |
-|---|---|
-| Q14.1 | Inline syntax: a statement among C statements (`cw_wgsl("...");`), or only a whole-body form? |
-| Q14.2 | How WGSL text names C parameters and locals: by plain name, or marked (`$x`) so CWUA can rename them? |
-| Q14.3 | Which parameter types WGSL code sees: values (scalars, vectors, structs) only, or pointers too, and as what? |
-| Q14.4 | What a `.wgsl` body file holds: only the function body, or also module-scope helpers (functions, structs, constants)? |
-| Q14.5 | Are bindings explicit for every buffer and texture argument of such a function, or can some be left to the runtime? Where do scalar arguments go? |
-| Q14.6 | Can normal C kernels use explicit bindings too, for example to share bind groups with the program's own pipelines? |
-| Q14.7 | What does a WGSL-bodied function do on the host and in the CPU runtime (M11): an optional C body used there, or `CW_ERROR_UNSUPPORTED`? |
 
 ### M15: Release packaging and public documentation
 
