@@ -21,7 +21,8 @@ const char NDevice[] = "cw_device", NHost[] = "cw_host", NCompute[] = "cw_comput
            NLinear[] = "cw_linear", NPerspective[] = "cw_perspective", NCentroid[] = "cw_centroid",
            NSample[] = "cw_sample", NInvariant[] = "cw_invariant", NFragDepth[] = "cw_frag_depth",
            NSampleMask[] = "cw_sample_mask", NTextureFormat[] = "cw_texture_format",
-           NVertexFormat[] = "cw_vertex_format", NArena[] = "cw_arena";
+           NVertexFormat[] = "cw_vertex_format", NArena[] = "cw_arena",
+           NWgslFile[] = "cw_wgsl_file", NBinding[] = "cw_binding";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -53,12 +54,12 @@ Kind kindOf(const FunctionDecl *FD) {
 
 namespace {
 enum Target { TFn = 1, TVar = 2, TParam = 4, TField = 8 };
-enum ArgKind { ANone, AInts3, AString };
+enum ArgKind { ANone, AInts3, AString, AInts2 };
 
 template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaAttr : public ParsedAttrInfo {
   Spelling S[1] = {{ParsedAttr::AS_GNU, Name}};
   CwuaAttr() {
-    NumArgs = Args == AInts3 ? 3 : Args == AString ? 1 : 0;
+    NumArgs = Args == AInts3 ? 3 : Args == AInts2 ? 2 : Args == AString ? 1 : 0;
     Spellings = S;
   }
   bool diagAppertainsToDecl(Sema &Se, const ParsedAttr &A, const Decl *D) const override {
@@ -92,11 +93,30 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaA
         }
         Ann += (i ? "," : "") + std::to_string(V->getExtValue());
       }
+    } else if (Args == AInts2) { // cw_binding(group, binding)
+      Ann += ":";
+      for (int i = 0; i < 2; ++i) {
+        Expr *E = A.getArgAsExpr(i);
+        auto V = E->getIntegerConstantExpr(Se.Context);
+        int64_t Max = i ? 1000 : 3;
+        if (!V || *V < 0 || *V > Max) {
+          Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(
+                                  DiagnosticsEngine::Error,
+                                  "cw_binding takes a group from 0 to 3 and a binding from 0 to 1000 (integer "
+                                  "constants)"));
+          return AttributeNotApplied;
+        }
+        Ann += (i ? "," : "") + std::to_string(V->getExtValue());
+      }
     } else if (Args == AString) {
       auto *SL = A.isArgExpr(0) ? dyn_cast<StringLiteral>(A.getArgAsExpr(0)->IgnoreParenCasts()) : nullptr;
       if (!SL) {
-        Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs a format name"))
-            << Name;
+        if (Name == std::string(NWgslFile))
+          Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs a file name"))
+              << Name;
+        else
+          Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs a format name"))
+              << Name;
         return AttributeNotApplied;
       }
       Ann += ":" + SL->getString().str();
@@ -126,5 +146,7 @@ ParsedAttrInfoRegistry::Add<CwuaAttr<NSampleMask, TField>> A17(NSampleMask, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NTextureFormat, TParam, AString>> A18(NTextureFormat, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NVertexFormat, TField, AString>> A19(NVertexFormat, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NArena, TParam>> A20(NArena, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NWgslFile, TFn, AString>> A21(NWgslFile, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NBinding, TParam, AInts2>> A22(NBinding, "");
 } // namespace
 } // namespace cwua

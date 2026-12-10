@@ -234,6 +234,86 @@ cw_result cw_set_printf_buffer_size(size_t bytes);
  * clears it, or CW_SUCCESS. */
 cw_result cw_get_last_error(void);
 
+/* ------------------------------------------------------------- inline WGSL */
+/* Device code can be written directly in WGSL where C can't express it.
+ *
+ *   cw_wgsl("text");   a statement, in any device function, kernel or
+ *                      shader body: the text is copied into the generated
+ *                      WGSL at that point. $name means the C name `name`:
+ *                      a parameter or local (a value: scalar, vector or
+ *                      struct), a built-in such as $cw_global_id, a file-scope
+ *                      constant or __workgroup__ variable, a type (typedef or
+ *                      struct tag), a device function without pointer
+ *                      parameters, or an explicitly bound parameter
+ *                      (below). $$ is a literal $. In WGSL the fields of
+ *                      your structs are named m_<field> ($p.m_count); vector
+ *                      components keep .x, .y, .z, .w.
+ *
+ *   cw_wgsl_file("f.wgsl")  before a kernel or shader declaration: the
+ *                      file is its body, found like an #include (next to the
+ *                      source file, then the -I directories) and listed in
+ *                      dependency files (-MD). It holds module-scope helpers
+ *                      (functions, structs, constants) and one function
+ *                      `fn main()` whose body becomes the kernel's or
+ *                      shader's body; $name works as above. Shaders return
+ *                      their output type from main, written with $ (for
+ *                      example `fn main() -> $VsOut`). Give helpers names
+ *                      that cannot clash with generated code, whose names
+ *                      start with cw_ or with one or two letters and an
+ *                      underscore (f_, v_, S_, ...): prefixing them with the
+ *                      kernel's name works. Put the declaration in one .c
+ *                      file (it defines the kernel); other files declare the
+ *                      kernel without cw_wgsl_file.
+ *                      Every parameter (except vertex attributes and a
+ *                      fragment shader's input) needs cw_binding. An optional
+ *                      C body is what CPU contexts run; without one, launching
+ *                      the kernel on a CPU context returns CW_ERROR_UNSUPPORTED.
+ *
+ *   cw_binding(group, binding)  before a kernel or shader parameter: binds
+ *                      it at that WGSL group and binding instead of the
+ *                      runtime's choice, for example to share bind groups
+ *                      with the program's own pipelines. In WGSL the
+ *                      parameter is $name:
+ *                        T *p (or const T *)  var<storage, read_write> (read)
+ *                                             array<T>, bound from p to the
+ *                                             end of its allocation; p must be
+ *                                             aligned to the device's
+ *                                             minStorageBufferOffsetAlignment
+ *                                             (256 bytes; allocations are)
+ *                        T x (by value)       var<uniform> T
+ *                        a texture or sampler its own WGSL type
+ *                      Kernels may mix bound and unbound parameters: unbound
+ *                      buffers and values use group 0 and unbound textures and
+ *                      samplers group 1, so bound ones must use other groups.
+ *                      A shader binds all its parameters or none; the vertex
+ *                      and fragment shaders drawn together must use different
+ *                      groups, and a fragment shader using printf reserves
+ *                      binding 127 of group 2 (a kernel: of group 0).
+ *                      Arena parameters cannot be bound explicitly.
+ *
+ * In the host pass cw_wgsl is a call that fails: on a CPU context the
+ * launch returns CW_ERROR_UNSUPPORTED. The host compiler doesn't see the
+ * names used in WGSL text, so a variable used only there needs (void)x;
+ * against unused-variable warnings. Use #ifdef __CW_DEVICE__ to give C
+ * code for the host instead:
+ *   #ifdef __CW_DEVICE__
+ *     cw_wgsl("$r = countOneBits($x);");
+ *   #else
+ *     r = __builtin_popcount(x);
+ *   #endif
+ */
+#ifdef __CW_DEVICE__
+__attribute__((cw_device, cw_host)) void __cw_wgsl(const char *text);
+#  define cw_wgsl(text) __cw_wgsl(text)
+#  define cw_wgsl_file(path) __attribute__((cw_wgsl_file(path)))
+#  define cw_binding(group, binding) __attribute__((cw_binding(group, binding)))
+#else
+void cw__wgsl_host(const char *file, int line);
+#  define cw_wgsl(text) cw__wgsl_host(__FILE__, __LINE__)
+#  define cw_wgsl_file(path)
+#  define cw_binding(group, binding)
+#endif
+
 /* ------------------------------------------------------------- contexts */
 typedef struct cw_context cw_context;
 

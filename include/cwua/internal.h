@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define CW__ABI_VERSION 7
+#define CW__ABI_VERSION 8
 #define CW__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define CW__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define CW__MAX_VERTEX_BUFFERS 16
@@ -24,7 +24,8 @@ enum cw__flags {
   CW__UNIFORM_STD = 4,      /* the argument block needs storage layout: immediates, uniform_buffer_standard_layout or a storage buffer */
   CW__TEMPLATE = 8,         /* item: a function with pointer parameters, instantiated per call (below) */
   CW__BARRIER = 16,         /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
-  CW__PRINT = 32            /* uses device printf or assert: the print buffer (below) */
+  CW__PRINT = 32,           /* uses device printf or assert: the print buffer (below) */
+  CW__WGSL_BODY = 64        /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
 };
 
 /* Device printf and assert. A module that uses them declares
@@ -99,8 +100,13 @@ enum cw__param_flags {
   CW__P_COMPARISON = 4,   /* sampler */
   CW__P_READ = 8,         /* storage texture access */
   CW__P_WRITE = 16,
-  CW__P_ARENA = 32        /* buffer: an arena (array<u32>); its slot is followed by the
+  CW__P_ARENA = 32,       /* buffer: an arena (array<u32>); its slot is followed by the
                              allocation's start address (low, high words) */
+  CW__P_EXPLICIT = 64     /* bound at (group, binding) by cw_binding: a buffer from the
+                             pointer to the end of its allocation (no argument slot), a
+                             value in a uniform buffer of its own (its bytes are in the
+                             argument block at offset, after the block's own fields), a
+                             handle in its own entry (offset still indexes the handles) */
 };
 
 /* Texture sample kinds (cw__param.sample). */
@@ -129,6 +135,8 @@ typedef struct cw__param {
   const char *format;    /* storage texture: texel format name */
   unsigned nattrs;       /* vertex */
   const cw__attr *attrs;
+  unsigned group;        /* CW__P_EXPLICIT: its bind group and binding */
+  unsigned binding;
 } cw__param;
 
 enum cw__stage { CW__STAGE_COMPUTE = 0, CW__STAGE_VERTEX = 1, CW__STAGE_FRAGMENT = 2 };
@@ -136,7 +144,10 @@ enum cw__stage { CW__STAGE_COMPUTE = 0, CW__STAGE_VERTEX = 1, CW__STAGE_FRAGMENT
 /* A kernel or shader. Bind groups: compute uses group 0 (buffers, then the
  * argument block) and group 1 (handles); vertex shaders groups 0 and 1, and
  * fragment shaders groups 2 and 3. Handle k is cw_h<k> at binding k of its
- * group, declared in handles_decl. */
+ * group, declared in handles_decl. Explicitly bound parameters
+ * (CW__P_EXPLICIT) are declared in handles_decl at their own group and
+ * binding, which the device pass keeps clear of the groups above (a shader
+ * binds all its parameters or none). */
 typedef struct cw__kernel {
   unsigned abi_version;
   const char *name;   /* entry point name = C kernel name */

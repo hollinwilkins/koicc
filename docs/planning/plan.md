@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M13 are planned and built. M14 is planned; M15 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M14 are planned and built. M15 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 

@@ -32,6 +32,7 @@
 #include "rt.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -430,10 +431,37 @@ static void cw__pool_destroy(struct cw__pool *p) {
 }
 #endif
 
+/* cw_wgsl reached in the host pass (cwua.h): the first place, per launch. */
+static atomic_int cw__wgsl_hit;
+static const char *cw__wgsl_file;
+static int cw__wgsl_line;
+
+void cw__wgsl_host(const char *file, int line) {
+  int z = 0;
+  if (atomic_compare_exchange_strong(&cw__wgsl_hit, &z, 1)) {
+    cw__wgsl_file = file;
+    cw__wgsl_line = line;
+  }
+}
+
+static cw_result cw__host_run(cw_context *c, const cw__kernel *k, const void *frame, cw_dim3 g);
+
 cw_result cw__host_launch(cw_context *c, const cw__kernel *k, const void *frame, cw_dim3 g) {
+  if (!k->host && (k->flags & CW__WGSL_BODY))
+    return cw__fail(CW_ERROR_UNSUPPORTED, "kernel %s has a WGSL body (cw_wgsl_file) and no C body, which CPU contexts "
+                    "need", k->name);
   if (!k->host)
     return cw__fail(CW_ERROR_UNSUPPORTED, "kernel %s uses textures or samplers, which CPU contexts do not support",
                    k->name);
+  atomic_store(&cw__wgsl_hit, 0);
+  cw_result r = cw__host_run(c, k, frame, g);
+  if (atomic_load(&cw__wgsl_hit) && r == CW_SUCCESS)
+    r = cw__fail(CW_ERROR_UNSUPPORTED, "kernel %s reached inline WGSL (cw_wgsl at %s:%d), which CPU contexts cannot run "
+                 "(give C code under #ifndef __CW_DEVICE__)", k->name, cw__wgsl_file, cw__wgsl_line);
+  return r;
+}
+
+static cw_result cw__host_run(cw_context *c, const cw__kernel *k, const void *frame, cw_dim3 g) {
   cw__job j = {k, frame, {g.x, g.y, g.z}, 0, 0};
   uint64_t total = (uint64_t)g.x * g.y * g.z;
   if (!total) return CW_SUCCESS;

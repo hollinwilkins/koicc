@@ -134,6 +134,10 @@ typedef struct cw__bound_stage {
   cw__handle h[CW__MAX_HANDLES];
   unsigned nvb;
   struct { WGPUBuffer buf; uint64_t off, size; } vb[CW__MAX_VERTEX_BUFFERS];
+  unsigned nxb;        /* explicitly bound buffers (CW__P_EXPLICIT) */
+  struct { const cw__param *p; WGPUBuffer buf; uint64_t off, size; } xb[CW__MAX_BINDINGS];
+  unsigned nub;        /* uniform buffers made by cw__make_groups */
+  WGPUBuffer ub[CW__MAX_BINDINGS + 1];
   unsigned char *args; /* k->args_size bytes */
   int imm;             /* argument block as immediates */
   int args_storage;    /* else in a read-only storage buffer, not a uniform one */
@@ -152,13 +156,17 @@ typedef struct cw__compiled {
   char key[512];
   WGPUShaderModule mod;
   WGPUComputePipeline pipe; /* compute */
-  WGPUBindGroupLayout bgl[2]; /* buffers and arguments; handles (NULL if none) */
+  WGPUBindGroupLayout bgl[4]; /* by group (NULL where the stage binds nothing) */
+  unsigned ngroups;           /* compute: groups in the pipeline layout */
   int print;                  /* binds the print buffer (CW__PRINT) */
 } cw__compiled;
 cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r);
-/* Bind groups for s (NULL where m has no layout), and the uniform buffer of
- * the argument block if one was needed (release after encoding). */
-void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBindGroup out[2], WGPUBuffer *ub);
+/* Bind groups for s by group (NULL where m has no layout); uniform buffers
+ * they need are kept in s. cw__release_groups releases both after encoding. */
+void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBindGroup out[4]);
+void cw__release_groups(cw__bound_stage *s, WGPUBindGroup bg[4]);
+/* The empty bind group layout and bind group, for gaps between groups. */
+void cw__ensure_empty(cw_context *c);
 
 /* Sets this thread's error message and returns r. */
 cw_result cw__fail(cw_result r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

@@ -15,6 +15,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/DiagnosticAST.h"
 #include "clang/Frontend/CompilerInstance.h"
+#include "clang/Lex/HeaderSearchOptions.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/xxhash.h"
@@ -2371,6 +2372,10 @@ public:
       err(L, "shaders cannot be called; draw them with cw_draw");
       return "0i";
     }
+    if (FD->getName() == "__cw_wgsl") {
+      err(L, "cw_wgsl is a statement");
+      return "0i";
+    }
     if (FD->getName() == "printf" || FD->getName() == "__assert_fail") {
       err(L, FD->getName() == "printf" ? "printf's result is not available in device code; call it as a statement"
                                        : "assert must be used as a statement in device code");
@@ -2888,6 +2893,9 @@ public:
       if (auto *FD = C->getDirectCallee(); FD && FD->getName() == "printf") {
         devicePrintf(C);
         return;
+      } else if (FD && FD->getName() == "__cw_wgsl") {
+        inlineWgsl(C);
+        return;
       }
     if (auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->isAssignmentOp()) {
@@ -2937,6 +2945,270 @@ public:
       std::string S = expr(E);
       if (!S.empty()) pre("_ = " + S + ";");
     }
+  }
+
+  // ---- inline WGSL (cw_wgsl statements and cw_wgsl_file bodies)
+  std::map<std::string, const VarDecl *> CurLocals; // parameters and locals seen so far, by name ($name)
+  std::map<const VarDecl *, std::string> BoundNames; // parameters with cw_binding: b_x, u_x or h_x
+  std::vector<std::string> IncludeDirs;              // -I directories, where .wgsl files are found
+
+  // The WGSL meaning of $N.
+  std::string dollarName(const std::string &N, SourceLocation L) {
+    if (auto It = CurLocals.find(N); It != CurLocals.end()) {
+      const VarDecl *VD = It->second;
+      QualType T = VD->getType();
+      if (auto B = BoundNames.find(VD); B != BoundNames.end()) return B->second;
+      if (VD->hasGlobalStorage()) return globalVar(VD, L);
+      if (isHandleType(T)) {
+        if (auto H = HandleNames.find(VD); H != HandleNames.end()) return H->second;
+      } else if (T->isPointerType() || isAllocatorType(T)) {
+        err(L, "'$" + N + "' is a pointer, which inline WGSL cannot use: bind the parameter with cw_binding to reach "
+               "its memory");
+        return "0i";
+      } else if (isSmall(T) || T->isAtomicType()) {
+        err(L, "'$" + N + "' has type '" + T.getAsString() + "', which inline WGSL cannot use (use int or unsigned)");
+        return "0i";
+      } else {
+        type(T, L);
+        return AddrTaken.count(VD) ? "v_" + N + "[0]" : "v_" + N;
+      }
+    }
+    for (auto &B : builtinVars())
+      if (builtinCName(B.second) == N) {
+        CurBuiltins.insert(B.second);
+        return B.second;
+      }
+    for (NamedDecl *D : Ctx.getTranslationUnitDecl()->lookup(&Ctx.Idents.get(N))) {
+      if (auto *VD = dyn_cast<VarDecl>(D); VD && VD->hasGlobalStorage()) return globalVar(VD, L);
+      if (auto *TD = dyn_cast<TypedefNameDecl>(D)) return type(Ctx.getTypedefType(TD), L);
+      if (auto *RD = dyn_cast<RecordDecl>(D); RD && RD->getDefinition())
+        return type(Ctx.getRecordType(RD->getDefinition()), L);
+      if (auto *FD = dyn_cast<FunctionDecl>(D)) {
+        Kind K = kindOf(FD);
+        if (K != KDevice && K != KHostDevice) {
+          err(L, "'$" + N + "' is not a device function");
+          return "0i";
+        }
+        if (isTemplate(FD) || hasAnnotation(FD, NIntrinsic)) {
+          err(L, "'$" + N + "' cannot be called from inline WGSL (" +
+                     (isTemplate(FD) ? "it has pointer parameters" : "it is a CWUA built-in; use the WGSL one") + ")");
+          return "0i";
+        }
+        CallGraph[CurFn].insert(FD->getCanonicalDecl());
+        CallLocs.emplace(std::make_pair(CurFn, FD->getCanonicalDecl()), L);
+        if (FD->getFormalLinkage() != Linkage::External) NeededStatic.insert(FD->getCanonicalDecl());
+        else Out.UsedExtern.insert(FD->getName().str());
+        std::string FN = fnName(FD);
+        CurDeps.insert(FN);
+        return FN;
+      }
+    }
+    err(L, "'$" + N + "' does not name a parameter, local variable, built-in, constant, type or device function here");
+    return "0i";
+  }
+
+  // Replaces $name and $$ in user WGSL. At(i) is the location of offset i.
+  std::string substWgsl(const std::string &T, const std::function<SourceLocation(size_t)> &At) {
+    std::string R;
+    for (size_t i = 0; i < T.size(); ++i) {
+      if (T[i] != '$') {
+        R += T[i];
+        continue;
+      }
+      if (i + 1 < T.size() && T[i + 1] == '$') {
+        R += '$';
+        ++i;
+        continue;
+      }
+      size_t j = i + 1;
+      while (j < T.size() && (isalnum((unsigned char)T[j]) || T[j] == '_')) ++j;
+      if (j == i + 1 || isdigit((unsigned char)T[i + 1])) {
+        err(At(i), "'$' in inline WGSL must be followed by a C name (write $$ for a literal $)");
+        R += "0i";
+        continue;
+      }
+      R += dollarName(T.substr(i + 1, j - i - 1), At(i));
+      i = j - 1;
+    }
+    if (T.find("f16") != std::string::npos) CurFlags |= FlagF16;
+    return R;
+  }
+
+  // Unbalanced brackets in user WGSL (ignoring comments): the offset of the
+  // first problem and a message, or npos.
+  static size_t checkBrackets(const std::string &T, std::string &Msg) {
+    std::vector<std::pair<char, size_t>> St;
+    for (size_t i = 0; i < T.size(); ++i) {
+      char C = T[i];
+      if (C == '/' && i + 1 < T.size() && T[i + 1] == '/') {
+        while (i < T.size() && T[i] != '\n') ++i;
+        continue;
+      }
+      if (C == '/' && i + 1 < T.size() && T[i + 1] == '*') {
+        size_t E = T.find("*/", i + 2);
+        if (E == std::string::npos) {
+          Msg = "unterminated comment in inline WGSL";
+          return i;
+        }
+        i = E + 1;
+        continue;
+      }
+      if (C == '(' || C == '[' || C == '{') St.push_back({C, i});
+      else if (C == ')' || C == ']' || C == '}') {
+        char Want = C == ')' ? '(' : C == ']' ? '[' : '{';
+        if (St.empty() || St.back().first != Want) {
+          Msg = std::string("unmatched '") + C + "' in inline WGSL";
+          return i;
+        }
+        St.pop_back();
+      }
+    }
+    if (!St.empty()) {
+      Msg = std::string("unclosed '") + St.back().first + "' in inline WGSL";
+      return St.back().second;
+    }
+    return std::string::npos;
+  }
+
+  // cw_wgsl("..."): the text, substituted, as statements here.
+  void inlineWgsl(const CallExpr *C) {
+    SourceLocation L = C->getExprLoc();
+    const StringLiteral *SL = C->getNumArgs() == 1 ? strLit(C->getArg(0)) : nullptr;
+    if (!SL) {
+      err(L, "cw_wgsl takes a string literal");
+      return;
+    }
+    std::string T = SL->getString().str(), Msg;
+    auto At = [&](size_t) { return L; };
+    if (size_t Bad = checkBrackets(T, Msg); Bad != std::string::npos) {
+      err(L, Msg);
+      return;
+    }
+    std::string R = substWgsl(T, At);
+    size_t B = 0;
+    while (B <= R.size()) {
+      size_t E = R.find('\n', B);
+      if (E == std::string::npos) E = R.size();
+      std::string Line = R.substr(B, E - B);
+      if (Line.find_first_not_of(" \t\r") != std::string::npos) pre(Line);
+      B = E + 1;
+    }
+  }
+
+  // A cw_wgsl_file body: finds and reads the file, and splits it into the
+  // module-scope helpers and the body of `fn main`. Lines carry markers
+  // into the file. Returns false after an error.
+  bool wgslFile(const FunctionDecl *FD, std::string &Helpers, Lines &Body) {
+    std::string Name;
+    hasAnnotation(FD, NWgslFile, &Name);
+    Name = Name.substr(strlen(NWgslFile) + 1);
+    SourceLocation L = FD->getLocation();
+    for (const FunctionDecl *R : FD->redecls()) {
+      std::string A;
+      if (hasOwnAnnotation(R, NWgslFile, &A)) {
+        Name = A;
+        for (auto *At : R->specific_attrs<AnnotateAttr>())
+          if (StringRef(At->getAnnotation()).starts_with(NWgslFile)) L = At->getLocation();
+      }
+    }
+    auto &FM = SM.getFileManager();
+    std::vector<std::string> Dirs;
+    if (!llvm::sys::path::is_absolute(Name)) {
+      PresumedLoc P = SM.getPresumedLoc(SM.getExpansionLoc(L));
+      if (P.isValid()) Dirs.push_back(llvm::sys::path::parent_path(P.getFilename()).str());
+      for (auto &D : IncludeDirs) Dirs.push_back(D);
+    } else Dirs.push_back("");
+    OptionalFileEntryRef FE;
+    std::string Path;
+    for (auto &D : Dirs) {
+      llvm::SmallString<256> Pth(D);
+      llvm::sys::path::append(Pth, Name);
+      if ((FE = FM.getOptionalFileRef(Pth))) {
+        Path = Pth.str().str();
+        break;
+      }
+    }
+    if (!FE) {
+      err(L, "cw_wgsl_file: '" + Name + "' not found (searched next to the source file and in the -I directories)");
+      return false;
+    }
+    llvm::SmallString<256> Abs(Path);
+    llvm::sys::fs::make_absolute(Abs);
+    llvm::sys::path::remove_dots(Abs, true);
+    Out.WgslDeps.insert(Abs.str().str());
+    FileID FID = SM.createFileID(*FE, SM.getExpansionLoc(L), SrcMgr::C_User);
+    std::string T = SM.getBufferData(FID).str();
+    SourceLocation Start = SM.getLocForStartOfFile(FID);
+    auto At = [&](size_t Off) { return Start.getLocWithOffset((int)Off); };
+    std::string Msg;
+    if (size_t Bad = checkBrackets(T, Msg); Bad != std::string::npos) {
+      err(At(Bad), Msg);
+      return false;
+    }
+    // Find "fn main(" outside comments.
+    size_t Fn = std::string::npos;
+    for (size_t i = 0; i < T.size(); ++i) {
+      if (T.compare(i, 2, "//") == 0) {
+        while (i < T.size() && T[i] != '\n') ++i;
+        continue;
+      }
+      if (T.compare(i, 2, "/*") == 0) {
+        i = T.find("*/", i + 2);
+        if (i == std::string::npos) break;
+        ++i;
+        continue;
+      }
+      if (T.compare(i, 2, "fn") == 0 && (i == 0 || !(isalnum((unsigned char)T[i - 1]) || T[i - 1] == '_'))) {
+        size_t j = i + 2;
+        while (j < T.size() && isspace((unsigned char)T[j])) ++j;
+        if (j > i + 2 && T.compare(j, 4, "main") == 0) {
+          size_t k = j + 4;
+          while (k < T.size() && isspace((unsigned char)T[k])) ++k;
+          if (k < T.size() && T[k] == '(') {
+            Fn = i;
+            break;
+          }
+        }
+      }
+    }
+    if (Fn == std::string::npos) {
+      err(Start, "'" + Name + "' has no 'fn main()': the kernel's or shader's body");
+      return false;
+    }
+    size_t Open = T.find('{', Fn), Close = Open;
+    if (Open == std::string::npos) {
+      err(At(Fn), "'fn main' has no body");
+      return false;
+    }
+    for (int Depth = 0; Close < T.size(); ++Close) { // brackets are balanced (checked above)
+      if (T.compare(Close, 2, "//") == 0) Close = T.find('\n', Close);
+      else if (T.compare(Close, 2, "/*") == 0) Close = T.find("*/", Close) + 1;
+      if (Close == std::string::npos) break;
+      if (T[Close] == '{') ++Depth;
+      else if (T[Close] == '}' && --Depth == 0) break;
+    }
+    std::string Base = llvm::sys::path::filename(Path).str();
+    // Each line, substituted, with its marker.
+    auto emit = [&](size_t From, size_t To, const std::string &Ind, std::vector<std::string> &O) {
+      for (size_t B = From; B < To;) {
+        size_t E = std::min(T.find('\n', B), To);
+        std::string Line = T.substr(B, E - B);
+        if (Line.find_first_not_of(" \t\r") != std::string::npos) {
+          std::string Sub = substWgsl(Line, [&](size_t Off) { return At(B + Off); });
+          unsigned LN = SM.getLineNumber(FID, B);
+          std::string M = Base + ":" + std::to_string(LN) + ":1";
+          Marks.emplace(M, At(B));
+          O.push_back(Ind + Sub + " // " + M);
+        }
+        B = E + 1;
+      }
+    };
+    Lines HL;
+    emit(0, Fn, "", HL);
+    emit(Close + 1, T.size(), "", HL);
+    for (auto &S : HL) Helpers += S + "\n";
+    emit(Open + 1, Close, "  ", Body);
+    return true;
   }
 
   // ---- statements
@@ -3015,6 +3287,7 @@ public:
       for (auto *Dc : DS->decls()) {
         auto *VD = dyn_cast<VarDecl>(Dc);
         if (!VD) continue;
+        CurLocals[VD->getName().str()] = VD;
         mark(VD->getLocation());
         if (VD->hasGlobalStorage() || VD->hasExternalStorage()) {
           if (VD->isStaticLocal() && (hasAnnotation(VD, NWorkgroup) || VD->getType().isConstQualified() ||
@@ -3294,6 +3567,10 @@ public:
     Allocators.clear();
     HasCurRet = false;
     collectAddrTaken(FD->getBody());
+    CurLocals.clear();
+    BoundNames.clear();
+    for (auto *P : FD->parameters())
+      if (!P->getName().empty()) CurLocals[P->getName().str()] = P;
     Pre.clear();
     TmpN = 0;
     CurMark.clear();
@@ -3336,6 +3613,10 @@ public:
 
   void deviceFn(const FunctionDecl *FD) {
     beginFn(FD);
+    if (hasAnnotation(FD, NWgslFile))
+      err(FD->getLocation(), "cw_wgsl_file applies to kernels and shaders; device functions can use cw_wgsl statements");
+    for (auto *P : FD->parameters())
+      if (hasOwnAnnotation(P, NBinding)) err(P->getLocation(), "cw_binding applies to kernel and shader parameters");
     std::string N = fnName(FD), Params, Prologue;
     if (FD->isVariadic()) err(FD->getLocation(), "variadic functions are not supported in device code");
     unsigned NPtr = 0;
@@ -3682,6 +3963,16 @@ public:
       err(L, "cw_workgroup_size applies to kernels only");
     }
     ShaderParts SP;
+    bool FromFile = hasAnnotation(FD, NWgslFile);
+    K.NoCBody = !FD->doesThisDeclarationHaveABody();
+    struct BoundRec {
+      unsigned G, B;
+      SourceLocation L;
+    };
+    std::vector<BoundRec> BoundParams;
+    std::vector<size_t> BoundScalars; // indexes in K.Params: their argument-block offsets come last
+    SourceLocation AutoLoc;           // a parameter bound by the runtime
+    bool AutoBuf = false, AutoHandle = false;
 
     // Argument block (struct CwArgs, WGSL layout): pointer parameters hold
     // their element offset (u32), by-value parameters their value.
@@ -3724,6 +4015,24 @@ public:
         err(PL, "__vertex__ and __instance__ parameters are vertex attributes, for vertex shaders only");
         continue;
       }
+      std::string BindS;
+      bool Bound = hasOwnAnnotation(P, NBinding, &BindS);
+      if (Bound && IsAttr) {
+        err(PL, "vertex attribute parameters have no binding (remove cw_binding)");
+        Bound = false;
+      }
+      if (Bound) {
+        sscanf(BindS.c_str(), "%u,%u", &PI.Group, &PI.Binding);
+        PI.Flags |= PFExplicit;
+        BoundParams.push_back({PI.Group, PI.Binding, PL});
+      } else if (!IsAttr) {
+        if (FromFile)
+          err(PL, "parameter '" + PI.Name + "' needs cw_binding(group, binding): every parameter of a " +
+                      What.substr(0, What.size() - 1) + " with a cw_wgsl_file body is bound by hand");
+        if (AutoLoc.isInvalid()) AutoLoc = PL;
+        (isHandleType(T) ? AutoHandle : AutoBuf) = true;
+      }
+      std::string GB = "@group(" + std::to_string(PI.Group) + ") @binding(" + std::to_string(PI.Binding) + ") ";
       if (IsAttr) {
         attrParam(P, NSlot++, NLoc, PI, SP.Privates, SP.AttrIO, SP.AttrAssign);
         PtrVars[P] = {"cw_a" + std::to_string(PI.Offset), "cw_a" + std::to_string(PI.Offset),
@@ -3743,13 +4052,22 @@ public:
           hasOwnAnnotation(P, NTextureFormat, &PI.Format);
         }
         std::string N = "cw_h" + std::to_string(NHandle++);
-        K.HandlesDecl += "@group(" + std::to_string(HGroup) + ") @binding(" + std::to_string(PI.Offset) + ") var " +
-                         N + ": " + PI.WgslType + ";\n";
+        if (Bound) {
+          N = "h_" + PI.Name;
+          K.HandlesDecl += GB + "var " + N + ": " + PI.WgslType + ";\n";
+          BoundNames[P] = N;
+        } else
+          K.HandlesDecl += "@group(" + std::to_string(HGroup) + ") @binding(" + std::to_string(PI.Offset) + ") var " +
+                           N + ": " + PI.WgslType + ";\n";
         HandleNames[P] = N;
       } else if (isAllocatorType(T) || (T->isPointerType() && isArenaParam(P))) {
         // An arena: array<u32>, its byte offset and the allocation's address
         // (low, high) in the argument block. An allocator adds its state.
         bool Alloc = isAllocatorType(T);
+        if (Bound) {
+          err(PL, "arenas and arena allocators cannot have explicit bindings (remove cw_binding)");
+          continue;
+        }
         if (Stage != StageCompute) {
           err(PL, "arenas and arena allocators are supported in kernels only");
           continue;
@@ -3806,6 +4124,17 @@ public:
         PI.CType = "void *";
         PI.Size = (unsigned)Ctx.getTypeSizeInChars(E).getQuantity();
         PI.Align = (unsigned)Ctx.getTypeAlignInChars(E).getQuantity();
+        if (Bound) { // its own binding, from the pointer to the end of the allocation
+          std::string N = "b_" + PI.Name;
+          bool RO = E.isConstQualified() || Stage == StageVertex;
+          K.HandlesDecl += GB + "var<storage, " + (RO ? "read" : "read_write") + "> " + N + ": array<" + PI.WgslType +
+                           ">;\n";
+          PtrVars[P] = {N, N, E};
+          BoundNames[P] = N;
+          Prologue += "  var v_" + PI.Name + ": u32 = 0u;\n";
+          K.Params.push_back(PI);
+          continue;
+        }
         PI.Offset = (unsigned)roundUp(4, End);
         End = PI.Offset + 4;
         std::string Kn = std::to_string(NBuf++);
@@ -3823,6 +4152,18 @@ public:
         PI.CType = stubType(T, PL);
         PI.Size = (unsigned)Lay.Size;
         PI.Align = (unsigned)Lay.Align;
+        if (Bound) { // var<uniform>; its bytes follow the argument block's
+          std::string N = "u_" + PI.Name;
+          K.HandlesDecl += GB + "var<uniform> " + N + ": " + PI.WgslType + ";\n";
+          BoundNames[P] = N;
+          if (AddrTaken.count(P))
+            Prologue += "  var v_" + PI.Name + " = array<" + PI.WgslType + ", 1>(" + N + ");\n";
+          else
+            Prologue += "  var v_" + PI.Name + " = " + N + ";\n";
+          BoundScalars.push_back(K.Params.size());
+          K.Params.push_back(PI);
+          continue;
+        }
         PI.Offset = (unsigned)roundUp(Lay.Align, End);
         End = PI.Offset + Lay.Size;
         MaxA = std::max<uint64_t>(MaxA, Lay.Align);
@@ -3836,12 +4177,41 @@ public:
       }
       K.Params.push_back(PI);
     }
-    if (End) {
-      K.ArgsDecl = "struct CwArgs {\n" + Fields + "}\n";
-      K.ArgsSize = (unsigned)roundUp(16, roundUp(MaxA, End));
+    if (End) K.ArgsDecl = "struct CwArgs {\n" + Fields + "}\n";
+    for (size_t I : BoundScalars) {
+      ParamInfo &Q = K.Params[I];
+      Q.Offset = (unsigned)roundUp(Q.Align, End);
+      End = Q.Offset + Q.Size;
+      MaxA = std::max<uint64_t>(MaxA, Q.Align);
     }
+    if (End) K.ArgsSize = (unsigned)roundUp(16, roundUp(MaxA, End));
+    // Explicit bindings: distinct, clear of the runtime's groups and of the
+    // print buffer.
+    std::set<std::pair<unsigned, unsigned>> SeenB;
+    unsigned PrintGroup = Stage == StageFragment ? 2 : 0;
+    for (auto &R : BoundParams) {
+      std::string GS = "group " + std::to_string(R.G);
+      if (!SeenB.insert({R.G, R.B}).second)
+        err(R.L, "binding " + std::to_string(R.B) + " of " + GS + " is used by another parameter");
+      else if (Stage != StageVertex && R.G == PrintGroup && R.B == 127)
+        err(R.L, "binding 127 of " + GS + " is reserved for printf's buffer");
+      else if (Stage == StageCompute && R.G == 0 && AutoBuf)
+        err(R.L, "group 0 holds this kernel's buffers and values without cw_binding; use group 1, 2 or 3" +
+                     std::string(AutoHandle ? " (group 1 holds its textures and samplers)" : ""));
+      else if (Stage == StageCompute && R.G == 1 && AutoHandle)
+        err(R.L, "group 1 holds this kernel's textures and samplers without cw_binding; use group 2 or 3");
+    }
+    if (Stage != StageCompute && !BoundParams.empty() && AutoLoc.isValid() && !FromFile)
+      err(AutoLoc, "this shader binds other parameters with cw_binding: a shader binds all its parameters or none");
     Lines B;
-    body(FD->getBody(), 1, B);
+    if (FromFile) {
+      std::string Helpers;
+      if (wgslFile(FD, Helpers, B) && !Helpers.empty()) {
+        std::string HN = "cw_wgsl_" + K.Name;
+        Out.Items.push_back({HN, joinDeps(), Helpers, CurFlags, locStr(L)});
+        CurDeps.insert(HN);
+      }
+    } else body(FD->getBody(), 1, B);
     if (Stage == StageCompute) {
       K.Body = Prologue + join(B);
     } else {
@@ -3868,12 +4238,13 @@ public:
       }
       if (!RT.empty()) K.RetCType = stubType(RQ, L);
       SP.EntryFn = "fn cw_entry(" + InParam + ")" + (RT.empty() ? "" : " -> " + RT) + " {\n" + Prologue + join(B);
-      if (!RT.empty() && !endsInReturn(FD->getBody())) SP.EntryFn += "  return " + RT + "();\n";
+      if (!RT.empty() && !FromFile && !endsInReturn(FD->getBody())) SP.EntryFn += "  return " + RT + "();\n";
       SP.EntryFn += "}\n";
       Shaders[K.Name] = SP;
     }
     K.Deps = joinDeps();
     K.Flags |= CurFlags;
+    if (K.NoCBody) K.Flags |= FlagWgslBody;
     FnBuiltins[CurFn] = CurBuiltins;
     Out.Kernels.push_back(K);
   }
@@ -4392,10 +4763,20 @@ public:
         AP.TraverseDecl(FD);
     Em.StorageAccess = AP.result();
     std::vector<const FunctionDecl *> Deferred; // static device functions, emitted if called
+    std::set<const FunctionDecl *> WgslDecls;
+    for (auto &E : CI.getHeaderSearchOpts().UserEntries) Em.IncludeDirs.push_back(E.Path);
     for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
       if (auto *VD = dyn_cast<VarDecl>(D); VD && hasAnnotation(VD, NWorkgroup) && VD->hasInit())
         Em.err(VD->getLocation(), "__workgroup__ variables cannot have an initializer (they start as zero)");
       auto *FD = dyn_cast<FunctionDecl>(D);
+      if (FD && !FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile) && !FD->getDefinition() &&
+          WgslDecls.insert(FD->getCanonicalDecl()).second) { // a kernel or shader whose body is a .wgsl file
+        Kind K = kindOf(FD);
+        if (K == KCompute) Em.entry(FD, StageCompute);
+        else if (K == KVertex) Em.entry(FD, StageVertex);
+        else if (K == KFragment) Em.entry(FD, StageFragment);
+        else Em.err(FD->getLocation(), "cw_wgsl_file applies to kernels and shaders");
+      }
       if (!FD || !FD->doesThisDeclarationHaveABody()) continue;
       Kind K = kindOf(FD);
       if (onHost(K)) HC.TraverseDecl(FD);

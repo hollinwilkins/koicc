@@ -438,6 +438,50 @@ struct TempDir {
 };
 
 // Compiles one C source to `out` (pipeline steps 1-4).
+// .wgsl files read by the device pass (cw_wgsl_file), listed in the stub as
+// "// CWUA-DEP <path>", join the host pass's dependency file, so make
+// rebuilds the object when one changes.
+void addWgslDeps(const Invocation &inv, const std::string &stub, const std::string &out) {
+  std::ifstream in(stub);
+  std::vector<std::string> deps;
+  for (std::string line; std::getline(in, line);) {
+    if (startsWith(line, "// CWUA-DEP ")) deps.push_back(line.substr(12));
+    else if (!startsWith(line, "/*") && !startsWith(line, "//")) break;
+  }
+  if (deps.empty()) return;
+  std::string depFile = stripExt(out) + ".d";
+  for (size_t i = 0; i < inv.flags.size(); ++i) {
+    const std::string &a = inv.flags[i];
+    if (a == "-MF" && i + 1 < inv.flags.size()) depFile = inv.flags[i + 1];
+    else if (startsWith(a, "-MF") && a.size() > 3) depFile = a.substr(3);
+  }
+  std::ifstream din(depFile);
+  std::stringstream ss;
+  ss << din.rdbuf();
+  std::string d = ss.str(), target;
+  for (size_t i = 0; i < d.size(); ++i) // the first rule's targets: up to a ':' followed by space
+    if (d[i] == ':' && (i + 1 == d.size() || isspace((unsigned char)d[i + 1]))) {
+      target = d.substr(0, i);
+      break;
+    }
+  if (target.empty()) return;
+  auto esc = [](const std::string &p) {
+    std::string o;
+    for (char c : p) {
+      if (c == ' ' || c == '#') o += '\\';
+      if (c == '$') o += '$';
+      o += c;
+    }
+    return o;
+  };
+  std::ofstream dout(depFile, std::ios::app);
+  if (!d.empty() && d.back() != '\n') dout << "\n";
+  dout << target << ":";
+  for (auto &p : deps) dout << " " << esc(p);
+  dout << "\n";
+  for (auto &p : deps) dout << esc(p) << ":\n";
+}
+
 void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, const std::string &src,
                 const std::string &out, const std::string &tmp, int index) {
   std::string pfx = tmp + "/" + std::to_string(index) + "-" + stripExt(baseName(src));
@@ -492,6 +536,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   if (inv.hasMD && !inv.hasMT) host.insert(host.end(), {"-MT", out});
   host.insert(host.end(), {"-c", src, "-o", hostObj});
   runOrExit(host);
+  if (inv.hasMD) addWgslDeps(inv, stub, out);
 
   // 3. stub: code generation flags only (e.g. -fPIC, -m32, -g), no warnings.
   Args st = {tc.cc};

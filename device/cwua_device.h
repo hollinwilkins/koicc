@@ -30,7 +30,7 @@ namespace cwua {
 // declarations in cwua.h / cwua/vec.h.
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
-    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[];
+    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment };
 Kind kindOf(const clang::FunctionDecl *FD);
@@ -43,11 +43,12 @@ inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum cw__flags in include/cwua/internal.h.
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
-                  FlagPrint = 32 };
+                  FlagPrint = 32, FlagWgslBody = 64 };
 
 // Must match enum cw__param_kind and cw__param_flags in cwua/internal.h.
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
-enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32 };
+enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
+                  PFExplicit = 64 };
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2 };
 
 struct AttrInfo {
@@ -63,6 +64,7 @@ struct ParamInfo {
   std::string CType;    // C type used for the parameter in the launch stub
   unsigned Size = 0, Align = 0, Offset = 0;
   unsigned Flags = 0, Dim = 0, Sample = 0;
+  unsigned Group = 0, Binding = 0; // PFExplicit: cw_binding(group, binding)
   std::string Format;
   std::vector<AttrInfo> Attrs;
   std::string PtrExpr; // stub: the pointer passed for this parameter, if not Name (alloc.state)
@@ -79,6 +81,7 @@ struct KernelInfo {
   std::string InputCType; // fragment: C type of the input parameter (stub signature only)
   std::string RetCType;   // shaders: C return type in the stub ("" for void)
   unsigned ArgsSize = 0, Flags = 0;
+  bool NoCBody = false; // cw_wgsl_file without a C body: nothing for CPU contexts
   std::string IoSig; // shaders: the varyings (locations, types, interpolation), for link-time checks
   clang::SourceLocation Loc;
   const clang::FunctionDecl *FD = nullptr;
@@ -112,6 +115,7 @@ struct TuOutput {
   //   W vertex fragment loc          shaders drawn together (cw_draw)
   std::vector<std::string> Note;
   std::string StubTypes; // C definitions of struct types used by launch stubs
+  std::set<std::string> WgslDeps; // .wgsl files read (cw_wgsl_file), for dependency files
 };
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);

@@ -43,8 +43,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
 M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
-(CPU runtime), M12 (device `printf` and `assert`) and M13 (link-time
-checks).
+(CPU runtime), M12 (device `printf` and `assert`), M13 (link-time
+checks) and M14 (inline WGSL).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -94,6 +94,12 @@ What works:
   that the host prints at the next synchronizing call. A failed assert
   makes that call return `CW_ERROR_DEVICE_ASSERT`, which stays until
   `cw_get_last_error()`. See "printf and assert" in `cwua.h`.
+- Inline WGSL where C can't express it: `cw_wgsl("$r = countOneBits($x);");`
+  as a statement in any device code (`$x` is the C name `x`), or a `.wgsl`
+  file as a kernel's or shader's body (`cw_wgsl_file("blur.wgsl")`, found
+  like an `#include` and listed in dependency files). `cw_binding(group,
+  binding)` binds a parameter where you choose, for example to share bind
+  groups with your own pipelines. See "inline WGSL" in `cwua.h`.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
   writes through the packed types `cw_uchar4`, `cw_char4`,
   `cw_ushort2`, `cw_short2` (GPU memory is written in 32-bit words).

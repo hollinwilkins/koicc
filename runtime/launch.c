@@ -29,6 +29,9 @@ static WGPUShaderStage cw__stage_bit(const cw__kernel *k) {
                                             : WGPUShaderStage_Compute;
 }
 static const char *cw__what(const cw__kernel *k) { return k->stage == CW__STAGE_COMPUTE ? "kernel" : "shader"; }
+/* The group of the stage's runtime-bound buffers and argument block; its
+ * handles are in the next one. */
+static unsigned cw__group_base(const cw__kernel *k) { return k->stage == CW__STAGE_FRAGMENT ? 2 : 0; }
 
 /* The view a texture parameter binds, and its binding's sample type. */
 static cw_result cw__bind_texture(cw_context *c, const cw__kernel *k, const cw__param *p, struct cw__texture *t,
@@ -120,6 +123,32 @@ cw_result cw__resolve_stage(cw_context *c, const cw__kernel *k, void *const *ptr
       continue;
     }
     if (p->kind != CW__PARAM_BUFFER) continue;
+    if (p->flags & CW__P_EXPLICIT) { /* its own binding, from the pointer to the end of the allocation */
+      size_t off;
+      cw__alloc *a = cw__lookup(c, ptrs[np], &off);
+      uint32_t align = c->host ? 256 : c->limits.minStorageBufferOffsetAlignment; /* the same on CPU contexts */
+      if (!a)
+        return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: argument '%s' (%p) is not a device pointer", cw__what(k),
+                        k->name, p->name, ptrs[np]);
+      if (off % align)
+        return cw__fail(CW_ERROR_INVALID_VALUE,
+                        "%s %s: argument '%s' has cw_binding, so it must be %u-byte aligned in its allocation (it is "
+                        "at byte %zu)", cw__what(k), k->name, p->name, align, off);
+      if (off % p->size || off >= a->size)
+        return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: argument '%s' is %s", cw__what(k), k->name, p->name,
+                        off >= a->size ? "at the end of its allocation" : "not aligned to its element type");
+      if (a->size - off > c->limits.maxStorageBufferBindingSize)
+        return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "%s %s: argument '%s' binds %zu bytes; the device can bind at most %llu",
+                        cw__what(k), k->name, p->name, a->size - off,
+                        (unsigned long long)c->limits.maxStorageBufferBindingSize);
+      s->xb[s->nxb].p = p;
+      s->xb[s->nxb].buf = a->buf;
+      s->xb[s->nxb].off = off;
+      s->xb[s->nxb].size = a->size - off;
+      ++s->nxb;
+      ++np;
+      continue;
+    }
     if (nbuf >= CW__MAX_BINDINGS)
       return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "%s %s has more than %d pointer parameters", cw__what(k), k->name,
                      CW__MAX_BINDINGS);
@@ -160,9 +189,9 @@ cw_result cw__resolve_stage(cw_context *c, const cw__kernel *k, void *const *ptr
     ++nbuf;
     ++np;
   }
-  if (s->nbind > c->limits.maxStorageBuffersPerShaderStage)
+  if (s->nbind + s->nxb > c->limits.maxStorageBuffersPerShaderStage)
     return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers; the device allows %u per %s", cw__what(k),
-                   k->name, s->nbind, c->limits.maxStorageBuffersPerShaderStage, k->stage ? "stage" : "kernel");
+                   k->name, s->nbind + s->nxb, c->limits.maxStorageBuffersPerShaderStage, k->stage ? "stage" : "kernel");
   for (unsigned b = 0; b < nbuf; ++b)
     keylen += snprintf(s->key + keylen, sizeof s->key - keylen, "%s%u%s", b ? "," : "", s->binding_of[b],
                        s->readonly[s->binding_of[b]] ? "r" : "");
@@ -229,7 +258,7 @@ void cw__release_pipelines(cw_context *c) {
       *pp = m->next;
       if (m->pipe) wgpuComputePipelineRelease(m->pipe);
       if (m->mod) wgpuShaderModuleRelease(m->mod);
-      for (int i = 0; i < 2; ++i)
+      for (int i = 0; i < 4; ++i)
         if (m->bgl[i]) wgpuBindGroupLayoutRelease(m->bgl[i]);
       free(m);
     }
@@ -254,7 +283,7 @@ void cw__dump_wgsl(const cw__kernel *k, const char *key, const char *wgsl) {
 static void cw__release_module(cw__compiled *m) {
   if (m->pipe) wgpuComputePipelineRelease(m->pipe);
   if (m->mod) wgpuShaderModuleRelease(m->mod);
-  for (int i = 0; i < 2; ++i)
+  for (int i = 0; i < 4; ++i)
     if (m->bgl[i]) wgpuBindGroupLayoutRelease(m->bgl[i]);
   free(m);
 }
@@ -356,65 +385,81 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
   m->print = (flags & CW__PRINT) != 0;
   snprintf(m->key, sizeof m->key, "%s", s->key);
 
-  /* Explicit layouts: every buffer binding plus the argument block, whether
-   * or not the body uses them; and every handle. */
+  /* Explicit layouts, by group: every buffer binding plus the argument
+   * block, whether or not the body uses them; every handle; and the
+   * parameters with cw_binding at their own group and binding. */
   WGPUShaderStage vis = cw__stage_bit(k);
-  WGPUBindGroupLayoutEntry e[CW__MAX_BINDINGS + CW__MAX_HANDLES + 2];
-  unsigned ne = 0;
-  for (unsigned j = 0; j < s->nbind; ++j) {
-    WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    x.binding = j;
-    x.visibility = vis;
-    x.buffer.type = s->readonly[j] ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
-    e[ne++] = x;
+  WGPUBindGroupLayoutEntry *e = malloc((CW__MAX_BINDINGS + CW__MAX_HANDLES + 2) * sizeof *e);
+  if (!e) {
+    free(wgsl);
+    free(m);
+    *r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
   }
-  if (k->args_decl[0] && !s->imm) {
-    WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    x.binding = s->nbind;
-    x.visibility = vis;
-    x.buffer.type = s->args_storage ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Uniform;
-    e[ne++] = x;
-  }
-  if (m->print) {
-    WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    x.binding = CW__PRINT_BINDING;
-    x.visibility = vis;
-    x.buffer.type = WGPUBufferBindingType_Storage;
-    e[ne++] = x;
-  }
+  unsigned base = cw__group_base(k);
   cw__push_scope(c);
-  WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-  if (ne || k->stage == CW__STAGE_COMPUTE) {
-    ld.entryCount = ne;
-    ld.entries = e;
-    m->bgl[0] = wgpuDeviceCreateBindGroupLayout(c->device, &ld);
+  for (unsigned g = 0; g < 4; ++g) {
+    unsigned ne = 0;
+    if (g == base) {
+      for (unsigned j = 0; j < s->nbind; ++j) {
+        WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        x.binding = j;
+        x.visibility = vis;
+        x.buffer.type = s->readonly[j] ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
+        e[ne++] = x;
+      }
+      if (k->args_decl[0] && !s->imm) {
+        WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        x.binding = s->nbind;
+        x.visibility = vis;
+        x.buffer.type = s->args_storage ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Uniform;
+        e[ne++] = x;
+      }
+      if (m->print) {
+        WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        x.binding = CW__PRINT_BINDING;
+        x.visibility = vis;
+        x.buffer.type = WGPUBufferBindingType_Storage;
+        e[ne++] = x;
+      }
+    }
+    for (unsigned i = 0; i < k->nparams; ++i) {
+      const cw__param *p = &k->params[i];
+      int x_ = (p->flags & CW__P_EXPLICIT) != 0;
+      if (x_ ? p->group != g : g != base + 1) continue;
+      WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+      x.binding = x_ ? p->binding : p->offset;
+      x.visibility = vis;
+      int handle = p->kind == CW__PARAM_TEXTURE || p->kind == CW__PARAM_STORAGE_TEXTURE || p->kind == CW__PARAM_SAMPLER;
+      const cw__handle *h = handle ? &s->h[p->offset] : NULL;
+      if (p->kind == CW__PARAM_SAMPLER) {
+        x.sampler.type = (WGPUSamplerBindingType)h->type;
+      } else if (p->kind == CW__PARAM_TEXTURE) {
+        x.texture.sampleType = (WGPUTextureSampleType)h->type;
+        x.texture.viewDimension = (WGPUTextureViewDimension)p->dim;
+        x.texture.multisampled = (p->flags & CW__P_MULTISAMPLED) != 0;
+      } else if (p->kind == CW__PARAM_STORAGE_TEXTURE) {
+        const cw__format *f = cw__format_by_name(p->format);
+        x.storageTexture.access = (WGPUStorageTextureAccess)h->type;
+        x.storageTexture.format = f ? f->format : WGPUTextureFormat_Undefined;
+        x.storageTexture.viewDimension = (WGPUTextureViewDimension)p->dim;
+      } else if (x_ && p->kind == CW__PARAM_BUFFER) {
+        x.buffer.type = (p->flags & CW__P_CONST) || k->stage == CW__STAGE_VERTEX ? WGPUBufferBindingType_ReadOnlyStorage
+                                                                                 : WGPUBufferBindingType_Storage;
+      } else if (x_ && p->kind == CW__PARAM_SCALAR) {
+        x.buffer.type = WGPUBufferBindingType_Uniform;
+      } else continue;
+      e[ne++] = x;
+    }
+    if (ne || (g == 0 && k->stage == CW__STAGE_COMPUTE)) {
+      WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+      ld.entryCount = ne;
+      ld.entries = e;
+      m->bgl[g] = wgpuDeviceCreateBindGroupLayout(c->device, &ld);
+      m->ngroups = g + 1;
+    }
   }
-  ne = 0;
-  for (unsigned i = 0; i < k->nparams; ++i) {
-    const cw__param *p = &k->params[i];
-    WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    x.binding = p->offset;
-    x.visibility = vis;
-    const cw__handle *h = &s->h[p->offset];
-    if (p->kind == CW__PARAM_SAMPLER) {
-      x.sampler.type = (WGPUSamplerBindingType)h->type;
-    } else if (p->kind == CW__PARAM_TEXTURE) {
-      x.texture.sampleType = (WGPUTextureSampleType)h->type;
-      x.texture.viewDimension = (WGPUTextureViewDimension)p->dim;
-      x.texture.multisampled = (p->flags & CW__P_MULTISAMPLED) != 0;
-    } else if (p->kind == CW__PARAM_STORAGE_TEXTURE) {
-      const cw__format *f = cw__format_by_name(p->format);
-      x.storageTexture.access = (WGPUStorageTextureAccess)h->type;
-      x.storageTexture.format = f ? f->format : WGPUTextureFormat_Undefined;
-      x.storageTexture.viewDimension = (WGPUTextureViewDimension)p->dim;
-    } else continue;
-    e[ne++] = x;
-  }
-  if (ne) {
-    ld.entryCount = ne;
-    ld.entries = e;
-    m->bgl[1] = wgpuDeviceCreateBindGroupLayout(c->device, &ld);
-  }
+  free(e);
   WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
   src.code = CW__SV(wgsl);
   WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -423,8 +468,11 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
   m->mod = wgpuDeviceCreateShaderModule(c->device, &md);
   if (k->stage == CW__STAGE_COMPUTE) {
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = m->bgl[1] ? 2 : 1;
-    pld.bindGroupLayouts = m->bgl;
+    WGPUBindGroupLayout bgl[4];
+    cw__ensure_empty(c);
+    for (unsigned g = 0; g < m->ngroups; ++g) bgl[g] = m->bgl[g] ? m->bgl[g] : c->empty_bgl;
+    pld.bindGroupLayoutCount = m->ngroups;
+    pld.bindGroupLayouts = bgl;
     if (s->imm) pld.immediateSize = k->args_size;
     WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(c->device, &pld);
     WGPUComputePipelineDescriptor pd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -455,60 +503,84 @@ cw__compiled *cw__get_module(cw_context *c, cw__bound_stage *s, cw_result *r) {
   return m;
 }
 
-void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBindGroup out[2], WGPUBuffer *ub) {
+static WGPUBuffer cw__uniform(cw_context *c, cw__bound_stage *s, const void *data, size_t size, int storage) {
+  WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+  bd.size = (size + 15) / 16 * 16;
+  bd.usage = (storage ? WGPUBufferUsage_Storage : WGPUBufferUsage_Uniform) | WGPUBufferUsage_CopyDst;
+  WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &bd);
+  wgpuQueueWriteBuffer(c->queue, b, 0, data, (size + 3) / 4 * 4);
+  s->ub[s->nub++] = b;
+  return b;
+}
+
+void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBindGroup out[4]) {
   const cw__kernel *k = s->k;
   WGPUBindGroupEntry e[CW__MAX_BINDINGS + CW__MAX_HANDLES + 2];
-  unsigned ne = 0;
-  *ub = NULL;
-  out[0] = out[1] = NULL;
-  for (unsigned j = 0; j < s->nbind; ++j) {
-    WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
-    x.binding = j;
-    x.buffer = s->bound[j]->buf;
-    x.size = WGPU_WHOLE_SIZE;
-    e[ne++] = x;
-  }
-  if (k->args_decl[0] && !s->imm) {
-    WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    bd.size = k->args_size;
-    bd.usage = (s->args_storage ? WGPUBufferUsage_Storage : WGPUBufferUsage_Uniform) | WGPUBufferUsage_CopyDst;
-    *ub = wgpuDeviceCreateBuffer(c->device, &bd);
-    wgpuQueueWriteBuffer(c->queue, *ub, 0, s->args, k->args_size);
-    WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
-    x.binding = s->nbind;
-    x.buffer = *ub;
-    x.size = WGPU_WHOLE_SIZE;
-    e[ne++] = x;
-  }
-  if (m->print) {
-    WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
-    x.binding = CW__PRINT_BINDING;
-    x.buffer = cw__print_buffer(c);
-    x.size = WGPU_WHOLE_SIZE;
-    e[ne++] = x;
-    c->print_dirty = 1;
-  }
-  WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-  if (m->bgl[0]) {
-    bgd.layout = m->bgl[0];
+  unsigned base = cw__group_base(k);
+  s->nub = 0;
+  for (unsigned g = 0; g < 4; ++g) {
+    unsigned ne = 0;
+    out[g] = NULL;
+    if (!m->bgl[g]) continue;
+    if (g == base) {
+      for (unsigned j = 0; j < s->nbind; ++j) {
+        WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
+        x.binding = j;
+        x.buffer = s->bound[j]->buf;
+        x.size = WGPU_WHOLE_SIZE;
+        e[ne++] = x;
+      }
+      if (k->args_decl[0] && !s->imm) {
+        WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
+        x.binding = s->nbind;
+        x.buffer = cw__uniform(c, s, s->args, k->args_size, s->args_storage);
+        x.size = WGPU_WHOLE_SIZE;
+        e[ne++] = x;
+      }
+      if (m->print) {
+        WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
+        x.binding = CW__PRINT_BINDING;
+        x.buffer = cw__print_buffer(c);
+        x.size = WGPU_WHOLE_SIZE;
+        e[ne++] = x;
+        c->print_dirty = 1;
+      }
+    }
+    unsigned xb = 0;
+    for (unsigned i = 0; i < k->nparams; ++i) {
+      const cw__param *p = &k->params[i];
+      int x_ = (p->flags & CW__P_EXPLICIT) != 0;
+      int handle = p->kind == CW__PARAM_TEXTURE || p->kind == CW__PARAM_STORAGE_TEXTURE || p->kind == CW__PARAM_SAMPLER;
+      if (x_ && p->kind == CW__PARAM_BUFFER) ++xb;
+      if (x_ ? p->group != g : (g != base + 1 || !handle)) continue;
+      WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
+      x.binding = x_ ? p->binding : p->offset;
+      if (handle) {
+        if (s->h[p->offset].sampler) x.sampler = s->h[p->offset].sampler;
+        else x.textureView = s->h[p->offset].view;
+      } else if (p->kind == CW__PARAM_BUFFER) {
+        x.buffer = s->xb[xb - 1].buf;
+        x.offset = s->xb[xb - 1].off;
+        x.size = s->xb[xb - 1].size;
+      } else if (p->kind == CW__PARAM_SCALAR) {
+        x.buffer = cw__uniform(c, s, s->args + p->offset, p->size, 0);
+        x.size = WGPU_WHOLE_SIZE;
+      } else continue;
+      e[ne++] = x;
+    }
+    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bgd.layout = m->bgl[g];
     bgd.entryCount = ne;
     bgd.entries = e;
-    out[0] = wgpuDeviceCreateBindGroup(c->device, &bgd);
+    out[g] = wgpuDeviceCreateBindGroup(c->device, &bgd);
   }
-  ne = 0;
-  for (unsigned i = 0; i < s->nh; ++i) {
-    WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
-    x.binding = i;
-    if (s->h[i].sampler) x.sampler = s->h[i].sampler;
-    else x.textureView = s->h[i].view;
-    e[ne++] = x;
-  }
-  if (m->bgl[1]) {
-    bgd.layout = m->bgl[1];
-    bgd.entryCount = ne;
-    bgd.entries = e;
-    out[1] = wgpuDeviceCreateBindGroup(c->device, &bgd);
-  }
+}
+
+void cw__release_groups(cw__bound_stage *s, WGPUBindGroup bg[4]) {
+  for (int g = 0; g < 4; ++g)
+    if (bg[g]) wgpuBindGroupRelease(bg[g]);
+  for (unsigned i = 0; i < s->nub; ++i) wgpuBufferRelease(s->ub[i]);
+  s->nub = 0;
 }
 
 /* ------------------------------------------------------------- launch */
@@ -523,9 +595,7 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
   if (g.x > maxg || g.y > maxg || g.z > maxg)
     return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of %u workgroups per dimension",
                    k->name, g.x, g.y, g.z, maxg);
-  if (c->host && !k->host)
-    return cw__fail(CW_ERROR_UNSUPPORTED, "kernel %s uses textures or samplers, which CPU contexts do not support",
-                   k->name);
+  if (c->host && !k->host) return cw__host_launch(c, k, frame, g); /* reports why */
   cw__bound_stage *s = malloc(sizeof *s);
   unsigned char *args = malloc(k->args_size ? k->args_size : 1);
   cw_result r = s && args ? CW_SUCCESS : cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -539,14 +609,13 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
   if (r == CW_SUCCESS) m = cw__get_module(c, s, &r);
   if (m && g.x && g.y && g.z) { /* an empty grid does nothing */
     cw__push_scope(c);
-    WGPUBindGroup bg[2];
-    WGPUBuffer ub;
-    cw__make_groups(c, s, m, bg, &ub);
+    WGPUBindGroup bg[4];
+    cw__make_groups(c, s, m, bg);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(c->device, NULL);
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
     wgpuComputePassEncoderSetPipeline(pass, m->pipe);
-    for (int i = 0; i < 2; ++i)
-      if (bg[i]) wgpuComputePassEncoderSetBindGroup(pass, i, bg[i], 0, NULL);
+    for (unsigned g = 0; g < m->ngroups; ++g)
+      wgpuComputePassEncoderSetBindGroup(pass, g, bg[g] ? bg[g] : c->empty_bg, 0, NULL);
     if (s->imm) wgpuComputePassEncoderSetImmediates(pass, 0, args, k->args_size);
     wgpuComputePassEncoderDispatchWorkgroups(pass, g.x, g.y, g.z);
     wgpuComputePassEncoderEnd(pass);
@@ -555,9 +624,7 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
     wgpuCommandBufferRelease(cb);
     wgpuComputePassEncoderRelease(pass);
     wgpuCommandEncoderRelease(enc);
-    for (int i = 0; i < 2; ++i)
-      if (bg[i]) wgpuBindGroupRelease(bg[i]);
-    if (ub) wgpuBufferRelease(ub);
+    cw__release_groups(s, bg);
     cw__pop_scope_async(c);
   }
   free(s);
