@@ -4,17 +4,38 @@
 # labels "host", "wasm-host", "browser-*-host").
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(RUNNER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runner.py)
+if(APPLE)
+  # The pinned Clang (the device pass and the tests that run it directly)
+  # finds the macOS SDK through SDKROOT.
+  # Emscripten needs a newer Python than macOS's: emsdk's own.
+  execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE KOI_MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE)
+  file(GLOB KOI_EMSDK_PYTHON "${KOI_EMSDK_DIR}/python/*/bin/python3")
+  set(KOI_TEST_ENV SDKROOT=${KOI_MACOS_SDK})
+  if(KOI_EMSDK_PYTHON)
+    list(GET KOI_EMSDK_PYTHON -1 KOI_EMSDK_PYTHON)
+    list(APPEND KOI_TEST_ENV EMSDK_PYTHON=${KOI_EMSDK_PYTHON})
+  endif()
+  set(RUNNER ${CMAKE_COMMAND} -E env ${KOI_TEST_ENV} ${RUNNER})
+endif()
 set(BIN ${CMAKE_BINARY_DIR}/bin)
 set(WORK ${CMAKE_CURRENT_BINARY_DIR}/work)
 set(TINT ${KOI_DAWN_DIR}/bin/tint)
 # gpu: default adapter; cpu: lavapipe; uniform: lavapipe with the argument
-# block in a uniform buffer instead of immediates.
-set(ADAPTERS gpu cpu)
-set(RUN_ADAPTERS gpu cpu uniform)
+# block in a uniform buffer instead of immediates. macOS has no lavapipe:
+# gpu is Metal, and uniform runs there too.
+if(APPLE)
+  set(ADAPTERS gpu)
+  set(RUN_ADAPTERS gpu uniform)
+else()
+  set(ADAPTERS gpu cpu)
+  set(RUN_ADAPTERS gpu cpu uniform)
+endif()
 
 function(koi_adapter_arg var adapter)
   if(adapter STREQUAL "cpu")
     set(${var} --adapter cpu PARENT_SCOPE)
+  elseif(adapter STREQUAL "uniform" AND APPLE)
+    set(${var} --env KOI_NO_IMMEDIATES=1 PARENT_SCOPE)
   elseif(adapter STREQUAL "uniform")
     set(${var} --adapter cpu --env KOI_NO_IMMEDIATES=1 PARENT_SCOPE)
   else()
@@ -54,7 +75,7 @@ set(TBIN ${CMAKE_CURRENT_BINARY_DIR}/bin)
 file(MAKE_DIRECTORY ${TOBJ}/native ${TOBJ}/wasm)
 set(SHARDS 4)
 set(UNITY_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/unity -I${KOI_UNITY_DIR}/src)
-if(EXISTS "${KOI_LLVM_DIR}/bin/ld.lld")
+if(EXISTS "${KOI_LLVM_DIR}/bin/ld.lld" AND NOT APPLE) # macOS: Apple's linker
   set(NATIVE_LINK -B${KOI_LLVM_DIR}/bin -fuse-ld=lld)
 endif()
 set(WASM_FLAGS -sSUPPORT_LONGJMP=wasm -msimd128) # SIMD128: vec.h uses it (M15)
@@ -229,7 +250,8 @@ koi_unity_test(run.threads.host native threads "run;host" --env KOI_ADAPTER=host
 
 # Argument blocks in a storage buffer, as on devices without immediates or
 # uniform_buffer_standard_layout (Firefox).
-koi_unity_test(run.storage-args native runtime "run;uniform" --adapter cpu --env KOI_NO_IMMEDIATES=1
+koi_adapter_arg(storage_adapter uniform) # lavapipe, or Metal on macOS
+koi_unity_test(run.storage-args native runtime "run;uniform" ${storage_adapter}
               --env KOI_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
 
 # wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
@@ -287,7 +309,11 @@ add_test(NAME names COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/ch
 set_tests_properties(names PROPERTIES LABELS driver)
 
 # Driver compatibility.
-add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver --adapter cpu)
+koi_adapter_arg(driver_adapter cpu) # lavapipe; macOS: the default adapter (Metal)
+if(APPLE)
+  set(driver_adapter "")
+endif()
+add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver ${driver_adapter})
 set_tests_properties(driver.cc_compat PROPERTIES LABELS driver)
 # koi.h as a single header (M16): strict user code, a warning-free
 # implementation (native and wasm), and a double include.
@@ -308,24 +334,31 @@ if(KOI_WASM_LIBDIR)
 endif()
 
 # vec.h with SIMD against plain C, bit for bit (M15): x86 (SSE2, SSE4.1,
-# AVX2 builds; gcc), AArch64 under qemu-user (tools/fetch-deps.sh arm64) and
-# wasm SIMD128 in node.
+# AVX2 builds; gcc), AArch64 under qemu-user (tools/fetch-deps.sh arm64) or
+# natively on Apple Silicon, and wasm SIMD128 in node.
 set(KOI_ARM64_DIR "${KOI_DEPS_DIR}/arm64-cross" CACHE PATH "qemu-user and AArch64 sysroot (tools/fetch-deps.sh arm64)")
-set(SIMD_VARIANTS sse2 sse41)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+  set(SIMD_VARIANTS neon neon-fp16)
+else()
+  set(SIMD_VARIANTS sse2 sse41)
+endif()
 if(EXISTS /proc/cpuinfo)
   file(READ /proc/cpuinfo CPUINFO)
   if(CPUINFO MATCHES " avx2 ")
     list(APPEND SIMD_VARIANTS avx2)
   endif()
 endif()
-find_program(KOI_GCC gcc)
-if(KOI_GCC)
+if(NOT APPLE) # macOS's gcc is Apple Clang
+  find_program(KOI_GCC gcc)
+endif()
+if(KOI_GCC AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
   list(APPEND SIMD_VARIANTS gcc)
 endif()
 if(KOI_GCC AND CPUINFO MATCHES " avx2 ")
   list(APPEND SIMD_VARIANTS gcc-v3) # F16C half vectors with gcc
 endif()
-if(EXISTS "${KOI_ARM64_DIR}/.complete")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+elseif(EXISTS "${KOI_ARM64_DIR}/.complete")
   list(APPEND SIMD_VARIANTS neon neon-fp16)
 else()
   message(STATUS "AArch64 SIMD test skipped: run tools/fetch-deps.sh arm64")

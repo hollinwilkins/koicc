@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [arm64] [browsers]
-#   (default: all but arm64 and browsers). `arm64` fetches qemu-user and an
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [cmake] [arm64] [browsers]
+#   (default: all but arm64 and browsers; cmake only on macOS). Linux x86_64
+#   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
+#   fetches a pinned CMake (macOS has no package manager by default) into
+#   cmake-<version>/. `arm64` (Linux only) fetches qemu-user and an
 #   AArch64 sysroot from the host's apt archive (Debian or Ubuntu; not
 #   pinned) into arm64-cross/, for the SIMD tests. `browsers` fetches the current stable Chrome
 #   and Firefox (not pinned: browser tests run on current stable) into
@@ -17,11 +20,22 @@ EMSDK_VERSION=7.0.4
 ZSTD_VERSION=1.5.7
 LIBXML2_VERSION=2.13.9
 UNITY_VERSION=2.7.0
+CMAKE_VERSION=4.2.3
+
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) OS=linux; LLVM_ASSET=Linux-X64; DAWN_ASSET=ubuntu-latest ;;
+  Darwin-arm64) OS=macos; LLVM_ASSET=macOS-ARM64; DAWN_ASSET=macos-latest ;;
+  *) echo "unsupported host: $(uname -s) $(uname -m) (Linux x86_64 and macOS arm64 are)" >&2; exit 1 ;;
+esac
+JOBS="$(getconf _NPROCESSORS_ONLN)"
 
 DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
 what=("$@")
-[ ${#what[@]} -eq 0 ] && what=(llvm zstd dawn emsdk node unity)
+if [ ${#what[@]} -eq 0 ]; then
+  what=(llvm zstd dawn emsdk node unity)
+  [ "$OS" = macos ] && what+=(cmake)
+fi
 
 have() { [ -e "$1/.complete" ]; }
 done_() { touch "$1/.complete"; }
@@ -33,14 +47,14 @@ for w in "${what[@]}"; do
     if ! have "$d" && [ ! -x "$d/bin/clang" ]; then
       echo "fetching LLVM $LLVM_VERSION (about 2 GB download, 11 GB unpacked)"
       tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
-      curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/LLVM-$LLVM_VERSION-Linux-X64.tar.xz" \
+      curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/LLVM-$LLVM_VERSION-$LLVM_ASSET.tar.xz" \
         | tar xJ -C "$tmp" --strip-components=1
       mv "$tmp" "$d"
     fi
     # The release's lld needs libxml2.so.2 (only for Windows manifests), which
     # newer distributions no longer ship. Build it into the release's lib/,
     # which lld finds through its $ORIGIN/../lib runpath.
-    if [ ! -e "$d/lib/libxml2.so.2" ]; then
+    if [ "$OS" = linux ] && [ ! -e "$d/lib/libxml2.so.2" ]; then
       echo "building libxml2 $LIBXML2_VERSION for lld"
       src="$DEPS/libxml2-$LIBXML2_VERSION.src"; rm -rf "$src"; mkdir -p "$src"
       curl -fsSL "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-$LIBXML2_VERSION.tar.xz" \
@@ -48,7 +62,7 @@ for w in "${what[@]}"; do
       cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
         -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ZLIB=OFF \
         -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF >/dev/null
-      make -s -C "$src/build" -j"$(nproc)" >/dev/null 2>&1
+      make -s -C "$src/build" -j"$JOBS" >/dev/null 2>&1
       cp -P "$src/build"/libxml2.so.2* "$d/lib/"
       rm -rf "$src"
     fi
@@ -63,7 +77,7 @@ for w in "${what[@]}"; do
       tmp="$d.src"; rm -rf "$tmp" "$d"; mkdir -p "$tmp"
       curl -fsSL "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz" \
         | tar xz -C "$tmp" --strip-components=1
-      make -s -C "$tmp/lib" -j"$(nproc)" libzstd.a CFLAGS="-O2 -fPIC" >/dev/null
+      make -s -C "$tmp/lib" -j"$JOBS" libzstd.a CFLAGS="-O2 -fPIC" >/dev/null
       mkdir -p "$d/lib" "$d/include"
       cp "$tmp/lib/libzstd.a" "$d/lib/"
       cp "$tmp/lib/zstd.h" "$tmp/lib/zstd_errors.h" "$tmp/lib/zdict.h" "$d/include/"
@@ -72,10 +86,10 @@ for w in "${what[@]}"; do
     done_ "$d"; echo "zstd:  $d" ;;
   dawn)
     d="$DEPS/dawn-$DAWN_TAG"
-    if ! have "$d" && [ ! -f "$d/lib64/libwebgpu_dawn.a" ]; then
+    if ! have "$d" && [ ! -f "$d/lib64/libwebgpu_dawn.a" ] && [ ! -f "$d/lib/libwebgpu_dawn.a" ]; then
       echo "fetching Dawn $DAWN_TAG"
       tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
-      curl -fsSL "https://github.com/google/dawn/releases/download/$DAWN_TAG/Dawn-$DAWN_SHA-ubuntu-latest-Release.tar.gz" \
+      curl -fsSL "https://github.com/google/dawn/releases/download/$DAWN_TAG/Dawn-$DAWN_SHA-$DAWN_ASSET-Release.tar.gz" \
         | tar xz -C "$tmp" --strip-components=1
       mv "$tmp" "$d"
     fi
@@ -84,6 +98,15 @@ for w in "${what[@]}"; do
     d="$DEPS/emsdk-$EMSDK_VERSION"
     if ! have "$d"; then
       [ -d "$d" ] || git clone -q https://github.com/emscripten-core/emsdk.git "$d"
+      # emsdk needs Python 3.10 or newer; macOS's python3 is older.
+      if [ -z "${EMSDK_PYTHON:-}" ]; then
+        for py in python3 python3.14 python3.13 python3.12 python3.11 python3.10 /opt/homebrew/bin/python3; do
+          if command -v "$py" >/dev/null && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+            export EMSDK_PYTHON="$(command -v "$py")"; break
+          fi
+        done
+        [ -n "${EMSDK_PYTHON:-}" ] || { echo "emsdk: needs Python 3.10 or newer" >&2; exit 1; }
+      fi
       (cd "$d" && ./emsdk install "$EMSDK_VERSION" >/dev/null && ./emsdk activate "$EMSDK_VERSION" >/dev/null)
     fi
     done_ "$d"; echo "emsdk: $d" ;;
@@ -106,7 +129,21 @@ for w in "${what[@]}"; do
       rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
     fi
     echo "unity: $d" ;;
+  cmake)
+    d="$DEPS/cmake-$CMAKE_VERSION"
+    if ! have "$d"; then
+      echo "fetching CMake $CMAKE_VERSION"
+      if [ "$OS" = macos ]; then a="macos-universal"; else a="linux-x86_64"; fi
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-$a.tar.gz" \
+        | tar xz -C "$tmp" --strip-components=1
+      # One bin/ on both systems (macOS's is inside CMake.app).
+      [ -d "$tmp/CMake.app" ] && ln -s CMake.app/Contents/bin "$tmp/bin"
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "cmake: $d/bin/cmake" ;;
   arm64)
+    [ "$OS" = linux ] || { echo "arm64: Linux only (macOS runs AArch64 natively)" >&2; exit 1; }
     # qemu-aarch64 and libc/libgcc for AArch64, unpacked without root: the
     # SIMD tests build static AArch64 programs with the pinned Clang and run
     # them under qemu-user.
@@ -126,6 +163,7 @@ for w in "${what[@]}"; do
     fi
     echo "arm64: $d" ;;
   browsers)
+    [ "$OS" = linux ] || { echo "browsers: Linux only for now" >&2; exit 1; }
     v="$(curl -fsSL 'https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions' \
          | sed -n 's/.*"version": "\([0-9.]*\)".*/\1/p' | sed -n 1p)"
     [ -n "$v" ] || { echo "cannot find the current stable Chrome version" >&2; exit 1; }

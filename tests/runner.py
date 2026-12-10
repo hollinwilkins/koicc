@@ -22,7 +22,7 @@
   runner.py example --bin DIR --work DIR EXAMPLE_DIR
       Copies a example project and builds it with `make CC=koicc`, then runs it.
 """
-import argparse, glob, http.server, json, os, shlex, shutil, signal, subprocess, sys, threading, time
+import argparse, glob, http.server, json, os, platform, shlex, shutil, signal, subprocess, sys, threading, time
 
 
 def sh(cmd, env=None, cwd=None, check=True, capture=False):
@@ -472,6 +472,10 @@ def cmd_simd(a):
         cc = [os.path.join(a.llvm, "bin", "clang")]
     elif cc_kind == "gcc":
         cc = ["gcc"]
+    elif cc_kind == "aarch64" and platform.machine() in ("arm64", "aarch64"):
+        cc = [os.path.join(a.llvm, "bin", "clang")]  # natively
+        if not any(f.startswith("-march") for f in flags):
+            flags = flags + ["-march=armv8-a"]  # Apple Silicon's default CPU has FP16
     elif cc_kind == "aarch64":
         r = os.path.join(a.arm64, "root")
         lib, gcc = os.path.join(r, "usr", "aarch64-linux-gnu", "lib"), os.path.join(r, "usr", "lib", "gcc-cross",
