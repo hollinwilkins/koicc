@@ -646,3 +646,23 @@ Tests:
 - The SIMD tests include `cwua.h` now.
 - An installed `cwuacc` built and ran `examples/basics/vecadd.c`.
 - All 89 tests pass.
+
+## M17 planning: raw WebGPU textures and samplers
+
+M17 is planned and the release moves to M18 (User). The full scope is in the [plan](plan.md#m17-raw-webgpu-textures-and-samplers).
+
+### Findings
+
+1. **WebGPU has no getters for views or samplers** (Finding). Dawn's `webgpu.h` has `wgpuTextureGet*` but no `wgpuTextureViewGet*` or `wgpuSamplerGet*`. So CWUA can't check a raw view against its parameter, and bind group layouts have to come from the shader.
+2. **Keying a cache on raw `WGPUTexture` pointers is unsafe** (Finding). WebGPU doesn't report when a texture is released, so a new texture can reuse an old pointer and match a stale cache entry. That was the main reason for today's `cw_texture` handle.
+
+### Decisions
+
+1. **The low-level API is the default and uses raw WebGPU types** (User). Kernels and shaders take `WGPUTextureView` and `WGPUSampler`, which the program creates and releases.
+2. **Attributes give the WGSL type of raw parameters** (Claude → User): `cw_texture_type(dim, sample)`, `cw_storage_texture_type(dim, format[, access])` and `cw_sampler_type(filtering | nonfiltering | comparison)`. A sampler without the attribute is a filtering sampler. A texture without one is a compile error.
+   - Storage-texture access stays optional and inferred from uses, as today (Claude). The first proposal required it, but M7 already infers it.
+3. **The high-level API is opt-in** (User): `cw_texture` becomes a value struct `{ WGPUTexture texture; WGPUTextureView view; }`. The typedef shorthands (`cw_texture2d`, `cw_sampler`, ...) mean a raw type plus the matching attribute, with a new `cw_sampler_nonfiltering`.
+4. **Both spellings can be mixed in one kernel or shader** (User), since they're the same type.
+5. **A registry of the views `cw_texture` hands out** (Claude → User). It gives those views today's checks and named errors, and binds a view of the shape the parameter needs, such as cube or depth-only, from a cache. Raw views the program made pass through untouched.
+6. **Render-pass attachments** (User) need a format and sample count with raw views. Both can be left out for registry views.
+7. **`CWUA_VALIDATE=1`** (Claude → User) wraps bind-group creation in WebGPU error scopes, so validation errors from raw views name the kernel or shader and the parameter.
