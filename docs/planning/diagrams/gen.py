@@ -94,7 +94,7 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m15", "M15", "SIMD vectors"), ("m16", "M16", "Single header"),
       ("m17", "M17", "Raw WebGPU", "textures"), ("m18", "M18", "Thread encoders"),
       ("m19", "M19", "Rename to Koi"), ("m20", "M20", "Device pointer", "type"),
-      ("m21", "M21", "Release + docs")]
+      ("m21", "M21", "macOS"), ("m22", "M22", "Release + docs")]
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
     x = 30 + col * 240

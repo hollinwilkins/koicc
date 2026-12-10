@@ -67,7 +67,10 @@
 <text x="845.0" y="567.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">type</text>
 <rect x="30" y="630" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
 <text x="125.0" y="661.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M21</text>
-<text x="125.0" y="678.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
+<text x="125.0" y="678.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">macOS</text>
+<rect x="270" y="630" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
+<text x="365.0" y="661.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M22</text>
+<text x="365.0" y="678.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
 <path d="M 220 65.0 L 270 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 460 65.0 L 510 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 700 65.0 L 750 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
@@ -88,4 +91,5 @@
 <path d="M 460 545.0 L 510 545.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 700 545.0 L 750 545.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 845.0 580 L 835 595 L 125 595 L 125.0 630" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 220 665.0 L 270 665.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 </svg>
