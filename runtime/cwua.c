@@ -14,20 +14,6 @@
 #endif
 #include <unistd.h>
 
-/* Device built-ins on the host. Device-only code is compiled into the host
- * program too (never called), so these must exist. */
-_Thread_local const cw_uint3 __cw_builtin_global_id;
-_Thread_local const cw_uint3 __cw_builtin_local_id;
-_Thread_local const cw_uint3 __cw_builtin_workgroup_id;
-_Thread_local const cw_uint3 __cw_builtin_num_workgroups;
-_Thread_local const unsigned __cw_builtin_local_index;
-_Thread_local const unsigned __cw_builtin_vertex_index;
-_Thread_local const unsigned __cw_builtin_instance_index;
-_Thread_local const cw_float4 __cw_builtin_frag_coord;
-_Thread_local const _Bool __cw_builtin_front_facing;
-_Thread_local const unsigned __cw_builtin_sample_index;
-_Thread_local const unsigned __cw_builtin_sample_mask;
-
 static _Thread_local char cw__tls_msg[2048];
 static _Thread_local cw_context *cw__tls_ctx;
 
@@ -289,10 +275,11 @@ cw_result cw_init_default(cw_context **out) {
   const char *sel = getenv("CWUA_ADAPTER");
   if (sel && *sel) {
     if (!strcasecmp(sel, "low-power")) ao.powerPreference = WGPUPowerPreference_LowPower;
+    else if (!strcasecmp(sel, "host")) return cw_init_host(out);
     else if (!strcasecmp(sel, "cpu")) {
       if (!cw__select_lavapipe()) ao.forceFallbackAdapter = 1;
     } else if (strcasecmp(sel, "high-performance"))
-      return cw__fail(CW_ERROR_INVALID_VALUE, "CWUA_ADAPTER=%s: expected high-performance, low-power or cpu", sel);
+      return cw__fail(CW_ERROR_INVALID_VALUE, "CWUA_ADAPTER=%s: expected high-performance, low-power, cpu or host", sel);
   }
 
   cw_context *c = calloc(1, sizeof *c);
@@ -428,6 +415,16 @@ static pthread_mutex_t cw__teardown_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void cw_context_destroy(cw_context *c) {
   if (!c) return;
+  if (c->host) {
+    if (cw__tls_ctx == c) cw__tls_ctx = NULL;
+    cw__host_destroy(c);
+    pthread_mutex_lock(&c->lock);
+    cw__free_all(c);
+    pthread_mutex_unlock(&c->lock);
+    pthread_mutex_destroy(&c->lock);
+    free(c);
+    return;
+  }
   cw_context *prev = cw__tls_ctx;
   cw__tls_ctx = c;
   cw_device_synchronize();
@@ -463,6 +460,11 @@ cw_result cw_device_synchronize(void) {
   cw_context *c = cw__current(&r);
   if (!c) return r;
   pthread_mutex_lock(&c->lock);
+  if (c->host) {
+    r = cw__flush_errors(c);
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
   ci.mode = WGPUCallbackMode_WaitAnyOnly;
   ci.callback = cw__on_done;
@@ -492,7 +494,7 @@ cw_result cw_wait_frame(void) {
   cw__js_wait_frame();
 #else
   cw_context *c = cw__tls_ctx;
-  if (c) wgpuInstanceProcessEvents(c->instance);
+  if (c && !c->host) wgpuInstanceProcessEvents(c->instance);
 #endif
   return CW_SUCCESS;
 }

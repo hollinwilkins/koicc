@@ -1,9 +1,10 @@
 /* runner.c - main for the Unity test binaries.
  *
- *   tests [--shard I/N] [--filter PREFIX[,PREFIX...]] [--list]
+ *   tests [--shard I/N] [--filter PREFIX[,PREFIX...]] [--exclude PREFIX[,...]] [--list]
  *
  * Runs the generated test table (cases.h), or every Nth test from the Ith
- * with --shard (1-based), or the tests whose names start with a prefix.
+ * with --shard (1-based), or the tests whose names start with a prefix
+ * (--filter) or don't (--exclude, or CWUA_TEST_EXCLUDE in the environment).
  * Tests share one context, created when the first test starts and made
  * current before each one: device setup costs about 0.2 s on a GPU, and the
  * driver serializes it. After a test, the runner synchronizes, so
@@ -62,7 +63,7 @@ static int selected(const char *name, const char *filter) {
 
 int main(int argc, char **argv) {
   int shard = 1, shards = 1;
-  const char *filter = NULL;
+  const char *filter = NULL, *exclude = NULL;
   for (int i = 1; i < argc; ++i) {
     if (!strcmp(argv[i], "--shard") && i + 1 < argc) {
       if (sscanf(argv[++i], "%d/%d", &shard, &shards) != 2 || shards < 1 || shard < 1 || shard > shards) {
@@ -71,17 +72,21 @@ int main(int argc, char **argv) {
       }
     } else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
       filter = argv[++i];
+    } else if (!strcmp(argv[i], "--exclude") && i + 1 < argc) {
+      exclude = argv[++i];
     } else if (!strcmp(argv[i], "--list")) {
       for (int k = 0; k < cwt_ncases; ++k) printf("%s\n", cwt_cases[k].name);
       return 0;
     } else {
-      fprintf(stderr, "usage: %s [--shard I/N] [--filter PREFIX[,PREFIX...]] [--list]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--shard I/N] [--filter PREFIX[,PREFIX...]] [--exclude PREFIX[,...]] [--list]\n", argv[0]);
       return 2;
     }
   }
+  if (!exclude) exclude = getenv("CWUA_TEST_EXCLUDE"); /* set by test variants (runner.py --env) */
+  if (exclude && !*exclude) exclude = NULL;
   UNITY_BEGIN();
   for (int k = 0, n = 0; k < cwt_ncases; ++k) {
-    if (!selected(cwt_cases[k].name, filter)) continue;
+    if (!selected(cwt_cases[k].name, filter) || (exclude && selected(cwt_cases[k].name, exclude))) continue;
     if (n++ % shards != shard - 1) continue;
     UnitySetTestFile(cwt_cases[k].file);
     UnityDefaultTestRun(cwt_cases[k].fn, cwt_cases[k].name, cwt_cases[k].line);

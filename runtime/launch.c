@@ -486,7 +486,7 @@ void cw__make_groups(cw_context *c, cw__bound_stage *s, cw__compiled *m, WGPUBin
 
 /* ------------------------------------------------------------- launch */
 static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *const *ptrs, const void *args_in,
-                          void *const *handles) {
+                          void *const *handles, const void *frame) {
   cw_dim3 g = cw__tls_groups;
   if (c->lost) return cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (k->stage != CW__STAGE_COMPUTE)
@@ -495,10 +495,18 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
   if (g.x > maxg || g.y > maxg || g.z > maxg)
     return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of %u workgroups per dimension",
                    k->name, g.x, g.y, g.z, maxg);
+  if (c->host && !k->host)
+    return cw__fail(CW_ERROR_UNSUPPORTED, "kernel %s uses textures or samplers, which CPU contexts do not support",
+                   k->name);
   cw__bound_stage *s = malloc(sizeof *s);
   unsigned char *args = malloc(k->args_size ? k->args_size : 1);
   cw_result r = s && args ? CW_SUCCESS : cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
   if (r == CW_SUCCESS) r = cw__resolve_stage(c, k, ptrs, args_in, handles, 1, s, args);
+  if (c->host) { /* the arguments are checked as for a GPU; the kernel runs now */
+    free(s);
+    free(args);
+    return r == CW_SUCCESS ? cw__host_launch(c, k, frame, g) : r;
+  }
   cw__compiled *m = NULL;
   if (r == CW_SUCCESS) m = cw__get_module(c, s, &r);
   if (m && g.x && g.y && g.z) { /* an empty grid does nothing */
@@ -529,13 +537,13 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
   return r;
 }
 
-void cw__launch(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles) {
+void cw__launch(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles, const void *frame) {
   if (cw__in_draw(k)) return;
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (c) {
     pthread_mutex_lock(&c->lock);
-    r = cw__launch_kernel(c, k, ptrs, args, handles);
+    r = cw__launch_kernel(c, k, ptrs, args, handles, frame);
     pthread_mutex_unlock(&c->lock);
   }
   cw__tls_launch_result = r;

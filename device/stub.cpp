@@ -84,6 +84,28 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
       }
       OS << "};\n";
     }
+    // CPU runtime: the kernel's own host body, called once per invocation
+    // with the stub's arguments (the frame).
+    bool Host = K.Stage == StageCompute;
+    for (auto &Q : K.Params) Host &= !Q.isHandle();
+    std::string Frame, Call;
+    unsigned NA = 0;
+    for (auto &Q : K.Params) {
+      if (Q.NoSig) continue;
+      std::string A = "a" + std::to_string(NA++);
+      Frame += "  " + Q.CType + (Q.CType.back() == '*' ? "" : " ") + A + ";\n";
+      Call += (Call.empty() ? "" : ", ") + ("f->" + A);
+    }
+    if (Host) {
+      std::string Proto;
+      for (auto &Q : K.Params)
+        if (!Q.NoSig) Proto += (Proto.empty() ? "" : ", ") + Q.CType;
+      OS << "extern void " << K.Name << "(" << (Proto.empty() ? "void" : Proto) << ");\n"
+         << "typedef struct {\n" << (Frame.empty() ? "  char unused;\n" : Frame) << "} cw__fr_" << K.Name << ";\n"
+         << "static void cw__h_" << K.Name << "(const void *p) {\n"
+         << "  const cw__fr_" << K.Name << " *f = (const cw__fr_" << K.Name << " *)p;\n"
+         << "  (void)f;\n  " << K.Name << "(" << Call << ");\n}\n";
+    }
     OS << "static void *cw__state_" << K.Name << ";\n"
        << "static const cw__kernel cw__k_" << K.Name << " = {\n"
        << "  CW__ABI_VERSION, " << cstr(K.Name) << ", " << cstr(T.Source) << ",\n"
@@ -92,7 +114,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << "  " << cstr(K.ArgsDecl) << ",\n"
        << "  " << cstr(K.HandlesDecl) << ", " << K.Stage << ", " << cstr(K.IoType) << ", " << K.NTargets << ",\n"
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
-       << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &cw__state_" << K.Name << "};\n";
+       << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &cw__state_" << K.Name << ", "
+       << (Host ? "cw__h_" + K.Name : "0") << "};\n";
 
     // The stub has the shader's or kernel's own prototype: cw_launch and
     // cw_draw declare it with __typeof__.
@@ -113,7 +136,16 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     for (auto &Q : K.Params)
       if (Q.Kind == PScalar) OS << "  memcpy(args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
     if (K.Stage == StageCompute) {
-      OS << "  cw__launch(&cw__k_" << K.Name << ", ptrs, args, handles);\n}\n";
+      if (Host) {
+        OS << "  cw__fr_" << K.Name << " frame = {";
+        bool First = true;
+        for (auto &Q : K.Params)
+          if (!Q.NoSig) OS << (First ? "" : ", ") << Q.Name, First = false;
+        if (First) OS << "0";
+        OS << "};\n  cw__launch(&cw__k_" << K.Name << ", ptrs, args, handles, &frame);\n}\n";
+      } else {
+        OS << "  cw__launch(&cw__k_" << K.Name << ", ptrs, args, handles, 0);\n}\n";
+      }
     } else {
       OS << "  cw__shader_args(&cw__k_" << K.Name << ", ptrs, args, handles);\n";
       if (!K.RetCType.empty()) OS << "  " << Ret << " r;\n  memset(&r, 0, sizeof r);\n  return r;\n";

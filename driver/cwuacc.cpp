@@ -583,7 +583,18 @@ int main(int argc, char **argv) {
       link.push_back("-sJSPI");
       jspi = true;
     }
-    if (jspi) link.insert(link.end(), {"--post-js", cfg.wasmLibdir + "/cwua_jspi.js"});
+    if (jspi) {
+      link.insert(link.end(), {"--post-js", cfg.wasmLibdir + "/cwua_jspi.js"});
+      // CPU contexts run each invocation of a kernel with barriers as its
+      // own promising call (runtime/cpu.c): add it to the program's list.
+      std::string exports = "cw__jspi_invocation";
+      for (auto it = link.begin(); it != link.end();)
+        if (startsWith(*it, "-sJSPI_EXPORTS=")) {
+          exports += "," + it->substr(strlen("-sJSPI_EXPORTS="));
+          it = link.erase(it);
+        } else ++it;
+      link.push_back("-sJSPI_EXPORTS=" + exports);
+    }
     link.insert(link.end(), {"-L" + cfg.wasmLibdir, "-lcwua", "--use-port=emdawnwebgpu"});
   }
   else {

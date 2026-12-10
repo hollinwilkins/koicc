@@ -1,6 +1,7 @@
 # Tests: `cmake --build` builds the test binaries, ctest runs them. Runtime
-# tests run on the default adapter (label "gpu") and on the CPU adapter,
-# lavapipe (labels "cpu" and "uniform").
+# tests run on the default adapter (label "gpu"), on the CPU adapter,
+# lavapipe (labels "cpu" and "uniform"), and on the CPU runtime (cw_init_host,
+# labels "host", "wasm-host", "browser-*-host").
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(RUNNER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runner.py)
 set(BIN ${CMAKE_BINARY_DIR}/bin)
@@ -211,6 +212,20 @@ foreach(adapter ${RUN_ADAPTERS})
   cw_unity_test(run.threads.${adapter} native threads "run;${adapter}" ${aarg})
 endforeach()
 
+# cw_host_suite(<variant> <toolchain> <shards> <labels> <run args...>): the
+# runtime binary's shards on CPU-runtime contexts (CWUA_ADAPTER=host),
+# without the tests that need graphics or a WebGPU device.
+set(HOST_ENV --env CWUA_ADAPTER=host
+    --env CWUA_TEST_EXCLUDE=test_graphics,test_textures,test_sample_triangle,test_vformats)
+function(cw_host_suite variant tc shards labels)
+  foreach(i RANGE 1 ${shards})
+    cw_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} ${HOST_ENV}
+                  --args "--shard ${i}/${shards}")
+  endforeach()
+endfunction()
+cw_host_suite(host native ${SHARDS} "run;host")
+cw_unity_test(run.threads.host native threads "run;host" --env CWUA_ADAPTER=host)
+
 # Argument blocks in a storage buffer, as on devices without immediates or
 # uniform_buffer_standard_layout (Firefox).
 cw_unity_test(run.storage-args native runtime "run;uniform" --adapter cpu --env CWUA_NO_IMMEDIATES=1
@@ -225,6 +240,8 @@ if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
   cw_unity_suite(wasm node-jspi ${SHARDS} "run;wasm;wasm" ${NODE_ARGS})
   cw_unity_suite(wasm-cpu node-jspi ${SHARDS} "run;wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu)
   cw_unity_suite(wasm-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-asyncify" ${NODE_ARGS} --adapter cpu)
+  cw_host_suite(wasm-host node-jspi ${SHARDS} "run;wasm;wasm-host" ${NODE_ARGS})
+  cw_host_suite(wasm-host-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-host" ${NODE_ARGS})
   # wasm-only programs: tests/wasm/*.c, JSPI only, each its own program.
   file(GLOB WASM_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wasm/*.c)
   foreach(src ${WASM_TESTS})
@@ -256,6 +273,12 @@ if(BROWSER_TOOLCHAINS)
                  --browser firefox --browser-bin ${CWUA_FIREFOX})
   cw_unity_suite(browser-chrome-asyncify web-asyncify ${BROWSER_SHARDS} "run;browser;browser-chrome-asyncify"
                  --browser chrome --browser-bin ${CWUA_CHROME})
+  cw_host_suite(browser-chrome-host web-jspi 1 "run;browser;browser-chrome-host"
+                --browser chrome --browser-bin ${CWUA_CHROME})
+  cw_host_suite(browser-firefox-host web-jspi 1 "run;browser;browser-firefox-host"
+                --browser firefox --browser-bin ${CWUA_FIREFOX})
+  cw_host_suite(browser-chrome-asyncify-host web-asyncify 1 "run;browser;browser-chrome-asyncify-host"
+                --browser chrome --browser-bin ${CWUA_CHROME})
 endif()
 
 # Driver compatibility.

@@ -454,3 +454,28 @@ The suite without browser tests now takes 3.2 s at `-j16` (from 18 s), and the b
 9. **ABI 5**: the `CW__P_ARENA` parameter flag and its three-word slot.
 
 Tests: `tests/run/arena.c` covers a host-built list, 300 device-built lists from an allocator (also read back on the host), a 200-node BST built by one invocation and searched by 256 with a `find()` returning an arena pointer, and typed access (casts, byte and vector loads, nested fields and arrays, `&p->field`, arithmetic, comparison, `+=`, `++`, struct copies, `NULL`). `tests/diag/arena.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, node (JSPI, lavapipe, Asyncify), Chrome (JSPI and Asyncify) and Firefox.
+
+## M11: CPU runtime
+
+### Findings
+
+1. **Emscripten fibers don't work under JSPI** (I11.1). `emscripten_fiber_swap` needs Asyncify's unwind and rewind, which a JSPI build doesn't have. Under Asyncify they work.
+2. **Under Asyncify, a fiber switch from `main` loses main's return** (Finding). The switch unwinds the C stack up to the JS that called into wasm. When that is `main`, Emscripten's `callMain` sees a return at the first unwind and never exits when `main` really returns: the browser tests hung. Node exited only because its event loop emptied.
+3. **Workgroup memory must be cleared per workgroup** (Finding). `__workgroup__` variables are thread-local on the host, and a thread runs many workgroups one after another, so counters kept counting (`test_atomics` on wasm). The GPU zeroes workgroup memory at the start of each workgroup.
+
+### Decisions
+
+1. **One kernel body, two callers** (Claude). The launch stub has a thunk, `cw__h_<kernel>`, that unpacks a frame struct of the launch arguments and calls the user's kernel. `cw__kernel.host` points to it, and `cw__launch` takes the frame. Kernels with texture or sampler parameters have no thunk, and launching them on a CPU context returns `CW_ERROR_UNSUPPORTED`.
+2. **Built-ins are thread-local variables set before each invocation** (Claude), in `runtime/builtins.c` (`cw__set_invocation`). Device code is unchanged.
+3. **Barriers switch fibers** (Claude). A kernel that may reach a barrier gets the `CW__BARRIER` flag from the device pass (it calls a barrier, or a function not defined in its file). Then each invocation of a workgroup is a fiber: `ucontext` natively, Emscripten fibers under Asyncify. A barrier switches to the next invocation, round by round. Other kernels run their invocations as plain calls, one after another.
+4. **Under JSPI, each invocation is its own promising call** (Claude, from finding 1): `cw__jspi_invocation` is a `-sJSPI_EXPORTS` export (`cwuacc` adds it), each call gets its own C stack (`stackSave`/`stackRestore`), and a barrier awaits a promise that resolves when every live invocation has arrived. This needs a stack that can suspend, so a barrier kernel launched outside `main` under JSPI returns `CW_ERROR_UNSUPPORTED`.
+5. **Under Asyncify, a barrier launch sleeps first** (Claude, from finding 2). `main` unwinds as for any blocking call. Then JS runs the workgroups through a second export, `cw__asyncify_run`, and wakes `main`. It saves `Asyncify.currData` (main's sleep) and undoes the keep-alive pushes from the fiber switches.
+6. **`__workgroup__` variables live in section `cw_wg`** (Claude, from finding 3). On the host they are `static _Thread_local __attribute__((section("cw_wg")))`, and the runtime clears the section before each workgroup. On wasm, `__start_cw_wg`/`__stop_cw_wg` cover it directly. Natively they are the TLS template, and `dl_iterate_phdr` gives this thread's copy (`dlpi_tls_data`). This needs the kernels and `libcwua` in the same ELF module, which a static `libcwua.a` ensures.
+7. **Launches on a CPU context are synchronous** (Claude). Copies, events and synchronization need no queue: events complete at once.
+8. **Workgroups in parallel natively** (Claude): a thread pool per CPU context (`CWUA_HOST_THREADS`, default one per CPU), with the launching thread working too. A single-workgroup launch runs on the calling thread, which is easier to follow in a debugger. Workgroups run one at a time on wasm.
+9. **Device memory is host memory** (Claude): `cw_malloc` is a zeroed 256-byte-aligned allocation, so device pointers are real host pointers, and arenas (including `cw_arena_alloc`, done with C11 atomics) work unchanged.
+10. **Compute only** (Claude): `cw_draw`, render passes, textures and samplers return `CW_ERROR_UNSUPPORTED`, and `cw_context_get_device` returns `NULL`.
+11. **ABI 6**: `cw__kernel.host`, the `frame` argument and `CW__BARRIER`.
+
+Tests: the runtime binary on CPU contexts natively (`run.*.host`, `run.threads.host`), in node (`wasm-host`, JSPI and Asyncify), and in Chrome (JSPI and Asyncify) and Firefox. These leave out the graphics and texture tests. `tests/run/host.c` runs a kernel with workgroup memory, an atomic and a barrier on a CPU context and on the shared context, both live at once, and checks that graphics calls are unsupported. gdb stops in a kernel, steps it, shows its arguments and `__workgroup__` arrays, and moves to the next invocation at a barrier.
+

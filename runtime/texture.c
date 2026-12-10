@@ -184,6 +184,7 @@ cw_result cw_texture_create(const cw_texture_desc *d, cw_texture *out) {
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
+  CW__NEED_GPU(c, "textures");
   if (!d || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_create: desc and out must not be NULL");
   *out = NULL;
   if (!d->width) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_create: width is 0");
@@ -252,6 +253,7 @@ cw_result cw_texture_wrap(WGPUTexture tex, cw_texture *out) {
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
+  CW__NEED_GPU(c, "textures");
   if (!tex || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_wrap: texture and out must not be NULL");
   struct cw__texture *t = calloc(1, sizeof *t);
   if (!t) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -588,6 +590,7 @@ cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, cw_sampler *out) 
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
+  CW__NEED_GPU(c, "samplers");
   if (!out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_sampler_create: out must not be NULL");
   *out = NULL;
   WGPUSamplerDescriptor d = WGPU_SAMPLER_DESCRIPTOR_INIT;

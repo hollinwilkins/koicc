@@ -42,7 +42,7 @@ inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFrag
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum cw__flags in include/cwua/internal.h.
-enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8 };
+enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16 };
 
 // Must match enum cw__param_kind and cw__param_flags in cwua/internal.h.
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };

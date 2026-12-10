@@ -296,6 +296,8 @@ public:
   // built-ins each function reads directly (WGSL names)
   std::map<const FunctionDecl *, std::set<std::string>> FnBuiltins;
   std::set<std::string> CurBuiltins;
+  // functions calling a barrier directly
+  std::set<const FunctionDecl *> FnBarrier;
   // storage texture parameters: PFRead / PFWrite, from the access pre-pass
   std::map<const ParmVarDecl *, unsigned> StorageAccess;
 
@@ -2432,6 +2434,8 @@ public:
     }
     if (!isSmall(C->getType())) type(C->getType(), L);
     if (IsIntr && fragmentOnly(FD->getName())) CurBuiltins.insert("!" + FD->getName().str());
+    if (IsIntr && (FD->getName() == "cw_workgroup_barrier" || FD->getName() == "cw_storage_barrier"))
+      FnBarrier.insert(CurFn);
     if (IsIntr) { // "cw_intrinsic:<template>" with $0, $1, ...
       std::string T = Intr.substr(strlen(NIntrinsic) + 1), R;
       for (size_t N = 0; N < A.size(); ++N) { // an argument used twice is evaluated once
@@ -3601,8 +3605,23 @@ public:
 
   // Checks each entry point's built-ins against its stage and assembles the
   // shaders' entry points.
+  // Whether FD may reach a barrier: it or a function it calls does, or it
+  // calls a device function defined in another file.
+  bool mayBarrier(const FunctionDecl *FD) {
+    std::set<const FunctionDecl *> Seen;
+    std::function<bool(const FunctionDecl *)> Walk = [&](const FunctionDecl *F) {
+      if (!Seen.insert(F).second) return false;
+      if (FnBarrier.count(F) || (F != FD->getCanonicalDecl() && !F->getDefinition())) return true;
+      for (auto *C : CallGraph[F])
+        if (Walk(C)) return true;
+      return false;
+    };
+    return Walk(FD->getCanonicalDecl());
+  }
+
   void finishEntries() {
     for (auto &K : Out.Kernels) {
+      if (K.Stage == StageCompute && mayBarrier(K.FD)) K.Flags |= FlagBarrier;
       std::set<std::string> Used = builtinsOf(K.FD);
       for (auto &B : Used)
         if (builtinStage(B) != K.Stage)

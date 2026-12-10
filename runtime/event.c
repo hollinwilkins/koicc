@@ -39,6 +39,10 @@ static cw_result cw__new_event(cw_context *c, cw_event **out, cw_event **e) {
 
 /* Records a work-done event. Caller holds the lock. */
 static void cw__record(cw_context *c, cw_event *e) {
+  if (c->host) { /* CPU contexts finish all work before returning */
+    e->done = 1;
+    return;
+  }
   WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
   ci.mode = WGPUCallbackMode_WaitAnyOnly;
   ci.callback = cw__on_work_done;
@@ -69,7 +73,7 @@ cw_result cw_memcpy_async(void *dst, const void *src, size_t n, cw_event **out) 
   pthread_mutex_lock(&c->lock);
   size_t soff, doff;
   cw__alloc *sa = cw__lookup(c, src, &soff), *da = cw__lookup(c, dst, &doff);
-  if (sa && !da && n) {
+  if (sa && !da && n && !c->host) {
     if (soff > sa->size || n > sa->size - soff) {
       r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_memcpy_async: %zu bytes at offset %zu overruns a %zu-byte allocation",
                   n, soff, sa->size);

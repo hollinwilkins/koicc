@@ -136,6 +136,7 @@ cw_result cw_render_pass_begin(const cw_render_pass_desc *d, cw_render_pass **ou
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
+  CW__NEED_GPU(c, "render passes");
   if (!d || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_render_pass_begin: desc and out must not be NULL");
   *out = NULL;
   cw_render_pass *p = calloc(1, sizeof *p);
@@ -171,6 +172,7 @@ cw_result cw_render_pass_wrap(WGPURenderPassEncoder enc, const cw_render_pass_de
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
+  CW__NEED_GPU(c, "render passes");
   if (!enc || !d || !out)
     return cw__fail(CW_ERROR_INVALID_VALUE, "cw_render_pass_wrap: encoder, desc and out must not be NULL");
   *out = NULL;
@@ -609,7 +611,11 @@ cw_result cw__draw_end(void) {
   cw_result r = cw__tls_draw.err;
   cw__tls_draw.active = 0;
   if (r != CW_SUCCESS) return r;
-  if (!pass) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: pass is NULL");
+  if (!pass) {
+    cw_context *cur = cw_get_context();
+    if (cur && cur->host) return cw__fail(CW_ERROR_UNSUPPORTED, "cw_draw is not supported on a CPU context");
+    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: pass is NULL");
+  }
   cw_draw_config zero;
   if (!cfg) {
     memset(&zero, 0, sizeof zero);

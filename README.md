@@ -42,7 +42,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
-M7 (graphics), M8 (browser validation), M9 (fixes) and M10 (arenas).
+M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas) and M11
+(CPU runtime).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -73,6 +74,14 @@ What works:
   out arena memory from device code (`cw_arena_alloc`). See "arenas" in
   `cwua.h` and [R7](docs/research/r7-arenas.md): arena access costs the same as
   typed access on GPUs.
+- The CPU runtime: `cw_init_host` (or `CWUA_ADAPTER=host`) makes a context
+  whose kernels run on the host as their compiled C bodies, with workgroups
+  in parallel on a thread pool natively and one at a time on wasm, and
+  barriers as fibers. Device memory is host memory. It is compute only, can
+  be used alongside GPU contexts, and kernels can be stepped in a debugger:
+  build with `-g`, `break` on the kernel, and print built-ins as
+  `__cw_builtin_local_index` and so on (`cw_local_index` is a macro). It
+  runs natively and on wasm (node, Chrome, Firefox; JSPI and Asyncify).
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
   writes through the packed types `cw_uchar4`, `cw_char4`,
   `cw_ushort2`, `cw_short2` (GPU memory is written in 32-bit words).
@@ -209,7 +218,8 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
-| `CWUA_ADAPTER` | `high-performance` (default), `low-power`, or `cpu` (software rendering via lavapipe) |
+| `CWUA_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe), or `host` (the CPU runtime, `cw_init_host`) |
+| `CWUA_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
 | `CWUA_DEBUG=1` | Print the selected adapter |
 | `CWUA_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `CWUA_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
