@@ -2371,20 +2371,34 @@ void koi_context_destroy(koi_context *ctx);
 WGPUDevice koi_context_get_device(koi_context *ctx);
 
 /* ------------------------------------------------------------- memory */
-/* Device pointers can be offset and passed to kernels, but must never be
- * dereferenced on the host. */
-koi_result koi_malloc(void **dptr, size_t size);
-koi_result koi_free(void *dptr);
+/* koi_dptr(T) is a pointer to T in device memory: koi_dptr(float) d;
+ * Device pointers can be offset, compared and passed to kernels and shaders,
+ * but never dereferenced on the host. koicc's device pass checks host code:
+ * dereferencing a koi_dptr (*d, d[i], d->field), converting one to a host
+ * pointer without a cast, and passing a host pointer to a kernel's or
+ * shader's pointer parameter are errors. Device code uses koi_dptr values as
+ * ordinary pointers. An explicit cast, (float *)d, is allowed. The type is
+ * one unit, so koi_dptr(float) a, b; declares two device pointers. */
+#ifdef __KOI_DEVICE__
+#  define koi_dptr(T) __typeof__(T __attribute__((noderef)) *)
+#else
+#  define koi_dptr(T) __typeof__(T *)
+#endif
+/* Allocates size bytes of device memory: koi_malloc(&d, size), where d is a
+ * koi_dptr. */
+koi_result koi_malloc(koi_dptr(void) *dptr, size_t size);
+#define koi_malloc(dptr, size) koi_malloc((koi_dptr(void) *)(dptr), (size))
+koi_result koi_free(koi_dptr(void) dptr);
 /* Copies n bytes. The direction (host to device, device to host, device to
  * device) is inferred from the pointers. Device-to-host copies block until
  * the data has arrived; host-to-device copies return once src has been read. */
-koi_result koi_memcpy(void *dst, const void *src, size_t n);
-koi_result koi_memset(void *dptr, int value, size_t n);
+koi_result koi_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n);
+koi_result koi_memset(koi_dptr(void) dptr, int value, size_t n);
 /* The WebGPU buffer holding device pointer ptr and ptr's byte offset in it,
  * for the program's own WebGPU commands (copies, bind groups, vertex
  * buffers). The buffer stays Koi's: don't destroy it. KOI_ERROR_UNSUPPORTED
  * on CPU contexts. */
-koi_result koi_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset);
+koi_result koi_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_t *offset);
 
 /* ------------------------------------------------------------- arenas */
 /* An arena is an ordinary device allocation (koi_malloc) that device code
@@ -2403,7 +2417,9 @@ koi_result koi_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset)
  * struct) points into the function's only arena, and is an error if the
  * function has several. Pointers stored in memory are device addresses, the
  * same values the host sees, so the host can build structures by writing
- * device pointers into them, and read them back. A pointer never moves
+ * device pointers into them, and read them back. A field the host writes is
+ * declared as a device pointer, struct node { koi_dptr(struct node) next; },
+ * so host code can store into it without a cast and can't follow it. A pointer never moves
  * from one arena to another, and null is allowed.
  *
  * Each arena is its own binding of array<u32>: every access is one or more
@@ -2418,12 +2434,12 @@ koi_result koi_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset)
  * is released all at once with koi_arena_allocator_reset. Allocators are
  * kernel parameters only. */
 typedef struct koi_arena_allocator {
-  void *arena;     /* device pointer: the start of the arena */
-  unsigned *state; /* device pointer: next and end offsets, owned by the allocator */
+  koi_dptr(void) arena;     /* the start of the arena */
+  koi_dptr(unsigned) state; /* next and end offsets, owned by the allocator */
 } koi_arena_allocator;
 /* Makes an allocator for the `size` bytes at `arena` (inside one koi_malloc
  * allocation, 16-byte aligned from its start). Allocates the state. */
-koi_result koi_arena_allocator_create(void *arena, size_t size, koi_arena_allocator *out);
+koi_result koi_arena_allocator_create(koi_dptr(void) arena, size_t size, koi_arena_allocator *out);
 /* Frees everything allocated so far (ordered after earlier launches; a
  * device-side copy, so it can be recorded into a command encoder). */
 koi_result koi_arena_allocator_reset(const koi_arena_allocator *a);
@@ -2452,7 +2468,7 @@ koi_result koi_event_record(koi_event **out);
  * by the time *out completes (koi_event_wait or koi_event_query returns
  * KOI_SUCCESS). dst must stay valid until then. Other directions behave as
  * in koi_memcpy and return an event that completes with the copy. */
-koi_result koi_memcpy_async(void *dst, const void *src, size_t n, koi_event **out);
+koi_result koi_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
 /* Blocks until the event completes; returns errors from the work before it. */
 koi_result koi_event_wait(koi_event *e);
 /* KOI_SUCCESS if complete, KOI_NOT_READY if not, or an error. Never blocks.
@@ -2701,11 +2717,11 @@ typedef struct koi_draw_config {
   koi_color_attachment color[KOI_MAX_COLOR_ATTACHMENTS];
   koi_depth_stencil_attachment depth;
   uint32_t vertex_count, instance_count, first_vertex, first_instance;
-  const void *indices;
+  koi_dptr(const void) indices;
   WGPUIndexFormat index_format;
   uint32_t index_count;
   int32_t base_vertex;
-  const void *indirect;
+  koi_dptr(const void) indirect;
   WGPUPrimitiveState primitive;
   WGPUDepthStencilState depth_stencil;
   WGPUMultisampleState multisample;
@@ -2760,9 +2776,9 @@ koi_result koi__draw_finish(void);
  * device memory WebGPU requires bytes_per_row to be a multiple of 256.
  * Reads into host memory block, like koi_memcpy. Depth/stencil formats copy
  * the aspect given (depth only or stencil only). */
-koi_result koi_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size, const void *src,
-                               size_t bytes_per_row, size_t rows_per_image);
-koi_result koi_memcpy_from_texture(void *dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+koi_result koi_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+                               koi_dptr(const void) src, size_t bytes_per_row, size_t rows_per_image);
+koi_result koi_memcpy_from_texture(koi_dptr(void) dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
                                  size_t bytes_per_row, size_t rows_per_image);
 
 /* Samplers: a WGPUSampler from desc with Koi's defaults. desc may be NULL
@@ -2826,9 +2842,9 @@ typedef struct koi_texture_region {
   uint32_t width, height, depth;
   WGPUTextureAspect aspect;
 } koi_texture_region;
-koi_result koi_texture_write(koi_texture dst, const koi_texture_region *region, const void *src, size_t bytes_per_row,
+koi_result koi_texture_write(koi_texture dst, const koi_texture_region *region, koi_dptr(const void) src, size_t bytes_per_row,
                            size_t rows_per_image);
-koi_result koi_texture_read(void *dst, koi_texture src, const koi_texture_region *region, size_t bytes_per_row,
+koi_result koi_texture_read(koi_dptr(void) dst, koi_texture src, const koi_texture_region *region, size_t bytes_per_row,
                           size_t rows_per_image);
 
 /* Waits for the next frame. On the web it waits for the browser's next
@@ -5554,7 +5570,7 @@ void koi__free_all(koi_context *c) {
   c->nallocs = c->cap_allocs = 0;
 }
 
-koi_result koi_malloc(void **dptr, size_t size) {
+koi_result (koi_malloc)(void **dptr, size_t size) {
   koi_result r = KOI_SUCCESS;
   if (!dptr) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_malloc: dptr is NULL");
   *dptr = NULL;

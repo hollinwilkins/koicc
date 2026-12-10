@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M19 are planned and built. M20 is planned. M21 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M20 are planned and built. M21 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 

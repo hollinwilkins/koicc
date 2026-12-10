@@ -21,8 +21,8 @@ int main(void) {
   for (int i = 0; i < N; ++i) h[i] = (float)(i % 10);
 
   CHECK(koi_init_default(NULL));
-  float *d;
-  CHECK(koi_malloc((void **)&d, sizeof h));
+  koi_dptr(float) d;
+  CHECK(koi_malloc(&d, sizeof h));
   CHECK(koi_memcpy(d, h, sizeof h));
   /* first half -> interior of the second half, all through one allocation */
   CHECK(koi_launch(smooth, koi_dim3_make((N + 63) / 64, 1, 1), d + N + 1, d, d + 1, d + 2, N - 2));

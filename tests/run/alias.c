@@ -12,9 +12,9 @@ void test_alias(void) {
   enum { N = 256 };
   static float h[3 * N], out[3 * N];
   for (int i = 0; i < 3 * N; ++i) h[i] = (float)i;
-  float *d, *e;
-  OK(koi_malloc((void **)&d, sizeof h));
-  OK(koi_malloc((void **)&e, sizeof h));
+  koi_dptr(float) d, e;
+  OK(koi_malloc(&d, sizeof h));
+  OK(koi_malloc(&e, sizeof h));
   OK(koi_memcpy(d, h, sizeof h));
 
   /* in place, all three arguments in one buffer: d[2N+i] = d[i] + d[N+i] */

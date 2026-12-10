@@ -803,3 +803,23 @@ The full scope is in the [plan](plan.md#m19-rename-to-koi).
 
 - 103 files renamed in place, six moved (`koi.h`, `device/koi_device.h`, `driver/koicc.cpp`, `driver/koicc.cfg.in`, `driver/koi_jspi.js`, `tests/include/koitest.h`).
 - The generators still reproduce `koi.h` byte for byte. All 90 CTest tests pass, including `names` and both browsers.
+
+## M20: Device pointer type
+
+The full scope is in the [plan](plan.md#m20-device-pointer-type).
+
+### Decisions
+
+- **`koi_dptr(T)` is `__typeof__(T __attribute__((noderef)) *)` in the device pass and `__typeof__(T *)` in the host pass** (Claude). The `__typeof__` makes the type one unit, so `koi_dptr(float) a, b;` declares two device pointers, as `float *a, b;` would not.
+- **Checks by destination type** (Claude): `noderef` is type sugar, so storing a `koi_dptr(float)` into a `float *` makes no cast node at all. The checker looks at every place a value is stored (initializers, assignments, return values, call arguments, initializer-list elements) and compares the stored expression's type with the destination's, instead of looking for casts.
+- **What stays allowed** (Claude): explicit casts; `&d[i]` and `&d->field`, which compute addresses; `sizeof`, `_Alignof` and `__typeof__` operands; null pointers passed to kernels; texture and sampler handles, which are pointers to WebGPU objects, not memory.
+- **`__host__ __device__` functions are exempt** (Claude), like device code: they also run on the device, where the pointers are theirs to use.
+- **`koi_malloc(&d, size)`** (Claude): `koi_malloc` is also a macro that casts its first argument, so `&d` needs no `(void **)`. The checker requires the argument (under any casts) to point to a `koi_dptr`, so `koi_malloc((void **)&d, size)` still works for a `koi_dptr` and fails for a host pointer.
+- **API signatures** (Claude): `koi_free`, `koi_memcpy`, `koi_memcpy_async`, `koi_memset`, `koi_get_buffer`, `koi_arena_allocator_create`, `koi_memcpy_to_texture`, `koi_memcpy_from_texture`, `koi_texture_write` and `koi_texture_read` take `koi_dptr(void)` or `koi_dptr(const void)`; host pointers convert to them silently, so the copies still infer their direction. `koi_arena_allocator`'s `arena` and `state` and the draw config's `indices` and `indirect` are `koi_dptr`.
+- **Tests that pass a host pointer on purpose** (`memory.c`, for the runtime's "not a device pointer" error) cast it to `koi_dptr`.
+
+### Built
+
+- The checks are in the device pass's `HostChecker` (`device/emitter.cpp`), for host-only functions.
+- 40 test and example files migrated, most by a script that redeclared every variable passed to `koi_malloc`, the rest by hand: helpers that take or return device pointers, arrays of device pointers, and the arena test's shared `struct node`, whose `next` is now a `koi_dptr`.
+- New `tests/errors/dptr.c` (every error, and the allowed uses with no diagnostics) and `test_memory_dptr_params` (a kernel declared with `koi_dptr` parameters).

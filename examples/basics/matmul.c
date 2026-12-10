@@ -19,10 +19,10 @@ int main(void) {
   for (int i = 0; i < k * n; ++i) b[i] = (float)((i * 5) % 11) * 0.25f;
 
   CHECK(koi_init_default(NULL));
-  float *da, *db, *dc;
-  CHECK(koi_malloc((void **)&da, sizeof(float) * m * k));
-  CHECK(koi_malloc((void **)&db, sizeof(float) * k * n));
-  CHECK(koi_malloc((void **)&dc, sizeof(float) * m * n));
+  koi_dptr(float) da, db, dc;
+  CHECK(koi_malloc(&da, sizeof(float) * m * k));
+  CHECK(koi_malloc(&db, sizeof(float) * k * n));
+  CHECK(koi_malloc(&dc, sizeof(float) * m * n));
   CHECK(koi_memcpy(da, a, sizeof(float) * m * k));
   CHECK(koi_memcpy(db, b, sizeof(float) * k * n));
   CHECK(koi_launch(matmul, koi_dim3_make((n + 15) / 16, (m + 15) / 16, 1), dc, da, db, m, n, k));

@@ -113,10 +113,10 @@ static int on_host(void) { return koi_context_get_device(koi_get_context()) == N
 
 void test_wgsl_inline(void) {
   enum { N = 100 };
-  unsigned *dout, out[N];
-  Pair *dp, p[N];
-  OK(koi_malloc((void **)&dout, sizeof out));
-  OK(koi_malloc((void **)&dp, sizeof p));
+  unsigned out[N]; koi_dptr(unsigned) dout;
+  Pair p[N]; koi_dptr(Pair) dp;
+  OK(koi_malloc(&dout, sizeof out));
+  OK(koi_malloc(&dp, sizeof p));
   OK(koi_launch(k_inline, koi_dim3_make(2, 1, 1), dout, dp, (unsigned)N));
   OK(koi_memcpy(out, dout, sizeof out));
   OK(koi_memcpy(p, dp, sizeof p));
@@ -130,8 +130,8 @@ void test_wgsl_inline(void) {
 }
 
 void test_wgsl_device_only(void) {
-  int *d, r = 0;
-  OK(koi_malloc((void **)&d, sizeof r));
+  int r = 0; koi_dptr(int) d;
+  OK(koi_malloc(&d, sizeof r));
   if (on_host()) {
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
     CHECK(strstr(koi_get_error_string(), "koi_wgsl at") && strstr(koi_get_error_string(), "wgsl.c:"));
@@ -147,12 +147,12 @@ void test_wgsl_pointers(void) {
   enum { N = 70, OFF = 64 }; /* out starts at element 64 */
   float in[N], out[N];
   Pair pp[2] = {{0.0f, 0u}, {0.5f, 2u}};
-  float *din, *dout;
-  Pair *dpp;
+  koi_dptr(float) din, dout;
+  koi_dptr(Pair) dpp;
   for (int i = 0; i < N; ++i) in[i] = (float)i;
-  OK(koi_malloc((void **)&din, sizeof in));
-  OK(koi_malloc((void **)&dout, (OFF + N) * sizeof(float)));
-  OK(koi_malloc((void **)&dpp, sizeof pp));
+  OK(koi_malloc(&din, sizeof in));
+  OK(koi_malloc(&dout, (OFF + N) * sizeof(float)));
+  OK(koi_malloc(&dpp, sizeof pp));
   OK(koi_memcpy(din, in, sizeof in));
   OK(koi_memcpy(dpp, pp, sizeof pp));
   OK(koi_launch(k_ptr, koi_dim3_make(2, 1, 1), din, dout + OFF, 3.0f, dpp, (unsigned)N));
@@ -167,12 +167,12 @@ void test_wgsl_file(void) {
   enum { N = 100 };
   float x[N], y[N];
   int f[64];
-  float *dx, *dy;
-  int *df;
+  koi_dptr(float) dx, dy;
+  koi_dptr(int) df;
   for (int i = 0; i < N; ++i) x[i] = (float)i, y[i] = 1.0f;
-  OK(koi_malloc((void **)&dx, sizeof x));
-  OK(koi_malloc((void **)&dy, sizeof y));
-  OK(koi_malloc((void **)&df, sizeof f));
+  OK(koi_malloc(&dx, sizeof x));
+  OK(koi_malloc(&dy, sizeof y));
+  OK(koi_malloc(&df, sizeof f));
   OK(koi_memcpy(dx, x, sizeof x));
   OK(koi_memcpy(dy, y, sizeof y));
   if (on_host()) {
@@ -211,10 +211,10 @@ void test_wgsl_shaders(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
   koi_f32_2 tri[3] = {{-1, -1}, {3, -1}, {-1, 3}};
   float gain = 0.5f;
-  koi_f32_2 *dtri;
-  float *dgain;
-  OK(koi_malloc((void **)&dtri, sizeof tri));
-  OK(koi_malloc((void **)&dgain, sizeof gain));
+  koi_dptr(koi_f32_2) dtri;
+  koi_dptr(float) dgain;
+  OK(koi_malloc(&dtri, sizeof tri));
+  OK(koi_malloc(&dgain, sizeof gain));
   OK(koi_memcpy(dtri, tri, sizeof tri));
   OK(koi_memcpy(dgain, &gain, sizeof gain));
   koi_texture rt;

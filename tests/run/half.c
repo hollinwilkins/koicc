@@ -38,11 +38,11 @@ void test_half(void) {
   static koi_f16 xs[N], ys[N];
   static float fs[N];
   for (int i = 0; i < N; ++i) xs[i] = koi_f16_from_f32((float)(i - N / 2) * 0.125f);
-  koi_f16 *dx, *dy;
-  float *df;
-  OK(koi_malloc((void **)&dx, sizeof xs));
-  OK(koi_malloc((void **)&dy, sizeof ys));
-  OK(koi_malloc((void **)&df, sizeof fs));
+  koi_dptr(koi_f16) dx, dy;
+  koi_dptr(float) df;
+  OK(koi_malloc(&dx, sizeof xs));
+  OK(koi_malloc(&dy, sizeof ys));
+  OK(koi_malloc(&df, sizeof fs));
   OK(koi_memcpy(dx, xs, sizeof xs));
   koi_f16 k = koi_f16_from_f32(0.75f);
   koi_result r = koi_launch(k_half, koi_dim3_make((N + 31) / 32, 1, 1), dx, dy, df, k, N);

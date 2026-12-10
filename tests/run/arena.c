@@ -6,7 +6,7 @@
 
 struct node {
   int value;
-  struct node *next;
+  koi_dptr(struct node) next; /* written by the host too */
 };
 
 /* Sum of the list starting at head. */
@@ -31,8 +31,8 @@ void walk_one(__arena__ const struct node *head, int *out) {
 /* A list built on the host: device pointers written into arena memory. */
 void test_arena_host_list(void) {
   enum { N = 10 };
-  struct node *arena;
-  OK(koi_malloc((void **)&arena, N * sizeof(struct node)));
+  koi_dptr(struct node) arena;
+  OK(koi_malloc(&arena, N * sizeof(struct node)));
   struct node host[N];
   memset(host, 0, sizeof host);
   for (int i = 0; i < N; ++i) {
@@ -40,8 +40,8 @@ void test_arena_host_list(void) {
     host[i].next = i + 1 < N ? arena + (i + 1) : NULL; /* device addresses */
   }
   OK(koi_memcpy(arena, host, sizeof host));
-  int *out, res[2];
-  OK(koi_malloc((void **)&out, sizeof res));
+  int res[2]; koi_dptr(int) out;
+  OK(koi_malloc(&out, sizeof res));
   OK(koi_launch(walk_one, koi_dim3_make(1, 1, 1), arena, out));
   OK(koi_memcpy(res, out, sizeof res));
   int want = 0;
@@ -81,12 +81,12 @@ void sum_lists(const void *arena, struct node *const *heads, int *out, unsigned 
 
 void test_arena_device_lists(void) {
   enum { N = 300, BYTES = 64 * 1024 };
-  void *arena;
-  struct node **heads;
-  int *out;
+  koi_dptr(void) arena;
+  koi_dptr(struct node *) heads;
+  koi_dptr(int) out;
   OK(koi_malloc(&arena, BYTES));
-  OK(koi_malloc((void **)&heads, N * sizeof *heads));
-  OK(koi_malloc((void **)&out, N * sizeof *out));
+  OK(koi_malloc(&heads, N * sizeof *heads));
+  OK(koi_malloc(&out, N * sizeof *out));
   koi_arena_allocator a;
   OK(koi_arena_allocator_create(arena, BYTES, &a));
   OK(koi_launch(build_lists, koi_dim3_make((N + 63) / 64, 1, 1), a, heads, (unsigned)N));
@@ -108,11 +108,11 @@ void test_arena_device_lists(void) {
 
   /* The host reads the lists back: pointers are device addresses. */
   static unsigned char copy[BYTES];
-  struct node *h[N];
+  koi_dptr(struct node) h[N]; /* device addresses */
   OK(koi_memcpy(copy, arena, BYTES));
   OK(koi_memcpy(h, heads, sizeof h));
   int sum = 0;
-  for (struct node *p = h[5]; p; p = ((struct node *)(copy + ((char *)p - (char *)arena)))->next)
+  for (koi_dptr(struct node) p = h[5]; p; p = ((struct node *)(copy + ((char *)p - (char *)arena)))->next)
     sum += ((struct node *)(copy + ((char *)p - (char *)arena)))->value;
   CHECK(sum == 50 + 51 + 52 + 53 + 54 + 55);
 
@@ -199,13 +199,13 @@ void test_arena_tree(void) {
   enum { N = 200, Q = 256 };
   int keys[N];
   for (int i = 0; i < N; ++i) keys[i] = (i * 37) % N; /* a permutation of 0..N-1 */
-  void *arena;
-  struct tnode **root;
-  int *dkeys, *out;
+  koi_dptr(void) arena;
+  koi_dptr(struct tnode *) root;
+  koi_dptr(int) dkeys, out;
   OK(koi_malloc(&arena, N * 32));
-  OK(koi_malloc((void **)&root, sizeof *root));
-  OK(koi_malloc((void **)&dkeys, sizeof keys));
-  OK(koi_malloc((void **)&out, 2 * Q * sizeof(int)));
+  OK(koi_malloc(&root, sizeof *root));
+  OK(koi_malloc(&dkeys, sizeof keys));
+  OK(koi_malloc(&out, 2 * Q * sizeof(int)));
   OK(koi_memset(root, 0, sizeof *root));
   OK(koi_memcpy(dkeys, keys, sizeof keys));
   koi_arena_allocator a;
@@ -297,10 +297,10 @@ void test_arena_access(void) {
   struct pair *pp = (struct pair *)(host + 3 * sizeof(struct rec));
   pp[0].x = 6;
   pp[0].y = 7;
-  void *arena;
-  int *out, res[16];
+  koi_dptr(void) arena;
+  int res[16]; koi_dptr(int) out;
   OK(koi_malloc(&arena, BYTES));
-  OK(koi_malloc((void **)&out, sizeof res));
+  OK(koi_malloc(&out, sizeof res));
   OK(koi_memcpy(arena, host, BYTES));
   OK(koi_launch(misc, koi_dim3_make(1, 1, 1), arena, out));
   OK(koi_memcpy(res, out, sizeof res));

@@ -67,10 +67,10 @@ void test_structs(void) {
     b.hist[i % 3] = 1.0f;
     be[i] = b;
   }
-  Particle *dp;
-  Big *db;
-  OK(koi_malloc((void **)&dp, sizeof ps));
-  OK(koi_malloc((void **)&db, sizeof bs));
+  koi_dptr(Particle) dp;
+  koi_dptr(Big) db;
+  OK(koi_malloc(&dp, sizeof ps));
+  OK(koi_malloc(&db, sizeof bs));
   OK(koi_memcpy(dp, ps, sizeof ps));
   OK(koi_memcpy(db, bs, sizeof bs));
   OK(koi_launch(k_structs, koi_dim3_make((N + 31) / 32, 1, 1), dp, db, q, 0.125f, N));

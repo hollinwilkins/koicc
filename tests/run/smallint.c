@@ -42,11 +42,11 @@ void test_smallint(void) {
     x[i] = (int)(i * 2654435761u) >> (i % 17);
     f[i] = (float)(i % 256) + 0.25f;
   }
-  int *dx, *dout;
-  float *df;
-  OK(koi_malloc((void **)&dx, sizeof x));
-  OK(koi_malloc((void **)&df, sizeof f));
-  OK(koi_malloc((void **)&dout, sizeof out));
+  koi_dptr(int) dx, dout;
+  koi_dptr(float) df;
+  OK(koi_malloc(&dx, sizeof x));
+  OK(koi_malloc(&df, sizeof f));
+  OK(koi_malloc(&dout, sizeof out));
   OK(koi_memcpy(dx, x, sizeof x));
   OK(koi_memcpy(df, f, sizeof f));
   OK(koi_launch(k_mix, koi_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));

@@ -19,8 +19,8 @@ static double now_us(void) {
 int main(void) {
   enum { N = 1024, ITERS = 2000 };
   static float h[N];
-  float *d;
-  if (koi_init_default(NULL) || koi_malloc((void **)&d, sizeof h)) return 1;
+  koi_dptr(float) d;
+  if (koi_init_default(NULL) || koi_malloc(&d, sizeof h)) return 1;
   koi_memcpy(d, h, sizeof h);
   koi_launch(inc, koi_dim3_make(N / 64, 1, 1), d, N); /* warm up: pipeline */
   koi_device_synchronize();

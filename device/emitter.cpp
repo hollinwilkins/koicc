@@ -4967,12 +4967,138 @@ public:
   }
 };
 
+// T is a device pointer: koi_dptr(U), which the device pass spells
+// U __attribute__((noderef)) *.
+bool isDptr(QualType T) {
+  if (T.isNull()) return false;
+  auto *PT = T->getAs<PointerType>();
+  return PT && PT->getPointeeType()->hasAttr(attr::NoDeref);
+}
+
 // Host code must not call device-only functions or kernels, or use built-ins.
+// In host-only functions (Dptr), it must not dereference device pointers or
+// convert them to host pointers implicitly, and must pass device pointers to
+// kernels' and shaders' pointer parameters (M20).
 class HostChecker : public RecursiveASTVisitor<HostChecker> {
 public:
   Emitter &E;
+  bool Dptr = false;
+  std::set<const Expr *> Exempt; // &d[i] and &d->f compute addresses; stub arguments
   explicit HostChecker(Emitter &E) : E(E) {}
+  static std::string typeStr(QualType T) {
+    if (isDptr(T)) return "koi_dptr(" + T.getCanonicalType()->getPointeeType().getAsString() + ")";
+    return T.getAsString();
+  }
+  void derefErr(SourceLocation L, QualType T) {
+    E.err(L, "cannot dereference device pointer of type '" + typeStr(T) +
+                 "' in host code; copy the data with koi_memcpy");
+  }
+  // sizeof, _Alignof and __typeof__ don't evaluate their operand.
+  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *) { return true; }
+  bool VisitUnaryOperator(UnaryOperator *U) {
+    if (!Dptr) return true;
+    if (U->getOpcode() == UO_AddrOf) Exempt.insert(U->getSubExpr()->IgnoreParens());
+    else if (U->getOpcode() == UO_Deref && isDptr(U->getSubExpr()->getType()) && !Exempt.count(U))
+      derefErr(U->getOperatorLoc(), U->getSubExpr()->getType());
+    return true;
+  }
+  bool VisitArraySubscriptExpr(ArraySubscriptExpr *A) {
+    if (Dptr && isDptr(A->getBase()->getType()) && !Exempt.count(A))
+      derefErr(A->getExprLoc(), A->getBase()->getType());
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *M) {
+    if (Dptr && M->isArrow() && isDptr(M->getBase()->getType()) && !Exempt.count(M))
+      derefErr(M->getOperatorLoc(), M->getBase()->getType());
+    return true;
+  }
+  // A device pointer stored where a host pointer goes: an initializer,
+  // assignment, return value, argument or initializer-list element. The
+  // noderef attribute is type sugar, so pointers to the same type convert
+  // without a cast node: check the destination type instead.
+  const FunctionDecl *Fn = nullptr;
+  void checkStore(const Expr *Src, QualType To) {
+    if (!Dptr || !Src || Exempt.count(Src)) return;
+    const Expr *In = Src->IgnoreParenImpCasts();
+    if (isDptr(In->getType()) && To->isPointerType() && !isDptr(To))
+      E.err(Src->getExprLoc(), "device pointer of type '" + typeStr(In->getType()) + "' stored as host pointer type '" +
+                                   typeStr(To) + "'; host code cannot use it (cast explicitly if this is intended)");
+  }
+  bool TraverseFunctionDecl(FunctionDecl *FD) {
+    const FunctionDecl *Saved = Fn;
+    Fn = FD;
+    bool R = RecursiveASTVisitor::TraverseFunctionDecl(FD);
+    Fn = Saved;
+    return R;
+  }
+  bool VisitVarDecl(VarDecl *VD) {
+    if (const Expr *I = VD->getInit(); I && !isa<InitListExpr>(I)) checkStore(I, VD->getType());
+    return true;
+  }
+  bool VisitBinaryOperator(BinaryOperator *B) {
+    if (B->getOpcode() == BO_Assign) checkStore(B->getRHS(), B->getLHS()->getType());
+    return true;
+  }
+  bool VisitReturnStmt(ReturnStmt *R) {
+    if (Fn && R->getRetValue()) checkStore(R->getRetValue(), Fn->getReturnType());
+    return true;
+  }
+  std::set<const InitListExpr *> SeenLists;
+  bool VisitInitListExpr(InitListExpr *L) {
+    if (!L->isSemanticForm() && L->getSemanticForm()) L = L->getSemanticForm();
+    if (!SeenLists.insert(L).second) return true;
+    QualType T = L->getType();
+    if (auto *RT = T->getAs<RecordType>()) {
+      unsigned i = 0;
+      for (const FieldDecl *F : RT->getDecl()->fields()) {
+        if (i >= L->getNumInits()) break;
+        if (RT->getDecl()->isUnion() && L->getInitializedFieldInUnion() != F) continue;
+        checkStore(L->getInit(i++), F->getType());
+      }
+    } else if (const ArrayType *AT = E.Ctx.getAsArrayType(T)) {
+      for (unsigned i = 0; i < L->getNumInits(); ++i) checkStore(L->getInit(i), AT->getElementType());
+    }
+    return true;
+  }
+  void checkArgs(CallExpr *C) {
+    QualType CT = C->getCallee()->getType();
+    if (auto *PT = CT->getAs<PointerType>()) CT = PT->getPointeeType();
+    auto *FP = CT->getAs<FunctionProtoType>();
+    if (!FP) return;
+    for (unsigned i = 0; i < C->getNumArgs() && i < FP->getNumParams(); ++i) checkStore(C->getArg(i), FP->getParamType(i));
+  }
+  void checkStubCall(CallExpr *C, const FunctionDecl *FD) {
+    StringRef Name = FD->getName().drop_front(sizeof "__koi_stub_" - 1);
+    for (unsigned i = 0; i < C->getNumArgs() && i < FD->getNumParams(); ++i) {
+      const Expr *A = C->getArg(i);
+      Exempt.insert(A);
+      QualType PT = FD->getParamDecl(i)->getType();
+      if (!PT->isPointerType() || isHandleType(PT)) continue;
+      if (auto *DR = dyn_cast<DeclRefExpr>(A->IgnoreParenImpCasts()); DR && DR->getDecl()->getName() == "koi_vout_")
+        continue; // koi_draw's vertex output
+      const Expr *In = A->IgnoreParenImpCasts();
+      if (isDptr(In->getType()) || A->isNullPointerConstant(E.Ctx, Expr::NPC_ValueDependentIsNotNull)) continue;
+      E.err(A->getExprLoc(), "argument " + std::to_string(i + 1) + " of '" + Name.str() + "' is a host pointer ('" +
+                                 typeStr(In->getType()) + "'); kernels and shaders take device pointers (koi_dptr)");
+    }
+  }
+  void checkMalloc(CallExpr *C) {
+    if (C->getNumArgs() < 1) return;
+    const Expr *A = C->getArg(0)->IgnoreParenCasts();
+    auto *PT = A->getType()->getAs<PointerType>();
+    if (!PT || !isDptr(PT->getPointeeType()))
+      E.err(C->getArg(0)->getExprLoc(), "koi_malloc stores a device pointer: pass the address of a koi_dptr, not '" +
+                                            typeStr(A->getType()) + "'");
+  }
   bool VisitCallExpr(CallExpr *C) {
+    if (Dptr) {
+      auto *FD = C->getDirectCallee();
+      if (FD && FD->getName().starts_with("__koi_stub_")) checkStubCall(C, FD);
+      else {
+        if (FD && FD->getName() == "koi_malloc") checkMalloc(C);
+        checkArgs(C);
+      }
+    }
     if (auto *FD = C->getDirectCallee()) {
       Kind K = kindOf(FD);
       if (K == KCompute)
@@ -5135,7 +5261,10 @@ public:
       }
       if (!FD || !FD->doesThisDeclarationHaveABody()) continue;
       Kind K = kindOf(FD);
-      if (onHost(K)) HC.TraverseDecl(FD);
+      if (onHost(K)) {
+        HC.Dptr = K == KHost;
+        HC.TraverseDecl(FD);
+      }
       if (K == KCompute) Em.entry(FD, StageCompute);
       else if (K == KVertex) Em.entry(FD, StageVertex);
       else if (K == KFragment) Em.entry(FD, StageFragment);

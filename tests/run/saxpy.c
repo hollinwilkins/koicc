@@ -14,9 +14,9 @@ void test_saxpy(void) {
   enum { N = 1000 };
   static float hx[N], hy[N];
   for (int i = 0; i < N; ++i) { hx[i] = (float)i; hy[i] = 1.0f; }
-  float *dx, *dy;
-  OK(koi_malloc((void **)&dx, sizeof hx));
-  OK(koi_malloc((void **)&dy, sizeof hy));
+  koi_dptr(float) dx, dy;
+  OK(koi_malloc(&dx, sizeof hx));
+  OK(koi_malloc(&dy, sizeof hy));
   OK(koi_memcpy(dx, hx, sizeof hx));
   OK(koi_memcpy(dy, hy, sizeof hy));
   OK(koi_launch(saxpy, koi_dim3_make((N + 63) / 64, 1, 1), dy, dx, 3, N)); /* int 3 -> float */

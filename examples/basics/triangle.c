@@ -60,8 +60,8 @@ int main(int argc, char **argv) {
       {{-1.0f, -1.0f}, {0.0f, 1.0f}, {{64, 255, 64, 255}}},
       {{1.0f, -1.0f}, {1.0f, 1.0f}, {{64, 64, 255, 255}}},
   };
-  Vertex *dverts;
-  CHECK(koi_malloc((void **)&dverts, sizeof verts));
+  koi_dptr(Vertex) dverts;
+  CHECK(koi_malloc(&dverts, sizeof verts));
   CHECK(koi_memcpy(dverts, verts, sizeof verts));
 
   CHECK(koi_texture_clear(target.view, (WGPUColor){0.1, 0.1, 0.15, 1}));

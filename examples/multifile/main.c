@@ -18,9 +18,9 @@ int main(void) {
   for (int i = 0; i < N; ++i) in[i] = (float)((i * 37) % 101);
 
   CHECK(koi_init_default(NULL));
-  float *d_in, *d_out;
-  CHECK(koi_malloc((void **)&d_in, sizeof in));
-  CHECK(koi_malloc((void **)&d_out, sizeof out));
+  koi_dptr(float) d_in, d_out;
+  CHECK(koi_malloc(&d_in, sizeof in));
+  CHECK(koi_malloc(&d_out, sizeof out));
   CHECK(koi_memcpy(d_in, in, sizeof in));
   CHECK(koi_launch(blur, koi_dim3_make((N + 63) / 64, 1, 1), d_out, d_in, N, R, 0.75f));
   CHECK(koi_memcpy(out, d_out, sizeof out));

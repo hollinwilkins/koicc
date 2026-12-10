@@ -40,10 +40,10 @@ void test_workgroup(void) {
   enum { G = 5, N = G * WG };
   static int in[N], sums[G], each[N];
   for (int i = 0; i < N; ++i) in[i] = (i * 37) % 101 - 50;
-  int *din, *ds, *de;
-  OK(koi_malloc((void **)&din, sizeof in));
-  OK(koi_malloc((void **)&ds, sizeof sums));
-  OK(koi_malloc((void **)&de, sizeof each));
+  koi_dptr(int) din, ds, de;
+  OK(koi_malloc(&din, sizeof in));
+  OK(koi_malloc(&ds, sizeof sums));
+  OK(koi_malloc(&de, sizeof each));
   OK(koi_memcpy(din, in, sizeof in));
   OK(koi_launch(k_workgroup, koi_dim3_make(G, 1, 1), din, ds, de));
   OK(koi_memcpy(sums, ds, sizeof sums));

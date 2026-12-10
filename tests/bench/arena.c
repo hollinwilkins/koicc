@@ -23,7 +23,7 @@ void seq_typed(const float *a, float *out) {
 }
 __compute__ koi_workgroup_size(64, 1, 1)
 void seq_arena(const void *arena, float *out) {
-  const float *a = arena;
+  koi_dptr(const float) a = arena;
   unsigned i = koi_global_id.x;
   float s = 0;
   for (unsigned k = 0; k < K; ++k) s += a[i + k * T];
@@ -41,7 +41,7 @@ void struct_typed(const struct p4 *a, float *out) {
 }
 __compute__ koi_workgroup_size(64, 1, 1)
 void struct_arena(const void *arena, float *out) {
-  const struct p4 *a = arena;
+  koi_dptr(const struct p4) a = arena;
   unsigned i = koi_global_id.x;
   float s = 0;
   for (unsigned k = 0; k < K / 4; ++k) {
@@ -93,12 +93,12 @@ static double now_us(void) {
 int main(int argc, char **argv) {
   int reps = argc > 1 ? atoi(argv[1]) : 20;
   if (koi_init_default(NULL)) return 1;
-  float *a, *out, *val;
-  int *next;
-  struct node *nodes;
-  if (koi_malloc((void **)&a, N * sizeof(float)) || koi_malloc((void **)&out, T * sizeof(float)) ||
-      koi_malloc((void **)&next, N * sizeof(int)) || koi_malloc((void **)&val, N * sizeof(float)) ||
-      koi_malloc((void **)&nodes, (size_t)N * sizeof(struct node)))
+  koi_dptr(float) a, out, val;
+  koi_dptr(int) next;
+  koi_dptr(struct node) nodes;
+  if (koi_malloc(&a, N * sizeof(float)) || koi_malloc(&out, T * sizeof(float)) ||
+      koi_malloc(&next, N * sizeof(int)) || koi_malloc(&val, N * sizeof(float)) ||
+      koi_malloc(&nodes, (size_t)N * sizeof(struct node)))
     return 1;
   float *h = malloc(N * sizeof(float));
   int *hn = malloc(N * sizeof(int));

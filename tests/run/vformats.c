@@ -146,11 +146,11 @@ void test_vformats(void) {
   CHECK(want[6].x == 1.0f && fabsf(want[6].w - 2.0f / 3.0f) < 1e-6f && fabsf(want[7].x - 0.4f) < 1e-6f &&
         want[7].z == 1.0f);
 
-  Vertex *dv;
-  float *out, got[NOUT];
-  OK(koi_malloc((void **)&dv, sizeof v));
+  koi_dptr(Vertex) dv;
+  float got[NOUT]; koi_dptr(float) out;
+  OK(koi_malloc(&dv, sizeof v));
   OK(koi_memcpy(dv, &v, sizeof v));
-  OK(koi_malloc((void **)&out, sizeof got));
+  OK(koi_malloc(&out, sizeof got));
   OK(koi_memset(out, 0, sizeof got));
   koi_texture t;
   OK(koi_texture_create(&(koi_texture_desc){.width = 1, .height = 1, .format = WGPUTextureFormat_R8Unorm}, &t));
@@ -172,8 +172,8 @@ void test_vformats(void) {
   Vertex10 v10 = {koi_f32_2_make(0, 0), {0x201u | (256u << 10) | (0u << 20) | (3u << 30)}}; /* -511, 256, 0, -1 */
   koi_f32_4 want10 = koi_vertex_unpack(v10.s10);
   CHECK(want10.x == -1.0f && fabsf(want10.y - 256.0f / 511.0f) < 1e-6f && want10.z == 0.0f && want10.w == -1.0f);
-  Vertex10 *dv10;
-  OK(koi_malloc((void **)&dv10, sizeof v10));
+  koi_dptr(Vertex10) dv10;
+  OK(koi_malloc(&dv10, sizeof v10));
   OK(koi_memcpy(dv10, &v10, sizeof v10));
   OK(koi_memset(out, 0, sizeof got));
   OK(koi_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));

@@ -27,9 +27,9 @@ static int on_host(void) { return koi_context_get_device(koi_get_context()) == N
  * between them: each sees everything recorded before it, and the read at
  * the end submits them. */
 void test_encoders_order(void) {
-  unsigned *d, *d2;
-  OK(koi_malloc((void **)&d, sizeof h));
-  OK(koi_malloc((void **)&d2, sizeof h));
+  koi_dptr(unsigned) d, d2;
+  OK(koi_malloc(&d, sizeof h));
+  OK(koi_malloc(&d2, sizeof h));
   for (int i = 0; i < N; ++i) up[i] = (unsigned)i;
   OK(koi_memcpy(d, up, sizeof up));                              /* d = i */
   OK(koi_launch(enc_add, koi_dim3_make(N / 64, 1, 1), d, 3u, N)); /* i + 3 */
@@ -54,9 +54,9 @@ void test_encoders_order(void) {
 
 /* Unaligned uploads and copies submit, then merge their edges. */
 void test_encoders_unaligned(void) {
-  unsigned *d;
+  koi_dptr(unsigned) d;
   unsigned char b[8] = {0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8};
-  OK(koi_malloc((void **)&d, sizeof h));
+  OK(koi_malloc(&d, sizeof h));
   OK(koi_memset(d, 0, sizeof h));
   OK(koi_launch(enc_add, koi_dim3_make(N / 64, 1, 1), d, 0x01010101u, N));
   OK(koi_memcpy((char *)d + 1, b, 3));
@@ -72,9 +72,9 @@ void test_encoders_unaligned(void) {
 
 /* koi_memcpy_async submits the copy, so its event can complete. */
 void test_encoders_async(void) {
-  unsigned *d;
+  koi_dptr(unsigned) d;
   koi_event *e;
-  OK(koi_malloc((void **)&d, sizeof h));
+  OK(koi_malloc(&d, sizeof h));
   for (int i = 0; i < N; ++i) up[i] = 7u * i;
   OK(koi_memcpy(d, up, sizeof up));
   OK(koi_launch(enc_add, koi_dim3_make(N / 64, 1, 1), d, 1u, N));
@@ -93,8 +93,8 @@ void test_encoders_async(void) {
 
 /* The submit limits: the work is submitted as it is recorded. */
 void test_encoders_limits(void) {
-  unsigned *d;
-  OK(koi_malloc((void **)&d, sizeof h));
+  koi_dptr(unsigned) d;
+  OK(koi_malloc(&d, sizeof h));
   OK(koi_memset(d, 0, sizeof h));
   OK(koi_set_submit_limit(1));
   OK(koi_launch(enc_add, koi_dim3_make(N / 64, 1, 1), d, 2u, N));
@@ -110,10 +110,10 @@ void test_encoders_limits(void) {
  * current. koi_get_buffer gives the program's own commands the WebGPU
  * buffer of a device pointer. */
 void test_encoders_program(void) {
-  unsigned *d, *d2;
+  koi_dptr(unsigned) d, d2;
   koi_event *e;
-  OK(koi_malloc((void **)&d, sizeof h));
-  OK(koi_malloc((void **)&d2, sizeof h));
+  OK(koi_malloc(&d, sizeof h));
+  OK(koi_malloc(&d2, sizeof h));
   for (int i = 0; i < N; ++i) up[i] = (unsigned)i;
   OK(koi_memcpy(d, up, sizeof up));
   OK(koi_memset(d2, 0, sizeof h));
@@ -166,9 +166,9 @@ void test_encoders_program(void) {
 /* The program's own commands in Koi's pending encoder, in order with
  * Koi's. */
 void test_encoders_koi_encoder(void) {
-  unsigned *d, *d2;
-  OK(koi_malloc((void **)&d, sizeof h));
-  OK(koi_malloc((void **)&d2, sizeof h));
+  koi_dptr(unsigned) d, d2;
+  OK(koi_malloc(&d, sizeof h));
+  OK(koi_malloc(&d2, sizeof h));
   for (int i = 0; i < N; ++i) up[i] = (unsigned)i;
   OK(koi_memcpy(d, up, sizeof up));
   OK(koi_memset(d2, 0, sizeof h));
@@ -200,12 +200,12 @@ void enc_arena_take(koi_arena_allocator a, unsigned *out) {
 }
 
 void test_encoders_arena(void) {
-  void *arena;
-  unsigned *out;
+  koi_dptr(void) arena;
+  koi_dptr(unsigned) out;
   koi_arena_allocator a;
   size_t used;
   OK(koi_malloc(&arena, 64));
-  OK(koi_malloc((void **)&out, 4));
+  OK(koi_malloc(&out, 4));
   OK(koi_arena_allocator_create(arena, 64, &a));
   OK(koi_launch(enc_arena_take, koi_dim3_make(1, 1, 1), a, out));
   OK(koi_launch(enc_arena_take, koi_dim3_make(1, 1, 1), a, out));

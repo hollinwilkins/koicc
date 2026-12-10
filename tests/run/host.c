@@ -23,10 +23,10 @@ void k_host_reverse(const int *in, int *out, int *sums) {
 }
 
 static void run(int *out, int *sums, const int *in) {
-  int *din, *dout, *dsums;
-  OK(koi_malloc((void **)&din, sizeof(int) * WG * G));
-  OK(koi_malloc((void **)&dout, sizeof(int) * WG * G));
-  OK(koi_malloc((void **)&dsums, sizeof(int) * G));
+  koi_dptr(int) din, dout, dsums;
+  OK(koi_malloc(&din, sizeof(int) * WG * G));
+  OK(koi_malloc(&dout, sizeof(int) * WG * G));
+  OK(koi_malloc(&dsums, sizeof(int) * G));
   OK(koi_memcpy(din, in, sizeof(int) * WG * G));
   OK(koi_launch(k_host_reverse, koi_dim3_make(G, 1, 1), din, dout, dsums));
   OK(koi_memcpy(out, dout, sizeof(int) * WG * G));
