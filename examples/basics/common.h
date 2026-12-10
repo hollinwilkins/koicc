@@ -1,6 +1,6 @@
-/* common.h - error checking shared by the samples. */
-#ifndef SAMPLES_COMMON_H
-#define SAMPLES_COMMON_H
+/* common.h - error checking shared by the examples. */
+#ifndef EXAMPLES_COMMON_H
+#define EXAMPLES_COMMON_H
 #include <cwua.h>
 #include <stdio.h>
 #include <stdlib.h>

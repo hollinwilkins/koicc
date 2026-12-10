@@ -20,6 +20,9 @@ option(CWUA_BUILD_DEVICE "Build cwua-device (needs LLVM)" ON)
 option(CWUA_BUILD_PLUGIN "Also build cwua-device as a Clang plugin" ON)
 option(CWUA_BUILD_TESTS "Build and register tests" ON)
 
+# build/compile_commands.json, which .clangd points editors at.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)

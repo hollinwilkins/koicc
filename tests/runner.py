@@ -19,8 +19,8 @@
   runner.py linkcheck --bin DIR --work DIR [--emsdk DIR]
       Checks cwuacc's cc compatibility (dependency files, -E, -S, response
       files, multiple sources, exit codes).
-  runner.py sample --bin DIR --work DIR SAMPLE_DIR
-      Copies a sample project and builds it with `make CC=cwuacc`, then runs it.
+  runner.py example --bin DIR --work DIR EXAMPLE_DIR
+      Copies a example project and builds it with `make CC=cwuacc`, then runs it.
 """
 import argparse, glob, http.server, json, os, shlex, shutil, signal, subprocess, sys, threading, time
 
@@ -405,9 +405,9 @@ def cmd_linkcheck(a):
     print("PASS")
 
 
-def cmd_sample(a):
-    work = os.path.join(fresh(a.work), os.path.basename(a.sample.rstrip("/")))
-    shutil.copytree(a.sample, work)
+def cmd_example(a):
+    work = os.path.join(fresh(a.work), os.path.basename(a.example.rstrip("/")))
+    shutil.copytree(a.example, work)
     sh(["make", "-j4", "CC=" + os.path.join(a.bin, "cwuacc")], cwd=work)
     sh(["make", "run"], cwd=work, env=adapter_env(dict(os.environ), a.adapter))
     print("PASS")
@@ -467,7 +467,7 @@ def cmd_simd(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "diag", "driver", "linkcheck", "sample", "simd"])
+    p.add_argument("mode", choices=["run", "diag", "driver", "linkcheck", "example", "simd"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -504,8 +504,8 @@ def main():
     elif a.mode == "simd":
         cmd_simd(a)
     else:
-        a.sample = a.src[0]
-        cmd_sample(a)
+        a.example = a.src[0]
+        cmd_example(a)
 
 
 if __name__ == "__main__":

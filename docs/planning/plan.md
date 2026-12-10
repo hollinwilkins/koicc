@@ -563,7 +563,7 @@ device/                     cwua-device: plugin + standalone main + WGSL emitter
 driver/                     cwuacc (C++)
 runtime/                    libcwua (C11)
 tests/                      device, diagnostics, runtime, wasm tests
-samples/
+examples/
 tools/fetch-deps.sh         downloads the pinned LLVM, Dawn and emsdk (not committed)
 .gitea/workflows/ci.yml
 docs/

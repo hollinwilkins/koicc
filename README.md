@@ -101,9 +101,9 @@ What works:
 - Inline WGSL where C can't express it: `cw_wgsl("$r = countOneBits($x);");`
   as a statement in any device code (`$x` is the C name `x`), or a `.wgsl`
   file as a kernel's or shader's body (`cw_wgsl_file("blur.wgsl")`, found
-  like an `#include` and listed in dependency files). `cw_binding(group,
-  binding)` binds a parameter where you choose, for example to share bind
-  groups with your own pipelines. See "inline WGSL" in `cwua.h`.
+  like an `#include` and listed in dependency files). With a file
+  body every parameter is bound by hand (`cw_binding(group, binding)`);
+  inline WGSL reaches pointer parameters as `$p[i]`. See "inline WGSL" in `cwua.h`.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
   writes through the packed types `cw_u8_4`, `cw_i8_4`,
   `cw_u16_2`, `cw_i16_2` (GPU memory is written in 32-bit words).
@@ -140,7 +140,7 @@ What works:
   - render passes that CWUA begins or that wrap your own encoder.
 
   Windows and swap chains are the program's own; `cw_wait_frame()` paces a
-  render loop on the web. See `samples/basics/triangle.c`.
+  render loop on the web. See `examples/basics/triangle.c`.
 - Textures and samplers in kernels and shaders (`cw_texture2d`,
   `cw_storage_texture2d`, `cw_sampler`, ... with
   `cw_<type>_<op>` functions in `<cwua/graphics.h>`), in any WebGPU format;
@@ -168,8 +168,12 @@ cmake --build build -j               # also builds the test binaries
 cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as wasm in node
 ```
 
+Editors using clangd (such as VS Code with the clangd extension) find
+include paths through `.clangd`, which reads `build/compile_commands.json`;
+configure into `build` first.
+
 The runtime tests are [Unity](https://github.com/ThrowTheSwitch/Unity)
-tests (`tests/run/*.c`, plus the samples in `samples/basics/`), built into
+tests (`tests/run/*.c`, plus the examples in `examples/basics/`), built into
 a few binaries that share one GPU context across tests. To run some directly:
 `build/tests/bin/native/runtime --list`, then `--filter test_math`.
 
@@ -266,7 +270,7 @@ device/         cwua-device: Clang plugin and standalone device compiler (C++)
 driver/         cwuacc (C++)
 runtime/        libcwua (C11)
 tests/          diagnostics, runtime and driver tests (ctest)
-samples/        example projects
+examples/        example projects
 tools/          dependency fetching, header generator
 docs/           research notes and the project plan
 ```

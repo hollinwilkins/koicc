@@ -33,7 +33,7 @@ foreach(src ${DIAG_TESTS})
 endforeach()
 
 # Runtime tests: Unity test files in run/ (see include/cwtest.h), and the
-# samples in samples/basics/ as one test each, built by `cmake --build` into
+# examples in examples/basics/ as one test each, built by `cmake --build` into
 # a few test binaries per toolchain. A binary's tests share one context, so
 # the device is set up once per process (about 0.2 s on a GPU, serialized by
 # the driver): "runtime" holds most tests and runs as SHARDS ctest entries
@@ -79,22 +79,22 @@ function(cw_test_obj var kind name src)
 endfunction()
 
 # cw_test_binary(<name> [OWN_CONTEXT] [TOOLCHAINS tc...] [TESTS src...]
-#                [SAMPLES src...]): the test binary <name> for each toolchain,
+#                [EXAMPLES src...]): the test binary <name> for each toolchain,
 # bin/<toolchain>/<name>[.mjs], running the Unity tests in TESTS and the
-# programs in SAMPLES. Its target is tests-<name>.
+# programs in EXAMPLES. Its target is tests-<name>.
 function(cw_test_binary name)
-  cmake_parse_arguments(T "OWN_CONTEXT" "" "TOOLCHAINS;TESTS;SAMPLES" ${ARGN})
+  cmake_parse_arguments(T "OWN_CONTEXT" "" "TOOLCHAINS;TESTS;EXAMPLES" ${ARGN})
   set(gen ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py -o ${TOBJ}/${name}.cases.c)
   if(T_OWN_CONTEXT)
     list(APPEND gen --own-context)
   endif()
-  foreach(src ${T_SAMPLES})
+  foreach(src ${T_EXAMPLES})
     get_filename_component(n ${src} NAME_WE)
-    list(APPEND gen --sample ${n}=${src})
+    list(APPEND gen --example ${n}=${src})
   endforeach()
   add_custom_command(OUTPUT ${TOBJ}/${name}.cases.c
     COMMAND ${gen} ${T_TESTS}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py ${T_TESTS} ${T_SAMPLES}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py ${T_TESTS} ${T_EXAMPLES}
     COMMENT "test table for ${name}" VERBATIM)
   set(outputs)
   set(kinds)
@@ -113,9 +113,9 @@ function(cw_test_binary name)
       cw_test_obj(obj ${kind} ${n} ${src} -Wall -Werror)
       list(APPEND objs_${kind} ${obj})
     endforeach()
-    foreach(src ${T_SAMPLES})
+    foreach(src ${T_EXAMPLES})
       get_filename_component(n ${src} NAME_WE)
-      cw_test_obj(obj ${kind} sample_${n} ${src} -Wall -Werror -Dmain=cwt_sample_main_${n}
+      cw_test_obj(obj ${kind} example_${n} ${src} -Wall -Werror -Dmain=cwt_example_main_${n}
                   -include ${CMAKE_CURRENT_SOURCE_DIR}/unity/shared_context.h)
       list(APPEND objs_${kind} ${obj})
     endforeach()
@@ -171,14 +171,14 @@ endforeach()
 add_custom_target(tests-common DEPENDS ${common_objs})
 
 file(GLOB RUN_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c)
-file(GLOB BASIC_SAMPLES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/samples/basics/*.c)
+file(GLOB BASIC_EXAMPLES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/examples/basics/*.c)
 list(FILTER RUN_TESTS EXCLUDE REGEX "/(errors|threads)\\.c$")
 set(BROWSER_TOOLCHAINS)
 option(CWUA_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" OFF)
 if(CWUA_BROWSER_TESTS AND CWUA_WASM_LIBDIR)
   set(BROWSER_TOOLCHAINS web-jspi web-asyncify)
 endif()
-cw_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} TESTS ${RUN_TESTS} SAMPLES ${BASIC_SAMPLES})
+cw_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} TESTS ${RUN_TESTS} EXAMPLES ${BASIC_EXAMPLES})
 cw_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS}
                TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
 cw_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
@@ -216,7 +216,7 @@ endforeach()
 # runtime binary's shards on CPU-runtime contexts (CWUA_ADAPTER=host),
 # without the tests that need graphics or a WebGPU device.
 set(HOST_ENV --env CWUA_ADAPTER=host
-    --env CWUA_TEST_EXCLUDE=test_graphics,test_textures,test_sample_triangle,test_vformats)
+    --env CWUA_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
 function(cw_host_suite variant tc shards labels)
   foreach(i RANGE 1 ${shards})
     cw_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} ${HOST_ENV}
@@ -326,14 +326,14 @@ foreach(v ${SIMD_VARIANTS})
   set_tests_properties(simd.${v} PROPERTIES LABELS simd)
 endforeach()
 
-# Samples built with `make CC=cwuacc`.
-foreach(sample multifile)
+# Examples built with `make CC=cwuacc`.
+foreach(example multifile)
   foreach(adapter ${ADAPTERS})
     cw_adapter_arg(aarg ${adapter})
-    add_test(NAME sample.${sample}.${adapter}
-      COMMAND ${RUNNER} sample --bin ${BIN} --work ${WORK}/sample.${sample}.${adapter} ${aarg}
-              ${PROJECT_SOURCE_DIR}/samples/${sample})
-    set_tests_properties(sample.${sample}.${adapter} PROPERTIES LABELS "sample;${adapter}")
+    add_test(NAME example.${example}.${adapter}
+      COMMAND ${RUNNER} example --bin ${BIN} --work ${WORK}/example.${example}.${adapter} ${aarg}
+              ${PROJECT_SOURCE_DIR}/examples/${example})
+    set_tests_properties(example.${example}.${adapter} PROPERTIES LABELS "example;${adapter}")
   endforeach()
 endforeach()
 
@@ -342,7 +342,7 @@ find_program(CWUA_SYSTEM_CLANG21 NAMES clang-21)
 if(CWUA_BUILD_PLUGIN AND CWUA_SYSTEM_CLANG21)
   add_test(NAME plugin.vecadd
     COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/plugin.vecadd --adapter cpu
-            --plugin-clang ${CWUA_SYSTEM_CLANG21} ${PROJECT_SOURCE_DIR}/samples/basics/vecadd.c)
+            --plugin-clang ${CWUA_SYSTEM_CLANG21} ${PROJECT_SOURCE_DIR}/examples/basics/vecadd.c)
   set_tests_properties(plugin.vecadd PROPERTIES LABELS plugin)
 endif()
 
@@ -354,3 +354,13 @@ foreach(t ${all_tests})
     set_tests_properties(${t} PROPERTIES TIMEOUT 300)
   endif()
 endforeach()
+
+# Editor support only, never built: gives the tests and examples entries in
+# compile_commands.json (CMAKE_EXPORT_COMPILE_COMMANDS), with the include
+# paths their real builds (through cwuacc) use, so clangd resolves them.
+file(GLOB CWUA_EDITOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c
+     ${CMAKE_CURRENT_SOURCE_DIR}/diag/*.c ${CMAKE_CURRENT_SOURCE_DIR}/simd/*.c ${CMAKE_CURRENT_SOURCE_DIR}/bench/*.c
+     ${CMAKE_CURRENT_SOURCE_DIR}/stress/*.c ${PROJECT_SOURCE_DIR}/examples/*/*.c)
+add_library(cwua-editor OBJECT EXCLUDE_FROM_ALL ${CWUA_EDITOR_SOURCES})
+target_include_directories(cwua-editor PRIVATE ${PROJECT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/include
+                           ${CWUA_UNITY_DIR}/src ${CWUA_DAWN_DIR}/include)

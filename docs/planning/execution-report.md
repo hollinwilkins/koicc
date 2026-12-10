@@ -70,7 +70,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
     - `diag.*`: the device pass with `-Xclang -verify`;
     - `run.*.{gpu,cpu}`: programs that check their own results, run on the default adapter and with `CWUA_ADAPTER=cpu`. Every generated WGSL module is validated with `tint`;
     - `driver.cc_compat`: cc compatibility;
-    - `sample.multifile.*`: `make CC=cwuacc` on `samples/multifile`;
+    - `example.multifile.*`: `make CC=cwuacc` on `examples/multifile`;
     - `plugin.saxpy`: plugin form in Ubuntu's clang-21.
 33. **Float comparisons in tests allow a small tolerance** where GPUs may fuse multiply-add (Claude).
 34. **CI**: one `native` job on the `linux-gpu` runner. It runs fetch-deps from the shared cache, then configure, build, and ctest (Claude).
@@ -102,7 +102,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 9. **Device loss**: a device destroyed under CWUA (`wgpuDeviceDestroy`) now counts as lost, except during `cw_context_destroy`. After loss, every call that touches the device returns `CW_ERROR_DEVICE_LOST`. For devices supplied by the user, loss is only noticed when a copy or map fails, because the lost callback can only be set at device creation (Claude).
 10. **`CWUA_ADAPTER=cpu` is decided once per process** (`pthread_once`). This fixes a race when several threads create contexts at once. If the user has set `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`, `cpu` takes the normal adapter from those drivers instead of forcing a fallback (Claude).
 11. **Pointer-parameter templates moved from M2 to M5** (Claude). The plan put the runtime half of device-function templates in M2. Without the device-pass half there's nothing to produce or test them, and the item format is best designed together with the M5 pointer model. M2 ships everything else in its scope.
-12. **Samples**: `samples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory came in M4; rewritten to use it in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
+12. **Samples**: `examples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory came in M4; rewritten to use it in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
 13. **Error-path tests** (`tests/run/errors.c`, `memory.c`) build some kernels by hand against `cwua/internal.h`, to reach failures the compiler never produces: invalid WGSL, unregistered dependencies, an argument block smaller than the shader expects (asynchronous validation error), too many buffers, aliased arguments with different element types, and a binding that is too large (lavapipe only: 128 MiB limit). They also cover device loss, no adapter and bad `CWUA_ADAPTER` values. `CW_ERROR_UNSUPPORTED` and `CW_ERROR_INTERNAL` have no trigger yet (Claude).
 
 ## M3: wasm parity
@@ -365,7 +365,7 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
     - `run/textures.c` covers storage writes and read-write storage, padded and device-memory copies, mip-level and layer views, integer, array and depth textures with a comparison sampler, mismatch errors, compressed formats and wrapped textures.
     - `run/vformats.c` checks one vertex with 20 attributes in every format family against the host conversions.
     - `diag/graphics.c` covers the compile errors.
-    - The `samples/basics/triangle.c` sample renders a textured triangle.
+    - The `examples/basics/triangle.c` sample renders a textured triangle.
     - 166 tests pass on the RTX 2080, lavapipe, the uniform-buffer path and the three wasm configurations.
 
 ## M8: Browser validation
@@ -418,12 +418,12 @@ The suite without browser tests now takes 3.2 s at `-j16` (from 18 s), and the b
 2. **Unity is the test framework** (User), version 2.7.0, fetched by `tools/fetch-deps.sh unity`. Each test file defines `void test_<file>(void)` functions using `tests/include/cwtest.h` (`OK`, `EXPECT` and `CHECK` on top of Unity's assertions). `tests/unity/gen_cases.py` generates the test table from the sources, and `tests/unity/runner.c` is the `main` (`--list`, `--filter PREFIX,...`, `--shard I/N`).
 3. **A few shards per adapter** (User): ctest runs `runtime` as `run.<i>of4.<variant>` (3 shards for browsers), each running every 4th test, plus `run.errors.<variant>` and, natively, `run.threads.<variant>`. `run.storage-args` uses `--filter test_structs,test_pointers`.
 4. **Test binaries are built by `cmake --build`** (User), with `cwuacc` custom commands and dependency files, into `build/tests/bin/<toolchain>/`. The `build.*` fixture tests and `runner.py build` are gone. `runner.py run --program P --args "..."` runs a binary and validates its WGSL with tint, as before. wasm objects are compiled once and linked for node-jspi, node-asyncify, web-jspi and web-asyncify, since those settings only matter at link time.
-5. **Samples are Unity tests** (Claude): each `samples/basics/*.c` is compiled with `-Dmain=cwt_sample_main_<name>` and `-include tests/unity/shared_context.h`, which maps `cw_init_default` to the shared context and makes `cw_context_destroy` do nothing. `test_sample_<name>` passes if the sample returns 0. A sample's own `CHECK` exits the process, which fails the whole shard; that is acceptable, since the shard's log names the sample.
+5. **Samples are Unity tests** (Claude): each `examples/basics/*.c` is compiled with `-Dmain=cwt_example_main_<name>` and `-include tests/unity/shared_context.h`, which maps `cw_init_default` to the shared context and makes `cw_context_destroy` do nothing. `test_example_<name>` passes if the sample returns 0. A sample's own `CHECK` exits the process, which fails the whole shard; that is acceptable, since the shard's log names the sample.
 6. **wasm exceptions for setjmp** (Claude): Unity's `TEST_PROTECT` uses setjmp. Emscripten's default JavaScript longjmp fails under JSPI, because a suspension cannot cross the `invoke_*` JavaScript frame. Test objects and links use `-sSUPPORT_LONGJMP=wasm`, which works under both JSPI and Asyncify.
 7. **`cwuacc` passes code-generating `-s` settings to the compile** (Claude): it treated every `-sX` as a link setting, so `-sSUPPORT_LONGJMP=wasm` never reached the compiler. Settings that change code generation (`SUPPORT_LONGJMP`, `DISABLE_EXCEPTION_CATCHING`, `WASM_LEGACY_EXCEPTIONS`, `MEMORY64`, `SHARED_MEMORY`, `WASM_WORKERS`, `USE_PTHREADS`, `RELOCATABLE`, `MAIN_MODULE`, `SIDE_MODULE`) now go to both compile and link, including the merge of host and device objects.
 8. **Asyncify test links use `-sASYNCIFY_STACK_SIZE=65536`** (Claude): with Unity's frames under each test, unwinding `test_graphics` overflowed the default 4 KiB and trapped with `unreachable`.
 9. **Clashing symbols renamed** (Claude): kernels `fill` in `events.c` and `textures.c` became `fill_value` and `fill_texture`, and `vs`/`fs` in `vformats.c` became `vf_vs`/`vf_fs`. `memory.c` now tests the no-context errors by clearing the current context instead of running before one exists.
-10. **The plugin test builds `samples/basics/vecadd.c`** (Claude) as `plugin.vecadd`, since `saxpy.c` is no longer a whole program.
+10. **The plugin test builds `examples/basics/vecadd.c`** (Claude) as `plugin.vecadd`, since `saxpy.c` is no longer a whole program.
 
 
 ## M9: Fixes
@@ -595,3 +595,12 @@ What stays the same:
 - `CW_HAVE_FLOAT16`.
 
 The old names are gone, not kept as aliases, since nothing has been released. Earlier sections of this report use the new names too.
+
+## Repository layout and editor support
+
+1. **`samples/` is now `examples/`** (User). The CTest names (`example.multifile.*`), the runner mode, the Unity case names (`test_example_<name>`) and the paths in the docs follow. Wording elsewhere in this report keeps "sample".
+2. **`.clangd`** (User asked; Claude chose the approach) points clangd at `build/compile_commands.json`, which CMake now exports.
+   - The tests and examples are really built through `cwuacc` custom commands, so they wouldn't otherwise have entries. A never-built object library, `cwua-editor`, gives them entries with their real include paths: `include/`, `tests/include/`, Unity and Dawn.
+   - Headers borrow a nearby file's flags.
+   - Paths stay out of `.clangd`, because the dependency cache's location differs per machine.
+   - `clangd --check` resolves `tests/run/wgsl.c`, `examples/basics/triangle.c` and `include/cwua.h` without errors.
