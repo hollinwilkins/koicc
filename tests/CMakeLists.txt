@@ -138,9 +138,7 @@ function(cw_test_binary name)
         list(APPEND link -O1 -sENVIRONMENT=node -sEXPORTED_RUNTIME_METHODS=ENV)
       endif()
       if(tc MATCHES "asyncify$")
-        # Unity's frames under each test outgrow the default 4 KiB of
-        # unwound stack.
-        list(APPEND link -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536)
+        list(APPEND link -sASYNCIFY)
       endif()
       list(APPEND link -o ${out})
       set(deps ${objs_wasm} cwua-wasm ${CWUA_WASM_LIBDIR}/libcwua.a)

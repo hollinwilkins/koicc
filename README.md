@@ -183,7 +183,10 @@ CWUA_HOSTCC=emcc cwuacc -O2 saxpy.c -o saxpy.js
 `cwuacc` links emdawnwebgpu (`--use-port=emdawnwebgpu`) and enables JSPI so
 the blocking calls (`cw_memcpy` to the host, `cw_device_synchronize`)
 work. Pass `-sASYNCIFY` to use Asyncify instead: it works in more places but
-makes the program about 50% larger. Under JSPI, blocking is only possible
+makes the program about 50% larger. `cwuacc` then reserves 64 KiB for the
+stack Asyncify saves at a blocking call, instead of Emscripten's 4 KiB
+(which traps with `unreachable` when it overflows); `-sASYNCIFY_STACK_SIZE=N`
+overrides it. Under JSPI, blocking is only possible
 below `main`. Blocking in an `emscripten_set_main_loop` callback stops the
 program with an error saying so. A CWUA context belongs to the thread that
 created it.

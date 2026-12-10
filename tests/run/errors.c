@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void *state1, *state2, *state3, *state4, *state5;
+static void *state1, *state2, *state3, *state4, *state5, *state6;
 static const cw__param one_buf[] = {{"p", CW__PARAM_BUFFER, "u32", 4, 4, 0}};
 
 static void launch(const cw__kernel *k, void *const *ptrs) {
@@ -18,23 +18,44 @@ static void launch(const cw__kernel *k, void *const *ptrs) {
   cw__launch(k, ptrs, args, NULL);
 }
 
-void test_errors(void) {
-  unsetenv("CWUA_DUMP_WGSL"); /* the modules here are invalid on purpose */
-  /* Adapter selection errors. */
+/* Sets or (VALUE NULL) unsets environment variable NAME, returning a copy
+ * of its old value for restore_env. */
+static char *set_env(const char *name, const char *value) {
+  const char *old = getenv(name);
+  char *saved = old ? strdup(old) : NULL;
+  if (value) setenv(name, value, 1);
+  else unsetenv(name);
+  return saved;
+}
+static void restore_env(const char *name, char *saved) {
+  set_env(name, saved);
+  free(saved);
+}
+
+/* Adapter selection errors. */
+void test_errors_adapter_selection(void) {
+  char *adapter = set_env("CWUA_ADAPTER", NULL);
   setenv("CWUA_ADAPTER", "bogus", 1);
   EXPECT(CW_ERROR_INVALID_VALUE, cw_init_default(NULL));
 #ifndef __EMSCRIPTEN__ /* browsers choose their own drivers and may have a CPU fallback */
   setenv("CWUA_ADAPTER", "cpu", 1);
-  setenv("VK_DRIVER_FILES", "/nonexistent/icd.json", 1); /* no Vulkan drivers at all */
+  char *drivers = set_env("VK_DRIVER_FILES", "/nonexistent/icd.json"); /* no Vulkan drivers at all */
   EXPECT(CW_ERROR_NO_DEVICE, cw_init_default(NULL));
-  unsetenv("VK_DRIVER_FILES");
+  restore_env("VK_DRIVER_FILES", drivers);
 #endif
-  unsetenv("CWUA_ADAPTER");
+  restore_env("CWUA_ADAPTER", adapter);
   EXPECT(CW_ERROR_INVALID_VALUE, cw_context_create(NULL, NULL));
+}
 
-  setenv("CWUA_NO_IMMEDIATES", "1", 1); /* the uniform-buffer path, for the validation case */
+/* Kernels the runtime cannot build or launch, asynchronous validation
+ * errors and limits, on one context. */
+void test_errors_kernels_and_limits(void) {
+  unsetenv("CWUA_DUMP_WGSL"); /* the modules here are invalid on purpose */
+  char *imm = set_env("CWUA_NO_IMMEDIATES", "1"); /* the uniform-buffer path, for the validation case */
   cw_context *ctx;
-  OK(cw_init_default(&ctx));
+  cw_result r = cw_init_default(&ctx);
+  restore_env("CWUA_NO_IMMEDIATES", imm);
+  OK(r);
   WGPULimits lim = WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(cw_context_get_device(ctx), &lim);
   unsigned *d;
@@ -113,12 +134,23 @@ void test_errors(void) {
   launch(&small, ptrs);
   EXPECT(CW_ERROR_NO_CONTEXT, cw__take_launch_result());
   cw_set_context(ctx);
+  cw_context_destroy(ctx);
+}
 
-  /* Device loss: every later call that touches the device reports it. */
+/* Device loss: every later call that touches the device reports it. */
+void test_errors_device_loss(void) {
+  cw_context *ctx;
+  OK(cw_init_default(&ctx));
+  unsigned *d;
+  void *big, *ptrs[1];
+  OK(cw_malloc((void **)&d, 1024));
+  ptrs[0] = d;
   wgpuDeviceDestroy(cw_context_get_device(ctx));
   EXPECT(CW_ERROR_DEVICE_LOST, cw_malloc(&big, 16));
   EXPECT(CW_ERROR_DEVICE_LOST, cw_memcpy(d, ptrs, 4));
-  launch(&small, ptrs);
+  cw__kernel k = {CW__ABI_VERSION, "lost", "errors.c", "", "  $b0$[cw_args.o0] = 1u;\n",
+                  "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state6};
+  launch(&k, ptrs);
   EXPECT(CW_ERROR_DEVICE_LOST, cw__take_launch_result());
   EXPECT(CW_ERROR_DEVICE_LOST, cw_device_synchronize());
   cw_context_destroy(ctx);

@@ -14,14 +14,13 @@ void fill_value(unsigned *p, unsigned v, int n) {
   if (i < n) p[i] = v + (unsigned)i;
 }
 
-void test_events(void) {
-  enum { N = 1 << 16 };
-  static unsigned h[N], h2[N];
-  unsigned *d, *d2;
-  OK(cw_malloc((void **)&d, sizeof h));
-  OK(cw_malloc((void **)&d2, sizeof h));
+enum { N = 1 << 16 };
+static unsigned h[N], h2[N];
 
-  /* An event after a launch. */
+/* An event after a launch; argument errors. */
+void test_events_record(void) {
+  unsigned *d;
+  OK(cw_malloc((void **)&d, sizeof h));
   OK(cw_launch(fill_value, cw_dim3_make(N / 64, 1, 1), d, 5u, N));
   cw_event *e;
   OK(cw_event_record(&e));
@@ -30,8 +29,20 @@ void test_events(void) {
   OK(cw_event_wait(e));
   OK(cw_event_query(e)); /* stays complete */
   cw_event_destroy(e);
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_event_wait(NULL));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_memcpy_async(h, d, sizeof h + 4, &e));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_event_record(NULL));
+  OK(cw_free(d));
+}
 
-  /* Asynchronous device-to-host copy: dst is valid after the wait. */
+/* Asynchronous copies in every direction: dst is valid after the wait. */
+void test_events_async_copies(void) {
+  unsigned *d, *d2;
+  cw_event *e;
+  cw_result q;
+  OK(cw_malloc((void **)&d, sizeof h));
+  OK(cw_malloc((void **)&d2, sizeof h));
+  OK(cw_launch(fill_value, cw_dim3_make(N / 64, 1, 1), d, 5u, N));
   memset(h, 0, sizeof h);
   OK(cw_memcpy_async(h, d, sizeof h, &e));
   OK(cw_event_wait(e));
@@ -61,8 +72,6 @@ void test_events(void) {
   /* A pending copy is completed by destroy without being waited for. */
   OK(cw_memcpy_async(h2, d, sizeof h, &e));
   cw_event_destroy(e);
-
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_event_wait(NULL));
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_memcpy_async(h, d, sizeof h + 4, &e));
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_event_record(NULL));
+  OK(cw_free(d));
+  OK(cw_free(d2));
 }

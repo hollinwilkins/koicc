@@ -47,9 +47,17 @@ __compute__ cw_workgroup_size(1, 1, 1) void probe_depth(cw_depth_texture2d d, cw
   out[2] = cw_depth_texture2d_sample_compare_level(d, s, cw_float2_make(0.5f, 0.5f), 0.25f);
 }
 
-void test_textures(void) {
+/* An NxN RGBA8 texture filled by fill_texture. */
+static cw_texture make_filled(void) {
+  cw_texture t;
+  OK(cw_texture_create(&(cw_texture_desc){.width = N, .height = N, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
+  OK(cw_launch(fill_texture, cw_dim3_make(1, 1, 1), t));
+  return t;
+}
 
-  /* Storage write, then readback with padded rows. */
+/* Storage write, readback with padded rows, sub-region copies into the
+ * second mip level, and copies through device memory. */
+void test_textures_copies(void) {
   cw_texture t;
   OK(cw_texture_create(&(cw_texture_desc){.width = N, .height = N, .format = WGPUTextureFormat_RGBA8Unorm,
                                               .mip_levels = 2},
@@ -85,32 +93,53 @@ void test_textures(void) {
   OK(cw_texture_create(&(cw_texture_desc){.width = N, .height = N, .format = WGPUTextureFormat_RGBA8Unorm}, &t2));
   OK(cw_memcpy_to_texture(t2, NULL, dev, 256, 0));
   EXPECT(CW_ERROR_INVALID_VALUE, cw_memcpy_to_texture(t2, NULL, dev, 32, 0));
+  unsigned char back[N * N * 4];
+  OK(cw_memcpy_from_texture(back, t2, NULL, 0, 0));
+  CHECK(back[7 * 4] == 255 && back[7 * N * 4 + 1] == 255);
 
-  /* Loads, sampling at level 0 and queries. */
+  OK(cw_free(dev));
+  OK(cw_texture_destroy(t2));
+  OK(cw_texture_destroy(level0));
+  OK(cw_texture_destroy(level1));
+  OK(cw_texture_destroy(t));
+}
+
+/* Loads, sampling at level 0 and queries. */
+void test_textures_sampling(void) {
+  cw_texture t = make_filled();
   cw_sampler s;
   OK(cw_sampler_create(NULL, &s));
   float *out, o[4];
   OK(cw_malloc((void **)&out, 64));
-  OK(cw_launch(probe, cw_dim3_make(1, 1, 1), t2, s, out));
+  OK(cw_launch(probe, cw_dim3_make(1, 1, 1), t, s, out));
   OK(cw_memcpy(o, out, sizeof o));
   CHECK(o[0] == 1.0f && o[1] == 1.0f && o[2] == 8.0f && o[3] == 1.0f);
+  OK(cw_free(out));
+  OK(cw_sampler_destroy(s));
+  OK(cw_texture_destroy(t));
+}
 
-  /* Read-write storage texture. */
+/* Read-write storage texture. */
+void test_textures_read_write(void) {
   cw_texture f;
   OK(cw_texture_create(&(cw_texture_desc){.width = N, .height = N, .format = WGPUTextureFormat_R32Float}, &f));
   float fv[N * N];
   for (int i = 0; i < N * N; ++i) fv[i] = (float)i;
   OK(cw_memcpy_to_texture(f, NULL, fv, 0, 0));
   cw_result rw = cw_launch(twice, cw_dim3_make(1, 1, 1), f);
-  if (rw == CW_SUCCESS) {
-    OK(cw_memcpy_from_texture(fv, f, NULL, 0, 0));
-    for (int i = 0; i < N * N; ++i) CHECK(fv[i] == 2.0f * (float)i);
-  } else {
-    /* read-write storage textures need the readonly_and_readwrite_storage_textures WGSL feature */
-    printf("read-write storage textures unavailable: %s\n", cw_get_error_string());
-  }
+  OK(cw_texture_destroy(f));
+  if (rw != CW_SUCCESS) /* they need the readonly_and_readwrite_storage_textures WGSL feature */
+    TEST_IGNORE_MESSAGE(cw_get_error_string());
+  OK(cw_texture_create(&(cw_texture_desc){.width = N, .height = N, .format = WGPUTextureFormat_R32Float}, &f));
+  OK(cw_memcpy_to_texture(f, NULL, fv, 0, 0));
+  OK(cw_launch(twice, cw_dim3_make(1, 1, 1), f));
+  OK(cw_memcpy_from_texture(fv, f, NULL, 0, 0));
+  for (int i = 0; i < N * N; ++i) CHECK(fv[i] == 2.0f * (float)i);
+  OK(cw_texture_destroy(f));
+}
 
-  /* Integer textures, and a layer of an array. */
+/* Integer textures, a layer of an array, and a view of its layers 1-2. */
+void test_textures_integer_and_arrays(void) {
   cw_texture u, a;
   OK(cw_texture_create(&(cw_texture_desc){.width = 2, .height = 1, .format = WGPUTextureFormat_R32Uint}, &u));
   OK(cw_texture_create(&(cw_texture_desc){.width = 1, .height = 1, .depth_or_layers = 3, .format = WGPUTextureFormat_R32Sint},
@@ -124,7 +153,6 @@ void test_textures(void) {
   OK(cw_launch(probe_int, cw_dim3_make(1, 1, 1), u, a, iout));
   OK(cw_memcpy(io, iout, sizeof io));
   CHECK(io[0] == 7 && io[1] == -2 && io[2] == 3);
-  /* A view of layers 1-2 of the array. */
   cw_texture a12;
   OK(cw_texture_view(a, &(cw_texture_view_desc){.base_array_layer = 1}, &a12));
   OK(cw_launch(probe_int, cw_dim3_make(1, 1, 1), u, a12, iout));
@@ -132,8 +160,13 @@ void test_textures(void) {
   CHECK(io[1] == -3 && io[2] == 2);
   EXPECT(CW_ERROR_INVALID_VALUE, cw_texture_destroy(a)); /* still has a view */
   OK(cw_texture_destroy(a12));
+  OK(cw_texture_destroy(a));
+  OK(cw_texture_destroy(u));
+  OK(cw_free(iout));
+}
 
-  /* Depth texture with a comparison sampler. */
+/* Depth texture with a comparison sampler. */
+void test_textures_depth_compare(void) {
   cw_texture d;
   OK(cw_texture_create(&(cw_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_Depth32Float}, &d));
   /* Depth32Float cannot be written by copies: clear it in a render pass. */
@@ -144,19 +177,42 @@ void test_textures(void) {
   OK(cw_render_pass_end(pass));
   cw_sampler cmp;
   OK(cw_sampler_create(&(WGPUSamplerDescriptor){.compare = WGPUCompareFunction_Less}, &cmp));
+  float *out, o[3];
+  OK(cw_malloc((void **)&out, 16));
   OK(cw_launch(probe_depth, cw_dim3_make(1, 1, 1), d, cmp, out));
-  OK(cw_memcpy(o, out, 3 * sizeof(float)));
+  OK(cw_memcpy(o, out, sizeof o));
   CHECK(o[0] == 0.5f && o[1] == 0.0f && o[2] == 1.0f); /* passes when ref < texel */
+  OK(cw_free(out));
+  OK(cw_sampler_destroy(cmp));
+  OK(cw_texture_destroy(d));
+}
 
-  /* Textures and samplers that do not fit the parameter. */
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), u, s, out));   /* uint as float */
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), t2, cmp, out)); /* comparison */
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe_depth, cw_dim3_make(1, 1, 1), t2, cmp, out));
+/* Textures and samplers that do not fit the parameter. */
+void test_textures_mismatched_parameters(void) {
+  cw_texture t = make_filled(), u, f;
+  OK(cw_texture_create(&(cw_texture_desc){.width = 2, .height = 1, .format = WGPUTextureFormat_R32Uint}, &u));
+  OK(cw_texture_create(&(cw_texture_desc){.width = N, .height = N, .format = WGPUTextureFormat_R32Float}, &f));
+  cw_sampler s, cmp;
+  OK(cw_sampler_create(NULL, &s));
+  OK(cw_sampler_create(&(WGPUSamplerDescriptor){.compare = WGPUCompareFunction_Less}, &cmp));
+  float *out;
+  OK(cw_malloc((void **)&out, 64));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), u, s, out));  /* uint as float */
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), t, cmp, out)); /* comparison */
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe_depth, cw_dim3_make(1, 1, 1), t, cmp, out));
   EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(fill_texture, cw_dim3_make(1, 1, 1), f)); /* format */
   EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), NULL, s, out));
   CHECK(strstr(cw_get_error_string(), "NULL"));
+  OK(cw_free(out));
+  OK(cw_sampler_destroy(s));
+  OK(cw_sampler_destroy(cmp));
+  OK(cw_texture_destroy(f));
+  OK(cw_texture_destroy(u));
+  OK(cw_texture_destroy(t));
+}
 
-  /* Formats that need a feature fail cleanly without it. */
+/* Formats that need a feature fail cleanly without it. */
+void test_textures_feature_formats(void) {
   cw_texture bc;
   cw_result r = cw_texture_create(&(cw_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_BC1RGBAUnorm}, &bc);
   CHECK(r == CW_SUCCESS || r == CW_ERROR_UNSUPPORTED);
@@ -165,8 +221,10 @@ void test_textures(void) {
     OK(cw_memcpy_to_texture(bc, NULL, block, 0, 0));
     OK(cw_texture_destroy(bc));
   }
+}
 
-  /* Wrapping a texture the program created. */
+/* Wrapping a texture the program created. */
+void test_textures_wrap(void) {
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
   td.size = (WGPUExtent3D){4, 4, 1};
   td.format = WGPUTextureFormat_RGBA8Unorm;
@@ -182,10 +240,4 @@ void test_textures(void) {
   CHECK(back[0] == 0x11223344);
   OK(cw_texture_destroy(w));
   wgpuTextureRelease(raw);
-
-  OK(cw_device_synchronize());
-  OK(cw_texture_destroy(level0));
-  OK(cw_texture_destroy(level1));
-  OK(cw_texture_destroy(t));
-  printf("textures ok\n");
 }

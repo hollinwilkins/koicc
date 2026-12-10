@@ -569,11 +569,16 @@ int main(int argc, char **argv) {
     // Blocking calls need JSPI (default) or Asyncify. Under JSPI,
     // cwua_jspi.js lets the runtime report blocking outside main clearly.
     if (cfg.wasmLibdir.empty()) die("this CWUA build has no wasm32 runtime (emsdk was not found when it was built)");
-    bool asyncify = false, jspi = false;
+    bool asyncify = false, jspi = false, stackSize = false;
     for (auto &a : args) {
-      asyncify |= startsWith(a, "-sASYNCIFY") && a != "-sASYNCIFY=0";
+      asyncify |= a == "-sASYNCIFY" || a == "-sASYNCIFY=1";
       jspi |= a == "-sJSPI" || a == "-sJSPI=1" || a == "-sASYNCIFY=2";
+      stackSize |= startsWith(a, "-sASYNCIFY_STACK_SIZE=");
     }
+    // Asyncify saves the stack of every frame under a blocking call into a
+    // buffer, 4 KiB by default, which overflows (a trap with "unreachable")
+    // under a few frames with large locals. 64 KiB unless the program asks.
+    if (asyncify && !jspi && !stackSize) link.push_back("-sASYNCIFY_STACK_SIZE=65536");
     if (!asyncify && !jspi) {
       link.push_back("-sJSPI");
       jspi = true;
