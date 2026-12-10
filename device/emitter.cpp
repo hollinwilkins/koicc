@@ -2963,8 +2963,7 @@ public:
       if (isHandleType(T)) {
         if (auto H = HandleNames.find(VD); H != HandleNames.end()) return H->second;
       } else if (T->isPointerType() || isAllocatorType(T)) {
-        err(L, "'$" + N + "' is a pointer, which inline WGSL cannot use: bind the parameter with cw_binding to reach "
-               "its memory");
+        err(L, "'$" + N + "' is a pointer: inline WGSL reads and writes its memory as $" + N + "[i]");
         return "0i";
       } else if (isSmall(T) || T->isAtomicType()) {
         err(L, "'$" + N + "' has type '" + T.getAsString() + "', which inline WGSL cannot use (use int or unsigned)");
@@ -3006,6 +3005,45 @@ public:
     }
     err(L, "'$" + N + "' does not name a parameter, local variable, built-in, constant, type or device function here");
     return "0i";
+  }
+
+  // $p[i] for a pointer parameter or variable p that the compiler binds: the
+  // element p[i], then any member access after it. Appends to R and returns
+  // the offset after it, or npos if $N is not such a pointer.
+  size_t dollarIndex(const std::string &N, const std::string &T, size_t K, std::string &R,
+                     const std::function<SourceLocation(size_t)> &At) {
+    auto It = CurLocals.find(N);
+    if (It == CurLocals.end() || !It->second->getType()->isPointerType() || isHandleType(It->second->getType()) ||
+        BoundNames.count(It->second))
+      return std::string::npos;
+    const VarDecl *VD = It->second;
+    SourceLocation L = At(K - N.size() - 1);
+    auto P = PtrVars.find(VD);
+    if (K >= T.size() || T[K] != '[') {
+      err(L, "'$" + N + "' is a pointer: inline WGSL reads and writes its memory as $" + N + "[i]");
+      R += "0i";
+      return K;
+    }
+    int Depth = 0;
+    size_t E = K;
+    for (; E < T.size(); ++E)
+      if (T[E] == '[') ++Depth;
+      else if (T[E] == ']' && --Depth == 0) break;
+    if (E == T.size()) return std::string::npos; // unbalanced: checkBrackets reports it
+    std::string Why;
+    if (P == PtrVars.end() || P->second.Bad) Why = "it has no value here";
+    else if (P->second.Arena) Why = "it is an arena pointer";
+    else if (P->second.Attr) Why = "it is a vertex attribute";
+    else if (P->second.Scalar) Why = "it points to a single variable";
+    else if (isSmall(P->second.Elem)) Why = "its elements are smaller than 32 bits";
+    if (!Why.empty()) {
+      err(L, "inline WGSL cannot index '$" + N + "': " + Why);
+      R += "0i";
+      return E + 1;
+    }
+    std::string I = substWgsl(T.substr(K + 1, E - K - 1), [&](size_t Off) { return At(K + 1 + Off); });
+    R += P->second.Store + "[v_" + N + " + u32(" + I + ")]";
+    return dollarAccess(T, E + 1, P->second.Elem, false, R, At);
   }
 
   // The C type of what $N names: a variable's type, or (Call set) the type
@@ -3106,6 +3144,10 @@ public:
         continue;
       }
       std::string N = T.substr(i + 1, j - i - 1);
+      if (size_t E = dollarIndex(N, T, j, R, At); E != std::string::npos) {
+        i = E - 1;
+        continue;
+      }
       R += dollarName(N, At(i));
       bool Call;
       QualType Ty = dollarType(N, Call);
@@ -4052,8 +4094,6 @@ public:
     };
     std::vector<BoundRec> BoundParams;
     std::vector<size_t> BoundScalars; // indexes in K.Params: their argument-block offsets come last
-    SourceLocation AutoLoc;           // a parameter bound by the runtime
-    bool AutoBuf = false, AutoHandle = false;
 
     // Argument block (struct CwArgs, WGSL layout): pointer parameters hold
     // their element offset (u32), by-value parameters their value.
@@ -4102,16 +4142,18 @@ public:
         err(PL, "vertex attribute parameters have no binding (remove cw_binding)");
         Bound = false;
       }
+      if (Bound && !FromFile) {
+        err(PL, "cw_binding is for kernels and shaders with a cw_wgsl_file body; elsewhere the compiler binds "
+                "parameters (inline WGSL indexes a pointer parameter as $p[i])");
+        Bound = false;
+      }
       if (Bound) {
         sscanf(BindS.c_str(), "%u,%u", &PI.Group, &PI.Binding);
         PI.Flags |= PFExplicit;
         BoundParams.push_back({PI.Group, PI.Binding, PL});
-      } else if (!IsAttr) {
-        if (FromFile)
-          err(PL, "parameter '" + PI.Name + "' needs cw_binding(group, binding): every parameter of a " +
-                      What.substr(0, What.size() - 1) + " with a cw_wgsl_file body is bound by hand");
-        if (AutoLoc.isInvalid()) AutoLoc = PL;
-        (isHandleType(T) ? AutoHandle : AutoBuf) = true;
+      } else if (!IsAttr && FromFile) {
+        err(PL, "parameter '" + PI.Name + "' needs cw_binding(group, binding): every parameter of a " +
+                    What.substr(0, What.size() - 1) + " with a cw_wgsl_file body is bound by hand");
       }
       std::string GB = "@group(" + std::to_string(PI.Group) + ") @binding(" + std::to_string(PI.Binding) + ") ";
       if (IsAttr) {
@@ -4266,24 +4308,13 @@ public:
       MaxA = std::max<uint64_t>(MaxA, Q.Align);
     }
     if (End) K.ArgsSize = (unsigned)roundUp(16, roundUp(MaxA, End));
-    // Explicit bindings: distinct, clear of the runtime's groups and of the
-    // print buffer.
+    // Explicit bindings (cw_wgsl_file bodies, where every parameter has one)
+    // are distinct. The body has no printf, so there is no print buffer.
     std::set<std::pair<unsigned, unsigned>> SeenB;
-    unsigned PrintGroup = Stage == StageFragment ? 2 : 0;
-    for (auto &R : BoundParams) {
-      std::string GS = "group " + std::to_string(R.G);
+    for (auto &R : BoundParams)
       if (!SeenB.insert({R.G, R.B}).second)
-        err(R.L, "binding " + std::to_string(R.B) + " of " + GS + " is used by another parameter");
-      else if (Stage != StageVertex && R.G == PrintGroup && R.B == 127)
-        err(R.L, "binding 127 of " + GS + " is reserved for printf's buffer");
-      else if (Stage == StageCompute && R.G == 0 && AutoBuf)
-        err(R.L, "group 0 holds this kernel's buffers and values without cw_binding; use group 1, 2 or 3" +
-                     std::string(AutoHandle ? " (group 1 holds its textures and samplers)" : ""));
-      else if (Stage == StageCompute && R.G == 1 && AutoHandle)
-        err(R.L, "group 1 holds this kernel's textures and samplers without cw_binding; use group 2 or 3");
-    }
-    if (Stage != StageCompute && !BoundParams.empty() && AutoLoc.isValid() && !FromFile)
-      err(AutoLoc, "this shader binds other parameters with cw_binding: a shader binds all its parameters or none");
+        err(R.L, "binding " + std::to_string(R.B) + " of group " + std::to_string(R.G) +
+                     " is used by another parameter");
     Lines B;
     if (FromFile) {
       std::string Helpers;

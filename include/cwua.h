@@ -243,9 +243,11 @@ cw_result cw_get_last_error(void);
  *                      a parameter or local (a value: scalar, vector or
  *                      struct), a built-in such as $cw_global_id, a file-scope
  *                      constant or __workgroup__ variable, a type (typedef or
- *                      struct tag), a device function without pointer
- *                      parameters, or an explicitly bound parameter
- *                      (below). $$ is a literal $. Write struct fields
+ *                      struct tag), or a device function without pointer
+ *                      parameters. A pointer parameter or variable p is
+ *                      read and written as $p[i] (32-bit or larger
+ *                      elements, not arena pointers). $$ is a literal $.
+ *                      Write struct fields
  *                      as in C after a $name ($p.count, $b[i].count,
  *                      $S(1).n, $m.c[0] of a matrix); the WGSL fields are
  *                      named m_<field>, which other WGSL text (and
@@ -271,11 +273,12 @@ cw_result cw_get_last_error(void);
  *                      C body is what CPU contexts run; without one, launching
  *                      the kernel on a CPU context returns CW_ERROR_UNSUPPORTED.
  *
- *   cw_binding(group, binding)  before a kernel or shader parameter: binds
- *                      it at that WGSL group and binding instead of the
- *                      runtime's choice, for example to share bind groups
- *                      with the program's own pipelines. In WGSL the
- *                      parameter is $name:
+ *   cw_binding(group, binding)  before each parameter of a kernel or
+ *                      shader with a cw_wgsl_file body (and only there:
+ *                      elsewhere the compiler binds parameters): binds it at
+ *                      that WGSL group and binding, which the file's WGSL
+ *                      and the program's own pipelines can rely on. In WGSL
+ *                      the parameter is $name:
  *                        T *p (or const T *)  var<storage, read_write> (read)
  *                                             array<T>, bound from p to the
  *                                             end of its allocation; p must be
@@ -284,14 +287,10 @@ cw_result cw_get_last_error(void);
  *                                             (256 bytes; allocations are)
  *                        T x (by value)       var<uniform> T
  *                        a texture or sampler its own WGSL type
- *                      Kernels may mix bound and unbound parameters: unbound
- *                      buffers and values use group 0 and unbound textures and
- *                      samplers group 1, so bound ones must use other groups.
- *                      A shader binds all its parameters or none; the vertex
- *                      and fragment shaders drawn together must use different
- *                      groups, and a fragment shader using printf reserves
- *                      binding 127 of group 2 (a kernel: of group 0).
- *                      Arena parameters cannot be bound explicitly.
+ *                      The vertex and fragment shaders drawn together must
+ *                      use different groups (shaders without cw_wgsl_file
+ *                      use 0-1 for vertex and 2-3 for fragment). Arena
+ *                      parameters cannot be bound explicitly.
  *
  * In the host pass cw_wgsl is a call that fails: on a CPU context the
  * launch returns CW_ERROR_UNSUPPORTED. The host compiler doesn't see the

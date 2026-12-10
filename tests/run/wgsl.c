@@ -1,6 +1,6 @@
 /* Inline WGSL (M14): cw_wgsl statements in kernels, device functions and
- * shaders, .wgsl file bodies (tests/run/wgsl/), and parameters bound with
- * cw_binding, alone and mixed with runtime-bound ones. On a CPU context the
+ * shaders, pointers indexed from inline WGSL, and .wgsl file bodies
+ * (tests/run/wgsl/) with parameters bound by cw_binding. On a CPU context the
  * C alternatives run, and kernels whose body is only WGSL report
  * CW_ERROR_UNSUPPORTED. */
 #include "cwtest.h"
@@ -50,17 +50,15 @@ void k_device_only(int *out) {
   out[0] = v;
 }
 
-/* Bound and runtime-bound parameters together (groups 2 and 3 are free). */
+/* Pointer parameters read and written from inline WGSL, at an offset. */
 __compute__ cw_workgroup_size(64, 1, 1)
-void k_bound(const float *in, cw_binding(2, 0) float *out, cw_binding(2, 1) float scale,
-             cw_binding(3, 5) const Pair *pp, unsigned n) {
+void k_ptr(const float *in, float *out, float scale, const Pair *pp, unsigned n) {
   unsigned i = cw_global_id.x;
   if (i >= n) return;
-  out[i] = in[i] * scale + pp[1].a;
 #ifdef __CW_DEVICE__
-  cw_wgsl("$out[$i] += f32($pp[1].b); // C field names");
+  cw_wgsl("$out[$i] = $in[$i] * $scale + $pp[1].a + f32($pp[1].b); // C field names");
 #else
-  out[i] += (float)pp[1].b;
+  out[i] = in[i] * scale + pp[1].a + (float)pp[1].b;
 #endif
 }
 
@@ -74,16 +72,16 @@ void k_fill(cw_binding(1, 0) int *out, cw_binding(1, 1) int v) {
   out[cw_global_id.x] = v; /* CPU contexts */
 }
 
-/* A bound storage texture written from WGSL, next to a runtime-bound value. */
+/* A storage texture written from inline WGSL. */
 __compute__ cw_workgroup_size(8, 8, 1)
-void k_tex(float v, cw_binding(1, 0) __texture_format__(rgba8unorm) cw_storage_texture2d out) {
+void k_tex(float v, __texture_format__(rgba8unorm) cw_storage_texture2d out) {
   cw_u32_3 g = cw_global_id;
   (void)g, (void)v; /* used only in WGSL */
   cw_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
 }
 
-/* Shaders: a vertex shader from a file and a fragment shader with an inline
- * statement, each binding all its parameters, in groups 0 and 1. */
+/* Shaders: a vertex shader from a file, bound in group 0, and a C fragment
+ * shader with an inline statement, which the runtime binds (groups 2-3). */
 typedef struct {
   cw_f32_4 pos __position__;
   cw_f32_2 uv;
@@ -91,24 +89,17 @@ typedef struct {
 
 cw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(cw_binding(0, 0) const cw_f32_2 *corners);
 
-__fragment__ cw_f32_4 fs_bound(VsOut in, cw_binding(1, 0) cw_f32_4 tint, cw_binding(1, 1) const float *gain) {
+__fragment__ cw_f32_4 fs_inline(VsOut in, cw_f32_4 tint, const float *gain) {
   cw_f32_4 c = tint;
-  float g = gain[0];
-  (void)g;
-  cw_wgsl("$c = vec4<f32>($c.xyz * $g, $c.w);");
+  (void)gain;
+  cw_wgsl("$c = vec4<f32>($c.xyz * $gain[0], $c.w);");
   (void)in;
   return c;
 }
 
-/* A C vertex shader bound in group 2, which a runtime-bound fragment shader
- * also uses. */
-__vertex__ VsOut vs_g2(cw_binding(2, 0) const cw_f32_2 *corners) {
-  cw_f32_2 c = corners[cw_vertex_index];
-  VsOut o;
-  o.pos = cw_f32_4_make(c.x, c.y, 0.0f, 1.0f);
-  o.uv = c;
-  return o;
-}
+/* The same file bound in group 2, which a runtime-bound fragment shader also
+ * uses. */
+cw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_g2(cw_binding(2, 0) const cw_f32_2 *corners);
 __fragment__ cw_f32_4 fs_plain(VsOut in) {
   (void)in;
   return cw_f32_4_make(0, 1, 0, 1);
@@ -152,8 +143,8 @@ void test_wgsl_device_only(void) {
   OK(cw_free(d));
 }
 
-void test_wgsl_bound(void) {
-  enum { N = 70, OFF = 64 }; /* out is bound from element 64: byte 256 */
+void test_wgsl_pointers(void) {
+  enum { N = 70, OFF = 64 }; /* out starts at element 64 */
   float in[N], out[N];
   Pair pp[2] = {{0.0f, 0u}, {0.5f, 2u}};
   float *din, *dout;
@@ -164,12 +155,9 @@ void test_wgsl_bound(void) {
   OK(cw_malloc((void **)&dpp, sizeof pp));
   OK(cw_memcpy(din, in, sizeof in));
   OK(cw_memcpy(dpp, pp, sizeof pp));
-  OK(cw_launch(k_bound, cw_dim3_make(2, 1, 1), din, dout + OFF, 3.0f, dpp, (unsigned)N));
+  OK(cw_launch(k_ptr, cw_dim3_make(2, 1, 1), din, dout + OFF, 3.0f, dpp, (unsigned)N));
   OK(cw_memcpy(out, dout + OFF, sizeof out));
   for (int i = 0; i < N; ++i) TEST_ASSERT_EQUAL_FLOAT(3.0f * (float)i + 2.5f, out[i]);
-  /* A bound pointer must be aligned to minStorageBufferOffsetAlignment. */
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(k_bound, cw_dim3_make(1, 1, 1), din, dout + 1, 1.0f, dpp, 1u));
-  CHECK(strstr(cw_get_error_string(), "'out' has cw_binding"));
   OK(cw_free(din));
   OK(cw_free(dout));
   OK(cw_free(dpp));
@@ -193,6 +181,9 @@ void test_wgsl_file(void) {
   } else {
     OK(cw_launch(k_file, cw_dim3_make(2, 1, 1), dx, dy, 2.0f, (unsigned)N));
     OK(cw_memcpy(y, dy, sizeof y));
+    /* A bound pointer must be aligned to minStorageBufferOffsetAlignment. */
+    EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(k_file, cw_dim3_make(1, 1, 1), dx + 1, dy, 1.0f, 1u));
+    CHECK(strstr(cw_get_error_string(), "'x' has cw_binding"));
     for (int i = 0; i < N; ++i) TEST_ASSERT_EQUAL_FLOAT(2.0f * (float)i + 1.0f, y[i]);
   }
   OK(cw_launch(k_fill, cw_dim3_make(1, 1, 1), df, 21));
@@ -231,7 +222,7 @@ void test_wgsl_shaders(void) {
   OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
   cw_render_pass *pass;
   OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = rt}}}, &pass));
-  OK(cw_draw(pass, vs_file, fs_bound, cw_draw_config(.vertex_count = 3), (dtri),
+  OK(cw_draw(pass, vs_file, fs_inline, cw_draw_config(.vertex_count = 3), (dtri),
              (cw_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
   OK(cw_render_pass_end(pass));
   OK(cw_memcpy_from_texture(img, rt, NULL, 0, 0));
@@ -240,7 +231,7 @@ void test_wgsl_shaders(void) {
   TEST_ASSERT_UINT8_WITHIN(1, 32, img[2]);
   TEST_ASSERT_EQUAL_UINT8(255, img[3]);
 
-  /* A C shader bound in group 2: fine with a fragment shader binding nothing,
+  /* A shader bound in group 2: fine with a fragment shader binding nothing,
    * rejected with one whose buffers the runtime binds in group 2. */
   OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = rt}}}, &pass));
   OK(cw_draw(pass, vs_g2, fs_plain, cw_draw_config(.vertex_count = 3), (dtri), ()));
