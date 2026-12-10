@@ -3,7 +3,7 @@
  * asynchronous validation errors, limits, device loss, adapter selection.
  * Some kernels here are written by hand against the internal ABI. */
 #include "cwtest.h"
-#include <cwua/internal.h>
+#include <cwua.h>
 #include <webgpu/webgpu.h>
 #include <stdint.h>
 #include <stdlib.h>

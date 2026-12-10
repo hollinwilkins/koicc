@@ -7,7 +7,7 @@
 //   - validates each kernel whose call graph is complete in the file with
 //     Tint (standalone binary only), mapping errors back to C lines, and
 //   - writes a C "stub" file holding the WGSL, a registration constructor,
-//     kernel launch stubs and link anchors (see include/cwua/internal.h).
+//     kernel launch stubs and link anchors (see the internal section of cwua.h).
 // It is built both as a Clang plugin (plugin.cpp) and as a standalone binary
 // with Clang linked in (main.cpp).
 //
@@ -27,7 +27,7 @@
 namespace cwua {
 
 // Annotation names attached by the attribute handlers (attrs.cpp) and by the
-// declarations in cwua.h / cwua/vec.h.
+// declarations in cwua.h.
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[];
@@ -41,11 +41,11 @@ inline bool onDevice(Kind K) { return K != KHost; }
 inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFragment; }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
-// Must match enum cw__flags in include/cwua/internal.h.
+// Must match enum cw__flags in cwua.h (internal section).
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
                   FlagPrint = 32, FlagWgslBody = 64 };
 
-// Must match enum cw__param_kind and cw__param_flags in cwua/internal.h.
+// Must match enum cw__param_kind and cw__param_flags in cwua.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
                   PFExplicit = 64 };

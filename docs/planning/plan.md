@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M15 are planned and built. M16 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M16 are planned and built. M17 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -28,7 +28,8 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M13: Link-time checks across files](#m13-link-time-checks-across-files)
   - [M14: Inline WGSL](#m14-inline-wgsl)
   - [M15: SIMD vector math on the host](#m15-simd-vector-math-on-the-host)
-  - [M16: Release packaging and public documentation](#m16-release-packaging-and-public-documentation)
+  - [M16: Single-header cwua.h](#m16-single-header-cwuah)
+  - [M17: Release packaging and public documentation](#m17-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -168,9 +169,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M16 in order](diagrams/phases.svg)
+![Milestones M1 to M17 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M16 are the former backlog, in the order agreed (User); M14 and M15 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M17 are the former backlog, in the order agreed (User); M14, M15 and M16 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -471,7 +472,26 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M9.
 
-### M16: Release packaging and public documentation
+### M16: Single-header cwua.h
+
+**Goal:** all of CWUA's C side in one STB-style file, `cwua.h`, at the root of the repository (User).
+
+**Scope**
+
+- **Layout** (User): the definitions inside an `#ifndef CWUA_H` include guard, then the implementation (the runtime) inside `#ifdef CWUA_IMPLEMENTATION` and `#ifndef CWUA_IMPLEMENTED`, outside the include guard.
+- **What it holds** (Claude): the former `cwua.h`, `cwua/vec.h`, `cwua/graphics.h`, `cwua/math.h`, `cwua/math_tables.h` and `cwua/internal.h` as sections, followed by `runtime/*.c` and `rt.h`. The sub-headers are gone, with no compatibility stubs (User: nothing has been released).
+- **`cwuacc` builds the implementation** (User). Programs never define `CWUA_IMPLEMENTATION`, which differs from usual STB libraries, since `cwuacc` already drives every compile and link. At link time `cwuacc` compiles `cwua.h` with `CWUA_IMPLEMENTATION` and `_GNU_SOURCE` for the target, with the code-generation flags of the link command (`-O`, `-g`, `-fsanitize`, `-m`, target and sysroot), and links the object. `libcwua` is gone.
+- **Cache** (Claude): the compiled runtime is cached in `$CWUA_CACHE_DIR` (default `$XDG_CACHE_HOME/cwua` or `~/.cache/cwua`), keyed by a hash of `cwua.h`, the compiler and the flags. A file lock makes parallel links compile it once.
+- **Requirements** (User): C11 and the platform's system headers. The definitions compile cleanly for user code under `-std=c11 -Wall -Wextra` (they use GNU extensions such as `__typeof__` and `__VA_OPT__`, as before).
+- **Generated sections** (Claude): `tools/gen-vec.py`, `tools/gen-graphics.py` and `tools/gen-math-tables.py` rewrite their marked regions of `cwua.h` in place.
+- **JSPI hook** (User): `cwua_jspi.js` stays a separate file that `cwuacc` adds when linking for wasm. It is a link-time hook, not library code.
+- **Tests:** the existing suite, which now builds through the single header, plus a header test: user code under `-std=c11 -Wall -Wextra -Werror` (Clang and gcc), the implementation compiling cleanly (natively and for wasm), and a file that includes `cwua.h` twice with `CWUA_IMPLEMENTATION`.
+
+**Done when:** the repository has one header and no runtime sources, and every test passes through it.
+
+**Depends on:** M15.
+
+### M17: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
@@ -491,8 +511,7 @@ The sections below follow the milestone order.
 |---|---|---|
 | `cwuacc` | C++ (User) | The compiler driver, a drop-in for `cc`. Runs the device pass, the host compiler and the linker. Never touches WebGPU. |
 | `cwua-device` | C++ (User) | The device compiler: a Clang plugin, also built as a standalone binary ([LLVM pin and distribution](#llvm-pin-and-distribution)) |
-| `libcwua` | C11 (User) | The runtime linked into user programs. Drives WebGPU through Dawn's C API. |
-| `cwua.h`, `cwua/*.h` | C11 | The public headers. The same headers are read by both passes. |
+| `cwua.h` | C11 (User) | The one header: API, definitions, and the runtime (its implementation part, which `cwuacc` compiles and links). Read by both passes. The runtime drives WebGPU through Dawn's C API. |
 
 #### Compile pipeline
 
@@ -508,7 +527,7 @@ For each `cwuacc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike)
 3. **Stub compile:** the host compiler compiles `foo.stub.c`.
 4. **Merge:** `cc -r` combines the host and stub objects into the single `foo.o` that build systems expect.
 
-**Link:** `cwuacc` calls the host's **C++** driver (`c++` or `em++`), because Dawn and emdawnwebgpu are C++ (R4). It adds `libcwua` and Dawn.
+**Link:** `cwuacc` calls the host's **C++** driver (`c++` or `em++`), because Dawn and emdawnwebgpu are C++ (R4). It adds the runtime (`cwua.h` compiled with `CWUA_IMPLEMENTATION`, cached) and Dawn.
 
 **Flag handling** (R1-F1, in M1):
 - `-MD`/`-MF` and other dependency flags go only to the host pass, so the device pass never overwrites dependency files.
@@ -521,7 +540,7 @@ For each `cwuacc -c foo.c -o foo.o` (Claude → User, demonstrated in the spike)
 `cwua.h` defines the CWUA keywords one way for the device pass (plugin-registered attributes) and another way for the host pass (plain C). The full table is in [R1](../research/r1-toolchain.md#attributes). Consequences:
 
 - **Any C compiler can be the host compiler**, including emcc, whose Clang is a trunk build no plugin could target (Claude → User).
-- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `cw_global_id` exist on the host as `_Thread_local` variables in `libcwua`. This keeps the door open for a CPU runtime ([M11](#m11-cpu-runtime)).
+- **Device-only bodies are compiled into the host binary as dead code.** Built-ins such as `cw_global_id` exist on the host as `_Thread_local` variables in the runtime. This keeps the door open for a CPU runtime ([M11](#m11-cpu-runtime)).
 - **Kernels must have external linkage.** The launch stub is a global symbol (User).
 - **User code must also parse with Clang**, because the device pass reads every file. gcc-only extensions such as nested functions fail (R1-F3; documented limitation).
 
@@ -557,11 +576,9 @@ Generated names are prefixed by kind (`f_` functions, `S_` structs, `v_` locals,
 ```
 CMakeLists.txt
 LICENSE                     zlib (User), plus THIRD_PARTY_NOTICES for Dawn and LLVM
-include/cwua.h              public API and keywords
-include/cwua/               math.h, vec.h, half.h, …
+cwua.h                      the whole C side: API, definitions and runtime (M16)
 device/                     cwua-device: plugin + standalone main + WGSL emitter (C++)
 driver/                     cwuacc (C++)
-runtime/                    libcwua (C11)
 tests/                      device, diagnostics, runtime, wasm tests
 examples/
 tools/fetch-deps.sh         downloads the pinned LLVM, Dawn and emsdk (not committed)

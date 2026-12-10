@@ -1,5 +1,5 @@
 // <math.h> in device code: float functions map to WGSL built-ins or to
-// cwua/math.h; double versions and fmaf are errors.
+// cwua.h; double versions and fmaf are errors.
 #define _GNU_SOURCE /* sincosf */
 #include <cwua.h>
 #include <math.h>

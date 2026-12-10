@@ -1,7 +1,7 @@
 /* Every SIMD-accelerated vec.h operation over many inputs, results appended
  * to a buffer. Compiled twice into one program (main.c): with SIMD, as
  * simd_ops, and with CW_NO_SIMD, as scalar_ops. */
-#include <cwua/vec.h>
+#include <cwua.h>
 #include <math.h>
 #include <stdint.h>
 #include <string.h>

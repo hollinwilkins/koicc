@@ -425,12 +425,44 @@ SIMD_VARIANTS = {  # name -> (expected CW_SIMD, compiler, flags)
 }
 
 
+def cmd_header(a):
+    """cwua.h as a single header (M16): user code compiles cleanly under strict
+    flags, the implementation compiles without warnings (as cwuacc builds it,
+    natively with Clang and gcc, and for wasm), and including the header twice
+    with CWUA_IMPLEMENTATION defines everything once."""
+    work = fresh(a.work)
+    user = os.path.join(work, "user.c")
+    with open(user, "w") as f:
+        f.write("#include <cwua.h>\n#include <cwua.h>\n"
+                "int main(void) { cw_f32_4 v = cw_f32_4_splat(1.0f); return (int)cw_f32_4_dot(v, v) - 4; }\n")
+    twice = os.path.join(work, "twice.c")
+    with open(twice, "w") as f:
+        f.write("#define CWUA_IMPLEMENTATION\n#include <cwua.h>\n#include <cwua.h>\n")
+    inc = ["-I" + a.include, "-idirafter", a.webgpu_include]
+    impl = ["-std=gnu11", "-D_GNU_SOURCE", "-DCWUA_IMPLEMENTATION", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
+            "-Werror", "-x", "c", "-c", "/dev/null", "-include", os.path.join(a.include, "cwua.h")]
+    clang = os.path.join(a.llvm, "bin", "clang")
+    compilers = [clang] + (["gcc"] if shutil.which("gcc") else [])
+    for cc in compilers:
+        for std in ("-std=c11", "-std=gnu17"):
+            sh([cc, std, "-Wall", "-Wextra", "-Werror"] + inc + ["-c", user, "-o", os.path.join(work, "u.o")])
+        sh([cc] + inc + impl + ["-o", os.path.join(work, "impl.o")])
+        sh([cc, "-std=gnu11", "-D_GNU_SOURCE", "-Werror"] + inc + ["-c", twice, "-o", os.path.join(work, "twice.o")])
+    if a.emsdk:
+        emcc = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
+        sh([emcc, "--use-port=emdawnwebgpu", "-I" + a.include] + impl + ["-o", os.path.join(work, "impl-wasm.o")])
+    print("PASS")
+
+
 def cmd_simd(a):
-    """vec.h with SIMD against plain C, bit for bit (M15): tests/simd built
-    for one variant (--variant), run natively, under qemu or in node."""
+    """cwua.h's vector math with SIMD against plain C, bit for bit (M15):
+    tests/simd built for one variant (--variant), run natively, under qemu or
+    in node. --include is the directory holding cwua.h (the source tree)."""
     expect, cc_kind, flags = SIMD_VARIANTS[a.variant]
     work = fresh(a.work)
-    src = os.path.join(a.include, "..", "tests", "simd")
+    src = os.path.join(a.include, "tests", "simd")
+    # WebGPU headers for ops.c (cwua.h): Dawn's, or emdawnwebgpu's under Emscripten
+    webgpu = ["--use-port=emdawnwebgpu"] if cc_kind == "emcc" else ["-idirafter", a.webgpu_include]
     flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fwrapv",
              "-I" + a.include] + flags
     link = ["-lm"]
@@ -457,7 +489,7 @@ def cmd_simd(a):
     objs = []
     for name, extra in (("simd_ops", []), ("scalar_ops", ["-DCW_NO_SIMD"])):
         o = os.path.join(work, name + ".o")
-        sh(cc + flags + extra + ["-DOPS=" + name, "-c", os.path.join(src, "ops.c"), "-o", o])
+        sh(cc + flags + webgpu + extra + ["-DOPS=" + name, "-c", os.path.join(src, "ops.c"), "-o", o])
         objs.append(o)
     sh(cc + flags + [os.path.join(src, "main.c")] + objs + link + ["-o", exe])
     r = sh(run + [exe, expect], check=False, capture=True)
@@ -467,7 +499,7 @@ def cmd_simd(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "simd"])
+    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "simd", "header"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -503,6 +535,8 @@ def main():
         cmd_linkcheck(a)
     elif a.mode == "simd":
         cmd_simd(a)
+    elif a.mode == "header":
+        cmd_header(a)
     else:
         a.example = a.src[0]
         cmd_example(a)

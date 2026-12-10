@@ -605,3 +605,44 @@ The old names are gone, not kept as aliases, since nothing has been released. Ea
    - Paths stay out of `.clangd`, because the dependency cache's location differs per machine.
    - `clangd --check` resolves `tests/run/wgsl.c`, `examples/basics/triangle.c` and `include/cwua.h` without errors.
 3. **`tests/diag/` is now `tests/errors/`** (User). The CTest names and label (`errors.<file>`, `-L errors`) and the runner mode follow. These tests compile code that must fail, and `-verify` checks each `expected-error` comment. They don't clash with the runtime test binary `run.errors.*`, which checks runtime error codes.
+
+## M16: Single-header cwua.h
+
+`cwua.h` at the root of the repository is now all of CWUA's C side, about 8,300 lines. `include/` and `runtime/` are gone.
+
+### Findings
+
+1. **The runtime merged into one translation unit with two name clashes** (Finding): two file-static mutexes named `cw__lock` and two `cw__on_map` callbacks. They are now `cw__registry_lock`, `cw__module_lock` and `cw__on_texture_map`.
+2. **gcc had never compiled the runtime** (Finding). It warns about comparing the section-boundary arrays (`__start_cw_wg == __stop_cw_wg`); they are now compared as pointers. gcc's `-pedantic` rejects `__VA_OPT__` before C23, which the draw macros already used, so the header test uses `-Wall -Wextra` without `-pedantic`.
+3. **Users compiling with `-Wextra` used to get hundreds of unused-parameter warnings** from the host stubs of the graphics functions. The stubs now cast their parameters to void, and the header test checks `-Wall -Wextra -Werror` with Clang and gcc.
+4. **First build** (Finding): every variant compiles from an empty cache in about 6 s of wall time during a full `-j16` build (native, two node optimization levels, browsers). After that the cached objects are reused.
+
+### Decisions
+
+1. **Layout** (User): the definitions inside `#ifndef CWUA_H`. Then, outside that guard, the implementation inside `#ifdef CWUA_IMPLEMENTATION` and `#ifndef CWUA_IMPLEMENTED`. The sections, in order:
+   - the API;
+   - the vec and graphics regions;
+   - the internal ABI;
+   - math with its tables region;
+   - then, in the implementation part, the runtime declarations and one section per former runtime file.
+2. **`cwuacc` compiles the implementation** (User), so programs never define `CWUA_IMPLEMENTATION`.
+   - It compiles `/dev/null` with `-include cwua.h`, so the compiler treats `cwua.h` as a header and doesn't warn about unused static functions. Flags are `-std=gnu11 -D_GNU_SOURCE -DCWUA_IMPLEMENTATION -w`.
+   - It adds the link command's `-O`, `-g`, `-fsanitize`, `-m`, `-pthread`, PIC, target and sysroot flags, defaulting to `-O2`.
+   - On wasm it adds `--use-port=emdawnwebgpu`.
+3. **Cache** (Claude): `$CWUA_CACHE_DIR`, `$XDG_CACHE_HOME/cwua` or `~/.cache/cwua`.
+   - Objects are named by an FNV-1a hash of `cwua.h`'s contents and the full compile command.
+   - Parallel links take an `flock` on `<object>.lock`, so the first one compiles while the others wait. Each object is written under a temporary name and renamed into place.
+   - Without a usable cache directory the object is built in the link's temporary directory.
+4. **Builtins in the implementation** (Claude): `CW__BUILTIN` drops `const` when `CWUA_IMPLEMENTATION` is defined, so the runtime defines `cw_global_id` and the others with the declared types. Before, a separate file had to avoid including `cwua.h`.
+5. **Generated regions** (Claude): `tools/region.py` writes a generator's output between `BEGIN GENERATED <name>` and `END GENERATED <name>` markers. Running all three generators reproduces `cwua.h` byte for byte.
+6. **Build tree** (Claude): CMake copies `cwua.h` into `build/include/`, mirroring the install, which is where `cwuacc` looks. Test objects and links depend on that copy, so editing `cwua.h` rebuilds them, and the new hash makes `cwuacc` compile a new runtime. `cwua_jspi.js` moved to `driver/`, and CMake copies it to `lib/wasm32/`.
+7. **Requirements** (User): C11 and system headers. The implementation needs `_GNU_SOURCE`, for `mmap` flags, `ucontext` and `dl_iterate_phdr`, and stops with an `#error` without it. Only `cwuacc` compiles it, and it defines `_GNU_SOURCE`.
+
+Tests:
+- `driver.header` is new:
+  - user code including `cwua.h` twice under `-std=c11` and `-std=gnu17` with `-Wall -Wextra -Werror`, with Clang and gcc;
+  - the implementation with `-Wall -Wextra -Wno-unused-parameter -Werror`, with Clang, gcc and emcc;
+  - a file defining `CWUA_IMPLEMENTATION` that includes the header twice.
+- The SIMD tests include `cwua.h` now.
+- An installed `cwuacc` built and ran `examples/basics/vecadd.c`.
+- All 89 tests pass.

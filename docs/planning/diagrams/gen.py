@@ -85,13 +85,14 @@ def esc(t):
 
 
 # ---------------------------------------------------------------- 1. phases
-s = Svg(980, 510)
+s = Svg(980, 630)
 ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "wasm parity"),
       ("m4", "M4", "Device language"), ("m5", "M5", "Pointers, bytes,", "atomics"),
       ("m6", "M6", "Math library"), ("m7", "M7", "Graphics"), ("m8", "M8", "Browser validation"),
       ("m9", "M9", "Fixes"), ("m10", "M10", "void * arena"), ("m11", "M11", "CPU runtime"),
       ("m12", "M12", "Device printf,", "assert"), ("m13", "M13", "Link-time checks"), ("m14", "M14", "Inline WGSL"),
-      ("m15", "M15", "SIMD vectors"), ("m16", "M16", "Release + docs")]
+      ("m15", "M15", "SIMD vectors"), ("m16", "M16", "Single header"),
+      ("m17", "M17", "Release + docs")]
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
     x = 30 + col * 240
@@ -124,7 +125,7 @@ s.arrow("stubc", "r", "stubo", "l", label="host cc")
 s.arrow("host", "r", "hosto", "l")
 s.arrow("stubo", "r", "merge", "t", via=[(920, 95)])
 s.arrow("hosto", "r", "merge", "b", via=[(920, 285)])
-s.text(20, 372, "Link:  cwuacc a.o b.o libx.a -o app   →   host C++ driver (c++ / em++)  +  libcwua  +  Dawn / emdawnwebgpu", size=13, color="#333")
+s.text(20, 372, "Link:  cwuacc a.o b.o libx.a -o app   →   host C++ driver (c++ / em++)  +  runtime (from cwua.h)  +  Dawn / emdawnwebgpu", size=13, color="#333")
 s.text(20, 396, "No device-link step at build time: each object registers its WGSL fragments at startup (see Device linking).", size=12)
 s.save("compile.svg")
 
@@ -132,7 +133,7 @@ s.save("compile.svg")
 s = Svg(1000, 470)
 s.box("macro", 20, 40, 200, 64, ["cw_launch(k, groups, …)", "macro in user code"], kind="tool", bold_first=False)
 s.box("stub", 20, 160, 200, 64, ["__cw_stub_k(…)", "generated, typed like k"], kind="tool", bold_first=False)
-s.group(270, 20, 480, 430, "libcwua (C11)")
+s.group(270, 20, 480, 430, "runtime (cwua.h, C11)")
 s.box("resolve", 300, 50, 420, 50, ["Resolve pointers → (buffer, offset)"], kind="rt", bold_first=False)
 s.box("alias", 300, 120, 420, 50, ["Group by buffer → alias pattern, check limits"], kind="rt", bold_first=False)
 s.box("cache", 300, 190, 420, 50, ["Pipeline cache: (kernel, alias pattern)"], kind="rt", bold_first=False)
@@ -216,7 +217,7 @@ s.box("drawm", 20, 30, 300, 64, ["cw_draw(pass, vs, fs, config,", "(vs args), (f
 s.box("vstub", 20, 140, 300, 64, ["__cw_stub_vs(vs args)", "converted, typed like vs"], kind="tool", bold_first=False)
 s.box("fstub", 20, 240, 300, 80, ["__cw_stub_fs(vout, fs args)", "vout: static __typeof__(vs(...))", "→ input type checked by C"],
       kind="tool", bold_first=False)
-s.group(370, 20, 380, 520, "libcwua")
+s.group(370, 20, 380, 520, "runtime (cwua.h)")
 s.box("rec", 400, 50, 320, 50, ["record each stage's arguments"], kind="rt", bold_first=False)
 s.box("res", 400, 125, 320, 64, ["resolve per stage", "buffers · attributes · textures"], kind="rt")
 s.box("mods", 400, 215, 320, 64, ["module cache per stage", "(shader, binding key)"], kind="rt")
