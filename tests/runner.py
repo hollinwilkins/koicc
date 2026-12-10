@@ -22,7 +22,7 @@
   runner.py sample --bin DIR --work DIR SAMPLE_DIR
       Copies a sample project and builds it with `make CC=cwuacc`, then runs it.
 """
-import argparse, glob, http.server, json, os, shlex, shutil, signal, subprocess, sys, threading
+import argparse, glob, http.server, json, os, shlex, shutil, signal, subprocess, sys, threading, time
 
 
 def sh(cmd, env=None, cwd=None, check=True, capture=False):
@@ -285,6 +285,43 @@ def cmd_driver(a):
         f.write(f'-O1 "{os.path.join(src, "k.c")}" {os.path.join(src, "main.c")} -o {os.path.join(work, "a2")}\n')
     sh([cc, "@" + rsp])
     sh([os.path.join(work, "a2")], env=adapter_env(dict(os.environ), a.adapter))
+
+    # cw_wgsl_file (M14): the .wgsl file is in the dependency file, so make
+    # rebuilds the object when it changes; WGSL errors point into the file.
+    wsrc = os.path.join(work, "wgsl")
+    os.makedirs(os.path.join(wsrc, "shaders"))
+    with open(os.path.join(wsrc, "w.c"), "w") as f:
+        f.write('#include <cwua.h>\ncw_wgsl_file("fill.wgsl") __compute__ cw_workgroup_size(1, 1, 1)\n'
+                'void k_w(cw_binding(0, 0) int *p);\n'
+                'cw_wgsl_file("bad.wgsl") __compute__ cw_workgroup_size(1, 1, 1)\n'
+                'void k_bad(cw_binding(0, 0) int *p);\n')
+    with open(os.path.join(wsrc, "shaders", "fill.wgsl"), "w") as f:
+        f.write("fn main() {\n  $p[0] = 7;\n}\n")
+    bad = os.path.join(wsrc, "shaders", "bad.wgsl")
+    with open(bad, "w") as f:
+        f.write("// A type error on line 3.\nfn main() {\n  $p[0] = 1.5;\n}\n")
+    r = sh([cc, "-I", os.path.join(wsrc, "shaders"), "-c", os.path.join(wsrc, "w.c"), "-o",
+            os.path.join(wsrc, "w.o")], check=False, capture=True)
+    assert r.returncode != 0 and "bad.wgsl:3:" in r.stdout, r.stdout
+    with open(bad, "w") as f:
+        f.write("fn main() {\n  $nope[0] = 1;\n}\n")
+    r = sh([cc, "-I", os.path.join(wsrc, "shaders"), "-c", os.path.join(wsrc, "w.c"), "-o",
+            os.path.join(wsrc, "w.o")], check=False, capture=True)
+    assert r.returncode != 0 and "bad.wgsl:2:3: error: '$nope' does not name" in r.stdout, r.stdout
+    with open(bad, "w") as f:
+        f.write("fn main() {\n  $p[0] = 1;\n}\n")
+    with open(os.path.join(wsrc, "Makefile"), "w") as f:
+        f.write(f"w.o: w.c\n\t{cc} -Ishaders -MD -MP -c w.c -o w.o\n-include w.d\n")
+    sh(["make", "-s"], cwd=wsrc)
+    dep = open(os.path.join(wsrc, "w.d")).read()
+    assert os.path.join(wsrc, "shaders", "fill.wgsl") in dep, dep
+    assert sh(["make", "-q"], cwd=wsrc, check=False).returncode == 0, "w.o should be up to date"
+    now = time.time()  # w.c and w.o older than an edited fill.wgsl
+    for name, age in (("w.c", 30), ("w.o", 20), ("shaders/fill.wgsl", 10)):
+        os.utime(os.path.join(wsrc, name), (now - age, now - age))
+    assert sh(["make", "-q"], cwd=wsrc, check=False).returncode != 0, "editing fill.wgsl should rebuild w.o"
+    sh(["make", "-s"], cwd=wsrc)
+    assert sh(["make", "-q"], cwd=wsrc, check=False).returncode == 0
 
     # A device-pass error fails the compile and leaves no object behind.
     bad_obj = os.path.join(work, "bad.o")

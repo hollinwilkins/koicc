@@ -261,7 +261,15 @@ void cw__release_render(cw_context *c) {
   c->empty_bgl = NULL;
 }
 
-static void cw__ensure_empty(cw_context *c) {
+/* Bind groups in a draw's pipeline layout. */
+static unsigned cw__draw_groups(const cw__compiled *vm, const cw__compiled *fm) {
+  unsigned n = 0;
+  for (unsigned g = 0; g < 4; ++g)
+    if (vm->bgl[g] || (fm && fm->bgl[g])) n = g + 1;
+  return n;
+}
+
+void cw__ensure_empty(cw_context *c) {
   if (c->empty_bgl) return;
   WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
   c->empty_bgl = wgpuDeviceCreateBindGroupLayout(c->device, &ld);
@@ -370,11 +378,13 @@ static WGPURenderPipeline cw__get_render_pipeline(cw_context *c, cw_render_pass 
   for (cw__rpipe *p = c->rpipes; p; p = p->next)
     if (!memcmp(&p->key, &key, sizeof key)) return p->pipe;
 
-  /* Layout: vertex groups 0-1, fragment groups 2-3. */
+  /* Layout: each stage's groups (vertex 0-1 and fragment 2-3, or those
+   * chosen with cw_binding), which cw__draw checked are disjoint. */
   cw__ensure_empty(c);
-  WGPUBindGroupLayout bgl[4] = {vm->bgl[0] ? vm->bgl[0] : c->empty_bgl, vm->bgl[1] ? vm->bgl[1] : c->empty_bgl,
-                                fm && fm->bgl[0] ? fm->bgl[0] : c->empty_bgl,
-                                fm && fm->bgl[1] ? fm->bgl[1] : c->empty_bgl};
+  WGPUBindGroupLayout bgl[4];
+  unsigned ngroups = cw__draw_groups(vm, fm);
+  for (unsigned g = 0; g < 4; ++g)
+    bgl[g] = vm->bgl[g] ? vm->bgl[g] : fm && fm->bgl[g] ? fm->bgl[g] : c->empty_bgl;
   WGPUVertexBufferLayout vbl[CW__MAX_VERTEX_BUFFERS];
   WGPUVertexAttribute va[64];
   unsigned nva = 0, nvb = 0;
@@ -408,7 +418,7 @@ static WGPURenderPipeline cw__get_render_pipeline(cw_context *c, cw_render_pass 
   }
   cw__push_scope(c);
   WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-  pld.bindGroupLayoutCount = fm ? 4 : 2;
+  pld.bindGroupLayoutCount = ngroups;
   pld.bindGroupLayouts = bgl;
   WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(c->device, &pld);
   WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -525,15 +535,16 @@ void cw__shader_args(const cw__kernel *k, void *const *ptrs, const void *args, v
   if (k->args_size) memcpy(s->args, args, k->args_size);
 }
 
-static void cw__set_groups(cw_context *c, WGPURenderPassEncoder pe, cw__bound_stage *s, cw__compiled *m, unsigned first) {
-  WGPUBindGroup bg[2];
-  WGPUBuffer ub;
-  cw__make_groups(c, s, m, bg, &ub);
-  for (unsigned i = 0; i < 2; ++i) {
-    wgpuRenderPassEncoderSetBindGroup(pe, first + i, bg[i] ? bg[i] : c->empty_bg, 0, NULL);
-    if (bg[i]) wgpuBindGroupRelease(bg[i]);
-  }
-  if (ub) wgpuBufferRelease(ub);
+static void cw__set_groups(cw_context *c, WGPURenderPassEncoder pe, cw__bound_stage *vs, cw__compiled *vm,
+                           cw__bound_stage *fs, cw__compiled *fm) {
+  WGPUBindGroup bv[4], bf[4] = {NULL, NULL, NULL, NULL};
+  cw__make_groups(c, vs, vm, bv);
+  if (fs) cw__make_groups(c, fs, fm, bf);
+  unsigned n = cw__draw_groups(vm, fm);
+  for (unsigned g = 0; g < n; ++g)
+    wgpuRenderPassEncoderSetBindGroup(pe, g, bv[g] ? bv[g] : bf[g] ? bf[g] : c->empty_bg, 0, NULL);
+  cw__release_groups(vs, bv);
+  if (fs) cw__release_groups(fs, bf);
 }
 
 static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const cw_draw_config *cfg) {
@@ -562,6 +573,10 @@ static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const c
     r = cw__resolve_stage(c, fk, cw__tls_draw.call[1].ptrs, cw__tls_draw.call[1].args, cw__tls_draw.call[1].handles, 0, fs, fargs);
   if (r == CW_SUCCESS) vm = cw__get_module(c, vs, &r);
   if (r == CW_SUCCESS && fk) fm = cw__get_module(c, fs, &r);
+  for (unsigned g = 0; r == CW_SUCCESS && fm && g < 4; ++g)
+    if (vm->bgl[g] && fm->bgl[g])
+      r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: %s and %s both use bind group %u (choose other groups with "
+                   "cw_binding)", vk->name, fk->name, g);
   WGPURenderPipeline pipe = NULL;
   if (r == CW_SUCCESS) pipe = cw__get_render_pipeline(c, pass, cfg, vs, vm, fs, fm, &r);
   /* Index and indirect buffers. */
@@ -583,8 +598,7 @@ static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const c
     WGPURenderPassEncoder pe = pass->pass;
     cw__push_scope(c);
     wgpuRenderPassEncoderSetPipeline(pe, pipe);
-    cw__set_groups(c, pe, vs, vm, 0);
-    if (fs) cw__set_groups(c, pe, fs, fm, 2);
+    cw__set_groups(c, pe, vs, vm, fs, fm);
     for (unsigned i = 0; i < vs->nvb; ++i)
       if (vs->vb[i].buf) wgpuRenderPassEncoderSetVertexBuffer(pe, i, vs->vb[i].buf, vs->vb[i].off, WGPU_WHOLE_SIZE);
     uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
