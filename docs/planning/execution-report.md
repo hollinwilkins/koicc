@@ -542,3 +542,28 @@ Tests: `driver.linkcheck` and `driver.linkcheck.wasm`. They cover recursion acro
 10. **The runtime's layouts are per absolute group** (Claude). `cw__compiled.bgl[4]` is indexed by group, gaps get the empty layout and bind group, and a fragment shader's own layouts now sit at 2 and 3 instead of being moved there by the draw. Explicitly bound parameters carry `group` and `binding` in `cw__param` with the flag `CW__P_EXPLICIT`, and their declarations go in `handles_decl`. **ABI 8.**
 
 Tests: `tests/run/wgsl.c` covers inline statements in a kernel and a device function (locals, a struct type, a static device function, built-ins, `$$`); a kernel with no C alternative (42 on GPUs, `CW_ERROR_UNSUPPORTED` on CPU contexts); a kernel mixing runtime-bound and bound parameters, including a bound pointer at element 64 and a misaligned one; `.wgsl` file kernels with and without a C body, with helpers before and after `main`; a bound storage texture; and a vertex shader from a file with a fragment shader binding a uniform and a buffer, plus a draw rejected because both shaders use group 2. `tests/diag/inline_wgsl.c` covers the errors, and `driver.cc_compat` checks the dependency file, a `make` rebuild after editing the `.wgsl` file, and errors at lines of the `.wgsl` file. All 80 tests pass: native GPU, lavapipe, uniform, CPU runtime, node (JSPI, Asyncify), Chrome and Firefox.
+
+## M15: SIMD vector math on the host
+
+M15 was added by the user before the release, which moves to M16 (User).
+
+### Findings
+
+1. **Lane-wise SIMD matches plain C exactly, with care** (Finding). Arithmetic is the same IEEE operation per lane. SSE's `minps`/`maxps` are exactly `a < b ? a : b` and `a > b ? a : b`, NaNs and signed zeros included. WebAssembly's `pmin(b, a)` and `pmax(b, a)` are too. NEON's `vminq`/`vmaxq` are not (NaN and -0), so NEON uses compare and select. `clamp` is two compare-and-selects, which match the C conditionals even when `lo > hi`.
+2. **The scalar `abs` disagreed with WGSL** (Finding): `a < 0 ? -a : a` keeps -0 negative, while WGSL's `abs` and the SIMD sign-clearing don't. The plain C version uses `fabsf` now.
+3. **Compiler contraction is the one difference** (Finding). On AArch64, Clang fuses the plain C's multiply-adds into FMA by default (`-ffp-contract=on`), so dot products and matrix products can differ by an ULP from the SIMD version, which doesn't fuse. The test compiles with `-ffp-contract=off` and sees bit-identical results on every target. Built with fusion, it reports the ULP differences, which shows the comparison is sensitive.
+4. **Speed** (Finding): a loop of `float4x4 × float4`, `add`, `normalize` and `dot` takes 5.6 ns per iteration with SSE2 against 7.7 ns plain (Clang -O2, which already vectorizes some plain code), and 7.8 against 12.5 ns on wasm in node. The gain is modest because single 4-wide operations are short and `sqrt` and division dominate.
+5. **AArch64 can be tested without root** (Finding): `apt-get download` and `dpkg -x` unpack qemu-user and an AArch64 libc and libgcc. The pinned Clang and lld build static AArch64 programs against them, which run under `qemu-aarch64`.
+
+### Decisions
+
+1. **Instruction sets** (Claude): SSE2 on x86-64, the baseline every x86-64 CPU has, with SSE4.1 (`pmulld`, `pminsd`, `blendv`) and SSSE3 (`pabsd`) when the build enables them; NEON on AArch64 only, since 32-bit NEON has no float division; SIMD128 on wasm with `-msimd128`. The choice is made at compile time from the compiler's target macros. There's no runtime dispatch, since everything is inline.
+2. **No AVX and no FMA** (Claude). The types are 4 lanes wide, so 256-bit AVX would only help batched work, which these functions don't do. FMA would round differently from plain C.
+3. **Bit-identical results are the contract** (Claude). Sums (dot, length, normalize, matrix × vector) add lanes in the plain C's order, so SIMD and plain C agree. `cwua.h` users get the same numbers whichever path compiles.
+4. **What stays plain C** (Claude): constructors (`make`, `splat`), which compilers already turn into vector moves; integer division (no SIMD instruction); half vectors (x86 and wasm have no f16 arithmetic, and compilers promote `_Float16` to float anyway); packed types; bit casts.
+5. **`CW_SIMD` and `CW_NO_SIMD`** (Claude). `CW_SIMD` is defined as the instruction set's name, so programs and tests can tell; `CW_NO_SIMD` before `cwua.h` forces plain C. The SIMD layer is private (`cw__vf`, `cw__vi`, `cw__addf`, ...).
+6. **The wasm tests build with `-msimd128`** (Claude), so node, Chrome and Firefox run the SIMD path. `cwuacc` passes the flag to the host compiler as given. It doesn't add the flag itself, since a program's flags are its own choice. All current browsers support SIMD128.
+7. **`tools/fetch-deps.sh arm64`** (Claude) fetches qemu-user and the AArch64 sysroot from the host's apt archive. Like `browsers`, it isn't pinned, because the archive keeps only current versions. CI fetches it. Without it, the AArch64 test is skipped with a message.
+
+Tests: `simd.sse2`, `simd.sse41`, `simd.avx2` (on CPUs with AVX2), `simd.gcc`, `simd.neon` (qemu) and `simd.wasm` (node). Each builds `tests/simd/ops.c` twice, with SIMD and with `CW_NO_SIMD`, runs 106 operations over 400 inputs each (including NaN, infinities, signed zeros, denormals, `INT_MIN`), and compares every result bit for bit. It also checks that `CW_SIMD` names the expected instruction set. The runtime tests use SIMD too: `vectors.c` fails to compile on x86-64, AArch64 and wasm if `CW_SIMD` isn't defined. All 86 tests pass.
+

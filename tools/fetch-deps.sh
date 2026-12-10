@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Downloads CWUA's pinned build dependencies into a shared cache.
 #   CWUA_DEPS   cache directory (default: ~/.cache/cwua-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [browsers]
-#   (default: all but browsers). `browsers` fetches the current stable Chrome
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [arm64] [browsers]
+#   (default: all but arm64 and browsers). `arm64` fetches qemu-user and an
+#   AArch64 sysroot from the host's apt archive (Debian or Ubuntu; not
+#   pinned) into arm64-cross/, for the SIMD tests. `browsers` fetches the current stable Chrome
 #   and Firefox (not pinned: browser tests run on current stable) into
 #   chrome-<version>/ and firefox-<version>/, with chrome-stable and
 #   firefox-stable links to the newest.
@@ -105,6 +107,25 @@ for w in "${what[@]}"; do
       rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
     fi
     echo "unity: $d" ;;
+  arm64)
+    # qemu-aarch64 and libc/libgcc for AArch64, unpacked without root: the
+    # SIMD tests build static AArch64 programs with the pinned Clang and run
+    # them under qemu-user.
+    d="$DEPS/arm64-cross"
+    if ! have "$d"; then
+      command -v apt-get >/dev/null || { echo "arm64: needs apt-get (Debian or Ubuntu)" >&2; exit 1; }
+      gccv="$(apt-cache pkgnames libgcc- | sed -n 's/^libgcc-\([0-9]*\)-dev-arm64-cross$/\1/p' | sort -n | tail -1)"
+      [ -n "$gccv" ] || { echo "arm64: no libgcc-*-dev-arm64-cross package" >&2; exit 1; }
+      echo "fetching qemu-user and an AArch64 sysroot (libgcc $gccv)"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp/debs"
+      (cd "$tmp/debs" && apt-get download -q qemu-user libc6-arm64-cross libc6-dev-arm64-cross \
+         linux-libc-dev-arm64-cross "libgcc-$gccv-dev-arm64-cross" libgcc-s1-arm64-cross)
+      for deb in "$tmp"/debs/*.deb; do dpkg -x "$deb" "$tmp/root"; done
+      rm -rf "$tmp/debs"
+      ln -sfn "$gccv" "$tmp/root/usr/lib/gcc-cross/aarch64-linux-gnu/current"
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "arm64: $d" ;;
   browsers)
     v="$(curl -fsSL 'https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions' \
          | sed -n 's/.*"version": "\([0-9.]*\)".*/\1/p' | sed -n 1p)"

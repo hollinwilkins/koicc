@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M14 are planned and built. M15 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M15 are planned and built. M16 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -27,7 +27,8 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M12: Device `printf` and `assert`](#m12-device-printf-and-assert)
   - [M13: Link-time checks across files](#m13-link-time-checks-across-files)
   - [M14: Inline WGSL](#m14-inline-wgsl)
-  - [M15: Release packaging and public documentation](#m15-release-packaging-and-public-documentation)
+  - [M15: SIMD vector math on the host](#m15-simd-vector-math-on-the-host)
+  - [M16: Release packaging and public documentation](#m16-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -167,9 +168,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M15 in order](diagrams/phases.svg)
+![Milestones M1 to M16 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M15 are the former backlog, in the order agreed (User); M14 was added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M16 are the former backlog, in the order agreed (User); M14 and M15 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -453,7 +454,24 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M9.
 
-### M15: Release packaging and public documentation
+### M15: SIMD vector math on the host
+
+**Goal:** the vector and matrix types and functions of `<cwua/vec.h>` (`cw_float4`, `cw_float4x4`, ...) use SIMD instructions in host code where the target has them, on x86, ARM and WebAssembly, with a scalar fallback everywhere else (User).
+
+**Scope**
+
+- **Same types, faster bodies** (Claude). The types keep their layouts, which match WGSL's, so structs still copy between host and device unchanged. Only the host-pass function bodies change. Device code is unaffected: there the functions are WGSL operators.
+- **Instruction sets** (User: ARM, x86, WASM; Claude: which): SSE2 on x86-64, which every x86-64 CPU has, using SSE4.1 and SSSE3 instructions when the build enables them (`-msse4.1`, `-march=native`); NEON on AArch64; SIMD128 on WebAssembly (`-msimd128`). Each is used when the compiler targets it, with no runtime dispatch, since the functions are inline.
+- **Scalar fallback** (User): plain C on other targets (32-bit ARM, RISC-V, ...), or everywhere when `CW_NO_SIMD` is defined before including `cwua.h`. `CW_SIMD` names the instruction set in use, so programs and tests can tell.
+- **Same results** (Claude). The SIMD and scalar versions give bit-identical results. Component-wise operations are single IEEE operations either way, `min`, `max` and `clamp` select exactly as the C conditionals do, and sums (dot products, lengths, matrix products) add in the same order. FMA is not used, since it rounds differently. The one remaining difference is the compiler's own contraction of the scalar code (`-ffp-contract`).
+- **Covered:** float, int and uint vectors of 2, 3 and 4 components (arithmetic, `scale`, `neg`, `abs`, `dot`, `min`, `max`, `clamp`, `length`, `normalize`, `lerp`, `cross`) and the float matrices (`mul` with vectors and matrices, `transpose`). Constructors stay plain initializers, which compilers already turn into vector moves. Integer division stays scalar (no SIMD instruction). Half vectors stay scalar: x86 and WebAssembly have no f16 arithmetic, and compilers already promote `_Float16` to float.
+- **Tests:** each operation over many inputs, compiled with and without SIMD into one program that compares the results bit for bit: natively for SSE2, SSE4.1 and AVX2 builds, for AArch64 under qemu-user, and for wasm with SIMD128 under node. The runtime tests run with SIMD on (natively by default, and with `-msimd128` for wasm and the browsers).
+
+**Done when:** the comparison passes on x86 (SSE2 and SSE4.1), AArch64 and wasm SIMD128, and the existing tests pass with SIMD on.
+
+**Depends on:** M9.
+
+### M16: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 

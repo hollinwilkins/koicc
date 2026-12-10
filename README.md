@@ -44,7 +44,7 @@ Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
 M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 (CPU runtime), M12 (device `printf` and `assert`), M13 (link-time
-checks) and M14 (inline WGSL).
+checks), M14 (inline WGSL) and M15 (SIMD vector math on the host).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -59,7 +59,10 @@ What works:
 - Vector and matrix types (`cw_float4`, `cw_int3`, `cw_float4x4`,
   ... in `<cwua/vec.h>`) with the same layout on host and device, and
   operations as typed functions, `cw_<type>_<op>` (`cw_float4_dot`), and
-  generic macros (`cw_dot(a, b)`).
+  generic macros (`cw_dot(a, b)`). In host code they use SIMD instructions
+  (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`)
+  with the same results as plain C, which is the fallback elsewhere or with
+  `CW_NO_SIMD`.
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
 - Pointers in device code: pointer variables and arithmetic, `p[i]`, `*p`,
