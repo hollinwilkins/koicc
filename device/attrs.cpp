@@ -4,7 +4,8 @@
 // __position__, cw_workgroup_size(...), ...) to these GNU attributes when
 // __CW_DEVICE__ is defined. Each is recorded on the declaration as an
 // AnnotateAttr ("cw_device", "cw_workgroup_size:64,1,1",
-// "cw_texture_format:rgba8unorm"), which the emitter reads back.
+// "cw_texture_format:rgba8unorm", "cw_texture_type:cube,f32"), which the
+// emitter reads back.
 #include "cwua_device.h"
 #include "clang/AST/Attr.h"
 #include "clang/Basic/ParsedAttrInfo.h"
@@ -22,7 +23,8 @@ const char NDevice[] = "cw_device", NHost[] = "cw_host", NCompute[] = "cw_comput
            NSample[] = "cw_sample", NInvariant[] = "cw_invariant", NFragDepth[] = "cw_frag_depth",
            NSampleMask[] = "cw_sample_mask", NTextureFormat[] = "cw_texture_format",
            NVertexFormat[] = "cw_vertex_format", NArena[] = "cw_arena",
-           NWgslFile[] = "cw_wgsl_file", NBinding[] = "cw_binding";
+           NWgslFile[] = "cw_wgsl_file", NBinding[] = "cw_binding", NTextureType[] = "cw_texture_type",
+           NStorageTextureType[] = "cw_storage_texture_type", NSamplerType[] = "cw_sampler_type";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -114,8 +116,11 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaA
         if (Name == std::string(NWgslFile))
           Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs a file name"))
               << Name;
-        else
+        else if (Name == std::string(NTextureFormat) || Name == std::string(NVertexFormat))
           Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs a format name"))
+              << Name;
+        else
+          Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs its arguments"))
               << Name;
         return AttributeNotApplied;
       }
@@ -148,5 +153,10 @@ ParsedAttrInfoRegistry::Add<CwuaAttr<NVertexFormat, TField, AString>> A19(NVerte
 ParsedAttrInfoRegistry::Add<CwuaAttr<NArena, TParam>> A20(NArena, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NWgslFile, TFn, AString>> A21(NWgslFile, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NBinding, TParam, AInts2>> A22(NBinding, "");
+// cw_texture_type(dim, sample) and friends: cwua.h passes the arguments as one
+// string ("2d,f32"), which the emitter checks.
+ParsedAttrInfoRegistry::Add<CwuaAttr<NTextureType, TParam, AString>> A23(NTextureType, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NStorageTextureType, TParam, AString>> A24(NStorageTextureType, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NSamplerType, TParam, AString>> A25(NSamplerType, "");
 } // namespace
 } // namespace cwua

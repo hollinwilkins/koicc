@@ -184,7 +184,7 @@ void test_printf_fragment(void) {
   OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
   capture();
   cw_render_pass *pass;
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = rt}}}, &pass));
+  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
   OK(cw_draw(pass, vs_cover, fs_print, cw_draw_config(.vertex_count = 3), (), ()));
   OK(cw_render_pass_end(pass));
   OK(cw_device_synchronize());

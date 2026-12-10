@@ -1,6 +1,10 @@
 /* A textured triangle: a kernel fills a texture, then a vertex and fragment
  * shader draw a triangle with it into an offscreen texture, which is read
- * back (and saved as a PPM image if a file name is given). */
+ * back (and saved as a PPM image if a file name is given).
+ *
+ * This uses cw_texture, CWUA's convenience layer over WebGPU textures:
+ * kernels and shaders take the texture's .view. triangle_raw.c draws the
+ * same image with WebGPU's own objects. */
 #include "common.h"
 #include <string.h>
 
@@ -45,7 +49,7 @@ int main(int argc, char **argv) {
 
   cw_texture tex, target;
   CHECK(cw_texture_create(&(cw_texture_desc){.width = 64, .height = 64, .format = WGPUTextureFormat_RGBA8Unorm}, &tex));
-  CHECK(cw_launch(checker, cw_dim3_make(8, 8, 1), tex));
+  CHECK(cw_launch(checker, cw_dim3_make(8, 8, 1), tex.view));
   CHECK(cw_texture_create(&(cw_texture_desc){.width = W, .height = H, .format = WGPUTextureFormat_RGBA8Unorm}, &target));
   cw_sampler s;
   CHECK(cw_sampler_create(&(WGPUSamplerDescriptor){.magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear},
@@ -61,13 +65,13 @@ int main(int argc, char **argv) {
   CHECK(cw_memcpy(dverts, verts, sizeof verts));
 
   cw_render_pass *pass;
-  CHECK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = target, .clear_value = {0.1, 0.1, 0.15, 1}}}},
+  CHECK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = target.view, .clear_value = {0.1, 0.1, 0.15, 1}}}},
                                &pass));
-  CHECK(cw_draw(pass, vs, fs, cw_draw_config(.vertex_count = 3), (dverts, 0.9f), (tex, s)));
+  CHECK(cw_draw(pass, vs, fs, cw_draw_config(.vertex_count = 3), (dverts, 0.9f), (tex.view, s)));
   CHECK(cw_render_pass_end(pass));
 
   static unsigned char img[W * H * 4];
-  CHECK(cw_memcpy_from_texture(img, target, NULL, 0, 0));
+  CHECK(cw_texture_read(img, target, NULL, 0, 0));
   if (argc > 1) {
     FILE *f = fopen(argv[1], "wb");
     if (!f) { perror(argv[1]); return 1; }
@@ -81,7 +85,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   printf("triangle: ok\n");
-  CHECK(cw_sampler_destroy(s));
+  wgpuSamplerRelease(s);
   CHECK(cw_texture_destroy(tex));
   CHECK(cw_texture_destroy(target));
   CHECK(cw_free(dverts));

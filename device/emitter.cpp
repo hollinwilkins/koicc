@@ -75,15 +75,21 @@ const char *stageName(unsigned S) {
   return S == StageVertex ? "vertex shaders" : S == StageFragment ? "fragment shaders" : "kernels";
 }
 
-// Texture and sampler handle types (cwua.h), found through the
-// typedef that names them. Dim is a WGPUTextureViewDimension.
+// Texture and sampler handle types. The shorthands in cwua.h (cw_texture2d,
+// cw_sampler, ...) are found through the typedef that names them; a raw
+// WGPUTextureView or WGPUSampler parameter takes its type from an attribute
+// (cw_texture_type, cw_storage_texture_type, cw_sampler_type; see declHandle).
+// Dim is a WGPUTextureViewDimension.
 struct HandleInfo {
-  unsigned Kind; // PTexture, PStorageTexture, PSampler
+  unsigned Kind; // PTexture, PStorageTexture, PSampler; 0: a type that needs an attribute (or the cw_texture struct)
   std::string Wgsl; // sampled: full type; storage: the stem (texture_storage_2d)
   unsigned Dim = 0, Sample = 0, Flags = 0;
   char Chan = 'f'; // storage: channel type of the texel format (f, i, u)
+  std::string Format; // storage texture declared with cw_storage_texture_type: its texel format
+  unsigned Access = 0; // ... and its declared access (PFRead | PFWrite), 0 if inferred
 };
-const HandleInfo *handleInfo(QualType T) {
+const char *const RawTexture = "WGPUTextureView", *const RawSampler = "WGPUSampler";
+const std::map<std::string, HandleInfo> &handleMap() {
   static const std::map<std::string, HandleInfo> M = [] {
     std::map<std::string, HandleInfo> R;
     struct K { const char *C, *W; unsigned Dim; bool MS; };
@@ -115,9 +121,16 @@ const HandleInfo *handleInfo(QualType T) {
       }
     R["cw_sampler"] = {PSampler, "sampler", 0, 0, 0};
     R["cw_sampler_comparison"] = {PSampler, "sampler_comparison", 0, 0, PFComparison};
-    R["cw_texture"] = {0, "", 0, 0, 0}; // the generic host handle
+    R["cw_sampler_nonfiltering"] = {PSampler, "sampler", 0, 0, PFNonFiltering};
+    R[RawTexture] = {0, RawTexture, 0, 0, 0};             // needs cw_texture_type or cw_storage_texture_type
+    R[RawSampler] = {PSampler, "sampler", 0, 0, 0};       // filtering unless cw_sampler_type says otherwise
+    R["cw_texture"] = {0, "cw_texture", 0, 0, 0};         // the high-level struct: pass its .view
     return R;
   }();
+  return M;
+}
+const HandleInfo *handleInfo(QualType T) {
+  const auto &M = handleMap();
   while (!T.isNull()) {
     if (auto *TT = T->getAs<TypedefType>()) {
       auto It = M.find(TT->getDecl()->getName().str());
@@ -127,17 +140,20 @@ const HandleInfo *handleInfo(QualType T) {
     }
     break;
   }
-  return nullptr;
-}
-bool isHandleType(QualType T) {
-  if (handleInfo(T)) return true;
-  // The underlying struct pointers (spelled without the typedefs).
-  if (auto *PT = T.getCanonicalType()->getAs<PointerType>())
+  // The raw handles spelled without their typedefs.
+  if (auto *PT = T.isNull() ? nullptr : T.getCanonicalType()->getAs<PointerType>())
     if (auto *RT = PT->getPointeeType()->getAs<RecordType>()) {
       StringRef N = RT->getDecl()->getName();
-      return N == "cw__texture" || N == "cw__sampler";
+      if (N == "WGPUTextureViewImpl") return &M.at(RawTexture);
+      if (N == "WGPUSamplerImpl") return &M.at(RawSampler);
     }
-  return false;
+  return nullptr;
+}
+bool isHandleType(QualType T) { return handleInfo(T) != nullptr; }
+// T is a raw WGPUTextureView or WGPUSampler (not a cwua.h shorthand).
+bool isRawHandle(QualType T) {
+  const HandleInfo *H = handleInfo(T);
+  return H && (H == &handleMap().at(RawTexture) || H == &handleMap().at(RawSampler));
 }
 
 // Storage texel formats and their channel types.
@@ -154,6 +170,128 @@ char storageFormatChan(const std::string &F) {
   };
   auto It = M.find(F);
   return It == M.end() ? 0 : It->second;
+}
+
+// The handle type an attribute gives a raw parameter: cw_texture_type(dim,
+// sample), cw_storage_texture_type(dim, format[, access]) or
+// cw_sampler_type(kind), recorded as "cw_texture_type:cube,f32" and so on.
+// Returns 0 without such an attribute, 1 with H filled in, -1 with Err set.
+int parseHandleAttr(const Decl *D, HandleInfo &H, std::string &Err) {
+  std::string V;
+  const char *Which = hasOwnAnnotation(D, NTextureType, &V)          ? NTextureType
+                      : hasOwnAnnotation(D, NStorageTextureType, &V) ? NStorageTextureType
+                      : hasOwnAnnotation(D, NSamplerType, &V)        ? NSamplerType
+                                                                     : nullptr;
+  if (!Which) return 0;
+  int N = (hasOwnAnnotation(D, NTextureType) ? 1 : 0) + (hasOwnAnnotation(D, NStorageTextureType) ? 1 : 0) +
+          (hasOwnAnnotation(D, NSamplerType) ? 1 : 0);
+  if (N > 1) {
+    Err = "a parameter takes one of cw_texture_type, cw_storage_texture_type and cw_sampler_type";
+    return -1;
+  }
+  std::vector<std::string> A;
+  for (StringRef R = V; !R.empty() || A.empty();) {
+    auto [L, Rest] = R.split(',');
+    A.push_back(L.trim().str());
+    if (!R.contains(',')) break;
+    R = Rest;
+  }
+  if (Which == NSamplerType) {
+    if (A.size() != 1 || (A[0] != "filtering" && A[0] != "nonfiltering" && A[0] != "comparison")) {
+      Err = "cw_sampler_type takes filtering, nonfiltering or comparison";
+      return -1;
+    }
+    H = {PSampler, A[0] == "comparison" ? "sampler_comparison" : "sampler", 0, 0,
+         A[0] == "comparison" ? (unsigned)PFComparison : A[0] == "nonfiltering" ? (unsigned)PFNonFiltering : 0u};
+    return 1;
+  }
+  struct Dm { const char *Name, *Wgsl, *Depth; unsigned Dim; bool MS, Storage; };
+  static const Dm Dims[] = {{"1d", "texture_1d", nullptr, 1, false, true},
+                            {"2d", "texture_2d", "texture_depth_2d", 2, false, true},
+                            {"2d_array", "texture_2d_array", "texture_depth_2d_array", 3, false, true},
+                            {"cube", "texture_cube", "texture_depth_cube", 4, false, false},
+                            {"cube_array", "texture_cube_array", "texture_depth_cube_array", 5, false, false},
+                            {"3d", "texture_3d", nullptr, 6, false, true},
+                            {"2d_ms", "texture_multisampled_2d", "texture_depth_multisampled_2d", 2, true, false}};
+  const Dm *Dim = nullptr;
+  for (auto &d : Dims)
+    if (!A.empty() && A[0] == d.Name) Dim = &d;
+  if (Which == NTextureType) {
+    if (A.size() != 2 || !Dim) {
+      Err = "cw_texture_type takes a dimension (1d, 2d, 2d_array, cube, cube_array, 3d or 2d_ms) and a sample "
+            "type (f32, i32, u32 or depth)";
+      return -1;
+    }
+    unsigned MS = Dim->MS ? (unsigned)PFMultisampled : 0u;
+    if (A[1] == "depth") {
+      if (!Dim->Depth) {
+        Err = std::string("depth textures cannot be ") + Dim->Name;
+        return -1;
+      }
+      H = {PTexture, Dim->Depth, Dim->Dim, 4, MS};
+      return 1;
+    }
+    unsigned S = A[1] == "f32" ? 1 : A[1] == "i32" ? 2 : A[1] == "u32" ? 3 : 0;
+    if (!S) {
+      Err = "'" + A[1] + "' is not a texture sample type (f32, i32, u32 or depth)";
+      return -1;
+    }
+    H = {PTexture, std::string(Dim->Wgsl) + "<" + A[1] + ">", Dim->Dim, S, MS};
+    return 1;
+  }
+  if ((A.size() != 2 && A.size() != 3) || !Dim || !Dim->Storage) {
+    Err = "cw_storage_texture_type takes a dimension (1d, 2d, 2d_array or 3d), a texel format and optionally an "
+          "access (read, write or read_write)";
+    return -1;
+  }
+  char C = storageFormatChan(A[1]);
+  if (!C) {
+    Err = "'" + A[1] + "' is not a storage texture format";
+    return -1;
+  }
+  unsigned Acc = 0;
+  if (A.size() == 3) {
+    Acc = A[2] == "read" ? (unsigned)PFRead : A[2] == "write" ? (unsigned)PFWrite
+          : A[2] == "read_write"                             ? (unsigned)(PFRead | PFWrite)
+                                                             : 0u;
+    if (!Acc) {
+      Err = "'" + A[2] + "' is not a storage texture access (read, write or read_write)";
+      return -1;
+    }
+  }
+  H = {PStorageTexture, std::string("texture_storage_") + Dim->Name, Dim->Dim, 0, 0};
+  H.Chan = C;
+  H.Format = A[1];
+  H.Access = Acc;
+  return 1;
+}
+// The handle type of a variable or parameter: from its attribute, else from
+// its type. NULL if it is not a handle or its attribute is invalid.
+const HandleInfo *declHandle(const ValueDecl *D) {
+  if (!D) return nullptr;
+  static std::map<std::string, HandleInfo> Cache;
+  if (isRawHandle(D->getType())) {
+    std::string Key;
+    for (const char *N : {NTextureType, NStorageTextureType, NSamplerType})
+      if (std::string V; hasOwnAnnotation(D, N, &V)) Key += std::string(N) + ":" + V + ";";
+    if (!Key.empty()) {
+      auto It = Cache.find(Key);
+      if (It != Cache.end()) return It->second.Kind ? &It->second : nullptr;
+      HandleInfo H{0, ""};
+      std::string Err;
+      if (parseHandleAttr(D, H, Err) != 1) H = HandleInfo{0, ""};
+      return Cache.emplace(Key, H).first->second.Kind ? &Cache[Key] : nullptr;
+    }
+  }
+  return handleInfo(D->getType());
+}
+// The texel format of a storage texture parameter ("" if none).
+std::string handleFormat(const ValueDecl *D) {
+  const HandleInfo *H = declHandle(D);
+  if (H && !H->Format.empty()) return H->Format;
+  std::string F;
+  hasOwnAnnotation(D, NTextureFormat, &F);
+  return F;
 }
 
 // Vertex formats for cw_vertex_field(fmt): host size and alignment of the
@@ -314,8 +452,9 @@ public:
   std::set<std::string> CurBuiltins;
   // functions calling a barrier directly
   std::set<const FunctionDecl *> FnBarrier;
-  // storage texture parameters: PFRead / PFWrite, from the access pre-pass
-  std::map<const ParmVarDecl *, unsigned> StorageAccess;
+  // texture and sampler parameters: PFRead / PFWrite (storage access),
+  // PFFiltered and PFNonFiltering, from the pre-pass (HandlePass)
+  std::map<const ParmVarDecl *, unsigned> HandleBits;
 
   // per-function state
   std::set<std::string> CurDeps;
@@ -2434,14 +2573,35 @@ public:
           err(Arg->getExprLoc(), "texture and sampler arguments must be texture or sampler parameters in device code");
           return "0i";
         }
-        if (const HandleInfo *HA = handleInfo(VD->getType()), *HP = handleInfo(PT);
-            HA && HP && HA->Kind == PStorageTexture && HP->Kind == PStorageTexture && !IsIntr) {
+        const ParmVarDecl *Q = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
+        const HandleInfo *HA = declHandle(VD), *HP = Q ? declHandle(Q) : handleInfo(PT);
+        if (HA && HP && HA->Kind && HP->Kind) {
+          // The types must match: WGSL needs it, and the shorthands and raw
+          // types are all one C type, so C can't check.
+          auto Desc = [](const HandleInfo *H) {
+            if (H->Kind == PStorageTexture)
+              return std::string(H->Chan == 'i' ? "signed integer " : H->Chan == 'u' ? "unsigned integer " : "") +
+                     H->Wgsl;
+            if (H->Kind == PSampler)
+              return std::string(H->Flags & PFComparison     ? "comparison sampler"
+                                 : H->Flags & PFNonFiltering ? "non-filtering sampler"
+                                                             : "filtering sampler");
+            return H->Wgsl;
+          };
+          bool Same = HA->Kind == HP->Kind && HA->Wgsl == HP->Wgsl && HA->Chan == HP->Chan &&
+                      (HA->Flags & PFComparison) == (HP->Flags & PFComparison) &&
+                      (IsIntr || (HA->Flags & PFNonFiltering) == (HP->Flags & PFNonFiltering));
+          if (!Same)
+            err(Arg->getExprLoc(), "'" + VD->getName().str() + "' is a " + Desc(HA) + ", but " +
+                                       (IsIntr ? FD->getName().str() + " takes a " + Desc(HP)
+                                               : "parameter '" + (Q ? Q->getName().str() : "") + "' of " +
+                                                     FD->getName().str() + " is a " + Desc(HP)));
+        }
+        if (HA && HP && HA->Kind == PStorageTexture && HP->Kind == PStorageTexture && !IsIntr) {
           if (!FD->getDefinition())
             err(Arg->getExprLoc(), "storage textures can only be passed to device functions defined in the same file "
                                    "(their access is inferred from the uses)");
-          std::string FA, FP;
-          hasOwnAnnotation(VD, NTextureFormat, &FA);
-          if (i < FD->getNumParams()) hasOwnAnnotation(FD->getParamDecl(i), NTextureFormat, &FP);
+          std::string FA = handleFormat(VD), FP = Q ? handleFormat(Q) : "";
           if (FA != FP)
             err(Arg->getExprLoc(), "storage texture argument has format '" + FA + "' but the parameter '" + FP + "'");
         }
@@ -3680,6 +3840,12 @@ public:
 
   // ---- functions
   void beginFn(const FunctionDecl *FD) {
+    for (const ParmVarDecl *P : FD->parameters())
+      if (!isHandleType(P->getType()))
+        for (const char *N : {NTextureType, NStorageTextureType, NSamplerType})
+          if (hasOwnAnnotation(P, N))
+            err(P->getLocation(), std::string(N) + " applies to " + (N == NSamplerType ? RawSampler : RawTexture) +
+                                      " parameters");
     CurFn = FD->getCanonicalDecl();
     CurBuiltins.clear();
     CurDeps.clear();
@@ -3703,10 +3869,35 @@ public:
   // their texel format (__texture_format__) and take the access the
   // pre-pass inferred.
   std::string handleType(const ParmVarDecl *P) {
-    const HandleInfo *H = handleInfo(P->getType());
     SourceLocation L = P->getLocation();
+    std::string PN = P->getName().str();
+    HandleInfo Attr{0, ""};
+    std::string Err;
+    int HasAttr = parseHandleAttr(P, Attr, Err);
+    if (HasAttr < 0) {
+      err(L, Err);
+      return "sampler";
+    }
+    const HandleInfo *T = handleInfo(P->getType());
+    if (HasAttr) {
+      bool WantSampler = Attr.Kind == PSampler;
+      const char *AN = WantSampler ? "cw_sampler_type" : Attr.Kind == PTexture ? "cw_texture_type" : "cw_storage_texture_type";
+      if (!isRawHandle(P->getType()) || (T->Kind == PSampler) != WantSampler) {
+        err(L, std::string(AN) + " applies to " + (WantSampler ? RawSampler : RawTexture) + " parameters" +
+                   (T && T->Kind ? " ('" + PN + "' already has a texture or sampler type)" : ""));
+        return "sampler";
+      }
+    }
+    const HandleInfo *H = declHandle(P);
     if (!H || !H->Kind) {
-      err(L, "texture and sampler parameters need a specific type, such as cw_texture2d or cw_sampler");
+      if (H && H->Wgsl == "cw_texture")
+        err(L, "a cw_texture cannot be a device parameter: declare a texture type, such as cw_texture2d, and pass the "
+               "texture's .view");
+      else if (H && H->Wgsl == RawTexture)
+        err(L, "texture parameter '" + PN + "' needs its type, for example cw_texture_type(2d, f32) WGPUTextureView " +
+                   PN + ", cw_storage_texture_type(2d, rgba8unorm) WGPUTextureView " + PN +
+                   " or a shorthand such as cw_texture2d");
+      else err(L, "texture and sampler parameters need a specific type, such as cw_texture2d or cw_sampler");
       return "sampler";
     }
     std::string Fmt;
@@ -3715,9 +3906,13 @@ public:
       if (HasFmt) err(L, "__texture_format__ only applies to storage textures");
       return H->Wgsl;
     }
-    if (!HasFmt) {
-      err(L, "storage texture parameter '" + P->getName().str() +
-                 "' needs its texel format, for example __texture_format__(rgba8unorm)");
+    if (HasFmt && !H->Format.empty()) {
+      err(L, "cw_storage_texture_type already gives the texel format (remove __texture_format__)");
+      return H->Wgsl + "<" + H->Format + ", write>";
+    }
+    if (!H->Format.empty()) Fmt = H->Format;
+    else if (!HasFmt) {
+      err(L, "storage texture parameter '" + PN + "' needs its texel format, for example __texture_format__(rgba8unorm)");
       return H->Wgsl + "<rgba8unorm, write>";
     }
     char C = storageFormatChan(Fmt);
@@ -3726,12 +3921,29 @@ public:
       err(L, "format '" + Fmt + "' holds " + (C == 'f' ? "float" : C == 'i' ? "signed integer" : "unsigned integer") +
                  " texels; use cw_" + (C == 'f' ? "" : C == 'i' ? "i" : "u") + "storage_texture" +
                  H->Wgsl.substr(strlen("texture_storage_")));
+    unsigned Used = inferredAccess(P);
+    if (H->Access && (Used & ~H->Access))
+      err(L, "storage texture '" + PN + "' is declared " + (H->Access == PFRead ? "read" : "write") +
+                 "-only but the code also " + (Used & ~H->Access & PFRead ? "loads from" : "stores to") + " it");
     unsigned A = storageAccess(P);
     return H->Wgsl + "<" + Fmt + ", " + (A == (PFRead | PFWrite) ? "read_write" : A == PFRead ? "read" : "write") + ">";
   }
+  // Access the uses of a storage texture parameter need (PFRead | PFWrite).
+  unsigned inferredAccess(const ParmVarDecl *P) {
+    auto It = HandleBits.find(P);
+    return It == HandleBits.end() ? 0u : It->second & (PFRead | PFWrite);
+  }
+  // Its access: as declared, else as inferred (write if unused).
   unsigned storageAccess(const ParmVarDecl *P) {
-    auto It = StorageAccess.find(P);
-    return It == StorageAccess.end() || !It->second ? (unsigned)PFWrite : It->second;
+    if (const HandleInfo *H = declHandle(P); H && H->Access) return H->Access;
+    unsigned A = inferredAccess(P);
+    return A ? A : (unsigned)PFWrite;
+  }
+  // PFFiltered (float textures sampled with a filtering sampler) and
+  // PFNonFiltering (samplers used with depth textures), from the pre-pass.
+  unsigned filterBits(const ParmVarDecl *P) {
+    auto It = HandleBits.find(P);
+    return It == HandleBits.end() ? 0u : It->second & (PFFiltered | PFNonFiltering);
   }
 
   void deviceFn(const FunctionDecl *FD) {
@@ -4161,19 +4373,26 @@ public:
         PtrVars[P] = {"cw_a" + std::to_string(PI.Offset), "cw_a" + std::to_string(PI.Offset),
                       T->isPointerType() ? T->getPointeeType() : T, true, false, true};
       } else if (isHandleType(T)) {
-        const HandleInfo *H = handleInfo(T);
         PI.WgslType = handleType(P);
+        const HandleInfo *H = declHandle(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Kind == PSampler ? "cw_sampler" : "cw_texture";
+        PI.CType = H->Kind == PSampler ? RawSampler : RawTexture;
         PI.Offset = NHandle;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;
         PI.Flags = H->Flags;
         if (H->Kind == PStorageTexture) {
           PI.Flags |= storageAccess(P);
-          hasOwnAnnotation(P, NTextureFormat, &PI.Format);
-        }
+          PI.Format = handleFormat(P);
+        } else if (FromFile) {
+          // A .wgsl body can't be inspected: a float texture is filterable
+          // when the function has a filtering sampler.
+          if (H->Kind == PTexture && H->Sample == 1)
+            for (const ParmVarDecl *Q : FD->parameters())
+              if (const HandleInfo *S = declHandle(Q); S && S->Kind == PSampler && !S->Flags) PI.Flags |= PFFiltered;
+        } else
+          PI.Flags |= filterBits(P);
         std::string N = "cw_h" + std::to_string(NHandle++);
         if (Bound) {
           N = "h_" + PI.Name;
@@ -4778,13 +4997,21 @@ public:
   }
 };
 
-// Infers the access (read, write or both) of storage texture parameters from
-// the texture functions applied to them. A parameter passed to another device
-// function's parameter shares its access, since WGSL needs the types to match.
-class AccessPass : public RecursiveASTVisitor<AccessPass> {
+// Infers facts about texture and sampler parameters from the texture
+// functions applied to them:
+//   - storage textures: their access (PFRead, PFWrite) from loads and stores;
+//   - samplers used with a depth texture: PFNonFiltering, since WebGPU
+//     doesn't let a depth texture pair with a filtering sampler;
+//   - float textures sampled with another (filtering) sampler: PFFiltered,
+//     so they bind as filterable float. Other float textures bind as
+//     unfilterable float, which also takes formats such as r32float.
+// A parameter passed to another device function's parameter shares its
+// facts, since WGSL needs the types to match.
+class HandlePass : public RecursiveASTVisitor<HandlePass> {
 public:
   std::map<const ParmVarDecl *, const ParmVarDecl *> Parent;
   std::map<const ParmVarDecl *, unsigned> Bits;
+  std::vector<std::pair<const ParmVarDecl *, const ParmVarDecl *>> Pairs; // (texture, sampler) sampled together
   const ParmVarDecl *find(const ParmVarDecl *P) {
     while (true) {
       auto It = Parent.find(P);
@@ -4792,27 +5019,37 @@ public:
       P = It->second;
     }
   }
-  static const ParmVarDecl *storageParam(const Expr *E) {
+  static const ParmVarDecl *handleParam(const Expr *E, const HandleInfo **H = nullptr) {
     auto *DR = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     auto *P = DR ? dyn_cast<ParmVarDecl>(DR->getDecl()) : nullptr;
-    const HandleInfo *H = P ? handleInfo(P->getType()) : nullptr;
-    return H && H->Kind == PStorageTexture ? P : nullptr;
+    const HandleInfo *I = P ? declHandle(P) : nullptr;
+    if (H) *H = I;
+    return I && I->Kind ? P : nullptr;
   }
   bool VisitCallExpr(CallExpr *C) {
     const FunctionDecl *FD = C->getDirectCallee();
     if (!FD) return true;
     StringRef N = FD->getName();
-    if (N.starts_with("cw_") && N.contains("storage_texture") && C->getNumArgs() > 0) {
-      if (const ParmVarDecl *P = storageParam(C->getArg(0))) {
+    if (N.starts_with("cw_") && N.contains("texture") && C->getNumArgs() > 0) {
+      const HandleInfo *H = nullptr;
+      if (const ParmVarDecl *P = handleParam(C->getArg(0), &H)) {
         Parent.emplace(P, P);
-        if (N.ends_with("_load")) Bits[P] |= PFRead;
-        if (N.ends_with("_store")) Bits[P] |= PFWrite;
+        if (H->Kind == PStorageTexture) {
+          if (N.ends_with("_load")) Bits[P] |= PFRead;
+          if (N.ends_with("_store")) Bits[P] |= PFWrite;
+        }
+        const HandleInfo *HS = nullptr;
+        if (C->getNumArgs() > 1)
+          if (const ParmVarDecl *S = handleParam(C->getArg(1), &HS); S && HS->Kind == PSampler) {
+            Parent.emplace(S, S);
+            Pairs.push_back({P, S});
+          }
       }
       return true;
     }
     const FunctionDecl *Def = FD->getDefinition() ? FD->getDefinition() : FD;
     for (unsigned i = 0; i < C->getNumArgs() && i < Def->getNumParams(); ++i)
-      if (const ParmVarDecl *A = storageParam(C->getArg(i))) {
+      if (const ParmVarDecl *A = handleParam(C->getArg(i))) {
         const ParmVarDecl *Q = Def->getParamDecl(i);
         Parent.emplace(A, A);
         Parent.emplace(Q, Q);
@@ -4824,6 +5061,13 @@ public:
   std::map<const ParmVarDecl *, unsigned> result() {
     std::map<const ParmVarDecl *, unsigned> G, R;
     for (auto &B : Bits) G[find(B.first)] |= B.second;
+    for (auto &[T, S] : Pairs)
+      if (const HandleInfo *H = declHandle(T); H && H->Kind == PTexture && H->Sample == 4) G[find(S)] |= PFNonFiltering;
+    for (auto &[T, S] : Pairs) {
+      const HandleInfo *H = declHandle(T), *HS = declHandle(S);
+      bool Filtering = !(HS->Flags & (PFComparison | PFNonFiltering)) && !(G[find(S)] & PFNonFiltering);
+      if (H && H->Kind == PTexture && H->Sample == 1 && Filtering) G[find(T)] |= PFFiltered;
+    }
     for (auto &P : Parent) R[P.first] = G[find(P.first)];
     return R;
   }
@@ -4869,11 +5113,11 @@ public:
     T.TuHash = hex8(llvm::xxh3_64bits(Real.str()));
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
-    AccessPass AP;
+    HandlePass AP;
     for (Decl *D : Ctx.getTranslationUnitDecl()->decls())
       if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)))
         AP.TraverseDecl(FD);
-    Em.StorageAccess = AP.result();
+    Em.HandleBits = AP.result();
     std::vector<const FunctionDecl *> Deferred; // static device functions, emitted if called
     std::set<const FunctionDecl *> WgslDecls;
     for (auto &E : CI.getHeaderSearchOpts().UserEntries) Em.IncludeDirs.push_back(E.Path);

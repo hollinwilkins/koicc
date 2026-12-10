@@ -199,8 +199,8 @@ void test_wgsl_texture(void) {
   cw_texture t;
   unsigned char img[8 * 8 * 4];
   OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
-  OK(cw_launch(k_tex, cw_dim3_make(1, 1, 1), 1.0f, t));
-  OK(cw_memcpy_from_texture(img, t, NULL, 0, 0));
+  OK(cw_launch(k_tex, cw_dim3_make(1, 1, 1), 1.0f, t.view));
+  OK(cw_texture_read(img, t, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(255, img[0]);
   TEST_ASSERT_EQUAL_UINT8(0, img[1]);
   TEST_ASSERT_EQUAL_UINT8(255, img[(7 * 8 + 7) * 4 + 1]);
@@ -221,11 +221,11 @@ void test_wgsl_shaders(void) {
   unsigned char img[8 * 8 * 4];
   OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
   cw_render_pass *pass;
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = rt}}}, &pass));
+  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
   OK(cw_draw(pass, vs_file, fs_inline, cw_draw_config(.vertex_count = 3), (dtri),
              (cw_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
   OK(cw_render_pass_end(pass));
-  OK(cw_memcpy_from_texture(img, rt, NULL, 0, 0));
+  OK(cw_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_UINT8_WITHIN(1, 128, img[0]);
   TEST_ASSERT_UINT8_WITHIN(1, 64, img[1]);
   TEST_ASSERT_UINT8_WITHIN(1, 32, img[2]);
@@ -233,12 +233,12 @@ void test_wgsl_shaders(void) {
 
   /* A shader bound in group 2: fine with a fragment shader binding nothing,
    * rejected with one whose buffers the runtime binds in group 2. */
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = rt}}}, &pass));
+  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
   OK(cw_draw(pass, vs_g2, fs_plain, cw_draw_config(.vertex_count = 3), (dtri), ()));
   EXPECT(CW_ERROR_INVALID_VALUE, cw_draw(pass, vs_g2, fs_auto, cw_draw_config(.vertex_count = 3), (dtri), (dgain)));
   CHECK(strstr(cw_get_error_string(), "both use bind group 2"));
   OK(cw_render_pass_end(pass));
-  OK(cw_memcpy_from_texture(img, rt, NULL, 0, 0));
+  OK(cw_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(0, img[0]);
   TEST_ASSERT_EQUAL_UINT8(255, img[1]);
   OK(cw_texture_destroy(rt));
