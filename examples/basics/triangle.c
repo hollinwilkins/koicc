@@ -64,11 +64,8 @@ int main(int argc, char **argv) {
   CHECK(cw_malloc((void **)&dverts, sizeof verts));
   CHECK(cw_memcpy(dverts, verts, sizeof verts));
 
-  cw_render_pass *pass;
-  CHECK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = target.view, .clear_value = {0.1, 0.1, 0.15, 1}}}},
-                               &pass));
-  CHECK(cw_draw(pass, vs, fs, cw_draw_config(.vertex_count = 3), (dverts, 0.9f), (tex.view, s)));
-  CHECK(cw_render_pass_end(pass));
+  CHECK(cw_texture_clear(target.view, (WGPUColor){0.1, 0.1, 0.15, 1}));
+  CHECK(cw_draw(vs, fs, cw_draw_config(.color = {{.view = target.view}}, .vertex_count = 3), (dverts, 0.9f), (tex.view, s)));
 
   static unsigned char img[W * H * 4];
   CHECK(cw_texture_read(img, target, NULL, 0, 0));

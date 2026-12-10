@@ -102,6 +102,26 @@ void test_printf_kernel(void) {
   OK(cw_free(arena));
 }
 
+/* printf from launches in the pending encoder: printed by the next
+ * synchronizing call after they are submitted. */
+void test_printf_encoder(void) {
+  if (on_host()) {
+    OK(cw_launch(k_printf_each, cw_dim3_make(1, 1, 1), 1u));
+    OK(cw_submit());
+    return;
+  }
+  capture();
+  OK(cw_launch(k_printf_each, cw_dim3_make(1, 1, 1), 2u));
+  OK(cw_launch(k_printf_each, cw_dim3_make(1, 1, 1), 1u));
+  OK(cw_submit());
+  OK(cw_device_synchronize());
+  fflush(out_f);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "inv 0 of 2\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "inv 1 of 2\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "inv 0 of 1\n"));
+  release();
+}
+
 void test_printf_each(void) {
   enum { N = 200 };
   if (on_host()) {
@@ -183,10 +203,8 @@ void test_printf_fragment(void) {
   cw_texture rt;
   OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
   capture();
-  cw_render_pass *pass;
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_cover, fs_print, cw_draw_config(.vertex_count = 3), (), ()));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_cover, fs_print, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (), ()));
   OK(cw_device_synchronize());
   fflush(out_f);
   TEST_ASSERT_EQUAL_STRING("frag 0.5 0.5\n", out_buf);

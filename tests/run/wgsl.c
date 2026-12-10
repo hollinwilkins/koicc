@@ -220,11 +220,9 @@ void test_wgsl_shaders(void) {
   cw_texture rt;
   unsigned char img[8 * 8 * 4];
   OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
-  cw_render_pass *pass;
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_file, fs_inline, cw_draw_config(.vertex_count = 3), (dtri),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_file, fs_inline, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri),
              (cw_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
-  OK(cw_render_pass_end(pass));
   OK(cw_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_UINT8_WITHIN(1, 128, img[0]);
   TEST_ASSERT_UINT8_WITHIN(1, 64, img[1]);
@@ -233,11 +231,10 @@ void test_wgsl_shaders(void) {
 
   /* A shader bound in group 2: fine with a fragment shader binding nothing,
    * rejected with one whose buffers the runtime binds in group 2. */
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_g2, fs_plain, cw_draw_config(.vertex_count = 3), (dtri), ()));
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_draw(pass, vs_g2, fs_auto, cw_draw_config(.vertex_count = 3), (dtri), (dgain)));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_g2, fs_plain, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), ()));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_draw(vs_g2, fs_auto, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (dgain)));
   CHECK(strstr(cw_get_error_string(), "both use bind group 2"));
-  OK(cw_render_pass_end(pass));
   OK(cw_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(0, img[0]);
   TEST_ASSERT_EQUAL_UINT8(255, img[1]);

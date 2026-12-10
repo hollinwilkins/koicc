@@ -126,9 +126,18 @@ What works:
 - The runtime: contexts (your own `WGPUDevice` or `cw_init_default`),
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
+- Command encoders handled for you: launches, uploads, device copies and
+  draws are recorded into the calling thread's pending command encoder, in
+  program order, and submitted together by the next call that needs the
+  results (a read, `cw_device_synchronize`, an event) or by `cw_submit()`.
+  `cw_set_command_encoder` records into your own encoder instead,
+  `cw_get_command_encoder` lets you record into CWUA's, and `cw_get_buffer`
+  gives the `WGPUBuffer` behind a device pointer. See "command encoders" in
+  `cwua.h`.
 
 - Graphics: `__vertex__` and `__fragment__` shaders, drawn into textures
-  with `cw_draw(pass, vs, fs, config, (vs args), (fs args))`. Each
+  with `cw_draw(vs, fs, config, (vs args), (fs args))`, where the config
+  names the targets (`.color = {{.view = target.view}}`). Each
   argument group is type-checked against its shader, and so is the fragment
   shader's input against the vertex shader's output. Covered:
   - varyings as a returned struct (`__position__`, `__flat__`, ...);
@@ -138,7 +147,9 @@ What works:
   - pipelines created implicitly and cached;
   - the full render state as WebGPU's own structs (depth, stencil, blending,
     multisampling, several targets);
-  - render passes that CWUA begins or that wrap your own encoder.
+  - implicit render passes: consecutive draws to the same targets share one,
+    and `cw_texture_clear` / `cw_clear_depth` become its load operation;
+    your own render pass works too (`cw_set_render_pass`).
 
   Windows and swap chains are the program's own; `cw_wait_frame()` paces a
   render loop on the web. See `examples/basics/triangle.c` and
@@ -154,7 +165,7 @@ What works:
 - `cw_texture`, an opt-in convenience layer: a `{texture, view}` pair that
   CWUA creates with sensible defaults. The runtime checks its views against
   each parameter and binds the view the parameter needs (cube, array,
-  depth-only, single mip), and render passes don't need its format.
+  depth-only, single mip), and draw targets and clears don't need its format.
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
 Not supported: pointers to struct fields, null pointers, pointer casts,
@@ -264,6 +275,8 @@ or a read-only storage buffer when they include structs or arrays; no
 | `CWUA_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe), or `host` (the CPU runtime, `cw_init_host`) |
 | `CWUA_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
 | `CWUA_DEBUG=1` | Print the selected adapter |
+| `CWUA_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `cw_set_submit_limit`) |
+| `CWUA_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter |
 | `CWUA_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `CWUA_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `CWUA_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
