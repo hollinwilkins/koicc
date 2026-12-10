@@ -275,8 +275,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `CWUA_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe), or `host` (the CPU runtime, `cw_init_host`) |
 | `CWUA_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
 | `CWUA_DEBUG=1` | Print the selected adapter |
-| `CWUA_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `cw_set_submit_limits`) |
-| `CWUA_SUBMIT_BYTES=<n>` | ... or `n` bytes of staged uploads (default: no limit) |
+| `CWUA_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `cw_set_submit_limit`) |
 | `CWUA_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter |
 | `CWUA_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `CWUA_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |

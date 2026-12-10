@@ -96,14 +96,14 @@ void put(unsigned *p, unsigned v) { p[cw_global_id.x] = v; }
 
 static void hand_work(void) {
   cw_set_context(shared);
-  if (hand_mode == 2) W_OK(cw_set_submit_limits(1, 0));
+  if (hand_mode == 2) W_OK(cw_set_submit_limit(1));
   W_OK(cw_launch(put, cw_dim3_make(1, 1, 1), hand, 7u));
   if (hand_mode == 1) return; /* submitted as the thread exits */
   pthread_barrier_wait(&step);     /* recorded */
   pthread_barrier_wait(&step);     /* checked by the main thread */
   if (hand_mode == 0) W_OK(cw_submit());
   pthread_barrier_wait(&step); /* submitted */
-  W_OK(cw_set_submit_limits(0, 0));
+  W_OK(cw_set_submit_limit(0));
 }
 static void *hand_worker(void *arg) {
   (void)arg;

@@ -96,11 +96,10 @@ void test_encoders_limits(void) {
   unsigned *d;
   OK(cw_malloc((void **)&d, sizeof h));
   OK(cw_memset(d, 0, sizeof h));
-  OK(cw_set_submit_limits(1, 0));
+  OK(cw_set_submit_limit(1));
   OK(cw_launch(enc_add, cw_dim3_make(N / 64, 1, 1), d, 2u, N));
-  OK(cw_set_submit_limits(0, 64));
   OK(cw_memcpy(d, up, sizeof up));
-  OK(cw_set_submit_limits(0, 0));
+  OK(cw_set_submit_limit(0));
   OK(cw_memcpy(h, d, sizeof h));
   for (int i = 0; i < N; ++i) TEST_ASSERT_EQUAL_UINT(up[i], h[i]);
   OK(cw_free(d));

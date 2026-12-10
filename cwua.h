@@ -2474,7 +2474,10 @@ void cw_event_destroy(cw_event *e);
  *   cw_launch(analyze, groups, image.view, stats);
  *   cw_memcpy(&host_stats, stats, sizeof host_stats); // submits, then reads
  *
- * Host data is staged when the call is made, so it can be reused at once.
+ * An upload from host memory submits the pending encoder and then writes
+ * with a queue write, so it lands after the work before it and the source
+ * can be reused at once (into the program's encoder, it is staged and
+ * copied instead).
  * Calls that need submitted work submit the pending encoder first: copies
  * into host memory, cw_device_synchronize, cw_event_record, cw_event_wait,
  * cw_memcpy_async, cw_arena_allocator_used, cw_wait_frame, and uploads or
@@ -2497,10 +2500,10 @@ void cw_event_destroy(cw_event *e);
 /* Submits the calling thread's pending command encoder (if any). An error
  * while a render pass or the program's encoder is current. */
 cw_result cw_submit(void);
-/* Submits automatically once `commands` commands or `bytes` bytes of staged
- * uploads are pending, for the current context; 0 means no limit, the
- * default. CWUA_SUBMIT_COMMANDS and CWUA_SUBMIT_BYTES set the initial limits. */
-cw_result cw_set_submit_limits(uint64_t commands, uint64_t bytes);
+/* Submits automatically once `commands` commands are pending, for the
+ * current context; 0 means no limit, the default. CWUA_SUBMIT_COMMANDS sets
+ * the initial limit. */
+cw_result cw_set_submit_limit(uint64_t commands);
 /* Makes the program's own command encoder current on this thread (NULL
  * clears it), after submitting the pending one. CWUA records into it and
  * never finishes, submits or releases it; each cw_launch gets its own
@@ -4019,9 +4022,9 @@ struct cw_context {
   int destroying;
 
   /* Command encoders (the cwua section): the threads' states holding an
-   * encoder for this context, and the automatic submit limits (0: none). */
+   * encoder for this context, and the automatic submit limit (0: none). */
   struct cw__cmd_state *cmd_states;
-  uint64_t submit_commands, submit_bytes;
+  uint64_t submit_commands;
 
   /* Device printf and assert (the print section). */
   WGPUBuffer print_buf;
@@ -4242,7 +4245,7 @@ typedef struct cw__cmd_state {
   cw__rpass *rp;                /* the current render pass */
   cw__clear *clears;            /* pending clears */
   unsigned nclears, cap_clears;
-  uint64_t commands, bytes;     /* recorded since the last submit */
+  uint64_t commands;            /* recorded since the last submit */
   struct cw__cmd_state *next;   /* in ctx->cmd_states while enc is set */
 } cw__cmd_state;
 static _Thread_local cw__cmd_state cw__cmd;
@@ -4257,7 +4260,7 @@ cw_result cw__cmd_prep(cw_context *c, int how, const char *what);
  * needed), with its open compute pass ended. Caller holds the lock. */
 WGPUCommandEncoder cw__cmd_encoder(cw_context *c);
 /* After recording a command: counts it, and submits at the limits. */
-void cw__cmd_done(cw_context *c, uint64_t staged);
+void cw__cmd_done(cw_context *c);
 void cw__cmd_end_compute(void);
 /* Ends CWUA's implicit render pass. */
 void cw__cmd_end_pass(void);
@@ -4267,7 +4270,8 @@ void cw__cmd_flush_clears(cw_context *c);
 WGPUCommandEncoder cw__cmd_raw_encoder(cw_context *c);
 /* Submits this thread's pending encoder of c. Caller holds the lock. */
 void cw__cmd_submit(cw_context *c);
-/* A copy-source buffer holding n bytes of data (rounded up to 4). */
+/* A copy-source buffer holding n bytes of data (rounded up to 4), filled
+ * by a queue write: for copies recorded into the program's encoder. */
 WGPUBuffer cw__upload_buffer(cw_context *c, const void *data, uint64_t n);
 /* Recorded commands of c may still be unsubmitted (on this or another
  * thread), so freed resources are released without being destroyed. */
@@ -4276,7 +4280,7 @@ static inline int cw__cmd_pending(cw_context *c) {
 }
 /* Drops every thread's encoder and render pass of c (context teardown). */
 void cw__cmd_drop_all(cw_context *c);
-void cw__submit_limits_from_env(cw_context *c);
+void cw__submit_limit_from_env(cw_context *c);
 
 /* For APIs that need a GPU context. */
 #define CW__NEED_GPU(c, what)                                                                              \
@@ -4489,7 +4493,7 @@ static cw_result cw__ctx_finish(cw_context *c, cw_context **out) {
   c->float32_filterable = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Filterable);
   const char *validate = getenv("CWUA_VALIDATE");
   c->validate = validate && *validate && strcmp(validate, "0") != 0;
-  cw__submit_limits_from_env(c);
+  cw__submit_limit_from_env(c);
   pthread_mutex_init(&c->lock, NULL);
   cw__tls_ctx = c;
   if (out) *out = c;
@@ -4841,10 +4845,9 @@ static void cw__cmd_thread_exit(void *p) {
 }
 static void cw__cmd_make_key(void) { pthread_key_create(&cw__cmd_key, cw__cmd_thread_exit); }
 
-void cw__submit_limits_from_env(cw_context *c) {
-  const char *n = getenv("CWUA_SUBMIT_COMMANDS"), *b = getenv("CWUA_SUBMIT_BYTES");
+void cw__submit_limit_from_env(cw_context *c) {
+  const char *n = getenv("CWUA_SUBMIT_COMMANDS");
   c->submit_commands = n ? strtoull(n, NULL, 0) : 0;
-  c->submit_bytes = b ? strtoull(b, NULL, 0) : 0;
 }
 
 void cw__cmd_end_compute(void) {
@@ -4927,12 +4930,10 @@ WGPUCommandEncoder cw__cmd_raw_encoder(cw_context *c) {
   return cw__cmd.enc;
 }
 
-void cw__cmd_done(cw_context *c, uint64_t staged) {
+void cw__cmd_done(cw_context *c) {
   if (cw__cmd.program) return;
   cw__cmd.commands++;
-  cw__cmd.bytes += staged;
-  if ((c->submit_commands && cw__cmd.commands >= c->submit_commands) ||
-      (c->submit_bytes && cw__cmd.bytes >= c->submit_bytes))
+  if (c->submit_commands && cw__cmd.commands >= c->submit_commands)
     cw__cmd_submit(c); /* (not while the program's render pass is current) */
 }
 
@@ -4940,12 +4941,17 @@ WGPUBuffer cw__upload_buffer(cw_context *c, const void *data, uint64_t n) {
   WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
   d.size = (n + 3) & ~(uint64_t)3;
   if (!d.size) d.size = 4;
-  d.usage = WGPUBufferUsage_CopySrc;
-  d.mappedAtCreation = 1;
+  d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
   WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
-  void *p = b ? wgpuBufferGetMappedRange(b, 0, d.size) : NULL;
-  if (p) memcpy(p, data, n);
-  if (b) wgpuBufferUnmap(b);
+  if (b && n % 4 == 0) wgpuQueueWriteBuffer(c->queue, b, 0, data, n);
+  else if (b) { /* queue writes need a multiple of 4 bytes */
+    unsigned char *t = calloc(1, d.size);
+    if (t) {
+      memcpy(t, data, n);
+      wgpuQueueWriteBuffer(c->queue, b, 0, t, d.size);
+      free(t);
+    }
+  }
   return b;
 }
 
@@ -4971,13 +4977,12 @@ cw_result cw_submit(void) {
   return r;
 }
 
-cw_result cw_set_submit_limits(uint64_t commands, uint64_t bytes) {
+cw_result cw_set_submit_limit(uint64_t commands) {
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
   pthread_mutex_lock(&c->lock);
   c->submit_commands = commands;
-  c->submit_bytes = bytes;
   pthread_mutex_unlock(&c->lock);
   return CW_SUCCESS;
 }
@@ -5016,6 +5021,8 @@ cw_result cw_set_command_encoder(WGPUCommandEncoder enc) {
     cw__cmd.ctx = c;
     cw__cmd.next = c->cmd_states;
     c->cmd_states = &cw__cmd;
+    pthread_once(&cw__cmd_once, cw__cmd_make_key);
+    pthread_setspecific(cw__cmd_key, &cw__cmd); /* released if the thread exits */
   }
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -5707,16 +5714,22 @@ cw_result cw__read_bytes(cw_context *c, WGPUBuffer src, uint64_t off, void *dst,
   return r;
 }
 
-/* Records a write of n bytes at off (4-byte aligned) into the pending
- * encoder: staged now, copied in order with the encoder's other commands. */
+/* Writes n bytes at off (4-byte aligned), in order with the work recorded
+ * before: a queue write after submitting the pending encoder, or, into the
+ * program's encoder (which CWUA can't submit), a copy from a staging buffer
+ * filled by a queue write. (Staging buffers mapped at creation were seen to
+ * lose whole pages of their contents on NVIDIA under Dawn.) */
 static void cw__record_write(cw_context *c, WGPUBuffer dst, uint64_t off, const void *src, size_t n) {
   cw__push_scope(c);
-  WGPUBuffer up = cw__upload_buffer(c, src, n);
-  WGPUCommandEncoder e = cw__cmd_encoder(c);
-  wgpuCommandEncoderCopyBufferToBuffer(e, up, 0, dst, off, n);
-  wgpuBufferRelease(up);
+  if (cw__cmd.program && cw__cmd.ctx == c) {
+    WGPUBuffer up = cw__upload_buffer(c, src, n);
+    wgpuCommandEncoderCopyBufferToBuffer(cw__cmd_encoder(c), up, 0, dst, off, n);
+    wgpuBufferRelease(up);
+  } else {
+    cw__cmd_submit(c);
+    wgpuQueueWriteBuffer(c->queue, dst, off, src, n);
+  }
   cw__pop_scope_async(c);
-  cw__cmd_done(c, n);
 }
 
 /* Write n bytes at off. Unaligned edges are merged with the current
@@ -5783,7 +5796,7 @@ cw_result cw_memcpy(void *dst, const void *src, size_t n) {
     WGPUCommandEncoder e = cw__cmd_encoder(c);
     wgpuCommandEncoderCopyBufferToBuffer(e, sa->buf, soff, da->buf, doff, n);
     cw__pop_scope_async(c);
-    cw__cmd_done(c, 0);
+    cw__cmd_done(c);
   } else { /* unaligned device to device: through the host, after a submit */
     if ((r = cw__cmd_prep(c, CW__CMD_SYNC, "an unaligned device to device copy")) != CW_SUCCESS) goto out;
     void *tmp = malloc(n);
@@ -5819,7 +5832,7 @@ cw_result cw_memset(void *dptr, int value, size_t n) {
       WGPUCommandEncoder e = cw__cmd_encoder(c);
       wgpuCommandEncoderClearBuffer(e, a->buf, off, n);
       cw__pop_scope_async(c);
-      cw__cmd_done(c, 0);
+      cw__cmd_done(c);
     } else {
       void *tmp = malloc(n);
       if (!tmp) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -6540,7 +6553,7 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
     }
     cw__release_groups(s, bg);
     cw__pop_scope_async(c);
-    cw__cmd_done(c, 0);
+    cw__cmd_done(c);
   }
   free(s);
   free(args);
@@ -7326,9 +7339,14 @@ static cw_result cw__copy_to(cw_context *c, const WGPUTexelCopyTextureInfo *ti, 
       WGPUCommandEncoder e = cw__cmd_encoder(c);
       wgpuCommandEncoderCopyBufferToTexture(e, &bi, &cp.tex, &cp.size);
       cw__pop_scope_async(c);
-      cw__cmd_done(c, 0);
+      cw__cmd_done(c);
     }
-  } else { /* staged with rows padded to 256, then copied in order */
+  } else if (!cw__cmd.program) { /* a queue write after the work before it */
+    cw__push_scope(c);
+    cw__cmd_submit(c);
+    wgpuQueueWriteTexture(c->queue, &cp.tex, src, cw__span(&cp, bpr, rpi), &lay, &cp.size);
+    cw__pop_scope_async(c);
+  } else { /* the program's encoder: staged with rows padded to 256, then copied */
     uint32_t pbpr = CW__ROUND_UP(cp.tight_bpr, 256);
     uint64_t n = (uint64_t)pbpr * cp.rows * cp.layers;
     unsigned char *tmp = n ? calloc(1, n) : NULL;
@@ -7348,7 +7366,6 @@ static cw_result cw__copy_to(cw_context *c, const WGPUTexelCopyTextureInfo *ti, 
       wgpuCommandEncoderCopyBufferToTexture(e, &bi, &cp.tex, &cp.size);
       wgpuBufferRelease(up);
       cw__pop_scope_async(c);
-      cw__cmd_done(c, n);
       free(tmp);
     }
   }
@@ -7396,7 +7413,7 @@ static cw_result cw__copy_from(cw_context *c, void *dst, const WGPUTexelCopyText
       WGPUCommandEncoder e = cw__cmd_encoder(c);
       wgpuCommandEncoderCopyTextureToBuffer(e, &cp.tex, &bi, &cp.size);
       cw__pop_scope_async(c);
-      cw__cmd_done(c, 0);
+      cw__cmd_done(c);
     }
     pthread_mutex_unlock(&c->lock);
     return r;
@@ -8286,7 +8303,7 @@ cw_result cw__draw_finish(void) {
   } else {
     r = cw__draw(c, mode, cw__cmd.rp, NULL, NULL, cfg);
   }
-  if (r == CW_SUCCESS && mode != 1 && targets) cw__cmd_done(c, 0);
+  if (r == CW_SUCCESS && mode != 1 && targets) cw__cmd_done(c);
   pthread_mutex_unlock(&c->lock);
   return r;
 }
@@ -8356,7 +8373,7 @@ cw_result cw_arena_allocator_reset(const cw_arena_allocator *a) {
     wgpuCommandEncoderCopyBufferToBuffer(e, t, 0, s->buf, off, 4);
     wgpuBufferRelease(t);
     cw__pop_scope_async(c);
-    cw__cmd_done(c, 0);
+    cw__cmd_done(c);
   }
   pthread_mutex_unlock(&c->lock);
   return r;
