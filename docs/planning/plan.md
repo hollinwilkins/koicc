@@ -1,7 +1,7 @@
 # CWUA Plan
 
-**Last updated:** 2026-12-09
-**Status:** M1–M16 are planned and built. M17 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Last updated:** 2026-12-10
+**Status:** M1–M16 are planned and built. M17 is planned, not built. M18 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -29,7 +29,8 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M14: Inline WGSL](#m14-inline-wgsl)
   - [M15: SIMD vector math on the host](#m15-simd-vector-math-on-the-host)
   - [M16: Single-header cwua.h](#m16-single-header-cwuah)
-  - [M17: Release packaging and public documentation](#m17-release-packaging-and-public-documentation)
+  - [M17: Raw WebGPU textures and samplers](#m17-raw-webgpu-textures-and-samplers)
+  - [M18: Release packaging and public documentation](#m18-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -169,9 +170,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M17 in order](diagrams/phases.svg)
+![Milestones M1 to M18 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M17 are the former backlog, in the order agreed (User); M14, M15 and M16 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M18 are the former backlog, in the order agreed (User); M14, M15, M16 and M17 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -491,7 +492,46 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M15.
 
-### M17: Release packaging and public documentation
+### M17: Raw WebGPU textures and samplers
+
+**Goal:** kernels and shaders take WebGPU's own `WGPUTextureView` and `WGPUSampler`, which the program creates and owns, by default. A higher-level, opt-in texture API is built on top of those raw types (User).
+
+**Scope**
+
+- **Low-level API, the default** (User): raw WebGPU types everywhere.
+  - A texture parameter is a `WGPUTextureView` and a sampler parameter is a `WGPUSampler`. An attribute on the parameter gives the WGSL type (User; spellings Claude → User):
+    - `cw_texture_type(dim, sample)`. `dim` is `1d`, `2d`, `2d_array`, `cube`, `cube_array`, `3d` or `2d_ms`. `sample` is `f32`, `i32`, `u32` or `depth`.
+    - `cw_storage_texture_type(dim, format)` or `cw_storage_texture_type(dim, format, access)`. Without `access`, it is inferred from the uses, as today (Claude).
+    - `cw_sampler_type(filtering | nonfiltering | comparison)`. A sampler parameter without the attribute is a filtering sampler.
+  - A `WGPUTextureView` parameter without `cw_texture_type` or `cw_storage_texture_type` is a compile error (Claude → User), since CWUA can't guess a texture's dimension.
+  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(cw_get_device(), …)`) and releases them. Destroying the context doesn't touch them. `cw_texture_wrap`, `cw_texture_get_texture` and the context's texture list go.
+  - Copies take WebGPU's types: `cw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *dst, const WGPUExtent3D *size, const void *src, …)` and `cw_memcpy_from_texture`. CWUA still infers whether the pointer is host or device memory, and reads into host memory block, as with `cw_memcpy` (Claude).
+  - Render-pass attachments take a `WGPUTextureView` with its format and sample count (User). The `texture` field of `cw_color_attachment` goes.
+- **Layouts without queries** (Claude). WebGPU can't report a view's format or dimension, or a sampler's type, so bind group layouts come from the shader:
+  - Depth, signed and unsigned textures come from the parameter's type.
+  - A float texture is filterable when the shader samples it, and unfilterable when it only loads from it or samples it only with a `nonfiltering` sampler.
+  - The sampler's binding type comes from its attribute. A filtering slot also accepts a sampler that doesn't filter.
+- **Errors for raw views** (Claude → User). CWUA can't check a raw view against its parameter, so a mismatch is a WebGPU validation error, reported at the next synchronizing call. With `CWUA_VALIDATE=1`, the runtime wraps bind-group creation in WebGPU error scopes and adds the kernel or shader and the parameter name to the message.
+- **High-level API, opt-in** (User; shape Claude → User):
+  - `cw_texture` is a value struct with public raw handles: `typedef struct cw_texture { WGPUTexture texture; WGPUTextureView view; } cw_texture;`. The program passes `tex.view` to kernels, shaders and render passes, and `tex.texture` to WebGPU.
+  - `cw_texture_create(&desc, &tex)` keeps today's defaults (usage flags, mip and layer counts, format features). `cw_texture_view` (mip levels, layers, format) returns another `cw_texture` sharing the storage. `cw_texture_destroy` releases both handles.
+  - Whole-region copies to and from a `cw_texture` stay as simple as today's (Claude, Tentative: names such as `cw_texture_write` and `cw_texture_read`).
+  - Typedef shorthands name the WGSL type, as today: `cw_texture2d`, `cw_itexture2d`, `cw_depth_texture_cube`, `cw_storage_texture2d` with `__texture_format__`, `cw_sampler`, `cw_sampler_comparison`, plus a new `cw_sampler_nonfiltering` (User). Each is a `WGPUTextureView` or `WGPUSampler` with the matching attribute, so one kernel can mix both spellings (User).
+  - `cw_sampler_create` returns a `WGPUSampler` with CWUA's defaults (a zero `lodMaxClamp` means 32, a zero `maxAnisotropy` means 1). Samplers need no other high-level object (Claude).
+- **The registry** (Claude → User) is how the high-level API works, and programs never see it. The runtime records every view that a `cw_texture` hands out, with its texture's metadata, and removes the record when it releases the view, so a reused pointer can't match a stale record. When a recorded view is an argument:
+  - CWUA checks it against the parameter and names the parameter in errors, as today;
+  - it binds a view of the shape the parameter needs from its cache instead, for example a cube view of a 6-layer texture or the depth-only view of a depth-stencil texture (User);
+  - as a render attachment, its format and sample count can be left out (User).
+  
+  Views the program made itself are never recorded and pass through untouched.
+- **Builtins** such as `cw_texture_cube_sample` accept either spelling. The device pass checks the attribute, so calling a cube function on a parameter declared 2D is a compile error (Claude → User).
+- **Tests:** the texture, sampler, render-pass and copy tests run with raw WebGPU objects and with `cw_texture`, including mixed spellings, a cube and a depth-only view swapped in by the registry, a non-filtering sampler of an `r32float` texture, the compile errors (a missing attribute, a builtin of the wrong shape) and a `CWUA_VALIDATE=1` error naming its parameter. `examples/basics/triangle.c` uses the high-level API, and a new example draws with raw WebGPU objects.
+
+**Done when:** every texture and sampler feature works through raw WebGPU types and through `cw_texture`, on native, wasm and both browsers, and the tests above pass.
+
+**Depends on:** M16.
+
+### M18: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
@@ -894,6 +934,7 @@ Both forms (Claude → User):
 - **Functions** are `cw_<type>_<op>` with WGSL's semantics (`cw_texture2d_sample`, `cw_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude).
 - **Handles cannot be stored or copied.** They are passed by name to kernels, shaders and device functions (Claude).
 - **Host API:** `cw_texture_create`, `_wrap`, `_view` (mip levels, layers, format) and `_destroy`; `cw_memcpy_to_texture` and `cw_memcpy_from_texture` from host or device memory; `cw_sampler_create` taking a `WGPUSamplerDescriptor`.
+- **M17 replaces this host side** with raw `WGPUTextureView` and `WGPUSampler` arguments and an opt-in `cw_texture` built on them ([M17](#m17-raw-webgpu-textures-and-samplers)).
 
 #### Graphics bindings
 
