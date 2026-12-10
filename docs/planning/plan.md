@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M7 are planned and built. M8 (browser validation) is planned, with one open question.
+**Status:** M1–M8 are planned and built. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -300,7 +300,7 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 | ID | Investigation |
 |---|---|
-| I6.1 | Do GPU driver compilers reassociate CWUA's polynomial and range-reduction code enough to break the bounds? Measure on NVIDIA and lavapipe now, and on more vendors in M8. |
+| I6.1 | Do GPU driver compilers reassociate CWUA's polynomial and range-reduction code enough to break the bounds? Measure on NVIDIA and lavapipe now, and on more vendors in M8. Result: they do (fixed by the opaque zero); in M8 the bounds held in Chrome and Firefox on the RTX 2080, a second compiler stack (Naga). No other vendors are available. |
 
 ### M7: Graphics
 
@@ -316,17 +316,17 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 **Goal:** confirm the wasm build in real browsers (User: a separate milestone after graphics).
 
-**Scope:** run the test suite and samples in Chrome, Firefox and Safari. Measure math bounds on each browser's GPU stack (I6.1). Document what doesn't work.
+**Scope:**
+- Run the test suite and samples in Chrome and Firefox, current stable only, automatically and on real GPUs (User).
+- Safari is not tested: there is no macOS CI runner (User).
+- Measure math bounds on each browser's GPU stack (I6.1).
+- Document what doesn't work.
 
-**Done when:** all three browsers pass, or remaining gaps are documented with workarounds.
+**When the tests run:** on pull requests labeled `gfx` (User), on the Linux CI machine with the RTX 2080.
+
+**Done when:** both browsers pass, or remaining gaps are documented with workarounds.
 
 **Depends on:** M7.
-
-**Open questions**
-
-| ID | Question |
-|---|---|
-| Q8.1 | How should browser tests run: automated (for example Playwright with real GPUs), or manually on a test page? Which browser versions are the minimum? |
 
 ### Later
 
@@ -743,13 +743,18 @@ Both forms (Claude → User):
 
 The [binding model](#binding-model-and-aliasing) carries over, per stage (Claude):
 - Group 0 holds the vertex shader's buffers and its argument block, and group 1 its textures and samplers. Groups 2 and 3 hold the fragment shader's. Kernels use groups 0 and 1.
-- Shaders always take their argument block in a uniform buffer.
+- Shaders always take their argument block in a uniform buffer, or a read-only storage buffer for structs and arrays where WGSL `uniform_buffer_standard_layout` is missing (Firefox).
 - A buffer binding is read-only when every parameter bound to it points to const.
 - `cwua_malloc` buffers can also be vertex, index and indirect buffers.
 
 ### Browser validation
 
-Covered by [M8](#m8-browser-validation). Until then, node with Dawn's `webgpu` package is the wasm test environment (User).
+Covered by [M8](#m8-browser-validation). Node with Dawn's `webgpu` package is the everyday wasm test environment (User). The same tests run in headless Chrome and Firefox on the GPU, on pull requests labeled `gfx` (User).
+
+- Chrome (Dawn) passes everything with JSPI and with Asyncify.
+- Firefox (wgpu and Naga) passes everything with three workarounds in CWUA: arguments in a storage buffer (no `uniform_buffer_standard_layout`); a trailing `return` after infinite loops (Naga's return rule); and `CWUA_ERROR_UNSUPPORTED` for vertex formats it lacks (`snorm10-10-10-2`).
+- Chrome runs unsandboxed and restricted to 127.0.0.1, because its sandbox cannot start on the CI machine without root (Claude → User).
+- Safari is not tested (User).
 
 ---
 
@@ -760,7 +765,7 @@ Covered by [M8](#m8-browser-validation). Until then, node with Dawn's `webgpu` p
 | [R1](../research/r1-toolchain.md) | Plugin and driver feasibility | Complete, spike run |
 | [R2](../research/r2-ast-to-wgsl.md) | AST → WGSL translation | Complete, verified in Tint |
 | [R3](../research/r3-kernel-abi.md) | Kernel ABI | Complete, measured on hardware |
-| [R4](../research/r4-sync-wasm.md) | Synchronous semantics on native and wasm | Complete; real-browser test deferred to M8 |
+| [R4](../research/r4-sync-wasm.md) | Synchronous semantics on native and wasm | Complete; tested in Chrome and Firefox in M8 |
 | [R5](../research/r5-device-stdlib.md) | Device standard library | Complete |
 | [R6](../research/r6-graphics.md) | Graphics integration | Complete; decided in M7 |
 

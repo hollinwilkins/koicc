@@ -6,7 +6,8 @@
 #define RT_ALIGN 256u   /* alignment of device addresses */
 #define RT_GAP 4096u    /* unused space between allocations, so a pointer
                            one past the end never lands in the next one */
-#define ROUND_UP(x, a) (((x) + (a) - 1) & ~((uintptr_t)(a) - 1))
+/* In the type of x: a uintptr_t mask would truncate 64-bit sizes on wasm32. */
+#define ROUND_UP(x, a) (((x) + (a) - 1) / (a) * (a))
 
 rt_alloc *rt_lookup(cwua_context *c, const void *p, size_t *offset) {
   uintptr_t a = (uintptr_t)p;

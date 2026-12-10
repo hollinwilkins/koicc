@@ -191,10 +191,14 @@ cwua_result rt_resolve_stage(cwua_context *c, const cwua__kernel *k, void *const
     ++nh;
   }
   /* Argument block: immediates when supported and it fits, else a uniform
-   * buffer. The two need different modules. */
+   * buffer. A struct or array passed by value needs the uniform buffer to
+   * have storage layout; without uniform_buffer_standard_layout (Firefox)
+   * the block goes in a read-only storage buffer instead. Each needs its
+   * own module. */
   s->imm = allow_imm && k->args_decl[0] && c->immediates && k->args_size <= c->limits.maxImmediateSize &&
            !(k->flags & CWUA__NO_IMMEDIATES);
-  if (keylen + 3 < sizeof s->key) strcat(s->key, s->imm ? ".i" : ".u");
+  s->args_storage = !s->imm && (k->flags & CWUA__UNIFORM_STD) && !c->std_uniform;
+  if (keylen + 3 < sizeof s->key) strcat(s->key, s->imm ? ".i" : s->args_storage ? ".s" : ".u");
   return CWUA_SUCCESS;
 }
 
@@ -250,6 +254,42 @@ static void release_module(rt_module *m) {
   free(m);
 }
 
+/* Appends the compiler's error messages to the error string. Some
+ * implementations (Firefox) leave them out of the validation error. */
+static void on_compilation_info(WGPUCompilationInfoRequestStatus status, const WGPUCompilationInfo *info,
+                                void *ud1, void *ud2) {
+  (void)ud2;
+  if (status != WGPUCompilationInfoRequestStatus_Success || !info) return;
+  char *buf = ud1;
+  size_t len = strlen(buf);
+  for (size_t i = 0; i < info->messageCount && len + 1 < 1024; ++i) {
+    const WGPUCompilationMessage *msg = &info->messages[i];
+    if (msg->type != WGPUCompilationMessageType_Error || !msg->message.data) continue;
+    char text[512];
+    snprintf(text, sizeof text, "%.*s",
+             (int)(msg->message.length == WGPU_STRLEN ? strlen(msg->message.data) : msg->message.length),
+             msg->message.data);
+    if (strstr(cwua_get_error_string(), text)) continue; /* already in the validation error */
+    len += snprintf(buf + len, 1024 - len, "\n  line %llu: %s", (unsigned long long)msg->lineNum, text);
+    if (len >= 1024) len = 1023;
+  }
+}
+
+static void add_compilation_info(cwua_context *c, WGPUShaderModule mod) {
+  if (!mod) return;
+  char buf[1024] = "";
+  WGPUCompilationInfoCallbackInfo ci = WGPU_COMPILATION_INFO_CALLBACK_INFO_INIT;
+  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.callback = on_compilation_info;
+  ci.userdata1 = buf;
+  rt_wait(c, wgpuShaderModuleGetCompilationInfo(mod, ci));
+  if (buf[0]) {
+    char err[2048];
+    snprintf(err, sizeof err, "%s%s", cwua_get_error_string(), buf);
+    rt_fail(CWUA_ERROR_INVALID_KERNEL, "%s", err);
+  }
+}
+
 /* Finds or creates the module (and for kernels the pipeline). Caller holds
  * the context lock. */
 rt_module *rt_get_module(cwua_context *c, rt_stage *s, cwua_result *r) {
@@ -284,12 +324,6 @@ rt_module *rt_get_module(cwua_context *c, rt_stage *s, cwua_result *r) {
                  k->name);
     return NULL;
   }
-  if ((flags & CWUA__UNIFORM_STD) && !s->imm && !c->std_uniform) {
-    *r = rt_fail(CWUA_ERROR_UNSUPPORTED,
-                 "%s %s takes a struct or array by value, which needs WGSL uniform_buffer_standard_layout", what(k),
-                 k->name);
-    return NULL;
-  }
   char *wgsl = rt_link_module(s);
   if (!wgsl) {
     *r = CWUA_ERROR_INVALID_KERNEL;
@@ -321,7 +355,7 @@ rt_module *rt_get_module(cwua_context *c, rt_stage *s, cwua_result *r) {
     WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
     x.binding = s->nbind;
     x.visibility = vis;
-    x.buffer.type = WGPUBufferBindingType_Uniform;
+    x.buffer.type = s->args_storage ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Uniform;
     e[ne++] = x;
   }
   rt_push_scope(c);
@@ -376,12 +410,15 @@ rt_module *rt_get_module(cwua_context *c, rt_stage *s, cwua_result *r) {
     pd.compute.entryPoint = RT_SV("cw_main");
     m->pipe = wgpuDeviceCreateComputePipeline(c->device, &pd);
     wgpuPipelineLayoutRelease(pl);
-    wgpuShaderModuleRelease(m->mod);
-    m->mod = NULL;
   }
   char msg[256];
   snprintf(msg, sizeof msg, "%s %s (%s): WGSL module rejected", what(k), k->name, k->source);
   *r = rt_pop_scope_now(c, CWUA_ERROR_INVALID_KERNEL, msg);
+  if (*r == CWUA_ERROR_INVALID_KERNEL) add_compilation_info(c, m->mod);
+  if (k->stage == CWUA__STAGE_COMPUTE) {
+    wgpuShaderModuleRelease(m->mod);
+    m->mod = NULL;
+  }
   free(wgsl);
   if (*r != CWUA_SUCCESS) {
     release_module(m);
@@ -410,7 +447,7 @@ void rt_make_groups(cwua_context *c, rt_stage *s, rt_module *m, WGPUBindGroup ou
   if (k->args_decl[0] && !s->imm) {
     WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
     bd.size = k->args_size;
-    bd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+    bd.usage = (s->args_storage ? WGPUBufferUsage_Storage : WGPUBufferUsage_Uniform) | WGPUBufferUsage_CopyDst;
     *ub = wgpuDeviceCreateBuffer(c->device, &bd);
     wgpuQueueWriteBuffer(c->queue, *ub, 0, s->args, k->args_size);
     WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;

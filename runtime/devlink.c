@@ -375,7 +375,8 @@ char *rt_link_module(const rt_stage *s) {
   if (k->args_decl[0]) {
     sb_puts(&b, k->args_decl);
     if (s->imm) sb_puts(&b, "var<immediate> cw_args: CwArgs;\n");
-    else sb_printf(&b, "@group(%u) @binding(%u) var<uniform> cw_args: CwArgs;\n", g, s->nbind);
+    else sb_printf(&b, "@group(%u) @binding(%u) var<%s> cw_args: CwArgs;\n", g, s->nbind,
+                   s->args_storage ? "storage, read" : "uniform");
   }
   sb_puts(&b, k->handles_decl);
   if (k->stage == CWUA__STAGE_COMPUTE) {

@@ -6,6 +6,9 @@
  * launch's, finds or creates the render pipeline for the shaders' modules,
  * the pass's formats and the config's state, and records the draw. */
 #include "rt.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -279,6 +282,42 @@ static WGPUVertexFormat vertex_format(const char *name) {
   return (WGPUVertexFormat)0;
 }
 
+#ifdef __EMSCRIPTEN__
+/* Browsers that predate a vertex format throw a TypeError from
+ * createRenderPipeline (Firefox 162: snorm10-10-10-2). Probe each format
+ * once with a throwaway pipeline inside an error scope. */
+EM_JS(int, cwua__js_vertex_format_ok, (WGPUDevice dev, const char *name), {
+  var d = WebGPU.getJsObject(dev);
+  var ok = 1;
+  d.pushErrorScope("validation");
+  try {
+    d.createRenderPipeline({layout: "auto", vertex: {module: d.createShaderModule({code: ""}), buffers: [
+      {arrayStride: 16, attributes: [{format: UTF8ToString(name), offset: 0, shaderLocation: 0}]}]}});
+  } catch (e) {
+    ok = 0;
+  }
+  d.popErrorScope();
+  return ok;
+});
+static int vertex_format_ok(cwua_context *c, WGPUVertexFormat f) {
+  static signed char known[sizeof k_vformats / sizeof *k_vformats];
+  if (f < 1 || f > sizeof known) return 1;
+  if (!known[f - 1]) {
+    char js[32];
+    snprintf(js, sizeof js, "%s", k_vformats[f - 1]);
+    for (char *q = js; *q; ++q)
+      if (*q == '_') *q = '-';
+    known[f - 1] = cwua__js_vertex_format_ok(c->device, js) ? 1 : -1;
+  }
+  return known[f - 1] > 0;
+}
+#else
+static int vertex_format_ok(cwua_context *c, WGPUVertexFormat f) {
+  (void)c, (void)f;
+  return 1;
+}
+#endif
+
 static int blendable(cwua_context *c, WGPUTextureFormat f) {
   const rt_format *i = rt_format_info(f);
   if (!i) return 1;
@@ -354,6 +393,11 @@ static WGPURenderPipeline get_render_pipeline(cwua_context *c, cwua_render_pass 
       WGPUVertexAttribute *a = &va[nva++];
       memset(a, 0, sizeof *a);
       a->format = vertex_format(p->attrs[j].format);
+      if (!vertex_format_ok(c, a->format)) {
+        *r = rt_fail(CWUA_ERROR_UNSUPPORTED, "shader %s: vertex format %s is not supported here", vk->name,
+                     p->attrs[j].format);
+        return NULL;
+      }
       a->offset = p->attrs[j].offset;
       a->shaderLocation = p->attrs[j].location;
       l->attributeCount++;

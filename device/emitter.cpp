@@ -2098,6 +2098,17 @@ public:
     if (Cond && !alwaysTrue(Cond)) return false;
     return !hasBreak(Body);
   }
+  // Does S end in a return on every path, by Naga's rule (Firefox): only
+  // return statements, blocks and if/else count, not infinite loops, which
+  // WGSL's behavior analysis accepts. Functions get a trailing zero return
+  // unless this holds.
+  static bool endsInReturn(const Stmt *S) {
+    if (isa_and_nonnull<ReturnStmt>(S)) return true;
+    if (auto *CS = dyn_cast_or_null<CompoundStmt>(S)) return !CS->body_empty() && endsInReturn(CS->body_back());
+    if (auto *I = dyn_cast_or_null<IfStmt>(S)) return I->getElse() && endsInReturn(I->getThen()) && endsInReturn(I->getElse());
+    if (auto *A = dyn_cast_or_null<AttributedStmt>(S)) return endsInReturn(A->getSubStmt());
+    return false;
+  }
   bool alwaysTrue(const Expr *E) {
     bool B;
     return !E->HasSideEffects(Ctx) && E->EvaluateAsBooleanCondition(B, Ctx) && B;
@@ -2491,7 +2502,7 @@ public:
                        ")" + (RT.empty() ? "" : " -> " + RT) + " {" + CurMark + "\n";
     Lines B;
     body(FD->getBody(), 1, B);
-    if (!RT.empty() && !terminates(FD->getBody())) B.push_back("  return " + RT + "();");
+    if (!RT.empty() && !endsInReturn(FD->getBody())) B.push_back("  return " + RT + "();");
     Out.Items.push_back({N, joinDeps(), Head + Prologue + join(B) + "}\n", CurFlags});
     if (FD->getFormalLinkage() == Linkage::External) Out.DefinedExtern.insert(FD->getName().str());
     FnBuiltins[CurFn] = CurBuiltins;
@@ -2899,7 +2910,7 @@ public:
       }
       if (!RT.empty()) K.RetCType = stubType(RQ, L);
       SP.EntryFn = "fn cw_entry(" + InParam + ")" + (RT.empty() ? "" : " -> " + RT) + " {\n" + Prologue + join(B);
-      if (!RT.empty() && !terminates(FD->getBody())) SP.EntryFn += "  return " + RT + "();\n";
+      if (!RT.empty() && !endsInReturn(FD->getBody())) SP.EntryFn += "  return " + RT + "();\n";
       SP.EntryFn += "}\n";
       Shaders[K.Name] = SP;
     }

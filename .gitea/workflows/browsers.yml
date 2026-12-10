@@ -1,0 +1,28 @@
+# Runtime tests in headless Chrome and Firefox (current stable) on the
+# runner's GPU, for pull requests labeled gfx. Labeling a pull request runs
+# it; later pushes to a labeled pull request run it again.
+name: browsers
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+jobs:
+  browsers:
+    if: contains(github.event.pull_request.labels.*.name, 'gfx')
+    runs-on: linux-gpu
+    steps:
+      - name: Check out (plain git; no Node.js on the host for JS actions)
+        run: |
+          git init -q .
+          git -c http.extraHeader="Authorization: token ${{ gitea.token }}" \
+            fetch -q --depth 1 "${{ gitea.server_url }}/${{ gitea.repository }}.git" "${{ gitea.sha }}"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
+      - name: Dependencies (shared cache in ~/.cache/cwua-deps)
+        run: tools/fetch-deps.sh llvm zstd dawn emsdk node browsers
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCWUA_BROWSER_TESTS=ON
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+      - name: Test
+        run: cd build && ctest -L browser -j 6 --output-on-failure

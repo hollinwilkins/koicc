@@ -23,10 +23,12 @@ int main(void) {
   /* Adapter selection errors. */
   setenv("CWUA_ADAPTER", "bogus", 1);
   EXPECT(CWUA_ERROR_INVALID_VALUE, cwua_init_default(NULL));
+#ifndef __EMSCRIPTEN__ /* browsers choose their own drivers and may have a CPU fallback */
   setenv("CWUA_ADAPTER", "cpu", 1);
   setenv("VK_DRIVER_FILES", "/nonexistent/icd.json", 1); /* no Vulkan drivers at all */
   EXPECT(CWUA_ERROR_NO_DEVICE, cwua_init_default(NULL));
   unsetenv("VK_DRIVER_FILES");
+#endif
   unsetenv("CWUA_ADAPTER");
   EXPECT(CWUA_ERROR_INVALID_VALUE, cwua_context_create(NULL, NULL));
 

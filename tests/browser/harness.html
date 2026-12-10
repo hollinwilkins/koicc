@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- Runs an Emscripten-built CWUA test program (prog.mjs, -sENVIRONMENT=web)
+     in a real browser, for tests/runner.py --browser. The runner serves this
+     directory and env.json (the program's environment). The page posts
+     {status, output, wgsl} to /result when the program exits or fails;
+     wgsl holds the modules the runtime dumped to /wgsl in the in-memory
+     file system, for the runner to validate with tint. -->
+<meta charset="utf-8">
+<title>cwua test</title>
+<script type="module">
+const output = [];
+let mod = null, done = false;
+
+async function finish(status) {
+  if (done) return;
+  done = true;
+  const wgsl = {};
+  try {
+    for (const n of mod.FS.readdir('/wgsl'))
+      if (n.endsWith('.wgsl')) wgsl[n] = mod.FS.readFile('/wgsl/' + n, { encoding: 'utf8' });
+  } catch (e) {}
+  await fetch('/result', { method: 'POST', body: JSON.stringify({ status, output: output.join('\n'), wgsl }) });
+}
+
+function fail(e) {
+  if (e && e.name === 'ExitStatus') return finish(e.status);
+  output.push(String(e) + (e && e.stack ? '\n' + e.stack : ''));
+  finish(1);
+}
+addEventListener('error', (ev) => fail(ev.error || ev.message));
+addEventListener('unhandledrejection', (ev) => fail(ev.reason));
+
+try {
+  if (!navigator.gpu) throw new Error('navigator.gpu is not available');
+  const env = await (await fetch('env.json')).json();
+  const { default: factory } = await import('./prog.mjs');
+  await factory({
+    print: (s) => output.push(s),
+    printErr: (s) => output.push(s),
+    preRun: [(m) => { mod = m; Object.assign(m.ENV, env); m.FS.mkdir('/wgsl'); }],
+    onExit: (c) => finish(c),
+  });
+} catch (e) {
+  fail(e);
+}
+</script>
