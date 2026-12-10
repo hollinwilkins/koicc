@@ -4550,7 +4550,23 @@ static int cw__select_lavapipe(void) {
   return cw__cpu_by_env;
 }
 
+/* Serializes device creation and teardown across contexts. The NVIDIA
+ * Vulkan driver (620.x) can deadlock when vkDestroyDevice runs concurrently
+ * on several threads while Vulkan-using threads exit, and the Vulkan loader
+ * can crash in vkGetDeviceProcAddr (or corrupt a mutex) when one thread
+ * creates a device while another destroys one. Both are rare and cost
+ * nothing to avoid. */
+static pthread_mutex_t cw__device_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static cw_result cw__init_default(cw_context **out);
 cw_result cw_init_default(cw_context **out) {
+  pthread_mutex_lock(&cw__device_lock);
+  cw_result r = cw__init_default(out);
+  pthread_mutex_unlock(&cw__device_lock);
+  return r;
+}
+
+static cw_result cw__init_default(cw_context **out) {
   WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   ao.powerPreference = WGPUPowerPreference_HighPerformance;
   const char *sel = getenv("CWUA_ADAPTER");
@@ -4688,12 +4704,6 @@ cw_result cw_context_create(WGPUDevice device, cw_context **out) {
 
 WGPUDevice cw_context_get_device(cw_context *c) { return c ? c->device : NULL; }
 
-/* Serializes instance/device teardown across contexts. The NVIDIA Vulkan
- * driver (620.x) can deadlock when vkDestroyDevice runs concurrently on
- * several threads while Vulkan-using threads exit; serializing teardown
- * avoids it at negligible cost. */
-static pthread_mutex_t cw__teardown_lock = PTHREAD_MUTEX_INITIALIZER;
-
 void cw_context_destroy(cw_context *c) {
   if (!c) return;
   if (c->host) {
@@ -4710,7 +4720,7 @@ void cw_context_destroy(cw_context *c) {
   cw__tls_ctx = c;
   cw_device_synchronize();
   cw__tls_ctx = prev == c ? NULL : prev;
-  pthread_mutex_lock(&cw__teardown_lock);
+  pthread_mutex_lock(&cw__device_lock);
   pthread_mutex_lock(&c->lock);
   c->destroying = 1;
   cw__cmd_drop_all(c);
@@ -4728,7 +4738,7 @@ void cw_context_destroy(cw_context *c) {
   wgpuInstanceRelease(c->instance);
   cw__release_va(c);
   pthread_mutex_unlock(&c->lock);
-  pthread_mutex_unlock(&cw__teardown_lock);
+  pthread_mutex_unlock(&cw__device_lock);
   pthread_mutex_destroy(&c->lock);
   free(c);
 }
