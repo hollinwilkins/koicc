@@ -6,14 +6,14 @@ where it lives. Entries are grouped by milestone. Findings from the plan's
 investigations are listed too.
 
 Tags: **(Claude)** decided during execution; **(Finding)** measured or
-discovered.
+discovered; **(User)** decided in the review after M6.
 
 ## M1: Toolchain foundation
 
 ### Build and dependencies
 
 1. **The whole project builds with the pinned Clang 21.1.8 by default** (Finding → Claude). The LLVM release's static libraries are LTO bitcode, not machine code, so `cwua-device` can only be linked by the matching Clang and lld. Building everything with that Clang was simpler than mixing compilers. `CC`/`CXX` or `-DCMAKE_C_COMPILER` still override. (`CMakeLists.txt`)
-2. **lld wrapper** (Finding → Claude). The release's `ld.lld` needs `libxml2.so.2`, but Ubuntu 26.04 only ships `libxml2.so.16`. `tools/fetch-deps.sh llvm` creates `cwua-ld/ld.lld` in the LLVM directory, which runs lld with a `libxml2.so.2` symlink pointing at the system library. lld only uses libxml2 for Windows manifests. It is hacky; the alternative is building libxml2 2.13 in `fetch-deps.sh`.
+2. **lld wrapper** *(superseded by R8)* (Finding → Claude). The release's `ld.lld` needs `libxml2.so.2`, but Ubuntu 26.04 only ships `libxml2.so.16`. `tools/fetch-deps.sh llvm` creates `cwua-ld/ld.lld` in the LLVM directory, which runs lld with a `libxml2.so.2` symlink pointing at the system library. lld only uses libxml2 for Windows manifests. It is hacky; the alternative is building libxml2 2.13 in `fetch-deps.sh`.
 3. **Static zstd 1.5.7** is built by `tools/fetch-deps.sh zstd`, because LLVM's static libraries need it and no static zstd is installed (Claude).
 4. **I1.2 result** (Finding): standalone `cwua-device` is 45 MB (39 MB stripped). Its only shared libraries are libc, libm, libstdc++, libgcc_s and libz. It needs no system LLVM. The LTO link takes about 55 s on this machine.
 5. **I1.1** passed (recorded earlier). The plugin form is tested in CI against Ubuntu's `clang-21` (`plugin.saxpy` test).
@@ -188,7 +188,7 @@ discovered.
     - user structs mark the kernel as needing uniform_buffer_standard_layout. A device without it gets `CWUA_ERROR_UNSUPPORTED` at launch unless immediates are used;
     - `_Bool` parameters are rejected.
 18. **Kernel ABI 2** (Claude): items and kernels carry flags (`CWUA__F16`, `CWUA__NO_IMMEDIATES`, `CWUA__UNIFORM_STD`). Objects built for ABI 1 are refused with a message to rebuild.
-19. **Vector and matrix API naming** (Claude → User): functions are named `cwua_<op>_<type>` (`cwua_add_float4`, `cwua_dot_int3`, `cwua_mul_float4x4_float4`) rather than the plan's `cwua_add4`/`cwua_dot3`, because float, int, uint and half vectors share each arity. The type-generic macros are `cwua_<op>` (`cwua_add`, `cwua_mul` for vectors, m·v and m·m).
+19. **Vector and matrix API naming** *(superseded by R5)* (Claude → User): functions are named `cwua_<op>_<type>` (`cwua_add_float4`, `cwua_dot_int3`, `cwua_mul_float4x4_float4`) rather than the plan's `cwua_add4`/`cwua_dot3`, because float, int, uint and half vectors share each arity. The type-generic macros are `cwua_<op>` (`cwua_add`, `cwua_mul` for vectors, m·v and m·m).
     - Vector operations: make, splat, add, sub, mul, div, scale, neg, abs, min, max, clamp and dot. Float and half vectors also have length, normalize, lerp and cross.
     - Matrices are float 2x2, 3x3 and 4x4 only (no half or non-square). They have make, identity, mul and transpose.
     - Components are `.x .y .z .w`. Matrix columns are `m.c[i]`, initialized as `{{c0, c1, …}}`.
@@ -227,7 +227,7 @@ discovered.
 4. **Addresses of locals** (Claude): a local or parameter whose address is taken anywhere in the function is emitted as `array<T, 1>`. This makes `divmod(a, b, &q, &r)` and `swap(&x, &y)` work. `&workgroup_scalar` is allowed (for atomics) but cannot be passed to a function, because there is nothing to index; use a one-element array.
 5. **Rejected pointer forms** (Claude), each with its own message: null pointers and null checks, pointer casts (including `void *`), pointers to struct fields (`&s->a`), pointers into arrays inside structs and into nested arrays, functions returning pointers, pointers stored in arrays or structs, global pointer variables, string literals. A pointer whose initializer was rejected is marked bad, so later uses report nothing more.
 6. **Bytes and 16-bit buffers** (Claude): `char` and `short` buffers are `array<u32>` (or `array<atomic<u32>>`), and their offsets count bytes or halfwords. Loads are `extractBits` on the containing word, sign-extending for signed types. A byte view and a word view of one allocation share a binding, so mixing them works.
-7. **`char` and `short` are still not value types** (Claude → User): locals, parameters and return values of these types are errors ("use int or unsigned"). Byte values exist only inside expressions, held in an `i32`/`u32`, and conversions to `char`/`short` wrap as in C. So `unsigned char c = p[i];` must be written `unsigned c = p[i];`. This keeps the rule simple; allowing such locals as 32-bit variables that wrap on assignment would be easy if wanted.
+7. **`char` and `short` are still not value types** *(superseded by R6)* (Claude → User): locals, parameters and return values of these types are errors ("use int or unsigned"). Byte values exist only inside expressions, held in an `i32`/`u32`, and conversions to `char`/`short` wrap as in C. So `unsigned char c = p[i];` must be written `unsigned c = p[i];`. This keeps the rule simple; allowing such locals as 32-bit variables that wrap on assignment would be easy if wanted.
 8. **Packed types** (Claude): `cwua_uchar4`, `cwua_char4`, `cwua_ushort2` and `cwua_short2` in `<cwua/vec.h>` are one `u32` on the device. Their components are read with `extractBits` and assigned with `insertBits`. A component assignment is a read-modify-write of the word, which is not atomic; the header says so.
     - Functions: `cwua_make_<t>` (from components), `cwua_pack_<t>` (from `cwua_uint4`/`int4`/`uint2`/`int2`) and `cwua_unpack_<t>`. All keep the low bits of each value.
     - The arithmetic is plain shifts and masks, not `pack4xU8`, which would need a WGSL language feature.
@@ -272,8 +272,8 @@ discovered.
 6. **Bounds per function** (Claude): ≤ 1 ULP for `sqrtf`, `divf` and `hypotf`; ≤ 2 ULP for exp/exp2/expm1/log/log2/log10/log1p/pow and sin/cos/tan/sincos; ≤ 4 ULP for the rest. Inverse trig and hyperbolic functions count as "the rest", as the plan's wording allowed.
     - `lgammaf` is bounded only for x > 0: near its negative roots no fixed relative bound is achievable without special handling. It is still computed accurately in absolute terms there.
     - `roundf`, `fmodf`, `remainderf`, `nextafterf` and `fdimf` are exact.
-7. **`cwua_fast_*`** (Claude): device code uses WGSL built-ins (sqrt, rsqrt, div, trig, inverse trig, exp/exp2/log/log2/pow, hyperbolic). On the host these call the accurate functions, which satisfy WGSL's bounds, rather than libm, so the host never needs `-lm`.
-8. **`<math.h>` in device code** (Claude): `fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf ldexpf frexpf modff copysignf` and integer `abs` translate directly; `copysignf` uses bit operations. The double versions (`floor`) are errors that suggest the `f` version. Other math functions are errors naming `cwua_<name>f` (and `cwua_fast_<name>f`). `isnan` and friends point to `cwua_isnanf`, and `fma` is an error because WebGPU has no guaranteed fused multiply-add.
+7. **`cwua_fast_*`** *(superseded by R1–R3)* (Claude): device code uses WGSL built-ins (sqrt, rsqrt, div, trig, inverse trig, exp/exp2/log/log2/pow, hyperbolic). On the host these call the accurate functions, which satisfy WGSL's bounds, rather than libm, so the host never needs `-lm`.
+8. **`<math.h>` in device code** *(superseded by R1)* (Claude): `fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf ldexpf frexpf modff copysignf` and integer `abs` translate directly; `copysignf` uses bit operations. The double versions (`floor`) are errors that suggest the `f` version. Other math functions are errors naming `cwua_<name>f` (and `cwua_fast_<name>f`). `isnan` and friends point to `cwua_isnanf`, and `fma` is an error because WebGPU has no guaranteed fused multiply-add.
 9. **Unused `static` device functions are not compiled** (Claude): a `static` device function is translated only if emitted code calls it. Otherwise every file including `<cwua/math.h>` would translate and ship all of it. Errors in an unused static device function therefore go unreported, much like an uninstantiated C++ template.
 10. **Fixes found along the way** (Claude):
     - The recursion check could blame a function that wasn't recursive.
@@ -284,3 +284,33 @@ discovered.
     - `cwua_context_destroy` now holds a process-wide lock around Vulkan instance and device teardown. That gave 0 hangs in 120 runs.
     - The lock doesn't stop a user's own threads from exiting during teardown, so a narrower variant of this driver race may remain. Worth revisiting on a newer driver.
     - Every ctest test now defaults to a 300 s timeout, so a hang fails CI instead of blocking it.
+
+## Review revisions (after M6)
+
+Changes from reviewing this report. Entries marked superseded above point here.
+
+R1. **`<math.h>` in device code is fast by default** (User). The float functions compile to WGSL built-ins with WebGPU's accuracy (`sqrtf sinf cosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf expf exp2f logf log2f powf`), and the host uses libm as usual.
+   - Functions without a WGSL built-in call the `<cwua/math.h>` implementation: `expm1f log10f log1pf cbrtf hypotf erff erfcf tgammaf lgammaf`, and the exact `roundf fmodf remainderf nextafterf fdimf` (Claude). Formulas such as `exp(x) - 1` would lose all accuracy near 0, so these functions have no fast form.
+   - `<cwua.h>` includes `<cwua/math.h>` in device code, so these work without an extra include (Claude). One side effect: device code sees `cwua_safe_*` even if the file doesn't include `<cwua/math.h>`; the host compile then reports the missing include.
+   - `isnan isinf isfinite isnormal signbit` are bit tests (Claude). In device code `<cwua/math.h>` redefines them as Clang built-ins, because musl (Emscripten) defines them with double arithmetic. `sincosf` works too.
+   - Double versions and `fmaf` are still errors. Unsuffixed double constants also stay errors (User).
+   - Measured default accuracy (32768 samples): on the RTX 2080, `expf` 59 ULP (WebGPU allows 3 + 2|x|), `powf` 41, `logf` 2.5, `sqrtf` 0.9, `sinf` 3.3e-7 absolute on [−π, π]. lavapipe: `expf` 61, `powf` 36, `logf` 1.6, `sqrtf` 0.5.
+R2. **No range reduction for `sinf`/`cosf`/`tanf`** (User): they are WGSL's `sin`/`cos`/`tan`. WebGPU bounds them only on [−π, π]; programs needing more reduce the argument themselves or use `cwua_safe_sinf`.
+R3. **`cwua_fast_*` removed; the accurate functions are `cwua_safe_<name>f`** (User): `cwua_safe_sqrtf divf hypotf cbrtf expf exp2f expm1f logf log2f log10f log1pf powf sinf cosf sincosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf`.
+   - The exact functions and the classification functions no longer have `cwua_` names; use the `<math.h>` names (Claude).
+   - The opaque barrier (M6 #4) is now paid only by `cwua_safe_*` calls.
+   - There is no fast reciprocal square root (WGSL `inverseSqrt`) any more; it could come back as `cwua_float_rsqrt` if wanted.
+R4. **Confirmed unchanged** (User): M4 #12 (signed overflow in constants is an error), M4 #22 (barriers are device-only) and M6 #9 (unused static device functions are not compiled).
+R5. **Vector API naming `cwua_<type>_<op>`** (User): `cwua_float4_add`, `cwua_float3_cross`, `cwua_float4x4_identity`, `cwua_float4x4_mul` (m·m), `cwua_float4x4_mul_float4` (m·v), `cwua_uchar4_make/pack/unpack`. The generic macros stay `cwua_<op>`.
+   - Names that already follow the pattern are unchanged: `cwua_dim3_make`, `cwua_half_from_float`/`cwua_half_to_float`, `cwua_float_as_uint` and the other bit casts (Claude).
+   - Atomics keep C11's names (`cwua_atomic_fetch_min_explicit`), and math functions keep `<math.h>`'s (Claude).
+R6. **`char` and `short` locals** (User): they are held in an `i32`/`u32` that wraps on every assignment, `+=`, `++` and initialization, as in C.
+   - Parameters and return values work the same way (Claude).
+   - Still errors: taking their address, arrays of them, struct fields, kernel parameters, workgroup variables.
+   - Byte and 16-bit buffers are unchanged: plain stores are errors (User); `_Atomic` stores use the compare-exchange loop (M5 #11, kept after discussion).
+   - Test: `run/smallint.c`.
+R7. **`cwua_size` and `cwua_ptrdiff`** (User): `unsigned` and `int` typedefs in `<cwua.h>`, 32-bit on host and device, so they work in shared structs, buffers and kernel parameters. A pointer difference converts to `cwua_ptrdiff`.
+   - Where `size_t`, `ptrdiff_t`, `ssize_t`, `intptr_t` or `uintptr_t` is 64-bit, device code using it gets an error naming the replacement (Claude). On wasm32 they are 32-bit and work.
+   - Found while testing (unchanged from M5): inside a function, comparing two pointer parameters is an error even if every caller passes the same buffer, because each parameter is its own storage.
+R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxml2 2.13.9 (no Python, iconv, zlib or ICU) into the LLVM release's `lib/`, where the prebuilt `ld.lld` finds it through its `$ORIGIN/../lib` runpath. The wrapper and the system-library symlink are gone.
+   - This lld only links `cwua-device` when building CWUA. `cwuacc` links user programs with the host compiler.

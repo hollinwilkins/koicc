@@ -22,7 +22,8 @@ void k_bad(int *buf, float *fb, S *sb, unsigned char *bytes, short *halfs, _Atom
   c += takes((const int *)fb);                                   // expected-error {{pointer conversions are not supported}}
   bytes[0] = 1;                                                  // expected-error {{storing a single byte or 16-bit value is not supported}}
   halfs[1] += 2;                                                 // expected-error {{storing a single byte or 16-bit value is not supported}}
-  unsigned char uc = bytes[1];                                   // expected-error {{local variables of type 'unsigned char' are not supported}}
+  unsigned char uc = bytes[1];                                   // expected-error {{the address of a 'unsigned char' variable cannot be taken}}
+  (void)&uc;
   int x = *at;                                                   // expected-error {{plain access to an _Atomic object implies seq_cst}}
   *at = 3;                                                       // expected-error {{plain assignment to an _Atomic object implies seq_cst}}
   atomic_fetch_add(at, 1);                                       // expected-error {{only memory_order_relaxed is supported}}
@@ -31,7 +32,12 @@ void k_bad(int *buf, float *fb, S *sb, unsigned char *bytes, short *halfs, _Atom
   int d = (int)(buf < other);                                    // expected-error {{must point into the same array or buffer}}
   int e = (int)(p == 0);                                         // expected-error {{null pointers are not supported}}
   int *g = x ? buf : other;                                      // expected-error {{both pointers of '?:' must point into the same array}}
-  buf[0] = c + x + d + e + (int)(q - p) + (int)*f + *field + (int)arr[0] + *g;
+  ptrdiff_t pd = q - p;                                          // expected-error {{'ptrdiff_t' is 64-bit on this host, which device code does not support; use 'cwua_ptrdiff'}}
+  size_t sz = 4;                                                 // expected-error 2 {{use 'cwua_size'}}
+  cwua_ptrdiff ok_pd = q - p;
+  buf[0] = c + x + d + e + (int)(q - p) + (int)*f + *field + (int)arr[0] + *g + ok_pd;
+  (void)pd;
+  (void)sz;
   (void)uc;
   (void)wg_floats;
 }

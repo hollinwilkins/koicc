@@ -64,6 +64,22 @@ void k_pointers(const int *in, int *out, Pair *pairs, float *fout) {
 __compute__ cwua_workgroup_size(1, 1, 1)
 void k_offset(const int *in, int *out) { out[0] = in[0] + in[1]; }
 
+/* cwua_size and cwua_ptrdiff: 32-bit on both sides, so usable in a shared
+ * struct; pointer differences convert to cwua_ptrdiff. */
+typedef struct { cwua_size n; cwua_ptrdiff step; } Span;
+__device__ static cwua_ptrdiff count_until(const int *p, cwua_size n, int v) {
+  const int *q = p;
+  while (q < p + n && *q != v) ++q;
+  return q - p;
+}
+__compute__ cwua_workgroup_size(1, 1, 1)
+void k_sizes(const int *in, Span s, cwua_ptrdiff *out) {
+  out[0] = count_until(in, s.n, 42) * s.step;
+  const int *end = in + s.n;
+  cwua_ptrdiff d = end - in;
+  out[1] = d;
+}
+
 int main(void) {
   enum { G = 2, N = G * WG };
   static int in[N + 2], out[N * 4];
@@ -107,5 +123,18 @@ int main(void) {
   OK(cwua_launch(k_offset, cwua_dim3_make(1, 1, 1), din + 3, dout));
   OK(cwua_memcpy(&res, dout, sizeof res));
   CHECK(res == in[3] + in[4]);
+
+  int vals[16];
+  for (int i = 0; i < 16; ++i) vals[i] = i == 9 ? 42 : i;
+  cwua_ptrdiff sres[2];
+  int *dvals;
+  cwua_ptrdiff *dsres;
+  OK(cwua_malloc((void **)&dvals, sizeof vals));
+  OK(cwua_malloc((void **)&dsres, sizeof sres));
+  OK(cwua_memcpy(dvals, vals, sizeof vals));
+  Span sp = {16, -3};
+  OK(cwua_launch(k_sizes, cwua_dim3_make(1, 1, 1), dvals, sp, dsres));
+  OK(cwua_memcpy(sres, dsres, sizeof sres));
+  CHECK(sres[0] == -27 && sres[1] == 16);
   return 0;
 }

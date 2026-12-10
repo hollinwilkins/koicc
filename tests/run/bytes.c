@@ -23,15 +23,15 @@ void k_bytes(const unsigned char *ub, const signed char *sb, const unsigned shor
   out[g * 3 + 1] = b;
   out[g * 3 + 2] = (int)c + (unsigned char)(ub[g] + 250) + (signed char)sb[g];
 
-  cwua_uchar4 v = cwua_make_uchar4(g, g + 1, 300, ub[g]); /* 300 wraps to 44 */
+  cwua_uchar4 v = cwua_uchar4_make(g, g + 1, 300, ub[g]); /* 300 wraps to 44 */
   v.z = (unsigned char)(v.z + 1);
-  cwua_uint4 w = cwua_unpack_uchar4(v);
-  packed[g] = cwua_pack_uchar4(cwua_make_uint4(w.w, w.z, w.y, w.x)); /* reversed */
+  cwua_uint4 w = cwua_uchar4_unpack(v);
+  packed[g] = cwua_uchar4_pack(cwua_uint4_make(w.w, w.z, w.y, w.x)); /* reversed */
   packed[g].y += 2;
 
   cwua_short2 s = pairs[g];
   int lo = s.x, hi = s.y;
-  pairs[g] = cwua_make_short2(hi, -lo);
+  pairs[g] = cwua_short2_make(hi, -lo);
   pairs[g].x = (short)(pairs[g].x * 2);
 
   unsigned before = atomic_load_explicit(&flags[g ^ 1u], memory_order_relaxed); /* 0xee or g^1 * 17 */
@@ -54,7 +54,7 @@ int main(void) {
     sb[i] = (signed char)(i * 23 - 128);
     uh[i] = (unsigned short)(i * 4099 + 1);
     sh[i] = (short)(i * -2111 + 77);
-    pairs[i] = cwua_make_short2(i * 1000 - 9000, -i * 3);
+    pairs[i] = cwua_short2_make(i * 1000 - 9000, -i * 3);
   }
   OK(cwua_init_default(NULL));
   void *d[8];

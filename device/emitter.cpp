@@ -213,11 +213,21 @@ public:
         [[fallthrough]];
       case BuiltinType::LongLong:
       case BuiltinType::ULongLong:
+        if (auto *TT = QT->getAs<TypedefType>()) { // size_t, ptrdiff_t, ...: name the 32-bit replacement
+          std::string TN = TT->getDecl()->getName().str();
+          if (TN == "size_t" || TN == "ssize_t" || TN == "uintptr_t" || TN == "ptrdiff_t" || TN == "intptr_t") {
+            bool U = TN == "size_t" || TN == "uintptr_t";
+            err(L, "'" + TN + "' is 64-bit on this host, which device code does not support; use '" +
+                       (U ? "cwua_size" : "cwua_ptrdiff") + "' (32-bit on the host and the device)");
+            return U ? "u32" : "i32";
+          }
+        }
         err(L, "64-bit integer type '" + QT.getAsString() + "' is not supported in device code");
         return "i32";
       case BuiltinType::Char_S: case BuiltinType::Char_U: case BuiltinType::SChar: case BuiltinType::UChar:
       case BuiltinType::Short: case BuiltinType::UShort:
-        err(L, "'" + QT.getAsString() + "' is not supported as a value type in device code (use int or unsigned)");
+        err(L, "'" + QT.getAsString() + "' is only supported as a local variable, parameter or return value in device "
+               "code (use int or unsigned here)");
         return "i32";
       default:
         err(L, "type '" + QT.getAsString() + "' is not supported in device code");
@@ -400,7 +410,7 @@ public:
 
   // ---- constants
   std::string intLit(const llvm::APSInt &V, QualType T, SourceLocation L) {
-    std::string W = type(T, L);
+    std::string W = isSmall(T) ? carrier(T) : type(T, L);
     if (W == "bool") return V.getBoolValue() ? "true" : "false";
     if (W == "u32") return std::to_string((uint32_t)V.getExtValue()) + "u";
     int64_t S = V.isSigned() ? V.getExtValue() : (int64_t)(int32_t)(uint32_t)V.getZExtValue();
@@ -503,7 +513,7 @@ public:
   }
 
   std::string zeroOf(const Expr *E) {
-    std::string T = type(E->getType(), E->getExprLoc());
+    std::string T = isSmall(E->getType()) ? carrier(E->getType()) : type(E->getType(), E->getExprLoc());
     return T == "u32" ? "0u" : T == "f32" ? "0.0f" : T == "f16" ? "0.0h" : "0i";
   }
   std::string cond(const Expr *E) { // a WGSL bool
@@ -785,6 +795,24 @@ public:
     return F == "y" ? 1 : F == "z" ? 2 : F == "w" ? 3 : 0;
   }
   std::string carrier(QualType T) { return T->isSignedIntegerType() ? "i32" : "u32"; }
+  // V (WGSL type VT) converted to char/short type T, wrapping like C
+  // (implementation-defined for signed, two's complement here).
+  std::string wrapSmall(const std::string &V, const std::string &VT, QualType T) {
+    unsigned Bits = Ctx.getTypeSize(T);
+    if (T->isSignedIntegerType()) {
+      std::string Sh = std::to_string(32 - Bits) + "u";
+      return "((" + (VT == "i32" ? V : "i32(" + V + ")") + " << " + Sh + ") >> " + Sh + ")";
+    }
+    return "(" + u32Of(V, VT) + (Bits == 8 ? " & 0xffu)" : " & 0xffffu)");
+  }
+  // A char/short local variable or parameter: held wrapped in its carrier.
+  static bool isSmallLocal(const Expr *E) {
+    E = skipParens(E);
+    if (auto *IC = dyn_cast<ImplicitCastExpr>(E); IC && IC->getCastKind() == CK_NoOp) E = skipParens(IC->getSubExpr());
+    auto *DR = dyn_cast<DeclRefExpr>(E);
+    auto *VD = DR ? dyn_cast<VarDecl>(DR->getDecl()) : nullptr;
+    return VD && VD->hasLocalStorage() && isSmall(VD->getType()) && !VD->getType()->isAtomicType();
+  }
   // The value of a char/short-typed rvalue, held in its i32/u32 carrier.
   std::string smallRValue(const Expr *E) {
     E = skipParens(E);
@@ -823,19 +851,19 @@ public:
         }
         if (CE->getCastKind() == CK_NoOp) return smallRValue(S);
       }
+      if ((CE->getCastKind() == CK_LValueToRValue || CE->getCastKind() == CK_NoOp) && isSmallLocal(S))
+        return lvalue(S);
       if (CE->getCastKind() == CK_IntegralCast || CE->getCastKind() == CK_FloatingToIntegral) {
-        // Conversion to char/short: wrap like C (implementation-defined for
-        // signed, two's complement here).
         std::string V = isSmall(S->getType()) ? smallRValue(S) : expr(S);
         std::string ST = isSmall(S->getType()) ? carrier(S->getType()) : type(S->getType(), L);
-        unsigned Bits = Ctx.getTypeSize(T);
-        if (T->isSignedIntegerType()) {
-          std::string Sh = std::to_string(32 - Bits) + "u";
-          return "((" + (ST == "i32" ? V : "i32(" + V + ")") + " << " + Sh + ") >> " + Sh + ")";
-        }
-        return "(" + u32Of(V, ST) + (Bits == 8 ? " & 0xffu)" : " & 0xffffu)");
+        return wrapSmall(V, ST, T);
       }
     }
+    if (auto *C = dyn_cast<CallExpr>(E)) return call(C); // returns a wrapped carrier
+    if (auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isAssignmentOp() && isSmallLocal(BO->getLHS()))
+      return assignment(BO, true);
+    if (auto *UO = dyn_cast<UnaryOperator>(E); UO && UO->isIncrementDecrementOp() && isSmallLocal(UO->getSubExpr()))
+      return incDec(UO, true);
     err(L, "'" + T.getAsString() + "' values are not supported here in device code (use int or unsigned)");
     return carrier(T) == "u32" ? "0u" : "0i";
   }
@@ -1032,6 +1060,20 @@ public:
       pre(V + " = " + Off + ";");
       return "";
     }
+    if (isSmall(LQ) && isSmallLocal(LHS)) { // a char/short local: wrap on assignment
+      std::string Ref = lvalue(LHS), NewV;
+      if (CA) {
+        std::string CT = type(CA->getComputationLHSType(), L), R = expr(RHS);
+        if (BO->isShiftAssignOp()) R = "u32(" + R + ")";
+        std::string Op =
+            BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(CA->getOpcode())).str();
+        NewV = wrapSmall("(" + CT + "(" + Ref + ") " + Op + " " + R + ")", CT, LQ);
+      } else {
+        NewV = isSmall(RHS->getType()) ? smallRValue(RHS) : wrapSmall(expr(RHS), type(RHS->getType(), L), LQ);
+      }
+      pre(Ref + " = " + NewV + ";");
+      return Ref;
+    }
     if (isSmall(LQ)) { // packed component or a byte store
       const MemberExpr *ME = dyn_cast<MemberExpr>(skipParens(LHS));
       const VecInfo *V = nullptr;
@@ -1091,6 +1133,13 @@ public:
       err(L, "'++' and '--' on _Atomic objects imply seq_cst ordering; use atomic_fetch_add_explicit(..., "
              "memory_order_relaxed) in device code");
       return "0i";
+    }
+    if (isSmall(Q) && isSmallLocal(UO->getSubExpr())) {
+      std::string Ref = lvalue(UO->getSubExpr()), C = carrier(Q);
+      std::string Old = UO->isPostfix() && WantValue ? letTmp(Ref) : "";
+      pre(Ref + " = " + wrapSmall("(" + Ref + (UO->isIncrementOp() ? " + 1" : " - 1") + (C == "u32" ? "u)" : "i)"), C, Q) +
+          ";");
+      return Old.empty() ? Ref : Old;
     }
     if (isSmall(Q)) {
       err(L, SmallStoreMsg());
@@ -1562,29 +1611,35 @@ public:
     }
     return N + "(" + Args + ")";
   }
-  // <math.h> in device code: functions whose C and WGSL semantics match for
-  // finite values map to WGSL built-ins; the others are errors naming the
-  // cwua/math.h replacement. Returns false if FD is not a math function.
+  // <math.h> in device code, float versions only. Exact functions and the
+  // functions with a WGSL built-in map to WGSL (with WGSL's accuracy); the
+  // others call their cwua/math.h implementation, which cwua.h includes in
+  // device code. Returns false if FD is not a math function.
   bool libmCall(const CallExpr *C, const FunctionDecl *FD, std::string &R) {
     SourceLocation L = C->getExprLoc();
     std::string N = FD->getName().str();
     if (N.compare(0, 10, "__builtin_") == 0) N = N.substr(10);
-    static const std::map<std::string, std::string> Exact = {
-        {"fabsf", "abs"},     {"floorf", "floor"}, {"ceilf", "ceil"}, {"truncf", "trunc"},
-        {"rintf", "round"},   {"nearbyintf", "round"}, {"fminf", "min"}, {"fmaxf", "max"},
-        {"ldexpf", "ldexp"},  {"frexpf", ""},        {"modff", ""},     {"copysignf", ""},
-        {"abs", "abs"},
+    static const std::map<std::string, std::string> Builtin = {
+        {"fabsf", "abs"},   {"floorf", "floor"}, {"ceilf", "ceil"},   {"truncf", "trunc"},  {"rintf", "round"},
+        {"nearbyintf", "round"}, {"fminf", "min"}, {"fmaxf", "max"},  {"ldexpf", "ldexp"},  {"abs", "abs"},
+        {"sqrtf", "sqrt"},  {"sinf", "sin"},     {"cosf", "cos"},     {"tanf", "tan"},      {"asinf", "asin"},
+        {"acosf", "acos"},  {"atanf", "atan"},   {"atan2f", "atan2"}, {"sinhf", "sinh"},    {"coshf", "cosh"},
+        {"tanhf", "tanh"},  {"asinhf", "asinh"}, {"acoshf", "acosh"}, {"atanhf", "atanh"},  {"expf", "exp"},
+        {"exp2f", "exp2"},  {"logf", "log"},     {"log2f", "log2"},   {"powf", "pow"},
+        {"frexpf", ""},     {"modff", ""},       {"copysignf", ""},   {"sincosf", ""},
     };
-    static const std::set<std::string> Cwua = {
-        "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh",
-        "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "pow", "cbrt", "hypot", "fmod",
-        "remainder", "round", "erf", "erfc", "tgamma", "lgamma", "nextafter", "fdim", "sincos"};
-    static const std::set<std::string> Classify = {"isnan", "isinf", "isfinite", "signbit"};
-    std::string Base = N;
-    bool F = !Base.empty() && Base.back() == 'f' && Base != "modf" && Base != "erf";
-    if (F || Base == "erff" || Base == "modff") Base.pop_back();
-    if (auto It = Exact.find(N); It != Exact.end()) {
-      std::vector<std::string> A;
+    // No WGSL built-in: the cwua/math.h implementation.
+    static const std::map<std::string, std::string> Impl = {
+        {"expm1f", "cwua_safe_expm1f"}, {"log10f", "cwua_safe_log10f"}, {"log1pf", "cwua_safe_log1pf"},
+        {"cbrtf", "cwua_safe_cbrtf"},   {"hypotf", "cwua_safe_hypotf"}, {"erff", "cwua_safe_erff"},
+        {"erfcf", "cwua_safe_erfcf"},   {"tgammaf", "cwua_safe_tgammaf"}, {"lgammaf", "cwua_safe_lgammaf"},
+        {"roundf", "cwua__roundf"},     {"fmodf", "cwua__fmodf"},       {"remainderf", "cwua__remainderf"},
+        {"nextafterf", "cwua__nextafterf"}, {"fdimf", "cwua__fdimf"},
+    };
+    static const std::set<std::string> Classify = {"isnan", "isinf", "isinf_sign", "isfinite", "isnormal",
+                                                   "signbit", "signbitf"};
+    std::vector<std::string> A;
+    auto args = [&] {
       for (unsigned i = 0; i < C->getNumArgs(); ++i) {
         const Expr *Arg = C->getArg(i);
         if (Arg->getType()->isPointerType()) continue;
@@ -1592,21 +1647,58 @@ public:
         if (C->getNumArgs() > 1 && Arg->HasSideEffects(Ctx)) V = letTmp(V);
         A.push_back(V);
       }
+    };
+    if (Classify.count(N)) { // bit tests: WebGPU may assume NaN and infinity never occur
+      const Expr *Arg = C->getArg(0);
+      if (!Arg->getType()->isSpecificBuiltinType(BuiltinType::Float)) {
+        err(L, "'" + N + "' in device code needs a float argument");
+        R = "0i";
+        return true;
+      }
+      std::string X = expr(Arg), Bits = "bitcast<u32>(" + X + ")", Abs = "(" + Bits + " & 0x7fffffffu)";
+      if (N == "isinf_sign") {
+        std::string T = letTmp(Bits);
+        R = "select(0i, select(1i, -1i, " + T + " >= 0x80000000u), (" + T + " & 0x7fffffffu) == 0x7f800000u)";
+      } else if (N == "signbit" || N == "signbitf") {
+        R = "i32(" + Bits + " >> 31u)";
+      } else {
+        std::string Cond = N == "isnan"      ? Abs + " > 0x7f800000u"
+                           : N == "isinf"    ? Abs + " == 0x7f800000u"
+                           : N == "isfinite" ? Abs + " < 0x7f800000u"
+                                             : "(" + Abs + " - 0x00800000u) < 0x7f000000u"; // isnormal
+        R = "select(0i, 1i, " + Cond + ")";
+      }
+      return true;
+    }
+    if (auto It = Builtin.find(N); It != Builtin.end()) {
+      args();
       if (N == "copysignf") { // bit operations: exact, unlike any built-in
         R = "bitcast<f32>((bitcast<u32>(" + A[0] + ") & 0x7fffffffu) | (bitcast<u32>(" + A[1] +
             ") & 0x80000000u))";
         return true;
       }
-      if (N == "frexpf" || N == "modff") { // value and an out-parameter
-        Ptr P;
-        std::string Off;
-        if (!ptrExpr(C->getArg(1), P, Off)) {
-          R = "0.0f";
+      if (N == "frexpf" || N == "modff" || N == "sincosf") { // a value and out-parameters
+        unsigned First = 1, Last = N == "sincosf" ? 2 : 1;
+        std::vector<std::string> Refs;
+        for (unsigned i = First; i <= Last; ++i) {
+          Ptr P;
+          std::string Off;
+          if (!ptrExpr(C->getArg(i), P, Off)) {
+            R = N == "sincosf" ? "0i" : "0.0f";
+            return true;
+          }
+          Refs.push_back(elemRef(P, Off));
+        }
+        if (N == "sincosf") {
+          std::string T = letTmp(A[0]);
+          pre(Refs[0] + " = sin(" + T + ");");
+          pre(Refs[1] + " = cos(" + T + ");");
+          R = "0i";
           return true;
         }
         std::string T = tmp();
         pre("let " + T + " = " + (N == "frexpf" ? "frexp(" : "modf(") + A[0] + ");");
-        pre(elemRef(P, Off) + " = " + T + (N == "frexpf" ? ".exp;" : ".whole;"));
+        pre(Refs[0] + " = " + T + (N == "frexpf" ? ".exp;" : ".whole;"));
         R = T + ".fract";
         return true;
       }
@@ -1615,25 +1707,33 @@ public:
       R += ")";
       return true;
     }
-    if (Exact.count(Base + "f") && !F) {
-      err(L, "'" + N + "' operates on double, which is not supported in device code; use '" + Base + "f'");
-      R = "0.0f";
+    if (auto It = Impl.find(N); It != Impl.end()) {
+      const FunctionDecl *Fn = nullptr;
+      for (auto *D : Ctx.getTranslationUnitDecl()->lookup(&Ctx.Idents.get(It->second)))
+        if (auto *F = dyn_cast<FunctionDecl>(D)) Fn = F->getDefinition() ? F->getDefinition() : F;
+      if (!Fn || !Fn->hasBody()) {
+        err(L, "'" + N + "' in device code needs <cwua/math.h>, which <cwua.h> includes in device code");
+        R = "0.0f";
+        return true;
+      }
+      args();
+      std::string Args;
+      for (size_t i = 0; i < A.size(); ++i) Args += (i ? ", " : "") + A[i];
+      CallGraph[CurFn].insert(Fn->getCanonicalDecl());
+      NeededStatic.insert(Fn->getCanonicalDecl());
+      std::string Name = fnName(Fn);
+      CurDeps.insert(Name);
+      R = Name + "(" + Args + ")";
       return true;
     }
-    if (Cwua.count(Base)) {
-      err(L, "'" + N + "' has different accuracy on the GPU; use 'cwua_" + Base +
-                 "f' from <cwua/math.h> (or 'cwua_fast_" + Base + "f' where WGSL's accuracy is enough)");
-      R = "0.0f";
-      return true;
-    }
-    if (Classify.count(Base)) {
-      err(L, "'" + Base + "' is not supported in device code; use 'cwua_" + Base +
-                 "f' from <cwua/math.h> (WebGPU may assume that NaN and infinity do not occur)");
-      R = "false";
-      return true;
-    }
-    if (Base == "fma") {
+    std::string Base = N;
+    if (Base == "fma" || Base == "fmaf") {
       err(L, "'" + N + "' is not supported in device code: WebGPU has no guaranteed fused multiply-add");
+      R = "0.0f";
+      return true;
+    }
+    if (Builtin.count(Base + "f") || Impl.count(Base + "f")) {
+      err(L, "'" + N + "' operates on double, which is not supported in device code; use '" + Base + "f'");
       R = "0.0f";
       return true;
     }
@@ -1793,7 +1893,23 @@ public:
           line(O, D, "var " + N + ": u32 = " + Off + ";");
           continue;
         }
-        if (isSmall(VD->getType()) || VD->getType()->isAtomicType()) {
+        if (isSmall(VD->getType()) && !VD->getType()->isAtomicType()) { // held wrapped in an i32/u32
+          if (AddrTaken.count(VD)) {
+            err(VD->getLocation(), "the address of a '" + VD->getType().getAsString() +
+                                       "' variable cannot be taken in device code (use int or unsigned)");
+            continue;
+          }
+          std::string C = carrier(VD->getType()), I = C == "u32" ? "0u" : "0i";
+          if (VD->hasInit()) {
+            const Expr *In = VD->getInit();
+            I = isSmall(In->getType()) ? smallRValue(In)
+                                       : wrapSmall(expr(In), type(In->getType(), VD->getLocation()), VD->getType());
+          }
+          flush(O, D);
+          line(O, D, "var v_" + VD->getName().str() + ": " + C + " = " + I + ";");
+          continue;
+        }
+        if (VD->getType()->isAtomicType()) {
           err(VD->getLocation(), "local variables of type '" + VD->getType().getAsString() +
                                      "' are not supported in device code (use int or unsigned)");
           continue;
@@ -2031,7 +2147,15 @@ public:
         Prologue += "  var v_" + PN + " = p_" + PN + ";\n";
         continue;
       }
-      if (isSmall(P->getType()) || P->getType()->isAtomicType()) {
+      if (isSmall(P->getType()) && !P->getType()->isAtomicType()) { // callers pass a wrapped carrier
+        if (AddrTaken.count(P))
+          err(P->getLocation(), "the address of a '" + P->getType().getAsString() +
+                                    "' parameter cannot be taken in device code (use int or unsigned)");
+        Params += (Params.empty() ? "" : ", ") + ("p_" + PN) + ": " + carrier(P->getType());
+        Prologue += "  var v_" + PN + " = p_" + PN + ";\n";
+        continue;
+      }
+      if (P->getType()->isAtomicType()) {
         err(P->getLocation(), "parameters of type '" + P->getType().getAsString() +
                                   "' are not supported in device code (use int or unsigned)");
         continue;
@@ -2044,9 +2168,7 @@ public:
         Prologue += "  var v_" + PN + " = p_" + PN + ";\n"; // C parameters are mutable
     }
     QualType RQ = FD->getReturnType();
-    if (isSmall(RQ)) err(FD->getLocation(), "functions returning '" + RQ.getAsString() +
-                                                "' are not supported in device code (use int or unsigned)");
-    std::string RT = isSmall(RQ) ? "i32" : type(RQ, FD->getLocation());
+    std::string RT = isSmall(RQ) ? carrier(RQ) : type(RQ, FD->getLocation()); // char/short: wrapped carrier
     mark(FD->getLocation());
     if (NPtr) CurFlags |= FlagTemplate;
     std::string Head = (NPtr ? "fn $fn{" + std::string(Params.empty() ? "0" : "1") + "}$" : "fn " + N + "(") + Params +

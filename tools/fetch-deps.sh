@@ -9,6 +9,7 @@ DAWN_TAG=v20261105.214757
 DAWN_SHA=dfc836b2dea35488fd0488302b27cd47f0ffcec1
 EMSDK_VERSION=7.0.4
 ZSTD_VERSION=1.5.7
+LIBXML2_VERSION=2.13.9
 
 DEPS="${CWUA_DEPS:-$HOME/.cache/cwua-deps}"
 mkdir -p "$DEPS"
@@ -29,24 +30,23 @@ for w in "${what[@]}"; do
         | tar xJ -C "$tmp" --strip-components=1
       mv "$tmp" "$d"
     fi
-    # The release's lld links against libxml2.so.2; newer distributions ship
-    # only libxml2.so.16, which provides the same functions. cwua-device is
-    # linked through this wrapper (lld only uses libxml2 for Windows manifests).
-    w_="$d/cwua-ld"; mkdir -p "$w_"
-    if ! ldconfig -p | grep -q 'libxml2.so.2 '; then
-      sys="$(ldconfig -p | awk '/libxml2.so.[0-9]+ .*x86-64/ {print $NF; exit}')"
-      [ -n "$sys" ] && ln -sf "$sys" "$w_/libxml2.so.2"
+    # The release's lld needs libxml2.so.2 (only for Windows manifests), which
+    # newer distributions no longer ship. Build it into the release's lib/,
+    # which lld finds through its $ORIGIN/../lib runpath.
+    if [ ! -e "$d/lib/libxml2.so.2" ]; then
+      echo "building libxml2 $LIBXML2_VERSION for lld"
+      src="$DEPS/libxml2-$LIBXML2_VERSION.src"; rm -rf "$src"; mkdir -p "$src"
+      curl -fsSL "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-$LIBXML2_VERSION.tar.xz" \
+        | tar xJ -C "$src" --strip-components=1
+      cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+        -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ZLIB=OFF \
+        -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF >/dev/null
+      make -s -C "$src/build" -j"$(nproc)" >/dev/null 2>&1
+      cp -P "$src/build"/libxml2.so.2* "$d/lib/"
+      rm -rf "$src"
     fi
-    cat > "$w_/ld.lld" <<WRAP
-#!/bin/sh
-err=\$(mktemp)
-LD_LIBRARY_PATH="$w_\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" "$d/bin/ld.lld" "\$@" 2>"\$err"
-rc=\$?
-grep -v 'no version information available' "\$err" >&2
-rm -f "\$err"
-exit \$rc
-WRAP
-    chmod +x "$w_/ld.lld"
+    rm -rf "$d/cwua-ld" # wrapper used before libxml2 was built here
+    "$d/bin/ld.lld" --version >/dev/null
     done_ "$d"; echo "llvm:  $d" ;;
   zstd)
     # LLVM's static libraries need a static libzstd; build one so cwua-device

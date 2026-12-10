@@ -51,6 +51,15 @@ extern "C" {
 #  define __workgroup__ static
 #endif
 
+/* ------------------------------------------------------------- sizes */
+/* 32-bit size and pointer-difference types, the same on the host and the
+ * device, so they can be used in shared structs, buffers and kernel
+ * parameters. size_t and ptrdiff_t are 64-bit on most hosts, and WebGPU has
+ * no 64-bit integers. The difference of two device pointers converts to
+ * cwua_ptrdiff (cwua_ptrdiff n = end - p;). */
+typedef int cwua_ptrdiff;
+typedef unsigned cwua_size;
+
 /* ------------------------------------------------------------- built-ins */
 /* Read-only values describing the current GPU invocation. Using them in host
  * code is a compile error. On the host they are thread-local variables in the
@@ -206,5 +215,11 @@ cwua_result cwua__take_launch_result(void);
 
 #ifdef __cplusplus
 }
+#endif
+
+/* Device code gets <cwua/math.h>: it implements the <math.h> functions that
+ * have no WGSL built-in. */
+#ifdef __CWUA_DEVICE__
+#include <cwua/math.h>
 #endif
 #endif /* CWUA_H */
