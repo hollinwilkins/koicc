@@ -3,39 +3,39 @@
 #include "../include/check.h"
 
 __host__ __device__ static cwua_float4 fvec(int i, cwua_float3 k) {
-  cwua_float3 a = cwua_make_float3((float)i, 1.0f, -2.0f), b = cwua_add(a, k);
+  cwua_float3 a = cwua_float3_make((float)i, 1.0f, -2.0f), b = cwua_add(a, k);
   cwua_float3 c = cwua_cross(a, b);
   float d = cwua_dot(a, cwua_scale(b, 0.5f));
-  cwua_float3 m = cwua_clamp(cwua_sub(c, b), cwua_splat_float3(-4.0f), cwua_splat_float3(4.0f));
+  cwua_float3 m = cwua_clamp(cwua_sub(c, b), cwua_float3_splat(-4.0f), cwua_float3_splat(4.0f));
   m = cwua_max(cwua_min(m, a), cwua_neg(b));
   m.y *= 2.0f;
   cwua_float4 r = {m.x, m.y, m.z, d};
-  r = cwua_mul(r, cwua_abs(cwua_make_float4(1.0f, -2.0f, 0.5f, -1.0f)));
-  return cwua_div(r, cwua_splat_float4(2.0f));
+  r = cwua_mul(r, cwua_abs(cwua_float4_make(1.0f, -2.0f, 0.5f, -1.0f)));
+  return cwua_div(r, cwua_float4_splat(2.0f));
 }
 
 __host__ __device__ static cwua_int4 ivec(int i) {
   cwua_int2 a = {i, -i};
-  cwua_int4 v = cwua_make_int4(a.x, a.y, i * 3, 7);
+  cwua_int4 v = cwua_int4_make(a.x, a.y, i * 3, 7);
   v = cwua_add(v, cwua_abs(cwua_neg(v)));
-  cwua_uint3 u = cwua_make_uint3((unsigned)i, 2u, 3u);
-  u = cwua_max(cwua_mul(u, u), cwua_splat_uint3(5u));
+  cwua_uint3 u = cwua_uint3_make((unsigned)i, 2u, 3u);
+  u = cwua_max(cwua_mul(u, u), cwua_uint3_splat(5u));
   v.w = cwua_dot(v, v) + (int)cwua_dot(u, u);
   return v;
 }
 
 __host__ __device__ static cwua_float4 mat(int i) {
-  cwua_float4x4 m = cwua_identity_float4x4();
+  cwua_float4x4 m = cwua_float4x4_identity();
   m.c[1].x = (float)i; /* column 1, row 0 */
-  m.c[3] = cwua_make_float4(1.0f, 2.0f, 3.0f, 1.0f);
+  m.c[3] = cwua_float4_make(1.0f, 2.0f, 3.0f, 1.0f);
   cwua_float4x4 t = cwua_transpose(m);
   cwua_float4x4 p = cwua_mul(m, t);
   cwua_float2x2 s = {{{1.0f, 2.0f}, {3.0f, 4.0f}}};
-  cwua_float2 w = cwua_mul(s, cwua_make_float2(1.0f, (float)i));
-  cwua_float3x3 r = cwua_make_float3x3(cwua_make_float3(0, 1, 0), cwua_make_float3(-1, 0, 0), cwua_make_float3(0, 0, 1));
-  cwua_float3 q = cwua_mul(r, cwua_make_float3(1.0f, 2.0f, 3.0f));
-  cwua_float4 v = cwua_mul(p, cwua_make_float4(1.0f, 1.0f, 1.0f, 1.0f));
-  return cwua_add(v, cwua_make_float4(w.x, w.y, q.x, q.y));
+  cwua_float2 w = cwua_mul(s, cwua_float2_make(1.0f, (float)i));
+  cwua_float3x3 r = cwua_float3x3_make(cwua_float3_make(0, 1, 0), cwua_float3_make(-1, 0, 0), cwua_float3_make(0, 0, 1));
+  cwua_float3 q = cwua_mul(r, cwua_float3_make(1.0f, 2.0f, 3.0f));
+  cwua_float4 v = cwua_mul(p, cwua_float4_make(1.0f, 1.0f, 1.0f, 1.0f));
+  return cwua_add(v, cwua_float4_make(w.x, w.y, q.x, q.y));
 }
 
 __compute__ cwua_workgroup_size(32, 1, 1)
@@ -58,7 +58,7 @@ int main(void) {
   static cwua_int4 io[N];
   static cwua_float3 v3[N];
   cwua_float3 k = {0.5f, -1.0f, 2.0f};
-  for (int i = 0; i < N; ++i) v3[i] = cwua_make_float3((float)i, 0.0f, 1.0f);
+  for (int i = 0; i < N; ++i) v3[i] = cwua_float3_make((float)i, 0.0f, 1.0f);
   OK(cwua_init_default(NULL));
   cwua_float4 *dfo, *dmo;
   cwua_int4 *dio;

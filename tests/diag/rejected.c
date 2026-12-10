@@ -51,9 +51,9 @@ __device__ int consts(int x) {
   return a + b + c + d + (int)e;
 }
 __device__ int small_types(int x) {
-  char c = (char)x;                                                // expected-error {{local variables of type 'char' are not supported}}
-  short s = (short)x;                                              // expected-error {{local variables of type 'short' are not supported}}
-  return c + s;                                                    // expected-error {{'char' values are not supported}} expected-error {{'short' values are not supported}}
+  char c = (char)x;                                                // allowed: wraps on assignment
+  short arr[2] = {1, 2};                                           // expected-error 2 {{'short' is only supported as a local variable, parameter or return value}}
+  return c + arr[0];                                               // expected-error {{'short' values are not supported here}}
 }
 __device__ int globals(void) {
   static int counter;                                              // expected-error {{static local variables are not supported}}

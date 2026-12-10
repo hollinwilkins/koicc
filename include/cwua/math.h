@@ -1,10 +1,35 @@
 /*
- * cwua/math.h - math functions with the same documented accuracy in host and
- * device code.
+ * cwua/math.h - accurate math functions, cwua_safe_<name>f, with the same
+ * documented accuracy in host and device code.
  *
- * Every function here is __host__ __device__: one algorithm, written in C
- * using only operations that are exact or correctly rounded on both sides,
- * so the bound below holds on the CPU and on the GPU.
+ * <math.h> itself works in device code and is fast: its float functions map
+ * to WGSL built-ins with WGSL's accuracy (below), and the host uses libm as
+ * usual. Use the cwua_safe_ functions where that accuracy is not enough.
+ *
+ * <math.h> in device code (float versions only; the double ones are errors):
+ *   exact     fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf ldexpf
+ *             frexpf modff copysignf abs, roundf fmodf remainderf nextafterf
+ *             fdimf, and isnan isinf isfinite isnormal signbit (bit tests:
+ *             reliable for values loaded from memory)
+ *   WGSL built-ins, with WGSL's bounds for f32:
+ *     sqrtf                       2.5 ULP
+ *     sinf, cosf                  absolute 2^-11 for x in [-pi, pi], no bound
+ *                                 outside (reduce large arguments yourself)
+ *     tanf                        from sin(x) / cos(x)
+ *     asinf, acosf                absolute 6.8e-5 or the inherited bound
+ *     atanf, atan2f               4096 ULP
+ *     expf, exp2f                 3 + 2|x| ULP
+ *     logf, log2f                 absolute 2^-21 in [0.5, 2], else 3 ULP
+ *     powf                        from exp2(y * log2(x)); x > 0 only
+ *     sinhf coshf tanhf asinhf acoshf atanhf   from their exp/log formulas
+ *   no WGSL built-in: expm1f log10f log1pf cbrtf hypotf erff erfcf tgammaf
+ *     lgammaf use the cwua_safe_ functions below.
+ *   fmaf is an error: WebGPU has no guaranteed fused multiply-add.
+ * C's '/' in device code is WGSL's division, accurate to 2.5 ULP.
+ *
+ * The cwua_safe_ functions are __host__ __device__: one algorithm, written in
+ * C using only operations that are exact or correctly rounded on both sides,
+ * so the bound below holds on the CPU and on the GPU. They need no libm.
  *
  * Contract (both sides), following WebGPU's floating-point rules:
  *   - inputs are finite, normal floats, and so is the result; outside this
@@ -12,38 +37,17 @@
  *     unspecified, on the host too;
  *   - subnormal values may be flushed to zero;
  *   - errors are in ULP (units in the last place of the exact result):
- *       <= 1 ULP  cwua_sqrtf cwua_divf cwua_hypotf
- *       <= 2 ULP  cwua_expf exp2f expm1f logf log2f log10f log1pf powf
+ *       <= 1 ULP  cwua_safe_sqrtf divf hypotf
+ *       <= 2 ULP  cwua_safe_expf exp2f expm1f logf log2f log10f log1pf powf
  *                 sinf cosf tanf sincosf (any finite argument)
  *       <= 4 ULP  all others (lgammaf: for x > 0)
- *     exact     cwua_roundf fmodf remainderf nextafterf fdimf, and the
- *               classification functions.
  *
- * <math.h> in device code: fabsf, floorf, ceilf, truncf, rintf, nearbyintf,
- * ldexpf, frexpf, modff, copysignf, fminf and fmaxf keep their C names (they
- * are exact on both sides for finite values). Any other <math.h> function is
- * a compile error in device code naming the cwua_ replacement.
+ * In device code they are a few times slower than the built-ins: they keep
+ * the GPU compiler from reordering the operations whose rounding errors they
+ * correct. Host code compiled with -ffast-math (or anything else that lets
+ * the compiler reorder floating-point operations) loses these bounds.
  *
- * Note that C's '/' in device code is WGSL's division, accurate to 2.5 ULP,
- * while the host's is correctly rounded; use cwua_divf for matching results.
- *
- * Fast variants, cwua_fast_<name>f, are WGSL's built-in functions in device
- * code, with WGSL's bounds (for f32):
- *   sqrtf, rsqrtf (1/sqrt), divf      2.5 ULP (rsqrt: 2 ULP)
- *   sinf, cosf                        absolute 2^-11 for x in [-pi, pi], no
- *                                     bound outside
- *   tanf                              from sin(x) / cos(x)
- *   asinf, acosf                      absolute 6.8e-5 or the inherited bound
- *   atanf, atan2f                     4096 ULP
- *   expf, exp2f                       3 + 2|x| ULP
- *   logf, log2f                       absolute 2^-21 in [0.5, 2], else 3 ULP
- *   powf                              from exp2(y * log2(x)); x > 0 only
- *   sinhf coshf tanhf asinhf acoshf atanhf   from their exp/log formulas
- * On the host they are the accurate functions, which meet those bounds.
- *
- * Nothing here needs libm on the host. Host code compiled with -ffast-math
- * (or anything else that lets the compiler reorder floating-point
- * operations) loses these bounds.
+ * <cwua.h> includes this header.
  */
 #ifndef CWUA_MATH_H
 #define CWUA_MATH_H
@@ -52,6 +56,23 @@
 
 #define CWUA__UNUSED __attribute__((unused))
 #include <cwua/math_tables.h>
+
+/* Device code: the classification macros as Clang built-ins, which the
+ * device pass translates to bit tests (some C libraries define them with
+ * double or long double arithmetic). */
+#ifdef __CWUA_DEVICE__
+#include <math.h>
+#undef isnan
+#undef isinf
+#undef isfinite
+#undef isnormal
+#undef signbit
+#define isnan(x) __builtin_isnan(x)
+#define isinf(x) __builtin_isinf(x)
+#define isfinite(x) __builtin_isfinite(x)
+#define isnormal(x) __builtin_isnormal(x)
+#define signbit(x) __builtin_signbit(x)
+#endif
 
 #define CWUA__F static inline __host__ __device__
 #define CWUA__O(x) cwua__opaque(x)
@@ -181,20 +202,20 @@ CWUA__F float cwua__horner(const float *c, int n, float x) { /* c[0] x^(n-1) + .
 /* ------------------------------------------------------------- classification */
 /* Bit tests: reliable for values loaded from memory; for computed values
  * WebGPU's finite-math rules apply. */
-CWUA__F int cwua_isnanf(float x) { return (cwua_float_as_uint(x) & 0x7fffffffu) > 0x7f800000u; }
-CWUA__F int cwua_isinff(float x) { return (cwua_float_as_uint(x) & 0x7fffffffu) == 0x7f800000u; }
-CWUA__F int cwua_isfinitef(float x) { return (cwua_float_as_uint(x) & 0x7fffffffu) < 0x7f800000u; }
-CWUA__F int cwua_signbitf(float x) { return (int)(cwua_float_as_uint(x) >> 31); }
+CWUA__F int cwua__isnanf(float x) { return (cwua_float_as_uint(x) & 0x7fffffffu) > 0x7f800000u; }
+CWUA__F int cwua__isinff(float x) { return (cwua_float_as_uint(x) & 0x7fffffffu) == 0x7f800000u; }
+CWUA__F int cwua__isfinitef(float x) { return (cwua_float_as_uint(x) & 0x7fffffffu) < 0x7f800000u; }
+CWUA__F int cwua__signbitf(float x) { return (int)(cwua_float_as_uint(x) >> 31); }
 
 /* ------------------------------------------------------------- exact functions */
 /* Rounds half-way cases away from zero, as C's roundf. */
-CWUA__F float cwua_roundf(float x) {
+CWUA__F float cwua__roundf(float x) {
   float t = cwua__truncf(x);
   if (cwua__fabsf(x - t) >= 0.5f) t += x < 0.0f ? -1.0f : 1.0f;
   return t;
 }
-CWUA__F float cwua_fdimf(float x, float y) { return x > y ? x - y : 0.0f; }
-CWUA__F float cwua_nextafterf(float x, float y) {
+CWUA__F float cwua__fdimf(float x, float y) { return x > y ? x - y : 0.0f; }
+CWUA__F float cwua__nextafterf(float x, float y) {
   if (x == y) return y;
   if (x == 0.0f) return cwua_uint_as_float((cwua_float_as_uint(y) & 0x80000000u) | 1u);
   unsigned u = cwua_float_as_uint(x);
@@ -202,9 +223,9 @@ CWUA__F float cwua_nextafterf(float x, float y) {
   return cwua_uint_as_float(u);
 }
 /* x - n * y with n = trunc(x / y), computed exactly. */
-CWUA__F float cwua_fmodf(float x, float y) {
+CWUA__F float cwua__fmodf(float x, float y) {
   float ax = cwua__fabsf(x), ay = cwua__fabsf(y);
-  if (ay == 0.0f || !cwua_isfinitef(x)) return x * 0.0f;
+  if (ay == 0.0f || !cwua__isfinitef(x)) return x * 0.0f;
   int ey = cwua__frexp_e(ay);
   for (int i = 0; i < 300 && ax >= ay; ++i) {
     float t = cwua__ldexpf(ay, cwua__frexp_e(ax) - ey);
@@ -214,9 +235,9 @@ CWUA__F float cwua_fmodf(float x, float y) {
   return x < 0.0f ? -ax : ax;
 }
 /* x - n * y with n = x / y rounded to nearest, ties to even; exact. */
-CWUA__F float cwua_remainderf(float x, float y) {
+CWUA__F float cwua__remainderf(float x, float y) {
   float ay = cwua__fabsf(y);
-  float r = cwua_fmodf(cwua__fabsf(x), ay + ay);
+  float r = cwua__fmodf(cwua__fabsf(x), ay + ay);
   int odd = 0;
   if (r >= ay) {
     r -= ay;
@@ -227,12 +248,12 @@ CWUA__F float cwua_remainderf(float x, float y) {
 }
 
 /* ------------------------------------------------------------- sqrt, div, hypot */
-CWUA__F float cwua_divf(float a, float b) {
+CWUA__F float cwua_safe_divf(float a, float b) {
   float q = cwua__opaque(a / b);
   cwua__ff p = cwua__two_prod(q, b);
   return q + CWUA__O(CWUA__O(a - p.hi) - p.lo) / b;
 }
-CWUA__F float cwua_sqrtf(float x) {
+CWUA__F float cwua_safe_sqrtf(float x) {
   if (!(x > 0.0f)) return cwua__sqrt_approx(x);
   float scale = 1.0f;
   if (x > 8.507059e+37f) { x *= 0.25f; scale = 2.0f; }
@@ -241,10 +262,10 @@ CWUA__F float cwua_sqrtf(float x) {
   cwua__ff p = cwua__two_prod(s, s);
   return (s + CWUA__O(CWUA__O(x - p.hi) - p.lo) * (0.5f / s)) * scale;
 }
-CWUA__F float cwua_hypotf(float x, float y) {
+CWUA__F float cwua_safe_hypotf(float x, float y) {
   float a = cwua__fabsf(x), b = cwua__fabsf(y);
   if (a < b) { float t = a; a = b; b = t; }
-  if (b == 0.0f || !cwua_isfinitef(a)) return a;
+  if (b == 0.0f || !cwua__isfinitef(a)) return a;
   int e = cwua__frexp_e(a);
   a = cwua__ldexpf(a, -e);
   b = cwua__ldexpf(b, -e);
@@ -254,9 +275,9 @@ CWUA__F float cwua_hypotf(float x, float y) {
   r += CWUA__O(CWUA__O(CWUA__O(s.hi - p.hi) - p.lo) + s.lo) * (0.5f / r);
   return cwua__ldexpf(r, e);
 }
-CWUA__F float cwua_cbrtf(float x) {
+CWUA__F float cwua_safe_cbrtf(float x) {
   float ax = cwua__fabsf(x);
-  if (ax == 0.0f || !cwua_isfinitef(x)) return x;
+  if (ax == 0.0f || !cwua__isfinitef(x)) return x;
   float m = cwua__frexp_m(ax);
   int e = cwua__frexp_e(ax);
   int q = (e >= 0 ? e : e - 2) / 3, r = e - 3 * q;
@@ -306,12 +327,12 @@ CWUA__F float cwua__exp2_ff(float zh, float zl) {
   cwua__ff y = cwua__exp_core(t.hi, t.lo, (int)k);
   return y.hi + y.lo;
 }
-CWUA__F float cwua_expf(float x) {
+CWUA__F float cwua_safe_expf(float x) {
   cwua__ff y = cwua__exp_ff(x, 0.0f, 0);
   return y.hi + y.lo;
 }
-CWUA__F float cwua_exp2f(float x) { return cwua__exp2_ff(x, 0.0f); }
-CWUA__F float cwua_expm1f(float x) {
+CWUA__F float cwua_safe_exp2f(float x) { return cwua__exp2_ff(x, 0.0f); }
+CWUA__F float cwua_safe_expm1f(float x) {
   float ax = cwua__fabsf(x);
   if (ax < 0.3465736f) return x + cwua__expm1_tail(x);
   if (x < -17.4f) return -1.0f;
@@ -356,19 +377,19 @@ CWUA__F cwua__ff cwua__log_ff(float x) {
   cwua__ff r = cwua__two_sum(fe * CWUA__LN2_EXP_H, h.hi);
   return cwua__fast_two_sum(r.hi, r.lo + (h.lo + fe * CWUA__LN2_EXP_L));
 }
-CWUA__F float cwua_logf(float x) {
+CWUA__F float cwua_safe_logf(float x) {
   cwua__ff l = cwua__log_ff(x);
   return l.hi + l.lo;
 }
-CWUA__F float cwua_log2f(float x) {
+CWUA__F float cwua_safe_log2f(float x) {
   cwua__ff l = cwua__ff_mul(cwua__log_ff(x), cwua__ff_make(CWUA__INVLN2_H, CWUA__INVLN2_L));
   return l.hi + l.lo;
 }
-CWUA__F float cwua_log10f(float x) {
+CWUA__F float cwua_safe_log10f(float x) {
   cwua__ff l = cwua__ff_mul(cwua__log_ff(x), cwua__ff_make(CWUA__INVLN10_H, CWUA__INVLN10_L));
   return l.hi + l.lo;
 }
-CWUA__F float cwua_log1pf(float x) {
+CWUA__F float cwua_safe_log1pf(float x) {
   float u = cwua__opaque(1.0f + x);
   if (u == 1.0f) return x;
   float c = u > 2.0f ? 1.0f - CWUA__O(u - x) : x - CWUA__O(u - 1.0f); /* 1 + x = u + c exactly */
@@ -376,7 +397,7 @@ CWUA__F float cwua_log1pf(float x) {
   return l.hi + (l.lo + c / u);
 }
 /* x^y. For x < 0, y must be an integer. */
-CWUA__F float cwua_powf(float x, float y) {
+CWUA__F float cwua_safe_powf(float x, float y) {
   if (y == 0.0f || x == 1.0f) return 1.0f;
   float ax = cwua__fabsf(x);
   int neg = x < 0.0f && cwua__fabsf(y) < 16777216.0f && ((int)y & 1);
@@ -448,19 +469,19 @@ CWUA__F cwua__ff cwua__cos_k(float rh, float rl) {
             zz * 2.0876756e-09f))));
   return cwua__fast_two_sum(w, CWUA__O(CWUA__O(CWUA__O(1.0f - w) - hh) - hl) + (q - rh * rl));
 }
-CWUA__F float cwua_sinf(float x) {
+CWUA__F float cwua_safe_sinf(float x) {
   cwua__red r = cwua__rem_pio2(x);
   cwua__ff v = (r.q & 1) ? cwua__cos_k(r.hi, r.lo) : cwua__sin_k(r.hi, r.lo);
   float s = v.hi + v.lo;
   return (r.q & 2) ? -s : s;
 }
-CWUA__F float cwua_cosf(float x) {
+CWUA__F float cwua_safe_cosf(float x) {
   cwua__red r = cwua__rem_pio2(x);
   cwua__ff v = (r.q & 1) ? cwua__sin_k(r.hi, r.lo) : cwua__cos_k(r.hi, r.lo);
   float c = v.hi + v.lo;
   return ((r.q + 1) & 2) ? -c : c;
 }
-CWUA__F void cwua_sincosf(float x, float *s, float *c) {
+CWUA__F void cwua_safe_sincosf(float x, float *s, float *c) {
   cwua__red r = cwua__rem_pio2(x);
   cwua__ff sv = cwua__sin_k(r.hi, r.lo), cv = cwua__cos_k(r.hi, r.lo);
   float sn = sv.hi + sv.lo, cs = cv.hi + cv.lo;
@@ -468,7 +489,7 @@ CWUA__F void cwua_sincosf(float x, float *s, float *c) {
   *s = (r.q & 2) ? -S : S;
   *c = ((r.q + 1) & 2) ? -C : C;
 }
-CWUA__F float cwua_tanf(float x) {
+CWUA__F float cwua_safe_tanf(float x) {
   cwua__red r = cwua__rem_pio2(x);
   cwua__ff sv = cwua__sin_k(r.hi, r.lo), cv = cwua__cos_k(r.hi, r.lo);
   if (r.q & 1) return -cwua__ff_div(cv, sv);
@@ -490,7 +511,7 @@ CWUA__F float cwua__sinpi(float x) {
 CWUA__F cwua__ff cwua__atan01(float t) {
   float base_h = 0.0f, base_l = 0.0f, u = t;
   if (t > 0.41421357f) { /* atan(t) = pi/4 + atan((t - 1) / (t + 1)) */
-    u = cwua_divf(t - 1.0f, t + 1.0f);
+    u = cwua_safe_divf(t - 1.0f, t + 1.0f);
     base_h = 0.5f * CWUA__PIO2_H;
     base_l = 0.5f * CWUA__PIO2_L;
   }
@@ -503,11 +524,11 @@ CWUA__F cwua__ff cwua__atan01(float t) {
   cwua__ff s = cwua__two_sum(base_h, a.hi);
   return cwua__fast_two_sum(s.hi, s.lo + (a.lo + base_l));
 }
-CWUA__F float cwua_atanf(float x) {
+CWUA__F float cwua_safe_atanf(float x) {
   float ax = cwua__fabsf(x);
   cwua__ff a;
   if (ax > 1.0f) {
-    cwua__ff b = cwua__atan01(cwua_divf(1.0f, ax));
+    cwua__ff b = cwua__atan01(cwua_safe_divf(1.0f, ax));
     cwua__ff s = cwua__two_sum(CWUA__PIO2_H, -b.hi);
     a = cwua__fast_two_sum(s.hi, s.lo + (CWUA__PIO2_L - b.lo));
   } else {
@@ -516,15 +537,15 @@ CWUA__F float cwua_atanf(float x) {
   float r = a.hi + a.lo;
   return x < 0.0f ? -r : r;
 }
-CWUA__F float cwua_atan2f(float y, float x) {
+CWUA__F float cwua_safe_atan2f(float y, float x) {
   float ax = cwua__fabsf(x), ay = cwua__fabsf(y);
   cwua__ff a;
   if (ay == 0.0f && ax == 0.0f) {
     a = cwua__ff_make(0.0f, 0.0f);
   } else if (ay <= ax) {
-    a = cwua__atan01(cwua_divf(ay, ax));
+    a = cwua__atan01(cwua_safe_divf(ay, ax));
   } else {
-    cwua__ff b = cwua__atan01(cwua_divf(ax, ay));
+    cwua__ff b = cwua__atan01(cwua_safe_divf(ax, ay));
     cwua__ff s = cwua__two_sum(CWUA__PIO2_H, -b.hi);
     a = cwua__fast_two_sum(s.hi, s.lo + (CWUA__PIO2_L - b.lo));
   }
@@ -541,13 +562,13 @@ CWUA__F float cwua__asin_tail(float s, float z) {
 }
 /* 2 asin(sqrt(z)) for 0 <= z <= 0.25, as float-float. */
 CWUA__F cwua__ff cwua__two_asin_sqrt(float z) {
-  float sh = cwua_sqrtf(z);
+  float sh = cwua_safe_sqrtf(z);
   cwua__ff p = cwua__two_prod(sh, sh);
   float sl = CWUA__O(CWUA__O(z - p.hi) - p.lo) * (0.5f / sh);
   cwua__ff a = cwua__fast_two_sum(sh, sl + cwua__asin_tail(sh, z));
   return cwua__ff_make(2.0f * a.hi, 2.0f * a.lo);
 }
-CWUA__F float cwua_asinf(float x) {
+CWUA__F float cwua_safe_asinf(float x) {
   float ax = cwua__fabsf(x), r;
   if (ax <= 0.5f) {
     r = ax + cwua__asin_tail(ax, ax * ax);
@@ -558,7 +579,7 @@ CWUA__F float cwua_asinf(float x) {
   }
   return x < 0.0f ? -r : r;
 }
-CWUA__F float cwua_acosf(float x) {
+CWUA__F float cwua_safe_acosf(float x) {
   float ax = cwua__fabsf(x);
   if (ax <= 0.5f) { /* pi/2 - asin(x) */
     float a = x + cwua__asin_tail(x, x * x);
@@ -572,7 +593,7 @@ CWUA__F float cwua_acosf(float x) {
 }
 
 /* ------------------------------------------------------------- hyperbolic */
-CWUA__F float cwua_sinhf(float x) {
+CWUA__F float cwua_safe_sinhf(float x) {
   float ax = cwua__fabsf(x), r;
   if (ax < 1.0f) {
     float z = ax * ax;
@@ -588,15 +609,15 @@ CWUA__F float cwua_sinhf(float x) {
   }
   return x < 0.0f ? -r : r;
 }
-CWUA__F float cwua_coshf(float x) {
+CWUA__F float cwua_safe_coshf(float x) {
   float ax = cwua__fabsf(x);
   cwua__ff e = cwua__exp_ff(ax, 0.0f, -1); /* e^x / 2 */
   if (ax >= 9.0f) return e.hi + e.lo;
-  float inv = cwua_divf(0.25f, e.hi + e.lo);
+  float inv = cwua_safe_divf(0.25f, e.hi + e.lo);
   cwua__ff s = cwua__fast_two_sum(e.hi, inv);
   return s.hi + (s.lo + e.lo);
 }
-CWUA__F float cwua_tanhf(float x) {
+CWUA__F float cwua_safe_tanhf(float x) {
   float ax = cwua__fabsf(x), r;
   if (ax < 0.55f) {
     r = ax * cwua__horner(cwua__tanh_series, 13, ax * ax);
@@ -611,34 +632,34 @@ CWUA__F float cwua_tanhf(float x) {
   }
   return x < 0.0f ? -r : r;
 }
-CWUA__F float cwua_asinhf(float x) {
+CWUA__F float cwua_safe_asinhf(float x) {
   float ax = cwua__fabsf(x), r;
   if (ax < 2.4414062e-04f) {
     r = ax;
   } else if (ax < 2.0f) { /* log1p(x + x^2 / (1 + sqrt(1 + x^2))) */
     float z = ax * ax;
-    r = cwua_log1pf(ax + cwua_divf(z, 1.0f + cwua_sqrtf(1.0f + z)));
+    r = cwua_safe_log1pf(ax + cwua_safe_divf(z, 1.0f + cwua_safe_sqrtf(1.0f + z)));
   } else if (ax < 4096.0f) {
-    r = cwua_logf(ax + cwua_sqrtf(ax * ax + 1.0f));
+    r = cwua_safe_logf(ax + cwua_safe_sqrtf(ax * ax + 1.0f));
   } else {
     cwua__ff l = cwua__log_ff(ax);
     r = l.hi + (l.lo + CWUA__LN2_H);
   }
   return x < 0.0f ? -r : r;
 }
-CWUA__F float cwua_acoshf(float x) {
+CWUA__F float cwua_safe_acoshf(float x) {
   if (x < 2.0f) { /* log1p(t + sqrt(2t + t^2)), t = x - 1 */
     float t = x - 1.0f;
-    return cwua_log1pf(t + cwua_sqrtf(t + t + t * t));
+    return cwua_safe_log1pf(t + cwua_safe_sqrtf(t + t + t * t));
   }
-  if (x < 4096.0f) return cwua_logf(x + cwua_sqrtf(x * x - 1.0f));
+  if (x < 4096.0f) return cwua_safe_logf(x + cwua_safe_sqrtf(x * x - 1.0f));
   cwua__ff l = cwua__log_ff(x);
   return l.hi + (l.lo + CWUA__LN2_H);
 }
-CWUA__F float cwua_atanhf(float x) {
+CWUA__F float cwua_safe_atanhf(float x) {
   float ax = cwua__fabsf(x), r;
-  if (ax < 0.5f) r = 0.5f * cwua_log1pf(ax + ax + cwua_divf(2.0f * ax * ax, 1.0f - ax));
-  else r = 0.5f * cwua_log1pf(cwua_divf(ax + ax, 1.0f - ax));
+  if (ax < 0.5f) r = 0.5f * cwua_safe_log1pf(ax + ax + cwua_safe_divf(2.0f * ax * ax, 1.0f - ax));
+  else r = 0.5f * cwua_safe_log1pf(cwua_safe_divf(ax + ax, 1.0f - ax));
   return x < 0.0f ? -r : r;
 }
 
@@ -653,7 +674,7 @@ CWUA__F float cwua__erfc_pos(float x) {
   cwua__ff e = cwua__exp_ff(-x2.hi, -x2.lo, 0);
   return (e.hi + e.lo) * g;
 }
-CWUA__F float cwua_erff(float x) {
+CWUA__F float cwua_safe_erff(float x) {
   float ax = cwua__fabsf(x), r;
   if (ax < 1.0f) { /* 2/sqrt(pi) * sum (-1)^n x^(2n+1) / (n! (2n+1)) */
     float z = ax * ax;
@@ -667,7 +688,7 @@ CWUA__F float cwua_erff(float x) {
   }
   return x < 0.0f ? -r : r;
 }
-CWUA__F float cwua_erfcf(float x) {
+CWUA__F float cwua_safe_erfcf(float x) {
   if (x >= 0.0f) return cwua__erfc_pos(x);
   return 2.0f - cwua__erfc_pos(-x);
 }
@@ -712,7 +733,7 @@ CWUA__F float cwua__lgamma_pos(float x) {
   cwua__ff l = cwua__log_ff(x);
   return (x * (x - 1.0f)) * r - l.hi - l.lo;
 }
-CWUA__F float cwua_lgammaf(float x) {
+CWUA__F float cwua_safe_lgammaf(float x) {
   if (x > 0.0f) return cwua__lgamma_pos(x);
   /* reflection: log(pi / |sin(pi x)|) - lgamma(1 - x), with
    * lgamma(1 - x) = log(-x) + lgamma(-x) for x <= -0.5 */
@@ -735,7 +756,7 @@ CWUA__F float cwua__tgamma_pos(float x) {
     cwua__ff e = cwua__exp_ff(s.hi, s.lo, 0);
     return e.hi + e.lo;
   }
-  if (x < 1.0f) return cwua_divf(cwua__horner(cwua__tgamma_1_2, 13, x - 0.5f), x);
+  if (x < 1.0f) return cwua_safe_divf(cwua__horner(cwua__tgamma_1_2, 13, x - 0.5f), x);
   float t = x;
   cwua__ff p = cwua__ff_make(1.0f, 0.0f);
   while (t >= 2.0f) {
@@ -746,9 +767,9 @@ CWUA__F float cwua__tgamma_pos(float x) {
   cwua__ff r = cwua__ff_mulf(p, g);
   return r.hi + r.lo;
 }
-CWUA__F float cwua_tgammaf(float x) {
+CWUA__F float cwua_safe_tgammaf(float x) {
   if (x >= 0.5f) return cwua__tgamma_pos(x);
-  if (x > 0.0f) return cwua_divf(cwua__horner(cwua__tgamma_1_2, 13, x - 0.5f), x); /* Gamma(x + 1) / x */
+  if (x > 0.0f) return cwua_safe_divf(cwua__horner(cwua__tgamma_1_2, 13, x - 0.5f), x); /* Gamma(x + 1) / x */
   /* reflection: pi / (sin(pi x) Gamma(1 - x)), with Gamma(1 - x) = -x Gamma(-x)
    * for x <= -0.5, as 1 - x is not exact */
   cwua__ff d;
@@ -757,52 +778,5 @@ CWUA__F float cwua_tgammaf(float x) {
   d = cwua__ff_mulf(d, cwua__sinpi(x));
   return cwua__ff_div(cwua__ff_make(CWUA__PI_H, CWUA__PI_L), d);
 }
-
-/* ------------------------------------------------------------- fast variants */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("sqrt($0)") float cwua_fast_sqrtf(float x);
-CWUA__INTRINSIC("inverseSqrt($0)") float cwua_fast_rsqrtf(float x);
-CWUA__INTRINSIC("($0 / $1)") float cwua_fast_divf(float a, float b);
-CWUA__INTRINSIC("sin($0)") float cwua_fast_sinf(float x);
-CWUA__INTRINSIC("cos($0)") float cwua_fast_cosf(float x);
-CWUA__INTRINSIC("tan($0)") float cwua_fast_tanf(float x);
-CWUA__INTRINSIC("asin($0)") float cwua_fast_asinf(float x);
-CWUA__INTRINSIC("acos($0)") float cwua_fast_acosf(float x);
-CWUA__INTRINSIC("atan($0)") float cwua_fast_atanf(float x);
-CWUA__INTRINSIC("atan2($0, $1)") float cwua_fast_atan2f(float y, float x);
-CWUA__INTRINSIC("exp($0)") float cwua_fast_expf(float x);
-CWUA__INTRINSIC("exp2($0)") float cwua_fast_exp2f(float x);
-CWUA__INTRINSIC("log($0)") float cwua_fast_logf(float x);
-CWUA__INTRINSIC("log2($0)") float cwua_fast_log2f(float x);
-CWUA__INTRINSIC("pow($0, $1)") float cwua_fast_powf(float x, float y);
-CWUA__INTRINSIC("sinh($0)") float cwua_fast_sinhf(float x);
-CWUA__INTRINSIC("cosh($0)") float cwua_fast_coshf(float x);
-CWUA__INTRINSIC("tanh($0)") float cwua_fast_tanhf(float x);
-CWUA__INTRINSIC("asinh($0)") float cwua_fast_asinhf(float x);
-CWUA__INTRINSIC("acosh($0)") float cwua_fast_acoshf(float x);
-CWUA__INTRINSIC("atanh($0)") float cwua_fast_atanhf(float x);
-#else
-static inline float cwua_fast_sqrtf(float x) { return cwua_sqrtf(x); }
-static inline float cwua_fast_rsqrtf(float x) { return cwua_divf(1.0f, cwua_sqrtf(x)); }
-static inline float cwua_fast_divf(float a, float b) { return a / b; }
-static inline float cwua_fast_sinf(float x) { return cwua_sinf(x); }
-static inline float cwua_fast_cosf(float x) { return cwua_cosf(x); }
-static inline float cwua_fast_tanf(float x) { return cwua_tanf(x); }
-static inline float cwua_fast_asinf(float x) { return cwua_asinf(x); }
-static inline float cwua_fast_acosf(float x) { return cwua_acosf(x); }
-static inline float cwua_fast_atanf(float x) { return cwua_atanf(x); }
-static inline float cwua_fast_atan2f(float y, float x) { return cwua_atan2f(y, x); }
-static inline float cwua_fast_expf(float x) { return cwua_expf(x); }
-static inline float cwua_fast_exp2f(float x) { return cwua_exp2f(x); }
-static inline float cwua_fast_logf(float x) { return cwua_logf(x); }
-static inline float cwua_fast_log2f(float x) { return cwua_log2f(x); }
-static inline float cwua_fast_powf(float x, float y) { return cwua_powf(x, y); }
-static inline float cwua_fast_sinhf(float x) { return cwua_sinhf(x); }
-static inline float cwua_fast_coshf(float x) { return cwua_coshf(x); }
-static inline float cwua_fast_tanhf(float x) { return cwua_tanhf(x); }
-static inline float cwua_fast_asinhf(float x) { return cwua_asinhf(x); }
-static inline float cwua_fast_acoshf(float x) { return cwua_acoshf(x); }
-static inline float cwua_fast_atanhf(float x) { return cwua_atanhf(x); }
-#endif
 
 #endif /* CWUA_MATH_H */

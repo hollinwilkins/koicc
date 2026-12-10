@@ -12,10 +12,10 @@ __host__ __device__ static cwua_half poly(cwua_half x, cwua_half k) {
 }
 
 __host__ __device__ static float vecs(cwua_half x) {
-  cwua_half2 a = cwua_make_half2(x, (cwua_half)1.5f);
-  cwua_half4 b = cwua_splat_half4(x);
+  cwua_half2 a = cwua_half2_make(x, (cwua_half)1.5f);
+  cwua_half4 b = cwua_half4_splat(x);
   a = cwua_add(a, cwua_scale(a, (cwua_half)0.5f));
-  b = cwua_mul(b, cwua_make_half4(a.x, a.y, (cwua_half)2.0f, (cwua_half)-1.0f));
+  b = cwua_mul(b, cwua_half4_make(a.x, a.y, (cwua_half)2.0f, (cwua_half)-1.0f));
   return cwua_half_to_float(cwua_dot(b, b)) + (float)a.y;
 }
 

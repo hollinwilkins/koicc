@@ -47,35 +47,35 @@ def vec_fns(s, n):
         return f"{{ {T} r = {cw(fmt)}; return r; }}"
 
     args = ", ".join(f"{C} {c}" for c in cs)
-    fns.append(Fn(T, f"cwua_make_{s}{n}", args, f"{wt(s, n)}(" + ", ".join(f"${i}" for i in range(n)) + ")",
+    fns.append(Fn(T, f"cwua_{s}{n}_make", args, f"{wt(s, n)}(" + ", ".join(f"${i}" for i in range(n)) + ")",
                   ret("{c}")))
-    fns.append(Fn(T, f"cwua_splat_{s}{n}", f"{C} v", f"{wt(s, n)}($0)", ret("v")))
+    fns.append(Fn(T, f"cwua_{s}{n}_splat", f"{C} v", f"{wt(s, n)}($0)", ret("v")))
     for op, sym in (("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")):
-        fns.append(Fn(T, f"cwua_{op}_{s}{n}", f"{T} a, {T} b", f"($0 {sym} $1)", ret("a.{c} " + sym + " b.{c}")))
-    fns.append(Fn(T, f"cwua_scale_{s}{n}", f"{T} a, {C} k", "($0 * $1)", ret("a.{c} * k")))
+        fns.append(Fn(T, f"cwua_{s}{n}_{op}", f"{T} a, {T} b", f"($0 {sym} $1)", ret("a.{c} " + sym + " b.{c}")))
+    fns.append(Fn(T, f"cwua_{s}{n}_scale", f"{T} a, {C} k", "($0 * $1)", ret("a.{c} * k")))
     if signed:
-        fns.append(Fn(T, f"cwua_neg_{s}{n}", f"{T} a", "(-$0)", ret("-a.{c}")))
+        fns.append(Fn(T, f"cwua_{s}{n}_neg", f"{T} a", "(-$0)", ret("-a.{c}")))
     dot = " + ".join(f"a.{c} * b.{c}" for c in cs)
-    fns.append(Fn(C, f"cwua_dot_{s}{n}", f"{T} a, {T} b", "dot($0, $1)", f"{{ return {dot}; }}"))
-    fns.append(Fn(T, f"cwua_min_{s}{n}", f"{T} a, {T} b", "min($0, $1)", ret("a.{c} < b.{c} ? a.{c} : b.{c}")))
-    fns.append(Fn(T, f"cwua_max_{s}{n}", f"{T} a, {T} b", "max($0, $1)", ret("a.{c} > b.{c} ? a.{c} : b.{c}")))
-    fns.append(Fn(T, f"cwua_clamp_{s}{n}", f"{T} v, {T} lo, {T} hi", "clamp($0, $1, $2)",
+    fns.append(Fn(C, f"cwua_{s}{n}_dot", f"{T} a, {T} b", "dot($0, $1)", f"{{ return {dot}; }}"))
+    fns.append(Fn(T, f"cwua_{s}{n}_min", f"{T} a, {T} b", "min($0, $1)", ret("a.{c} < b.{c} ? a.{c} : b.{c}")))
+    fns.append(Fn(T, f"cwua_{s}{n}_max", f"{T} a, {T} b", "max($0, $1)", ret("a.{c} > b.{c} ? a.{c} : b.{c}")))
+    fns.append(Fn(T, f"cwua_{s}{n}_clamp", f"{T} v, {T} lo, {T} hi", "clamp($0, $1, $2)",
                   ret("v.{c} < lo.{c} ? lo.{c} : v.{c} > hi.{c} ? hi.{c} : v.{c}")))
     if signed and not flt:
-        fns.append(Fn(T, f"cwua_abs_{s}{n}", f"{T} a", "abs($0)",
+        fns.append(Fn(T, f"cwua_{s}{n}_abs", f"{T} a", "abs($0)",
                       ret("(int)(a.{c} < 0 ? 0u - (unsigned)a.{c} : (unsigned)a.{c})")))
     if flt:
-        fns.append(Fn(T, f"cwua_abs_{s}{n}", f"{T} a", "abs($0)", ret("a.{c} < 0 ? -a.{c} : a.{c}")))
+        fns.append(Fn(T, f"cwua_{s}{n}_abs", f"{T} a", "abs($0)", ret("a.{c} < 0 ? -a.{c} : a.{c}")))
         sq = "sqrtf" if s == "float" else "(cwua_half)sqrtf"
-        fns.append(Fn(C, f"cwua_length_{s}{n}", f"{T} a", "length($0)",
+        fns.append(Fn(C, f"cwua_{s}{n}_length", f"{T} a", "length($0)",
                       f"{{ return {sq}((float)({dot.replace('b.', 'a.')})); }}"))
-        fns.append(Fn(T, f"cwua_normalize_{s}{n}", f"{T} a", "normalize($0)",
-                      f"{{ {C} l = cwua_length_{s}{n}(a); {T} r = {cw('a.{c} / l')}; return r; }}"))
+        fns.append(Fn(T, f"cwua_{s}{n}_normalize", f"{T} a", "normalize($0)",
+                      f"{{ {C} l = cwua_{s}{n}_length(a); {T} r = {cw('a.{c} / l')}; return r; }}"))
         one = "1.0f" if s == "float" else "(cwua_half)1.0f"
-        fns.append(Fn(T, f"cwua_lerp_{s}{n}", f"{T} a, {T} b, {C} t", "mix($0, $1, $2)",
+        fns.append(Fn(T, f"cwua_{s}{n}_lerp", f"{T} a, {T} b, {C} t", "mix($0, $1, $2)",
                       ret("a.{c} * (" + one + " - t) + b.{c} * t")))
         if n == 3:
-            fns.append(Fn(T, f"cwua_cross_{s}3", f"{T} a, {T} b", "cross($0, $1)",
+            fns.append(Fn(T, f"cwua_{s}3_cross", f"{T} a, {T} b", "cross($0, $1)",
                           f"{{ {T} r = {{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}}; "
                           f"return r; }}"))
     return fns
@@ -86,21 +86,21 @@ def mat_fns(n):
     W = f"mat{n}x{n}<f32>"
     fns = []
     cols = ", ".join(f"{V} c{i}" for i in range(n))
-    fns.append(Fn(M, f"cwua_make_float{n}x{n}", cols, f"{W}(" + ", ".join(f"${i}" for i in range(n)) + ")",
+    fns.append(Fn(M, f"cwua_float{n}x{n}_make", cols, f"{W}(" + ", ".join(f"${i}" for i in range(n)) + ")",
                   f"{{ {M} m = {{{{" + ", ".join(f"c{i}" for i in range(n)) + "}}; return m; }"))
     ident = ", ".join("1.0f" if i == j else "0.0f" for i in range(n) for j in range(n))
-    fns.append(Fn(M, f"cwua_identity_float{n}x{n}", "void", f"{W}({ident})",
+    fns.append(Fn(M, f"cwua_float{n}x{n}_identity", "void", f"{W}({ident})",
                   f"{{ {M} m = {{{{" + ", ".join("{" + ", ".join("1.0f" if i == j else "0.0f" for j in range(n)) + "}"
                                                    for i in range(n)) + "}}; return m; }"))
     # m * v: sum over columns of m.c[k] * v[k]
     mv = ", ".join(" + ".join(f"m.c[{k}].{cs[r]} * v.{cs[k]}" for k in range(n)) for r in range(n))
-    fns.append(Fn(V, f"cwua_mul_float{n}x{n}_float{n}", f"{M} m, {V} v", "($0 * $1)",
+    fns.append(Fn(V, f"cwua_float{n}x{n}_mul_float{n}", f"{M} m, {V} v", "($0 * $1)",
                   f"{{ {V} r = {{{mv}}}; return r; }}"))
-    fns.append(Fn(M, f"cwua_mul_float{n}x{n}", f"{M} a, {M} b", "($0 * $1)",
-                  f"{{ {M} r; " + " ".join(f"r.c[{k}] = cwua_mul_float{n}x{n}_float{n}(a, b.c[{k}]);"
+    fns.append(Fn(M, f"cwua_float{n}x{n}_mul", f"{M} a, {M} b", "($0 * $1)",
+                  f"{{ {M} r; " + " ".join(f"r.c[{k}] = cwua_float{n}x{n}_mul_float{n}(a, b.c[{k}]);"
                                           for k in range(n)) + " return r; }"))
     tr = ", ".join("{" + ", ".join(f"m.c[{j}].{cs[i]}" for j in range(n)) + "}" for i in range(n))
-    fns.append(Fn(M, f"cwua_transpose_float{n}x{n}", f"{M} m", "transpose($0)",
+    fns.append(Fn(M, f"cwua_float{n}x{n}_transpose", f"{M} m", "transpose($0)",
                   f"{{ {M} r = {{{{{tr}}}}}; return r; }}"))
     return fns
 
@@ -136,7 +136,8 @@ w("""/*
  * sizeof includes the padding after its last component.
  *
  * Components are .x .y .z .w; matrix columns are m.c[i]. Operations come as
- * typed functions, cwua_<op>_<type>, and as type-generic macros, cwua_<op>:
+ * typed functions, cwua_<type>_<op> (cwua_float4_add; matrix times vector is
+ * cwua_float4x4_mul_float4), and as type-generic macros, cwua_<op>:
  *
  *   make, splat           construct from components / one value
  *   add sub mul div       component-wise
@@ -154,9 +155,9 @@ w("""/*
  * reads single bytes through an unsigned char pointer). Their components are
  * readable and assignable like any struct member; device code assigns a
  * component as a read-modify-write of the word, which is not atomic.
- *   cwua_make_uchar4(x, y, z, w)  from four values (low 8 bits of each)
- *   cwua_pack_uchar4(v)           from a cwua_uint4 (low 8 bits of each)
- *   cwua_unpack_uchar4(p)         to a cwua_uint4
+ *   cwua_uchar4_make(x, y, z, w)  from four values (low 8 bits of each)
+ *   cwua_uchar4_pack(v)           from a cwua_uint4 (low 8 bits of each)
+ *   cwua_uchar4_unpack(p)         to a cwua_uint4
  * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
@@ -284,10 +285,10 @@ def packed_fns(p):
         f"extractBits({src}, {i * bits}u, {bits}u)" for i in range(n)) + ")"
     init = lambda fmt: f"{{ {T} r = {{" + ", ".join(fmt.format(c=c) for c in cs) + "}; return r; }"
     return [
-        Fn(T, f"cwua_make_{p}", ", ".join(f"{WC} {c}" for c in cs), pack([f"${i}" for i in range(n)]),
+        Fn(T, f"cwua_{p}_make", ", ".join(f"{WC} {c}" for c in cs), pack([f"${i}" for i in range(n)]),
            init(f"({C}){{c}}")),
-        Fn(T, f"cwua_pack_{p}", f"{V} v", pack([f"$0.{c}" for c in cs]), init(f"({C})v.{{c}}")),
-        Fn(V, f"cwua_unpack_{p}", f"{T} p", unpack,
+        Fn(T, f"cwua_{p}_pack", f"{V} v", pack([f"$0.{c}" for c in cs]), init(f"({C})v.{{c}}")),
+        Fn(V, f"cwua_{p}_unpack", f"{T} p", unpack,
            f"{{ {V} r = {{" + ", ".join(f"p.{c}" for c in cs) + "}; return r; }"),
     ]
 
@@ -314,7 +315,7 @@ w("")
 # Generic macros.
 w("/* ------------------------------------------------------------- generic forms */")
 w("#if defined(CWUA_HAVE_FLOAT16)")
-w("#  define CWUA__GH(op, n) , cwua_half##n: cwua_##op##_half##n")
+w("#  define CWUA__GH(op, n) , cwua_half##n: cwua_half##n##_##op")
 w("#else")
 w("#  define CWUA__GH(op, n)")
 w("#endif")
@@ -329,7 +330,7 @@ def gen(op, types, first="a"):
             if s == "half":
                 assoc.append(f"CWUA__GH({op}, {n})")
             else:
-                assoc.append(f"{vt(s, n)}: cwua_{op}_{s}{n}")
+                assoc.append(f"{vt(s, n)}: cwua_{s}{n}_{op}")
     plain = ", ".join(a for a in assoc if not a.startswith("CWUA__GH"))
     gh = " ".join(a for a in assoc if a.startswith("CWUA__GH"))
     return plain + (" " + gh if gh else "")
@@ -342,10 +343,10 @@ for op, types, arity in (("add", ALL, 2), ("sub", ALL, 2), ("div", ALL, 2), ("sc
                          ("cross", FLT, 2)):
     w(f"#define cwua_{op}(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), {gen(op, types)})(__VA_ARGS__)")
 mats = ", ".join(f"cwua_float{n}x{n}: _Generic(CWUA__SECOND(__VA_ARGS__, 0, 0), cwua_float{n}: "
-                 f"cwua_mul_float{n}x{n}_float{n}, default: cwua_mul_float{n}x{n})" for n in (2, 3, 4))
+                 f"cwua_float{n}x{n}_mul_float{n}, default: cwua_float{n}x{n}_mul)" for n in (2, 3, 4))
 w(f"#define cwua_mul(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), {gen('mul', ALL)}, {mats})(__VA_ARGS__)")
 w("#define cwua_transpose(m) _Generic((m), " +
-  ", ".join(f"cwua_float{n}x{n}: cwua_transpose_float{n}x{n}" for n in (2, 3, 4)) + ")(m)")
+  ", ".join(f"cwua_float{n}x{n}: cwua_float{n}x{n}_transpose" for n in (2, 3, 4)) + ")(m)")
 w("#define CWUA__FIRST(a, ...) (a)")
 w("#define CWUA__SECOND(a, b, ...) (b)")
 w("\n#endif /* CWUA_VEC_H */")
