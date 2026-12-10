@@ -462,7 +462,10 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
     st.push_back(a);
     if (val && i + 1 < inv.flags.size()) st.push_back(inv.flags[++i]);
   }
-  if (tc.emcc) st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
+  if (tc.emcc) {
+    st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
+    st.push_back("--use-port=emdawnwebgpu");
+  } else st.insert(st.end(), {"-idirafter", cfg.webgpuInclude});
   st.insert(st.end(), {"-w", "-I", cfg.include, "-x", "c", "-c", stub, "-o", stubObj});
   runOrExit(st);
 

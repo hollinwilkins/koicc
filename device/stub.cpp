@@ -6,8 +6,8 @@
 //     registers them with the runtime,
 //   - link anchors (__cwua_devfn_<name>) that make the linker pull in the
 //     object defining each external device function this file calls,
-//   - for each kernel, its descriptor and the launch stub __cwua_stub_<name>
-//     called by the cwua_launch macro.
+//   - for each kernel and shader, its descriptor and the stub
+//     __cwua_stub_<name> called by the cwua_launch and cwua_draw macros.
 #include "cwua_device.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -61,13 +61,27 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   }
 
   if (!T.StubTypes.empty()) OS << "\n" << T.StubTypes;
+  static const char *const KindName[] = {"0", "CWUA__PARAM_BUFFER", "CWUA__PARAM_SCALAR", "CWUA__PARAM_TEXTURE",
+                                         "CWUA__PARAM_STORAGE_TEXTURE", "CWUA__PARAM_SAMPLER", "CWUA__PARAM_VERTEX",
+                                         "CWUA__PARAM_INSTANCE"};
   for (auto &K : T.Kernels) {
     std::string P = "cwua__p_" + K.Name;
+    for (size_t i = 0; i < K.Params.size(); ++i) {
+      auto &Q = K.Params[i];
+      if (Q.Attrs.empty()) continue;
+      OS << "static const cwua__attr " << P << "_a" << i << "[] = {";
+      for (auto &A : Q.Attrs) OS << "{" << cstr(A.Format) << ", " << A.Offset << ", " << A.Location << "}, ";
+      OS << "};\n";
+    }
     if (!K.Params.empty()) {
       OS << "\nstatic const cwua__param " << P << "[] = {\n";
-      for (auto &Q : K.Params)
-        OS << "  {" << cstr(Q.Name) << ", " << (Q.Buffer ? "CWUA__PARAM_BUFFER" : "CWUA__PARAM_SCALAR") << ", "
-           << cstr(Q.WgslType) << ", " << Q.Size << ", " << Q.Align << ", " << Q.Offset << "},\n";
+      for (size_t i = 0; i < K.Params.size(); ++i) {
+        auto &Q = K.Params[i];
+        OS << "  {" << cstr(Q.Name) << ", " << KindName[Q.Kind] << ", " << cstr(Q.WgslType) << ", " << Q.Size << ", "
+           << Q.Align << ", " << Q.Offset << ", " << Q.Flags << ", " << Q.Dim << ", " << Q.Sample << ", "
+           << (Q.Format.empty() ? "0" : cstr(Q.Format)) << ", " << Q.Attrs.size() << ", "
+           << (Q.Attrs.empty() ? "0" : P + "_a" + std::to_string(i)) << "},\n";
+      }
       OS << "};\n";
     }
     OS << "static void *cwua__state_" << K.Name << ";\n"
@@ -76,21 +90,35 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << "  " << cstr(K.Deps) << ",\n"
        << "  " << cstr(K.Body) << ",\n"
        << "  " << cstr(K.ArgsDecl) << ",\n"
+       << "  " << cstr(K.HandlesDecl) << ", " << K.Stage << ", " << cstr(K.IoType) << ", " << K.NTargets << ",\n"
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
        << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &cwua__state_" << K.Name << "};\n";
 
-    std::string Sig, Ptrs;
-    unsigned NBuf = 0;
+    // The stub has the shader's or kernel's own prototype: cwua_launch and
+    // cwua_draw declare it with __typeof__.
+    std::string Sig, Ptrs, Handles;
+    unsigned NPtr = 0, NHandle = 0;
+    if (!K.InputCType.empty()) Sig = K.InputCType + " cwua_in_";
     for (auto &Q : K.Params) {
       Sig += (Sig.empty() ? "" : ", ") + Q.CType + (Q.CType.back() == '*' ? "" : " ") + Q.Name;
-      if (Q.Buffer) Ptrs += (NBuf++ ? ", " : "") + Q.Name;
+      if (Q.isPtr()) Ptrs += (NPtr++ ? ", " : "") + Q.Name;
+      if (Q.isHandle()) Handles += (NHandle++ ? ", (void *)" : "(void *)") + Q.Name;
     }
-    OS << "void __cwua_stub_" << K.Name << "(" << (Sig.empty() ? "void" : Sig) << ") {\n";
-    OS << "  void *const ptrs[" << (NBuf ? NBuf : 1) << "] = {" << (NBuf ? Ptrs : "0") << "};\n";
+    std::string Ret = K.RetCType.empty() ? "void" : K.RetCType;
+    OS << Ret << " __cwua_stub_" << K.Name << "(" << (Sig.empty() ? "void" : Sig) << ") {\n";
+    if (!K.InputCType.empty()) OS << "  (void)cwua_in_;\n";
+    OS << "  void *const ptrs[" << (NPtr ? NPtr : 1) << "] = {" << (NPtr ? Ptrs : "0") << "};\n";
+    OS << "  void *const handles[" << (NHandle ? NHandle : 1) << "] = {" << (NHandle ? Handles : "0") << "};\n";
     OS << "  unsigned char args[" << (K.ArgsSize ? K.ArgsSize : 1) << "] = {0};\n";
     for (auto &Q : K.Params)
-      if (!Q.Buffer) OS << "  memcpy(args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
-    OS << "  cwua__launch(&cwua__k_" << K.Name << ", ptrs, args);\n}\n";
+      if (Q.Kind == PScalar) OS << "  memcpy(args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
+    if (K.Stage == StageCompute) {
+      OS << "  cwua__launch(&cwua__k_" << K.Name << ", ptrs, args, handles);\n}\n";
+    } else {
+      OS << "  cwua__shader_args(&cwua__k_" << K.Name << ", ptrs, args, handles);\n";
+      if (!K.RetCType.empty()) OS << "  " << Ret << " r;\n  memset(&r, 0, sizeof r);\n  return r;\n";
+      OS << "}\n";
+    }
   }
   return true;
 }

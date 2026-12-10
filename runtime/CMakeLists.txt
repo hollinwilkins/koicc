@@ -1,4 +1,4 @@
-add_library(cwua STATIC cwua.c devlink.c memory.c launch.c event.c)
+add_library(cwua STATIC cwua.c devlink.c memory.c launch.c event.c texture.c render.c)
 target_include_directories(cwua PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(cwua PRIVATE dawn::webgpu_dawn Threads::Threads)
 target_compile_options(cwua PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -12,14 +12,14 @@ if(EXISTS "${CWUA_EMCC}")
   set(CWUA_WASM_LIBDIR "${CMAKE_BINARY_DIR}/lib/wasm32" CACHE INTERNAL "")
   set(wasm_objs)
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/wasm32")
-  foreach(src cwua.c devlink.c memory.c launch.c event.c)
+  foreach(src cwua.c devlink.c memory.c launch.c event.c texture.c render.c)
     set(obj "${CMAKE_CURRENT_BINARY_DIR}/wasm32/${src}.o")
     add_custom_command(OUTPUT "${obj}"
       COMMAND "${CWUA_EMCC}" -std=c11 -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter
               --use-port=emdawnwebgpu -I "${PROJECT_SOURCE_DIR}/include"
               -c "${CMAKE_CURRENT_SOURCE_DIR}/${src}" -o "${obj}"
       DEPENDS "${src}" rt.h "${PROJECT_SOURCE_DIR}/include/cwua.h" "${PROJECT_SOURCE_DIR}/include/cwua/internal.h"
-              "${PROJECT_SOURCE_DIR}/include/cwua/vec.h"
+              "${PROJECT_SOURCE_DIR}/include/cwua/vec.h" "${PROJECT_SOURCE_DIR}/include/cwua/graphics.h"
       COMMENT "emcc ${src}" VERBATIM)
     list(APPEND wasm_objs "${obj}")
   endforeach()

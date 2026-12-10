@@ -12,8 +12,10 @@
 extern "C" {
 #endif
 
-#define CWUA__ABI_VERSION 3
+#define CWUA__ABI_VERSION 4
 #define CWUA__MAX_BINDINGS 64 /* pointer parameters per kernel */
+#define CWUA__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
+#define CWUA__MAX_VERTEX_BUFFERS 16
 
 /* Flags on items and kernels. */
 enum cwua__flags {
@@ -57,29 +59,73 @@ typedef struct cwua__module {
 } cwua__module;
 
 enum cwua__param_kind {
-  CWUA__PARAM_BUFFER = 1, /* pointer parameter: a device allocation */
-  CWUA__PARAM_SCALAR = 2  /* by-value parameter, passed in the argument block */
+  CWUA__PARAM_BUFFER = 1,  /* pointer parameter: a device allocation */
+  CWUA__PARAM_SCALAR = 2,  /* by-value parameter, passed in the argument block */
+  CWUA__PARAM_TEXTURE = 3, /* sampled texture handle */
+  CWUA__PARAM_STORAGE_TEXTURE = 4,
+  CWUA__PARAM_SAMPLER = 5,
+  CWUA__PARAM_VERTEX = 6,  /* vertex shader attribute record, per vertex */
+  CWUA__PARAM_INSTANCE = 7 /* ... per instance */
 };
+
+enum cwua__param_flags {
+  CWUA__P_CONST = 1,        /* buffer: points to const (may bind read-only) */
+  CWUA__P_MULTISAMPLED = 2, /* texture */
+  CWUA__P_COMPARISON = 4,   /* sampler */
+  CWUA__P_READ = 8,         /* storage texture access */
+  CWUA__P_WRITE = 16
+};
+
+/* Texture sample kinds (cwua__param.sample). */
+enum cwua__sample_kind { CWUA__S_FLOAT = 1, CWUA__S_SINT = 2, CWUA__S_UINT = 3, CWUA__S_DEPTH = 4 };
+
+/* One vertex attribute: a field of an attribute record. */
+typedef struct cwua__attr {
+  const char *format; /* WebGPU vertex format name, e.g. "unorm8x4" */
+  unsigned offset;    /* byte offset in the host record */
+  unsigned location;  /* @location */
+} cwua__attr;
 
 typedef struct cwua__param {
   const char *name;      /* C parameter name */
   unsigned kind;         /* cwua__param_kind */
-  const char *wgsl_type; /* buffer: element type; scalar: value type */
-  unsigned size;         /* host sizeof(element) or sizeof(value) */
+  const char *wgsl_type; /* buffer: element type; scalar: value type; handle:
+                            WGSL type; vertex: record type */
+  unsigned size;         /* host sizeof(element) or sizeof(value); vertex: stride */
   unsigned align;        /* host alignment of the element or value */
   unsigned offset;       /* byte offset of this parameter in the argument block
-                            (buffer: the slot holding its u32 element offset) */
+                            (buffer: the slot holding its u32 element offset);
+                            handle: its binding; vertex: its buffer slot */
+  unsigned flags;        /* cwua__param_flags */
+  unsigned dim;          /* handle: WGPUTextureViewDimension */
+  unsigned sample;       /* texture: cwua__sample_kind */
+  const char *format;    /* storage texture: texel format name */
+  unsigned nattrs;       /* vertex */
+  const cwua__attr *attrs;
 } cwua__param;
 
+enum cwua__stage { CWUA__STAGE_COMPUTE = 0, CWUA__STAGE_VERTEX = 1, CWUA__STAGE_FRAGMENT = 2 };
+
+/* A kernel or shader. Bind groups: compute uses group 0 (buffers, then the
+ * argument block) and group 1 (handles); vertex shaders groups 0 and 1, and
+ * fragment shaders groups 2 and 3. Handle k is cw_h<k> at binding k of its
+ * group, declared in handles_decl. */
 typedef struct cwua__kernel {
   unsigned abi_version;
   const char *name;   /* entry point name = C kernel name */
   const char *source; /* source file, for messages */
   const char *deps;      /* comma-separated item names used by the body */
-  const char *body;      /* WGSL body of the entry point. Buffer parameter k is
-                            written $bk$ and its element offset cw_args.ok; the
-                            runtime substitutes the binding chosen per launch. */
+  const char *body;      /* compute: WGSL body of the entry point; shaders: the
+                            complete entry point (cw_main) and its helpers.
+                            Buffer parameter k is written $bk$ and its element
+                            offset cw_args.ok; the runtime substitutes the
+                            binding chosen per launch. */
   const char *args_decl; /* WGSL "struct CwArgs {...}" or "" without parameters */
+  const char *handles_decl; /* module-scope declarations of the handles */
+  unsigned stage;        /* cwua__stage */
+  const char *io_type;   /* vertex: the WGSL output type; fragment: the input
+                            type (they must match when drawn together) */
+  unsigned ntargets;     /* fragment: color outputs */
   unsigned wg[3];        /* cwua_workgroup_size */
   unsigned nparams;
   const cwua__param *params;
@@ -91,10 +137,15 @@ typedef struct cwua__kernel {
 void cwua__register_module(const cwua__module *m);
 
 /* Called by generated launch stubs. `ptrs` holds one value per buffer
- * parameter in order; `args` is the argument block with the scalar slots
- * filled in (the runtime fills the offset slots). The result is collected by
+ * parameter in order (vertex shaders: buffer and attribute parameters, in
+ * order); `args` is the argument block with the scalar slots filled in (the
+ * runtime fills the offset slots); `handles` one cwua_texture or
+ * cwua_sampler per handle parameter. The result is collected by
  * cwua__take_launch_result(). */
-void cwua__launch(const cwua__kernel *k, void *const *ptrs, const void *args);
+void cwua__launch(const cwua__kernel *k, void *const *ptrs, const void *args, void *const *handles);
+/* Called by shader stubs inside cwua_draw: records the shader's arguments
+ * for cwua__draw_end. */
+void cwua__shader_args(const cwua__kernel *k, void *const *ptrs, const void *args, void *const *handles);
 
 #ifdef __cplusplus
 }

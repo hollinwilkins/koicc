@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M6 and M8 are planned, with no open questions before M7. M7 (graphics) has not been designed yet.
+**Status:** M1–M7 are planned and built. M8 (browser validation) is planned, with one open question.
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -59,6 +59,13 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
     - [Atomics](#atomics)
   - [Math library](#math-library)
   - [Graphics](#graphics)
+    - [Shaders and varyings](#shaders-and-varyings)
+    - [Vertex input](#vertex-input)
+    - [Draw calls](#draw-calls)
+    - [Pipelines and render state](#pipelines-and-render-state)
+    - [Render passes](#render-passes)
+    - [Textures and samplers](#textures-and-samplers)
+    - [Graphics bindings](#graphics-bindings)
   - [Browser validation](#browser-validation)
 - [Appendix A: Research documents](#appendix-a-research-documents)
 - [Appendix B: Measured limits and costs](#appendix-b-measured-limits-and-costs)
@@ -73,7 +80,7 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
 CWUA is a programming model and toolchain for C programs that run partly on the CPU and partly on the GPU, modeled on NVIDIA's CUDA. A single C11 source file holds both kinds of code:
 
 - **Host code** is ordinary C that runs on the CPU.
-- **Device code** runs on the GPU. Functions are marked `__device__` (callable from GPU code), `__host__ __device__` (compiled for both), or `__compute__` (a kernel launched from the host). `__vertex__` and `__fragment__` come later, in [M7](#m7-graphics).
+- **Device code** runs on the GPU. Functions are marked `__device__` (callable from GPU code), `__host__ __device__` (compiled for both), or `__compute__` (a kernel launched from the host). `__vertex__` and `__fragment__` mark shaders, drawn from the host ([Graphics](#graphics)).
 
 The GPU side targets **WebGPU**, a portable GPU API available natively through Google's **Dawn** library and in web browsers. Device code is translated to **WGSL**, WebGPU's shading language. One program builds for native Linux (and later other desktops) and, through Emscripten, for WebAssembly in the browser.
 
@@ -297,21 +304,13 @@ The milestones run in order (Claude → User). wasm comes third so every later m
 
 ### M7: Graphics
 
-**This milestone has not been designed yet.** By decision (User), its questions are settled at the start of the milestone. The options are surveyed in [R6](../research/r6-graphics.md); see [Graphics](#graphics) for a summary.
+**Goal:** vertex and fragment shaders written in CWUA C, drawn into textures from host C, with textures and samplers usable from kernels too.
 
-**Open questions**
+**Scope:** `__vertex__` and `__fragment__` functions; varyings; hardware vertex attributes and vertex pulling; `cwua_draw` with implicit, cached pipelines and the full WebGPU render state; render passes that CWUA begins or that wrap the program's own encoder; every WebGPU texture format; textures, storage textures and samplers as parameters of kernels and shaders; `cwua_wait_frame()` ([Graphics](#graphics)). Windowing and presentation stay with the program (Claude → User).
 
-| ID | Question |
-|---|---|
-| Q7.1 | Vertex input: storage-buffer "vertex pulling" first, attribute-based input first, or both |
-| Q7.2 | Draw argument lists: separate grouped lists per shader, or one merged list |
-| Q7.3 | Pipelines: implicit and cached, or explicit pipeline objects |
-| Q7.4 | Render passes: CWUA-managed, wrapping a user's encoder, or both |
-| Q7.5 | Windowing and presentation: user-owned, or a helper add-on |
-| Q7.6 | Spelling of position and interpolation annotations |
-| Q7.7 | `cwua_wait_frame()`: its API and where it lives (User: decided as part of this milestone) |
+**Done when:** offscreen renders read back correctly on the RTX 2080, lavapipe and the three wasm configurations, covering attributes, instancing, indices, depth, stencil, multisampling, blending, several targets and textures in kernels (Claude → User: offscreen render and readback, no windowed tests).
 
-**Depends on:** M5 (vectors and matrices from M4, textures and buffers from M5).
+**Depends on:** M5.
 
 ### M8: Browser validation
 
@@ -336,7 +335,6 @@ These items are in the backlog and not yet planned:
 - **`void *` arena buffers.** One large buffer with untyped access. Lifts the [pointer model](#pointer-model)'s rule that a pointer's buffer must be known at compile time, and the different-element-type aliasing error. (User: a research project and likely its own milestone)
 - **CPU emulation mode.** Run kernels on the host by setting the built-ins per invocation (User: interested) ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)).
 - **Device `printf` and `assert`** through a ring buffer drained at sync points (Claude).
-- **Attribute-based vertex input**, if M7 starts with vertex pulling.
 - **Link-time checks across files**, for recursion or conflicting definitions that span files (R1-F5).
 - **Release packaging and public documentation.**
 
@@ -564,7 +562,7 @@ emdawnwebgpu implements timed `WaitAny` by suspending wasm, and only enables it 
 
 #### Frame loops
 
-Under JSPI, blocking only works below a "promising" entry point such as `main`. Blocking inside an `emscripten_set_main_loop` callback traps (measured). Frame loops written in `main` with a suspending frame wait work, and Asyncify handles both styles. M3 adds a clear error for blocking without a promising frame. The frame-wait helper `cwua_wait_frame()` is designed in M7 (User).
+Under JSPI, blocking only works below a "promising" entry point such as `main`. Blocking inside an `emscripten_set_main_loop` callback traps (measured). Frame loops written in `main` with a suspending frame wait work, and Asyncify handles both styles. M3 adds a clear error for blocking without a promising frame. The frame-wait helper is `cwua_wait_frame()` ([Render passes](#render-passes)).
 
 ### Device language
 
@@ -685,13 +683,69 @@ Device atomics use standard `<stdatomic.h>` (User). Clang represents every opera
 
 ### Graphics
 
-**Not designed yet** ([M7](#m7-graphics)). R6 proposes a model to start from:
-- `__vertex__` and `__fragment__` functions take pointer, scalar, texture and sampler parameters, as kernels do.
-- Varyings are a returned struct, with locations assigned automatically.
-- `cwua_draw(pass, vs, fs, config, CWUA_ARGS(...), CWUA_ARGS(...))` draws, with pipelines implicit and cached.
-- Render passes can be created from the user's texture views.
+Shaders are C functions like kernels, and a draw is a host call like a launch. The program owns the window and swap chain; CWUA draws into any texture or texture view (Claude → User).
 
-The open questions are Q7.1–Q7.7.
+![Draw path: the cwua_draw macro calls both shaders' stubs; the runtime resolves each stage, finds the modules and the render pipeline, and encodes the draw](diagrams/draw.svg)
+
+#### Shaders and varyings
+
+- `__vertex__` returns its output: a `cwua_float4` clip-space position, or a struct of varyings with one `cwua_float4` field marked `__position__` (Claude → User).
+- The first parameter of a `__fragment__` function is its input, of the vertex shader's return type (Claude → User). It returns a scalar or vector for color target 0, a struct with one field per target, or `void`.
+- Field attributes (Claude → User): `__flat__`, `__linear__`, `__perspective__`, `__centroid__`, `__sample__`, `__invariant__`, and for fragment outputs `__frag_depth__` and `__sample_mask__`. Integer fields are always flat. Locations are assigned in field order.
+- Other parameters are as for kernels: pointers, values, textures and samplers. Vertex shaders cannot write memory, so their pointers must point to const (Claude).
+- Built-ins: `cwua_vertex_index`, `cwua_instance_index`, `cwua_frag_coord`, `cwua_front_facing`, `cwua_sample_index`, `cwua_sample_mask`. A built-in, `cwua_discard()`, a derivative or an implicit-derivative sample used in the wrong stage is a compile error, checked through the call graph (Claude).
+
+#### Vertex input
+
+Both hardware vertex attributes and storage-buffer vertex pulling (User: attributes in M7, not later).
+
+- **Attribute records** are pointer parameters: `__vertex__ const Vertex *v` (per vertex) and `__instance__ const Inst *i` (per instance) (names: User; pointer form: Claude → User). The host passes a device pointer to an array of records. In the shader the pointer refers to the current record: `v->pos`; indexing it is an error.
+- **Each field is an attribute**, with the vertex format of its type: 32-bit scalars and vectors, `cwua_half2`/`cwua_half4`, matrices (one attribute per column) and the packed types (Claude → User).
+- **Other formats** (Claude → User: "type macro + unpack"):
+  - `cwua_vertex_field(unorm8x4) color;` declares a field of any of the 42 WebGPU vertex formats, with a storage type of the format's size (`cwua_vertex_unorm8x4`). `cwua_vertex_unpack(v->color)` reads it, converted by the GPU in a shader and by the same C conversion on the host (Claude, during execution; see the execution report).
+  - The packed wrappers `cwua_unorm8x4`, `cwua_snorm8x4`, `cwua_unorm16x2/x4`, `cwua_snorm16x2/x4` and `cwua_unorm10_10_10_2` are usable anywhere, buffers included, with `_pack` and `_unpack` functions.
+- **Vertex pulling** needs nothing new: `const Vertex *verts; verts[cwua_vertex_index]`.
+
+#### Draw calls
+
+```c
+cwua_draw(pass, vs, fs, cwua_draw_config(.vertex_count = 3), (vs args), (fs args));
+```
+
+- Two argument groups in bare parentheses, one per shader (User). The fragment group leaves out the input parameter.
+- The macro calls both shaders' generated stubs, so each group is converted and type-checked as in `cwua_launch`. The fragment stub's first argument is a `static __typeof__(vs(vs args))`, so passing a fragment shader whose input type differs from the vertex shader's output is a C type error (Claude).
+- `config` is a `const cwua_draw_config *`: counts, first vertex and instance, an index buffer and format, base vertex, an indirect-arguments buffer, and the render state below.
+- `cwua_draw_prepare` takes the same arguments and only creates the pipeline. `cwua_draw_depth_only` draws without a fragment shader (Claude).
+
+#### Pipelines and render state
+
+- **Implicit and cached** (Claude → User). The key is both stages' modules (shader plus binding key), the pass's attachment formats and sample count, and the config's state.
+- **WebGPU's own types** carry the state (User): `WGPUPrimitiveState`, `WGPUDepthStencilState`, `WGPUMultisampleState`, `WGPUBlendState` and color write masks per target, with presets `cwua_blend_alpha`, `cwua_blend_additive` and `cwua_blend_premultiplied`. Zero fields take WebGPU's defaults (Claude).
+- Dynamic state is set on the pass: viewport, scissor, blend constant, stencil reference (User: the program controls all render pass state).
+
+#### Render passes
+
+Both forms (Claude → User):
+- `cwua_render_pass_begin(desc)` begins a pass on CWUA textures or any `WGPUTextureView` (with its format), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `cwua_render_pass_end` submits it without waiting.
+- `cwua_render_pass_wrap(encoder, desc)` draws into a render pass the program began itself.
+
+`cwua_wait_frame()` lives in `cwua.h` (Claude → User). On the web it waits for the next animation frame, so a render loop can be a plain loop in `main` under JSPI ([Frame loops](#frame-loops)). Natively it returns at once, because presenting already paces frames.
+
+#### Textures and samplers
+
+- **Every WebGPU texture format** (User; the texture design otherwise Claude → User). Formats that need a device feature fail with `CWUA_ERROR_UNSUPPORTED` without it. `cwua_init_default` requests every format feature the adapter offers (Claude).
+- **Handle types** name the WGSL type: `cwua_texture2d` and the other dimensions (`i`/`u` prefixes for integer textures), `cwua_depth_texture*`, `cwua_storage_texture*` with `__texture_format__(rgba8unorm)` on the parameter, `cwua_sampler` and `cwua_sampler_comparison`. On the host they are all `cwua_texture` or `cwua_sampler`, checked at launch against the parameter.
+- **Functions** are `cwua_<type>_<op>` with WGSL's semantics (`cwua_texture2d_sample`, `cwua_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude).
+- **Handles cannot be stored or copied.** They are passed by name to kernels, shaders and device functions (Claude).
+- **Host API:** `cwua_texture_create`, `_wrap`, `_view` (mip levels, layers, format) and `_destroy`; `cwua_memcpy_to_texture` and `cwua_memcpy_from_texture` from host or device memory; `cwua_sampler_create` taking a `WGPUSamplerDescriptor`.
+
+#### Graphics bindings
+
+The [binding model](#binding-model-and-aliasing) carries over, per stage (Claude):
+- Group 0 holds the vertex shader's buffers and its argument block, and group 1 its textures and samplers. Groups 2 and 3 hold the fragment shader's. Kernels use groups 0 and 1.
+- Shaders always take their argument block in a uniform buffer.
+- A buffer binding is read-only when every parameter bound to it points to const.
+- `cwua_malloc` buffers can also be vertex, index and indirect buffers.
 
 ### Browser validation
 
@@ -708,7 +762,7 @@ Covered by [M8](#m8-browser-validation). Until then, node with Dawn's `webgpu` p
 | [R3](../research/r3-kernel-abi.md) | Kernel ABI | Complete, measured on hardware |
 | [R4](../research/r4-sync-wasm.md) | Synchronous semantics on native and wasm | Complete; real-browser test deferred to M8 |
 | [R5](../research/r5-device-stdlib.md) | Device standard library | Complete |
-| [R6](../research/r6-graphics.md) | Graphics integration | Options surveyed; decisions deferred to M7 |
+| [R6](../research/r6-graphics.md) | Graphics integration | Complete; decided in M7 |
 
 ## Appendix B: Measured limits and costs
 

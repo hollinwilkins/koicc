@@ -25,7 +25,8 @@ file(GLOB DIAG_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/diag/*.c)
 foreach(src ${DIAG_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_test(NAME diag.${name}
-    COMMAND ${RUNNER} diag --bin ${BIN} --include ${PROJECT_SOURCE_DIR}/include ${src})
+    COMMAND ${RUNNER} diag --bin ${BIN} --include ${PROJECT_SOURCE_DIR}/include
+            --webgpu-include ${CWUA_DAWN_DIR}/include ${src})
   set_tests_properties(diag.${name} PROPERTIES LABELS diag)
 endforeach()
 

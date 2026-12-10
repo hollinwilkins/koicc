@@ -68,7 +68,8 @@ cwua_result cwua_malloc(void **dptr, size_t size) {
   }
   WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
   d.size = bytes;
-  d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+  d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
+            WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
   rt_push_scope(c);
   WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
   r = rt_pop_scope_now(c, CWUA_ERROR_OUT_OF_MEMORY, "cwua_malloc");
@@ -121,7 +122,7 @@ static uint64_t size_class(uint64_t n) {
   return s;
 }
 
-static WGPUBuffer get_staging(cwua_context *c, uint64_t n) {
+WGPUBuffer rt_get_staging(cwua_context *c, uint64_t n) {
   uint64_t want = size_class(n);
   for (unsigned i = 0; i < c->nstaging; ++i)
     if (c->staging[i].size == want) {
@@ -161,7 +162,7 @@ void rt_free_staging(cwua_context *c) {
 WGPUFuture rt_start_read(cwua_context *c, WGPUBuffer src, uint64_t off, size_t n, WGPUBuffer *staging,
                          uint64_t *skip, WGPUBufferMapCallbackInfo ci) {
   uint64_t lo = off & ~(uint64_t)3, hi = ROUND_UP(off + n, 4);
-  WGPUBuffer st = get_staging(c, hi - lo);
+  WGPUBuffer st = rt_get_staging(c, hi - lo);
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
   wgpuCommandEncoderCopyBufferToBuffer(e, src, lo, st, 0, hi - lo);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
