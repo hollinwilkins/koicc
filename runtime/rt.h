@@ -127,6 +127,7 @@ typedef struct rt_stage {
   struct { WGPUBuffer buf; uint64_t off, size; } vb[CWUA__MAX_VERTEX_BUFFERS];
   unsigned char *args; /* k->args_size bytes */
   int imm;             /* argument block as immediates */
+  int args_storage;    /* else in a read-only storage buffer, not a uniform one */
   char key[512];       /* binding pattern, handle types, immediates */
 } rt_stage;
 

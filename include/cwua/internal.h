@@ -21,7 +21,7 @@ extern "C" {
 enum cwua__flags {
   CWUA__F16 = 1,              /* uses f16: needs `enable f16;` and the shader-f16 feature */
   CWUA__NO_IMMEDIATES = 2,    /* kernel: the argument block cannot be immediates (it has arrays) */
-  CWUA__UNIFORM_STD = 4,      /* kernel: the argument block needs uniform_buffer_standard_layout */
+  CWUA__UNIFORM_STD = 4,      /* the argument block needs storage layout: immediates, uniform_buffer_standard_layout or a storage buffer */
   CWUA__TEMPLATE = 8          /* item: a function with pointer parameters, instantiated per call (below) */
 };
 

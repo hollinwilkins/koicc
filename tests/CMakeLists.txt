@@ -95,6 +95,49 @@ if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
   endforeach()
 endif()
 
+# browser: the same programs in real browsers on their WebGPU, through
+# tests/browser/harness.html: label browser-chrome (JSPI), browser-firefox
+# (JSPI) and browser-chrome-asyncify. Off by default; CI turns them on for
+# pull requests labeled gfx. Browsers come from tools/fetch-deps.sh browsers.
+option(CWUA_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" OFF)
+set(CWUA_CHROME "${CWUA_DEPS_DIR}/chrome-stable/opt/google/chrome/chrome" CACHE FILEPATH "Chrome binary for browser tests")
+set(CWUA_FIREFOX "${CWUA_DEPS_DIR}/firefox-stable/firefox" CACHE FILEPATH "Firefox binary for browser tests")
+if(CWUA_BROWSER_TESTS AND CWUA_WASM_LIBDIR)
+  foreach(src ${RUN_TESTS} ${BASIC_SAMPLES})
+    get_filename_component(name ${src} NAME_WE)
+    if(name STREQUAL "threads")
+      continue()
+    endif()
+    if(src MATCHES "/samples/")
+      set(kind sample)
+    else()
+      set(kind run)
+    endif()
+    foreach(variant browser-chrome browser-firefox browser-chrome-asyncify)
+      if(variant STREQUAL "browser-firefox")
+        set(vargs --wasm jspi --browser firefox --browser-bin ${CWUA_FIREFOX})
+      elseif(variant STREQUAL "browser-chrome")
+        set(vargs --wasm jspi --browser chrome --browser-bin ${CWUA_CHROME})
+      else()
+        set(vargs --wasm asyncify --browser chrome --browser-bin ${CWUA_CHROME})
+      endif()
+      add_test(NAME ${kind}.${name}.${variant}
+        COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/${kind}.${name}.${variant}
+                --emsdk ${CWUA_EMSDK_DIR} ${vargs} ${src})
+      set_tests_properties(${kind}.${name}.${variant} PROPERTIES LABELS "${kind};browser;${variant}" TIMEOUT 300)
+    endforeach()
+  endforeach()
+endif()
+
+# Argument blocks in a storage buffer, as on devices without immediates or
+# uniform_buffer_standard_layout (Firefox).
+foreach(name structs pointers)
+  add_test(NAME run.${name}.storage-args
+    COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/run.${name}.storage-args --adapter cpu
+            --env CWUA_NO_IMMEDIATES=1 --env CWUA_NO_STD_UNIFORM=1 ${CMAKE_CURRENT_SOURCE_DIR}/run/${name}.c)
+  set_tests_properties(run.${name}.storage-args PROPERTIES LABELS "run;uniform")
+endforeach()
+
 # Driver compatibility.
 add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver --adapter cpu)
 set_tests_properties(driver.cc_compat PROPERTIES LABELS driver)

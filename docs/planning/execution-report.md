@@ -1,4 +1,4 @@
-# Execution report: M1–M7
+# Execution report: M1–M8
 
 Decisions made while executing the plan without asking first, as agreed, so
 they can be reviewed and changed. Each entry says what was decided, why, and
@@ -8,7 +8,8 @@ investigations are listed too.
 Tags: **(Claude)** decided during execution; **(Finding)** measured or
 discovered; **(User)** decided in the review after M6. M7's design was
 settled with the user before it was built (see the plan); the entries below
-are what was decided while building it.
+are what was decided while building it. M8's scope (Chrome and Firefox,
+current stable, on pull requests labeled `gfx`) was the user's.
 
 ## M1: Toolchain foundation
 
@@ -366,4 +367,34 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
     - `diag/graphics.c` covers the compile errors.
     - The `samples/basics/triangle.c` sample renders a textured triangle.
     - 166 tests pass on the RTX 2080, lavapipe, the uniform-buffer path and the three wasm configurations.
+
+## M8: Browser validation
+
+### Findings
+
+1. **Both browsers run CWUA headless on the RTX 2080** (Finding): Chrome 159 (Dawn on Vulkan) and Firefox 162 (wgpu on Vulkan) both expose WebGPU and JSPI. All 26 runtime tests and samples pass in Chrome with JSPI, Chrome with Asyncify, and Firefox with JSPI: 78 tests, about 50 s with `-j6`.
+2. **Firefox lacks immediates and `uniform_buffer_standard_layout`** (Finding). Kernels taking structs or arrays by value failed with `CWUA_ERROR_UNSUPPORTED`. Decision 2 removes the failure.
+3. **Naga rejects a function ending in an infinite loop** (Finding). WGSL's behavior analysis accepts `fn f() -> i32 { loop { ... return x; ... } }`, as Tint does. Naga (Firefox) requires a final `return`. Firefox's validation error says only "Concrete error is available via `get_compilation_info`".
+4. **Firefox 162 lacks the `snorm10-10-10-2` vertex format** (Finding). `createRenderPipeline` throws a `TypeError`, which aborted the program.
+5. **A wasm32 size bug in `cwua_malloc`** (Finding): its `ROUND_UP` masked with a 32-bit `uintptr_t`, so on wasm the 64-bit size check wrapped to 0. Chrome's `maxBufferSize` of 4 GiB − 4 exposed it: `cwua_malloc(maxBufferSize + 1)` succeeded. Fixed.
+6. **Math bounds hold on both browsers' GPU stacks** (Finding, I6.1): every function's maximum error in Chrome and Firefox matches native Dawn on the same GPU, except `expm1f` (1.38 ULP, compared with 1.24 natively; the bound is 2). Firefox compiles WGSL through Naga to SPIR-V, a different path from Tint, so this is a second compiler stack on NVIDIA. Other vendors remain unmeasured; the CI machine has one GPU.
+7. **Chrome adapter information is empty** (Finding): `CWUA_DEBUG` prints an empty vendor and architecture in both browsers. Firefox hides it on purpose; emdawnwebgpu does not fill it in without the `adapter.info` request either. Cosmetic.
+
+### Decisions
+
+1. **Browser tests** (Claude): `tests/runner.py run --browser chrome|firefox` builds the test for the web (`-sENVIRONMENT=web`) and serves it with `tests/browser/harness.html` from a local HTTP server. It then starts the browser headless with a fresh profile. The page posts the exit status, the output and the WGSL modules dumped to the in-memory file system. The runner validates those modules with tint, as for the other tests. No automation library (WebDriver, Puppeteer) is needed. The variants are `browser-chrome`, `browser-firefox` and `browser-chrome-asyncify`, enabled by `-DCWUA_BROWSER_TESTS=ON`.
+2. **Argument blocks in a read-only storage buffer** (Claude): without immediates and without `uniform_buffer_standard_layout`, a kernel or shader whose arguments include structs or arrays gets them in a `var<storage, read>` buffer. Storage layout equals the host layout. This replaces `CWUA_ERROR_UNSUPPORTED`, at the cost of one more storage buffer binding. `CWUA_NO_STD_UNIFORM=1` forces it for testing (`run.structs.storage-args`, `run.pointers.storage-args`).
+3. **A trailing zero `return` in non-void functions** (Claude) unless every path ends in a `return` statement, which is Naga's rule. After an infinite loop Tint calls that return unreachable, but only as a warning in the tint CLI. Dawn does not report it.
+4. **Compiler messages in "module rejected" errors** (Claude): when a module is rejected, the runtime appends the error messages from `wgpuShaderModuleGetCompilationInfo` that the validation error lacks. This is how Firefox's errors become readable.
+5. **Vertex formats the browser lacks** (Claude): under Emscripten, each vertex format is probed once with a throwaway pipeline in an error scope. `cwua_draw` returns `CWUA_ERROR_UNSUPPORTED` naming the format instead of aborting. `run/vformats.c` draws `snorm10_10_10_2` separately and accepts that result.
+6. **Chrome runs without its sandbox** (Claude → User): the SUID helper needs a root-owned binary, and Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`) blocks the namespace sandbox. `fetch-deps.sh` deletes `chrome-sandbox`, and the tests pass `--no-sandbox` with `--host-resolver-rules` making every host but 127.0.0.1 unresolvable. Chrome only ever loads the local test page. The alternatives need root on the CI machine: install `chrome-sandbox` root-owned and setuid, or add an AppArmor profile allowing user namespaces for the unpacked Chrome.
+7. **Chrome flags** (Claude), each found by measurement:
+    - `--enable-features=Vulkan --use-angle=vulkan`: WebGPU on the NVIDIA GPU.
+    - `--disable-gpu-compositing`: headless has no Vulkan surface. While the compositor fails over, `requestAdapter` returns null.
+    - `--password-store=basic`: without it, profile loading waits about 25 s for a keyring, and every page load waits with it.
+8. **Firefox profile** (Claude): `dom.webgpu.enabled` and `gfx.webgpu.ignore-blocklist`, with first-run, telemetry and default-browser prompts off, in a fresh profile's `user.js`.
+9. **Browsers are current stable, not pinned** (User): `tools/fetch-deps.sh browsers` asks Google's version history API and Mozilla's download redirect for the current versions. It keeps each version in its own directory, with `chrome-stable` and `firefox-stable` links. A new browser release can therefore break CI without a commit; the version is in the test log.
+10. **CI** (User: on pull requests labeled `gfx`): `.gitea/workflows/browsers.yml` runs on `opened`, `synchronize`, `reopened` and `labeled` events. It skips unless the pull request has the `gfx` label. It builds with `-DCWUA_BROWSER_TESTS=ON` and runs `ctest -L browser`.
+11. **`errors.c` skips the "no Vulkan drivers" case on wasm** (Claude): a browser chooses its own drivers, and Chrome offers a CPU fallback adapter (SwiftShader), so `CWUA_ADAPTER=cpu` succeeds there.
+12. **Safari is untested** (User): there is no macOS runner.
 

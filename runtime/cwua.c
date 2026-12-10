@@ -224,7 +224,8 @@ static cwua_result ctx_finish(cwua_context *c, cwua_context **out) {
                   !getenv("CWUA_NO_IMMEDIATES");
   c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
   c->std_uniform =
-      wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout);
+      wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout) &&
+      !getenv("CWUA_NO_STD_UNIFORM");
   c->float32_filterable = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Filterable);
   pthread_mutex_init(&c->lock, NULL);
   tls_ctx = c;

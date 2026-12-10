@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Downloads CWUA's pinned build dependencies into a shared cache.
 #   CWUA_DEPS   cache directory (default: ~/.cache/cwua-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node]   (default: all)
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [browsers]
+#   (default: all but browsers). `browsers` fetches the current stable Chrome
+#   and Firefox (not pinned: browser tests run on current stable) into
+#   chrome-<version>/ and firefox-<version>/, with chrome-stable and
+#   firefox-stable links to the newest.
 set -euo pipefail
 
 LLVM_VERSION=21.1.8
@@ -90,6 +94,38 @@ for w in "${what[@]}"; do
       (cd "$d" && PATH="$npm_bin:$PATH" npm init -y >/dev/null && PATH="$npm_bin:$PATH" npm install --silent webgpu@0.6.2)
     fi
     done_ "$d"; echo "node:  $d" ;;
+  browsers)
+    v="$(curl -fsSL 'https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions' \
+         | sed -n 's/.*"version": "\([0-9.]*\)".*/\1/p' | sed -n 1p)"
+    [ -n "$v" ] || { echo "cannot find the current stable Chrome version" >&2; exit 1; }
+    d="$DEPS/chrome-$v"
+    if ! have "$d"; then
+      echo "fetching Chrome $v"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL -o "$tmp/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+      (cd "$tmp" && ar x chrome.deb data.tar.xz && tar xJf data.tar.xz ./opt/google/chrome && rm -f chrome.deb data.tar.xz)
+      # The SUID sandbox helper cannot work unpacked without root; the tests
+      # run Chrome with --no-sandbox (tests/runner.py).
+      rm -f "$tmp/opt/google/chrome/chrome-sandbox"
+      got="$("$tmp/opt/google/chrome/chrome" --version | sed 's/[^0-9.]//g')"
+      [ "$got" = "$v" ] || echo "note: downloaded Chrome $got (version list said $v)" >&2
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    ln -sfn "chrome-$v" "$DEPS/chrome-stable"
+    echo "chrome: $d"
+    url="$(curl -fsSI 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' \
+           | sed -n 's/^[Ll]ocation: *\([^[:space:]]*\).*/\1/p')"
+    v="$(printf '%s' "$url" | sed -n 's|.*/releases/\([^/]*\)/.*|\1|p')"
+    [ -n "$v" ] || { echo "cannot find the current stable Firefox version" >&2; exit 1; }
+    d="$DEPS/firefox-$v"
+    if ! have "$d"; then
+      echo "fetching Firefox $v"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "$url" | tar xJ -C "$tmp" --strip-components=1
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    ln -sfn "firefox-$v" "$DEPS/firefox-stable"
+    echo "firefox: $d" ;;
   *) echo "unknown dependency: $w" >&2; exit 2 ;;
   esac
 done

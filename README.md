@@ -41,8 +41,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 ## Status
 
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
-M4 (device language), M5 (pointers, bytes, atomics), M6 (math library) and
-M7 (graphics).
+M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
+M7 (graphics) and M8 (browser validation).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -132,6 +132,19 @@ cd build && ctest -j8                # tests run on the GPU, on lavapipe, and as
 `emsdk` and `node` are optional; without them the wasm runtime and tests are
 skipped.
 
+The same tests also run in headless Chrome and Firefox (current stable) on
+the machine's GPU:
+
+```sh
+tools/fetch-deps.sh browsers         # current stable Chrome and Firefox
+cmake -S . -B build -DCWUA_BROWSER_TESTS=ON
+cd build && ctest -L browser -j6
+```
+
+CI runs them on pull requests labeled `gfx`. Chrome runs without its
+sandbox (it cannot start one from an unpacked download on Ubuntu) and with
+every host but 127.0.0.1 unresolvable.
+
 The build uses the pinned Clang from the dependency cache. `build/bin/cwuacc`
 can be used straight from the build tree, or installed with
 `cmake --install build --prefix <dir>`.
@@ -170,6 +183,12 @@ below `main`. Blocking in an `emscripten_set_main_loop` callback stops the
 program with an error saying so. A CWUA context belongs to the thread that
 created it.
 
+Tested in Chrome and Firefox. Known gaps in Firefox: no immediates or
+`uniform_buffer_standard_layout`, so arguments travel in a uniform buffer,
+or a read-only storage buffer when they include structs or arrays; no
+`snorm10-10-10-2` vertex format (`cwua_draw` returns
+`CWUA_ERROR_UNSUPPORTED`). Safari is untested.
+
 ## Runtime environment
 
 | Variable | Meaning |
@@ -178,6 +197,7 @@ created it.
 | `CWUA_DEBUG=1` | Print the selected adapter |
 | `CWUA_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `CWUA_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
+| `CWUA_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
 
 Every runtime call that can fail returns a `cwua_result`;
 `cwua_get_error_string()` describes the most recent failure on the calling

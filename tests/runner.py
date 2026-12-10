@@ -14,7 +14,7 @@
   runner.py sample --bin DIR --work DIR SAMPLE_DIR
       Copies a sample project and builds it with `make CC=cwuacc`, then runs it.
 """
-import argparse, glob, os, shutil, subprocess, sys
+import argparse, glob, http.server, json, os, shutil, signal, subprocess, sys, threading
 
 
 def sh(cmd, env=None, cwd=None, check=True, capture=False):
@@ -71,6 +71,88 @@ def run_program(cmd, env, expect_fail):
         sys.exit(f"FAILED: expected a failure mentioning '{expect_fail}' (exit {r.returncode})")
 
 
+CHROME_FLAGS = [
+    "--headless=new", "--no-first-run", "--no-default-browser-check",
+    # WebGPU on Vulkan. Headless has no Vulkan surface for compositing, and
+    # while the compositor fails over, requestAdapter returns null.
+    "--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--ignore-gpu-blocklist",
+    "--disable-gpu-compositing",
+    # Chrome's sandbox cannot start here: the SUID helper is not installed
+    # root-owned and Ubuntu's AppArmor blocks unprivileged user namespaces.
+    # It runs unsandboxed, so it may only reach the local test server.
+    "--no-sandbox", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    # Without it, loading the profile waits about 25 seconds for a keyring.
+    "--password-store=basic",
+]
+FIREFOX_PREFS = {
+    "dom.webgpu.enabled": True,
+    "gfx.webgpu.ignore-blocklist": True,
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.aboutwelcome.enabled": False,
+    "datareporting.policy.dataSubmissionEnabled": False,
+    "toolkit.telemetry.reportingpolicy.firstRun": False,
+    "app.update.disabledForTesting": True,
+    "network.proxy.type": 0,
+}
+
+
+def run_browser(browser, binary, site, work, timeout):
+    """Serves SITE on 127.0.0.1, opens it in a fresh headless BROWSER profile
+    and returns the JSON the page posts to /result."""
+    result = {}
+    got = threading.Event()
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, directory=site, **kw)
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.path == "/result" and not got.is_set():
+                result.update(json.loads(body))
+                got.set()
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/index.html"
+    profile = fresh(os.path.join(work, "profile"))
+    if browser == "chrome":
+        cmd = [binary] + CHROME_FLAGS + ["--user-data-dir=" + profile, url]
+    else:
+        with open(os.path.join(profile, "user.js"), "w") as f:
+            for k, v in FIREFOX_PREFS.items():
+                f.write(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n")
+        cmd = [binary, "--headless", "--no-remote", "--profile", profile, url]
+    print("+", " ".join(cmd), flush=True)
+    log_path = os.path.join(work, browser + ".log")
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        ok = got.wait(timeout)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(5)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    server.shutdown()
+    if not ok:
+        print(open(log_path, errors="replace").read()[-4000:])
+        sys.exit(f"FAILED: no result from {browser} within {timeout}s")
+    return result
+
+
 def cmd_run(a):
     work = fresh(a.work)
     dump = fresh(os.path.join(work, "wgsl"))
@@ -81,7 +163,32 @@ def cmd_run(a):
     d = directives(a.src[0])
     expect_fail = d.get("expect-fail")
     ldflags = d.get("ldflags", "").split()
-    if a.wasm:
+    if a.browser:
+        env["CWUA_HOSTCC"] = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
+        site = os.path.join(work, "site")
+        os.makedirs(site)
+        cc += ["-sEXIT_RUNTIME", "-sENVIRONMENT=web", "-sALLOW_MEMORY_GROWTH",
+               "-sEXPORTED_RUNTIME_METHODS=ENV,FS"]
+        if a.wasm == "asyncify":
+            cc.append("-sASYNCIFY")
+        sh(cc + a.src + ldflags + ["-o", os.path.join(site, "prog.mjs")], env=env)
+        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser", "harness.html"),
+                    os.path.join(site, "index.html"))
+        penv = dict(EXTRA_ENV, CWUA_DEBUG="1", CWUA_DUMP_WGSL="/wgsl")
+        with open(os.path.join(site, "env.json"), "w") as f:
+            json.dump(penv, f)
+        res = run_browser(a.browser, a.browser_bin, site, work, a.timeout)
+        print(res["output"])
+        status = res["status"]
+        if expect_fail:
+            if status == 0 or expect_fail not in res["output"]:
+                sys.exit(f"FAILED: expected a failure mentioning '{expect_fail}' (exit {status})")
+        elif status != 0:
+            sys.exit(f"FAILED (exit {status}) in {a.browser}")
+        for name, text in res["wgsl"].items():
+            with open(os.path.join(dump, name), "w") as f:
+                f.write(text)
+    elif a.wasm:
         # Emscripten build run in node with Dawn's `webgpu` package. The
         # adapter is chosen by node's Vulkan drivers, not CWUA_ADAPTER.
         env["CWUA_HOSTCC"] = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
@@ -194,6 +301,9 @@ def main():
     p.add_argument("--wasm", choices=["", "jspi", "asyncify"], default="")
     p.add_argument("--emsdk", default="")
     p.add_argument("--node-modules", default="")
+    p.add_argument("--browser", choices=["", "chrome", "firefox"], default="")
+    p.add_argument("--browser-bin", default="")
+    p.add_argument("--timeout", type=int, default=240, help="seconds to wait for a browser result")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the test program")
     p.add_argument("src", nargs="*")
     a = p.parse_args()
