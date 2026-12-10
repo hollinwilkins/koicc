@@ -43,8 +43,16 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     for (auto &I : T.Items) item(I);
     OS << "};\n";
   }
+  if (!T.Fmts.empty()) {
+    OS << "static const cw__fmt cw__fmts[] = {\n";
+    for (auto &F : T.Fmts)
+      OS << "  {" << F.Id << "u, " << F.Kind << ", " << cstr(F.Text) << ", " << cstr(F.File) << ", " << F.Line << ", "
+         << cstr(F.Func) << "},\n";
+    OS << "};\n";
+  }
   OS << "static const cw__module cw__module_data = {CW__ABI_VERSION, " << cstr(T.Source) << ", "
-     << (NItems ? "cw__items" : "0") << ", " << NItems << "};\n"
+     << (NItems ? "cw__items" : "0") << ", " << NItems << ", " << (T.Fmts.empty() ? "0" : "cw__fmts") << ", "
+     << T.Fmts.size() << "};\n"
      << "__attribute__((constructor)) static void cw__register(void) {\n"
      << "  cw__register_module(&cw__module_data);\n}\n";
 

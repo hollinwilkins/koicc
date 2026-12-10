@@ -30,6 +30,7 @@ void cw__register_module(const cw__module *m) {
   }
   cw__modules[cw__nmodules++] = m;
   pthread_mutex_unlock(&cw__lock);
+  if (m->nfmts) cw__register_fmts(m);
 }
 
 /* ------------------------------------------------------------- strings */
@@ -344,14 +345,28 @@ static const char cw__prelude[] =
     "var<private> cw_sample_index: u32;\n"
     "var<private> cw_sample_mask: u32;\n\n";
 
+/* Must match the device pass's PrintDecl (device/emitter.cpp). A record of
+ * n words is reserved at once; when it does not fit, it is counted as
+ * dropped. */
+static const char cw__print_decl[] =
+    "@group(%u) @binding(%u) var<storage, read_write> cw_print: array<atomic<u32>>;\n"
+    "fn cw_print_reserve(n: u32) -> u32 {\n"
+    "  let o = atomicAdd(&cw_print[0], n);\n"
+    "  if (o + n > arrayLength(&cw_print) - 4u || o + n < o) {\n"
+    "    atomicAdd(&cw_print[1], 1u);\n"
+    "    return 0xffffffffu;\n"
+    "  }\n"
+    "  return o + 4u;\n"
+    "}\n";
+
 char *cw__link_module(const cw__bound_stage *s) {
   const cw__kernel *k = s->k;
   cw__itemset set = {0};
   pthread_mutex_lock(&cw__lock);
   cw_result r = cw__closure(k, k->deps, &set);
   cw__sbuf b = {0};
+  unsigned flags = k->flags;
   if (r == CW_SUCCESS) {
-    unsigned flags = k->flags;
     for (size_t i = 0; i < set.n; ++i) flags |= set.items[i]->flags;
     if (flags & CW__F16) cw__sb_puts(&b, "enable f16;\n");
     cw__sb_puts(&b, cw__prelude);
@@ -381,6 +396,7 @@ char *cw__link_module(const cw__bound_stage *s) {
                    s->args_storage ? "storage, read" : "uniform");
   }
   cw__sb_puts(&b, k->handles_decl);
+  if (flags & CW__PRINT) cw__sb_printf(&b, cw__print_decl, g, CW__PRINT_BINDING);
   if (k->stage == CW__STAGE_COMPUTE) {
     cw__sb_printf(&b,
               "\n@compute @workgroup_size(%u, %u, %u)\n"

@@ -123,7 +123,8 @@ static cw_result cw__finish(cw_event *e) {
     cw__put_staging(c, e->staging);
     e->staging = NULL;
   }
-  cw_result r2 = cw__flush_errors(c);
+  cw_result r2 = cw__flush_errors(c), r3 = c->host ? CW_SUCCESS : cw__print_drain(c);
+  if (r2 == CW_SUCCESS) r2 = r3;
   e->result = r != CW_SUCCESS ? r : r2;
   e->finished = 1;
   return e->result;

@@ -181,7 +181,7 @@ WGPUFuture cw__start_read(cw_context *c, WGPUBuffer src, uint64_t off, size_t n,
 }
 
 /* Blocking read of n bytes at off. Caller holds the lock. */
-static cw_result cw__read_bytes(cw_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n) {
+cw_result cw__read_bytes(cw_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n) {
   if (!n) return CW_SUCCESS;
   WGPUMapAsyncStatus ms = 0;
   WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -260,6 +260,8 @@ cw_result cw_memcpy(void *dst, const void *src, size_t n) {
   } else if (!da && sa) {
     r = cw__read_bytes(c, sa->buf, soff, dst, n);
     if (r == CW_SUCCESS) r = cw__flush_errors(c); /* a synchronizing call */
+    cw_result pr = cw__print_drain(c);
+    if (r == CW_SUCCESS) r = pr;
   } else if (doff % 4 == 0 && soff % 4 == 0 && n % 4 == 0) {
     cw__push_scope(c);
     WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);

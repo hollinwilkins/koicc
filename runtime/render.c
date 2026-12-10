@@ -538,6 +538,7 @@ static void cw__set_groups(cw_context *c, WGPURenderPassEncoder pe, cw__bound_st
 
 static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const cw_draw_config *cfg) {
   if (c->lost) return cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return cw__fail(CW_ERROR_DEVICE_ASSERT, "%s (cw_get_last_error clears it)", c->assert_msg);
   int nshaders = mode == 2 ? 1 : 2;
   if (cw__tls_draw.n != nshaders) return cw__fail(CW_ERROR_INTERNAL, "cw_draw: shader arguments missing");
   const cw__kernel *vk = cw__tls_draw.call[0].k, *fk = mode == 2 ? NULL : cw__tls_draw.call[1].k;

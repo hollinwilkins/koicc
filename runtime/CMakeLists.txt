@@ -1,4 +1,4 @@
-add_library(cwua STATIC cwua.c devlink.c memory.c launch.c event.c texture.c render.c arena.c cpu.c builtins.c)
+add_library(cwua STATIC cwua.c devlink.c memory.c launch.c event.c texture.c render.c arena.c cpu.c builtins.c print.c)
 target_include_directories(cwua PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(cwua PRIVATE dawn::webgpu_dawn Threads::Threads)
 target_compile_options(cwua PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -12,7 +12,7 @@ if(EXISTS "${CWUA_EMCC}")
   set(CWUA_WASM_LIBDIR "${CMAKE_BINARY_DIR}/lib/wasm32" CACHE INTERNAL "")
   set(wasm_objs)
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/wasm32")
-  foreach(src cwua.c devlink.c memory.c launch.c event.c texture.c render.c arena.c cpu.c builtins.c)
+  foreach(src cwua.c devlink.c memory.c launch.c event.c texture.c render.c arena.c cpu.c builtins.c print.c)
     set(obj "${CMAKE_CURRENT_BINARY_DIR}/wasm32/${src}.o")
     add_custom_command(OUTPUT "${obj}"
       COMMAND "${CWUA_EMCC}" -std=c11 -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter
