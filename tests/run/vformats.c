@@ -154,12 +154,10 @@ void test_vformats(void) {
   OK(cw_memset(out, 0, sizeof got));
   cw_texture t;
   OK(cw_texture_create(&(cw_texture_desc){.width = 1, .height = 1, .format = WGPUTextureFormat_R8Unorm}, &t));
-  cw_render_pass *pass;
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = t.view}}}, &pass));
-  OK(cw_draw(pass, vf_vs, vf_fs,
-               cw_draw_config(.vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}), (dv),
+  OK(cw_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vf_vs, vf_fs,
+               cw_draw_config(.color = {{.view = t.view}}, .vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}), (dv),
                (out)));
-  OK(cw_render_pass_end(pass));
   OK(cw_memcpy(got, out, sizeof got));
   const float *w = &want[0].x;
   for (int i = 0; i < NOUT; ++i) {
@@ -178,11 +176,10 @@ void test_vformats(void) {
   OK(cw_malloc((void **)&dv10, sizeof v10));
   OK(cw_memcpy(dv10, &v10, sizeof v10));
   OK(cw_memset(out, 0, sizeof got));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = t.view}}}, &pass));
-  cw_result r10 = cw_draw(pass, vs10, fs10,
-                              cw_draw_config(.vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}),
+  OK(cw_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));
+  cw_result r10 = cw_draw(vs10, fs10,
+                              cw_draw_config(.color = {{.view = t.view}}, .vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}),
                               (dv10), (out));
-  OK(cw_render_pass_end(pass));
   if (r10 == CW_ERROR_UNSUPPORTED) {
     CHECK(strstr(cw_get_error_string(), "snorm10_10_10_2"));
     TEST_IGNORE_MESSAGE("snorm10_10_10_2 is not supported here");

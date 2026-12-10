@@ -1,8 +1,8 @@
 /* Graphics: draws into offscreen textures, read back and checked. Covers
  * vertex pulling and hardware vertex attributes (cw_vertex_field, packed
  * wrappers, instancing, indices), depth, stencil, multisampling, blending,
- * multiple render targets with frag_depth, wrapped encoders and indirect
- * draws. */
+ * multiple render targets with frag_depth, the program's render passes,
+ * indirect draws, and compute and render passes in one command encoder. */
 #include "cwtest.h"
 #include <math.h>
 #include <stdint.h>
@@ -107,6 +107,18 @@ __fragment__ cw_f32_4 fs_builtins(Varyings in) {
   return cw_f32_4_make(f, cw_frag_coord.x / (float)W, 0.0f, 1.0f);
 }
 
+/* Compute passes around a render pass: one writes the vertices, one reads
+ * the rendered texture. */
+__compute__ cw_workgroup_size(1, 1, 1) void make_tri(cw_f32_2 *pos) {
+  pos[0] = cw_f32_2_make(-1, 1);
+  pos[1] = cw_f32_2_make(1, 1);
+  pos[2] = cw_f32_2_make(-1, -1);
+}
+__compute__ cw_workgroup_size(1, 1, 1) void read_px(cw_texture2d t, float *out) {
+  out[0] = cw_texture2d_load(t, cw_i32_2_make(2, 2), 0).x;
+  out[1] = cw_texture2d_load(t, cw_i32_2_make(13, 13), 0).x;
+}
+
 /* ------------------------------------------------------------- helpers */
 static cw_texture make_target(WGPUTextureFormat f, uint32_t samples) {
   cw_texture t;
@@ -149,11 +161,9 @@ static const WGPUDepthStencilState less = {.depthWriteEnabled = WGPUOptionalBool
 /* A full-screen triangle, cleared and drawn. */
 void test_graphics_clear_and_draw(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3), (0.0f), (cw_f32_4_make(1, 0.5f, 0, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (cw_f32_4_make(1, 0.5f, 0, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 255, 128, 0, 255);
   PX(img, W - 1, H - 1, 255, 128, 0, 255);
@@ -164,16 +174,12 @@ void test_graphics_clear_and_draw(void) {
  * from pulled vertices. */
 void test_graphics_load_op(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3), (0.0f), (cw_f32_4_make(1, 0.5f, 0, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (cw_f32_4_make(1, 0.5f, 0, 1))));
 
   cw_f32_2 *dtri = upload_tri();
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view, .load_op = WGPULoadOp_Load}}}, &pass));
-  OK(cw_draw(pass, vs_pull, fs_solid, cw_draw_config(.vertex_count = 3), (dtri), (cw_f32_4_make(0, 0, 1, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_draw(vs_pull, fs_solid, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (cw_f32_4_make(0, 0, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 0, 255, 255);
   PX(img, W - 1, H - 1, 255, 128, 0, 255);
@@ -185,19 +191,16 @@ void test_graphics_load_op(void) {
  * tints; the clear color shows between. */
 void test_graphics_attributes(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   Vertex *dquad;
   Instance *dinst;
   uint16_t *didx;
   upload_quad(&dquad, &dinst, &didx);
-  OK(cw_render_pass_begin(
-      &(cw_render_pass_desc){.color = {{.view = rt.view, .clear_value = {0, 0, 0.2, 1}}}}, &pass));
-  OK(cw_draw(pass, vs_attrs, fs_colored,
-               cw_draw_config(.indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0.2, 1}));
+  OK(cw_draw(vs_attrs, fs_colored,
+               cw_draw_config(.color = {{.view = rt.view}}, .indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
                                 .instance_count = 2),
                (dquad, dinst), ()));
-  OK(cw_render_pass_end(pass));
   read_rgba8(rt, img);
   PX(img, 0, 0, 255, 0, 0, 255);          /* instance 0: x in [-1, -0.5], y in [0.5, 1] */
   PX(img, 3, 3, 255, 0, 0, 255);
@@ -211,19 +214,17 @@ void test_graphics_attributes(void) {
 /* Integer target and flat instance ids. */
 void test_graphics_integer_target(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   Vertex *dquad;
   Instance *dinst;
   uint16_t *didx;
   upload_quad(&dquad, &dinst, &didx);
 
   cw_texture ut = make_target(WGPUTextureFormat_RGBA8Uint, 1);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = ut.view}}}, &pass));
-  OK(cw_draw(pass, vs_attrs, fs_id,
-               cw_draw_config(.indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
+  OK(cw_texture_clear(ut.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_attrs, fs_id,
+               cw_draw_config(.color = {{.view = ut.view}}, .indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
                                 .instance_count = 2),
                (dquad, dinst), ()));
-  OK(cw_render_pass_end(pass));
   read_rgba8(ut, img);
   PX(img, 0, 0, 1, 0, 0, 1);
   PX(img, 13, 13, 2, 0, 0, 1);
@@ -236,20 +237,19 @@ void test_graphics_integer_target(void) {
  * one that fails the test. */
 void test_graphics_depth(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   cw_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
-  cw_depth_stencil_attachment dsa = {.view = depth.view, .depth_clear_value = 1.0f};
+  cw_depth_stencil_attachment dsa = {.view = depth.view};
   float dv[W * H];
 
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}, .depth_stencil = &dsa}, &pass));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3, .depth_stencil = less), (0.75f),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_clear_depth(depth.view, 0, 1.0f, 0));
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.75f),
                (cw_f32_4_make(1, 0, 0, 1))));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3, .depth_stencil = less), (0.25f),
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.25f),
                (cw_f32_4_make(0, 1, 0, 1))));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3, .depth_stencil = less), (0.5f),
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.5f),
                (cw_f32_4_make(0, 0, 1, 1))));
-  OK(cw_render_pass_end(pass));
   read_rgba8(rt, img);
   PX(img, 5, 5, 0, 255, 0, 255);
   OK(cw_texture_read(dv, depth, &(cw_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
@@ -262,25 +262,25 @@ void test_graphics_depth(void) {
  * where the stencil equals 1. */
 void test_graphics_stencil(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   cw_texture ds = make_target(WGPUTextureFormat_Depth24PlusStencil8, 1);
-  cw_depth_stencil_attachment dsa2 = {.view = ds.view, .depth_clear_value = 1.0f};
+  cw_depth_stencil_attachment dsa2 = {.view = ds.view};
   WGPUDepthStencilState mark = {.stencilFront = {.compare = WGPUCompareFunction_Always, .passOp = WGPUStencilOperation_Replace},
                                 .stencilBack = {.compare = WGPUCompareFunction_Always, .passOp = WGPUStencilOperation_Replace}};
   WGPUDepthStencilState test = {.stencilFront = {.compare = WGPUCompareFunction_Equal},
                                 .stencilBack = {.compare = WGPUCompareFunction_Equal}};
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}, .depth_stencil = &dsa2}, &pass));
-  cw_render_pass_set_stencil_reference(pass, 1);
-  cw_render_pass_set_scissor(pass, 0, 0, W / 2, H);
-  OK(cw_draw(pass, vs_full, fs_color,
-               cw_draw_config(.vertex_count = 3, .depth_stencil = mark,
-                                .targets = {{.write_mask = CW_COLOR_WRITE_NONE}}),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_clear_depth(ds.view, 0, 1.0f, 0));
+  OK(cw_draw(vs_full, fs_color,
+               cw_draw_config(.color = {{.view = rt.view, .write_mask = CW_COLOR_WRITE_NONE}}, .depth = dsa2,
+                              .vertex_count = 3, .depth_stencil = mark, .stencil_reference = 1,
+                              .scissor = {0, 0, W / 2, H}),
                (0.0f), (cw_f32_4_make(1, 1, 1, 1))));
-  cw_render_pass_set_scissor(pass, 0, 0, W, H);
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3, .depth_stencil = test), (0.0f),
-               (cw_f32_4_make(1, 0, 1, 1))));
-  OK(cw_render_pass_end(pass));
+  /* The whole target again: a new pass, which loads what the first stored. */
+  OK(cw_draw(vs_full, fs_color,
+               cw_draw_config(.color = {{.view = rt.view}}, .depth = dsa2, .vertex_count = 3, .depth_stencil = test,
+                              .stencil_reference = 1),
+               (0.0f), (cw_f32_4_make(1, 0, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 2, 8, 255, 0, 255, 255);
   PX(img, 12, 8, 0, 0, 0, 0);
@@ -294,16 +294,12 @@ void test_graphics_stencil(void) {
 /* Multisampling, resolved: a triangle edge gets intermediate coverage. */
 void test_graphics_multisample(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   cw_f32_2 *dtri = upload_tri();
 
   cw_texture ms = make_target(WGPUTextureFormat_RGBA8Unorm, 4);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = ms.view, .resolve_view = rt.view,
-                                                                .store_op = WGPUStoreOp_Discard}}},
-                            &pass));
-  OK(cw_draw(pass, vs_pull, fs_solid, cw_draw_config(.vertex_count = 3), (dtri), (cw_f32_4_make(1, 1, 1, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(ms.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_pull, fs_solid, cw_draw_config(.color = {{.view = ms.view, .resolve_view = rt.view, .discard = 1}}, .vertex_count = 3), (dtri), (cw_f32_4_make(1, 1, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 255, 255, 255, 255);
   PX(img, W - 1, H - 1, 0, 0, 0, 0);
@@ -323,22 +319,21 @@ void test_graphics_multisample(void) {
 /* Blending over the clear color. */
 void test_graphics_blend(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view, .clear_value = {0, 0, 1, 1}}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3, .blend = &cw_blend_alpha), (0.0f),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 1, 1}));
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .blend = &cw_blend_alpha), (0.0f),
                (cw_f32_4_make(1, 0, 0, 0.5f))));
-  OK(cw_render_pass_end(pass));
   read_rgba8(rt, img);
   PX(img, 4, 4, 128, 0, 128, 255);
   /* Blend constant, per-target blend state. */
   WGPUBlendState cblend = {.color = {WGPUBlendOperation_Add, WGPUBlendFactor_Constant, WGPUBlendFactor_Zero},
                            .alpha = {WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_Zero}};
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  cw_render_pass_set_blend_constant(pass, (WGPUColor){0.25, 0.5, 1, 1});
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3, .targets = {{.blend = &cblend}}), (0.0f),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_color,
+             cw_draw_config(.color = {{.view = rt.view, .blend = &cblend}}, .vertex_count = 3,
+                            .blend_constant = {0.25, 0.5, 1, 1}),
+             (0.0f),
                (cw_f32_4_make(1, 1, 1, 1))));
-  OK(cw_render_pass_end(pass));
   read_rgba8(rt, img);
   PX(img, 4, 4, 64, 128, 255, 255);
   OK(cw_texture_destroy(rt));
@@ -347,24 +342,21 @@ void test_graphics_blend(void) {
 /* Two targets and frag_depth; a view's format given explicitly. */
 void test_graphics_targets_and_frag_depth(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   cw_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
-  cw_depth_stencil_attachment dsa = {.view = depth.view, .depth_clear_value = 1.0f};
+  cw_depth_stencil_attachment dsa = {.view = depth.view};
   float dv[W * H];
 
   cw_texture rt2 = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   WGPUTextureView v2 = wgpuTextureCreateView(rt2.texture, NULL);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view},
-                                                               {.view = v2, .format = WGPUTextureFormat_RGBA8Unorm}},
-                                                     .depth_stencil = &dsa},
-                            &pass));
-  OK(cw_draw(pass, vs_full, fs_mrt,
-               cw_draw_config(.vertex_count = 3,
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_texture_clear(v2, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_clear_depth(depth.view, 0, 1.0f, 0));
+  OK(cw_draw(vs_full, fs_mrt,
+               cw_draw_config(.color = {{.view = rt.view}, {.view = v2, .format = WGPUTextureFormat_RGBA8Unorm}}, .depth = dsa, .vertex_count = 3,
                                 .depth_stencil = {.depthWriteEnabled = WGPUOptionalBool_True,
                                                   .depthCompare = WGPUCompareFunction_Always}),
                (0.0f), (0.625f)));
-  OK(cw_render_pass_end(pass));
   wgpuTextureViewRelease(v2);
   read_rgba8(rt, img);
   PX(img, 4, 4, 255, 0, 0, 255);
@@ -380,15 +372,13 @@ void test_graphics_targets_and_frag_depth(void) {
 
 /* A fragment shader writing device memory: one hit per pixel. */
 void test_graphics_fragment_writes_memory(void) {
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   unsigned *hits, h[W * H];
   OK(cw_malloc((void **)&hits, sizeof h));
   OK(cw_memset(hits, 0, sizeof h));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_count, cw_draw_config(.vertex_count = 3, .targets = {{.write_mask = CW_COLOR_WRITE_NONE}}),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_count, cw_draw_config(.color = {{.view = rt.view, .write_mask = CW_COLOR_WRITE_NONE}}, .vertex_count = 3),
                (0.0f), (hits)));
-  OK(cw_render_pass_end(pass));
   OK(cw_memcpy(h, hits, sizeof h));
   for (int i = 0; i < W * H; ++i) CHECK(h[i] == 1);
   OK(cw_free(hits));
@@ -399,7 +389,6 @@ void test_graphics_fragment_writes_memory(void) {
  * linear. */
 void test_graphics_sampling(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   cw_texture chk;
   OK(cw_texture_create(&(cw_texture_desc){.width = 2, .height = 2, .format = WGPUTextureFormat_RGBA8Unorm}, &chk));
@@ -409,17 +398,15 @@ void test_graphics_sampling(void) {
   OK(cw_sampler_create(NULL, &nearest));
   OK(cw_sampler_create(&(WGPUSamplerDescriptor){.magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear},
                          &linear));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_tex, cw_draw_config(.vertex_count = 3), (0.0f), (chk.view, nearest)));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_tex, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (chk.view, nearest)));
   read_rgba8(rt, img);
   PX(img, 1, 1, 255, 0, 0, 255);
   PX(img, 14, 1, 0, 255, 0, 255);
   PX(img, 1, 14, 0, 0, 255, 255);
   PX(img, 14, 14, 255, 255, 255, 255);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_tex, cw_draw_config(.vertex_count = 3), (0.0f), (chk.view, linear)));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_tex, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (chk.view, linear)));
   read_rgba8(rt, img);
   {
     const unsigned char *c = img + ((H / 2) * W + W / 2) * 4; /* near the middle: a mix of all four */
@@ -448,14 +435,12 @@ void test_graphics_raw(void) {
   OK(cw_memcpy_to_texture(&(WGPUTexelCopyTextureInfo){.texture = chk}, NULL, checker, 0, 0));
   WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
   WGPUSampler s = wgpuDeviceCreateSampler(dev, &sd);
-  cw_render_pass *pass;
   /* A raw view needs its format. */
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = tview}}}, &pass));
+  EXPECT(CW_ERROR_INVALID_VALUE,
+         cw_draw(vs_full, fs_tex_raw, cw_draw_config(.color = {{.view = tview}}, .vertex_count = 3), (0.0f), (cview, s)));
   CHECK(strstr(cw_get_error_string(), "needs its format"));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = tview, .format = WGPUTextureFormat_RGBA8Unorm}}},
-                          &pass));
-  OK(cw_draw(pass, vs_full, fs_tex_raw, cw_draw_config(.vertex_count = 3), (0.0f), (cview, s)));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(tview, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_tex_raw, cw_draw_config(.color = {{.view = tview, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (0.0f), (cview, s)));
   unsigned char img[W * H * 4];
   OK(cw_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
   PX(img, 1, 1, 255, 0, 0, 255);
@@ -471,18 +456,15 @@ void test_graphics_raw(void) {
  * the fragment coordinate. vs_full winds clockwise: a back face. */
 void test_graphics_builtins(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_builtins, cw_draw_config(.vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Back}),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_builtins, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Back}),
                (0.0f), ()));
-  OK(cw_render_pass_end(pass));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 0, 0, 0);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_builtins, cw_draw_config(.vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Front}),
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_builtins, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Front}),
                (0.0f), ()));
-  OK(cw_render_pass_end(pass));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 8, 0, 255);
   PX(img, 8, 0, 0, 136, 0, 255);
@@ -492,15 +474,13 @@ void test_graphics_builtins(void) {
 /* Indirect draws. */
 void test_graphics_indirect(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   uint32_t args[4] = {3, 1, 0, 0};
   uint32_t *dargs;
   OK(cw_malloc((void **)&dargs, sizeof args));
   OK(cw_memcpy(dargs, args, sizeof args));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.indirect = dargs), (0.0f), (cw_f32_4_make(0, 1, 1, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .indirect = dargs), (0.0f), (cw_f32_4_make(0, 1, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 9, 9, 0, 255, 255, 255);
   OK(cw_free(dargs));
@@ -509,28 +489,24 @@ void test_graphics_indirect(void) {
 
 /* Depth only, and cw_draw_prepare (pipeline only). */
 void test_graphics_depth_only_and_prepare(void) {
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   cw_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
-  cw_depth_stencil_attachment dsa = {.view = depth.view, .depth_clear_value = 1.0f};
+  cw_depth_stencil_attachment dsa = {.view = depth.view};
   float dv[W * H];
 
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.depth_stencil = &dsa}, &pass));
-  OK(cw_draw_depth_only(pass, vs_full, cw_draw_config(.vertex_count = 3, .depth_stencil = less), (0.125f)));
-  OK(cw_render_pass_end(pass));
+  OK(cw_clear_depth(depth.view, 0, 1.0f, 0));
+  OK(cw_draw_depth_only(vs_full, cw_draw_config(.depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.125f)));
   OK(cw_texture_read(dv, depth, &(cw_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
   CHECK(fabsf(dv[3] - 0.125f) < 1e-6f);
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = rt.view}}}, &pass));
-  OK(cw_draw_prepare(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3), (0.0f), (cw_f32_4_make(0, 0, 0, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(cw_draw_prepare(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (cw_f32_4_make(0, 0, 0, 1))));
   OK(cw_texture_destroy(depth));
   OK(cw_texture_destroy(rt));
 }
 
 /* A render pass the program began on its own encoder. */
-void test_graphics_wrapped_pass(void) {
+void test_graphics_program_pass(void) {
   unsigned char img[W * H * 4];
-  cw_render_pass *pass;
   cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   WGPUDevice dev = cw_context_get_device(cw_get_context());
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev, NULL);
@@ -543,10 +519,18 @@ void test_graphics_wrapped_pass(void) {
   rpd.colorAttachmentCount = 1;
   rpd.colorAttachments = &ca;
   WGPURenderPassEncoder rpe = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
-  OK(cw_render_pass_wrap(rpe, &(cw_render_pass_desc){.color = {{.view = view, .format = WGPUTextureFormat_RGBA8Unorm}}},
-                           &pass));
-  OK(cw_draw(pass, vs_full, fs_color, cw_draw_config(.vertex_count = 3), (0.0f), (cw_f32_4_make(1, 1, 0, 1))));
-  OK(cw_render_pass_end(pass));
+  OK(cw_set_render_pass(rpe, &(cw_render_targets){.color = {WGPUTextureFormat_RGBA8Unorm}}));
+  CHECK(cw_get_render_pass() == rpe);
+  /* Draws without targets go into it; nothing else can be recorded. */
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.vertex_count = 3), (0.0f), (cw_f32_4_make(1, 1, 0, 1))));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3),
+                                         (0.0f), (cw_f32_4_make(1, 1, 0, 1))));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_submit());
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_device_synchronize());
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_wait_frame());
+  OK(cw_set_render_pass(NULL, NULL));
+  CHECK(cw_get_render_pass() == NULL);
   wgpuRenderPassEncoderEnd(rpe);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
   wgpuQueueSubmit(wgpuDeviceGetQueue(dev), 1, &cb);
@@ -559,4 +543,90 @@ void test_graphics_wrapped_pass(void) {
 
   OK(cw_wait_frame());
   OK(cw_texture_destroy(rt));
+}
+
+/* Compute, render and compute recorded into one encoder and submitted
+ * once: CWUA's pending encoder and the program's. */
+static void compute_render_compute(int program) {
+  cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  cw_f32_2 *tri;
+  float *out, h[2] = {0, 0};
+  OK(cw_malloc((void **)&tri, 3 * sizeof *tri));
+  OK(cw_malloc((void **)&out, sizeof h));
+  OK(cw_memset(tri, 0, 3 * sizeof *tri));
+  WGPUDevice dev = cw_context_get_device(cw_get_context());
+  WGPUCommandEncoder enc = NULL;
+  if (program) {
+    enc = wgpuDeviceCreateCommandEncoder(dev, NULL);
+    OK(cw_set_command_encoder(enc));
+  } else {
+    OK(cw_submit()); /* the memset: the rest goes into one new encoder */
+  }
+  OK(cw_launch(make_tri, cw_dim3_make(1, 1, 1), tri));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 1}));
+  OK(cw_draw(vs_pull, fs_solid, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (tri), (cw_f32_4_make(1, 0, 0, 1))));
+  CHECK(cw_get_render_pass() != NULL);
+  OK(cw_launch(read_px, cw_dim3_make(1, 1, 1), rt.view, out)); /* ends the render pass */
+  CHECK(cw_get_render_pass() == NULL);
+  CHECK(program || cw_get_command_encoder() != NULL); /* still pending */
+  if (program) {
+    OK(cw_set_command_encoder(NULL));
+    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
+    wgpuQueueSubmit(wgpuDeviceGetQueue(dev), 1, &cb);
+    wgpuCommandBufferRelease(cb);
+    wgpuCommandEncoderRelease(enc);
+  }
+  OK(cw_memcpy(h, out, sizeof h)); /* submits CWUA's encoder */
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, h[0]); /* inside the triangle */
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, h[1]); /* outside */
+  OK(cw_free(tri));
+  OK(cw_free(out));
+  OK(cw_texture_destroy(rt));
+}
+void test_graphics_one_encoder(void) { compute_render_compute(0); }
+void test_graphics_one_encoder_program(void) { compute_render_compute(1); }
+
+/* Implicit render passes: consecutive draws to the same targets share one,
+ * which anything else recorded ends; a clear between draws starts a new
+ * pass that clears; draws need targets or the program's pass. */
+void test_graphics_implicit_passes(void) {
+  unsigned char img[W * H * 4];
+  cw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1), rt2 = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  CHECK(cw_get_render_pass() == NULL);
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_draw(vs_full, fs_color, cw_draw_config(.vertex_count = 3), (0.0f),
+                                         (cw_f32_4_make(1, 1, 1, 1))));
+  CHECK(strstr(cw_get_error_string(), "no targets"));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 1, 1}));
+  CHECK(cw_get_render_pass() == NULL); /* a pending clear */
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
+                                               .scissor = {0, 0, W / 2, H}),
+             (0.0f), (cw_f32_4_make(1, 0, 0, 1))));
+  WGPURenderPassEncoder p = cw_get_render_pass();
+  CHECK(p != NULL);
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
+                                               .scissor = {0, 0, W / 4, H}),
+             (0.0f), (cw_f32_4_make(0, 1, 0, 1))));
+  CHECK(cw_get_render_pass() == p); /* the same pass */
+  read_rgba8(rt, img);
+  CHECK(cw_get_render_pass() == NULL);
+  PX(img, 1, 1, 0, 255, 0, 255);
+  PX(img, W / 2 - 1, 1, 255, 0, 0, 255);
+  PX(img, W - 1, 1, 0, 0, 255, 255);
+  /* A clear between draws to the same target. */
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f),
+             (cw_f32_4_make(1, 1, 1, 1))));
+  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 1}));
+  OK(cw_texture_clear(rt2.view, (WGPUColor){1, 0, 1, 1})); /* not drawn to: a clear of its own */
+  OK(cw_draw(vs_full, fs_color, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
+                                               .scissor = {0, 0, 1, 1}),
+             (0.0f), (cw_f32_4_make(1, 1, 0, 1))));
+  read_rgba8(rt, img);
+  PX(img, 0, 0, 255, 255, 0, 255);
+  PX(img, 5, 5, 0, 0, 0, 255);
+  read_rgba8(rt2, img);
+  PX(img, 5, 5, 255, 0, 255, 255);
+  /* A depth format check. */
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_clear_depth(rt.view, 0, 1.0f, 0));
+  OK(cw_texture_destroy(rt));
+  OK(cw_texture_destroy(rt2));
 }

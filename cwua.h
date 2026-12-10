@@ -2380,6 +2380,11 @@ cw_result cw_free(void *dptr);
  * the data has arrived; host-to-device copies return once src has been read. */
 cw_result cw_memcpy(void *dst, const void *src, size_t n);
 cw_result cw_memset(void *dptr, int value, size_t n);
+/* The WebGPU buffer holding device pointer ptr and ptr's byte offset in it,
+ * for the program's own WebGPU commands (copies, bind groups, vertex
+ * buffers). The buffer stays CWUA's: don't destroy it. CW_ERROR_UNSUPPORTED
+ * on CPU contexts. */
+cw_result cw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset);
 
 /* ------------------------------------------------------------- arenas */
 /* An arena is an ordinary device allocation (cw_malloc) that device code
@@ -2419,7 +2424,8 @@ typedef struct cw_arena_allocator {
 /* Makes an allocator for the `size` bytes at `arena` (inside one cw_malloc
  * allocation, 16-byte aligned from its start). Allocates the state. */
 cw_result cw_arena_allocator_create(void *arena, size_t size, cw_arena_allocator *out);
-/* Frees everything allocated so far (ordered after earlier launches). */
+/* Frees everything allocated so far (ordered after earlier launches; a
+ * device-side copy, so it can be recorded into a command encoder). */
 cw_result cw_arena_allocator_reset(const cw_arena_allocator *a);
 /* Bytes handed out so far; waits for earlier launches. */
 cw_result cw_arena_allocator_used(const cw_arena_allocator *a, size_t *used);
@@ -2456,6 +2462,57 @@ cw_result cw_event_wait(cw_event *e);
 cw_result cw_event_query(cw_event *e);
 /* Frees the event. An incomplete event is waited for first. */
 void cw_event_destroy(cw_event *e);
+
+/* ------------------------------------------------------------- command encoders */
+/* Launches, uploads, device-to-device copies, cw_memset and draws are
+ * recorded into the calling thread's pending command encoder (created by
+ * the first of them) and submitted together, in program order:
+ *
+ *   cw_launch(simulate, groups, particles, dt);
+ *   cw_texture_clear(image.view, (WGPUColor){0, 0, 0, 1});
+ *   cw_draw(vs, fs, cw_draw_config(.color = {{.view = image.view}}, ...), (particles), ());
+ *   cw_launch(analyze, groups, image.view, stats);
+ *   cw_memcpy(&host_stats, stats, sizeof host_stats); // submits, then reads
+ *
+ * Host data is staged when the call is made, so it can be reused at once.
+ * Calls that need submitted work submit the pending encoder first: copies
+ * into host memory, cw_device_synchronize, cw_event_record, cw_event_wait,
+ * cw_memcpy_async, cw_arena_allocator_used, cw_wait_frame, and uploads or
+ * copies whose offset or size is not a multiple of 4 (which read the
+ * device). cw_submit submits it explicitly.
+ *
+ * The pending encoder belongs to the calling thread: another thread sees
+ * its work only once it has been submitted, so threads that hand work to
+ * each other call cw_submit first. cw_device_synchronize waits for the work
+ * submitted so far (the calling thread's pending work included). A
+ * thread's pending work is submitted when it exits. Before the program's
+ * own queue operations (wgpuQueueSubmit, wgpuQueueWriteBuffer,
+ * wgpuSurfacePresent) that must come after CWUA's work, call cw_submit, or
+ * record into CWUA's encoder (cw_get_command_encoder).
+ *
+ * On CPU contexts the work runs at once and cw_submit does nothing.
+ * Validation errors in CWUA's encoder are reported by the next
+ * synchronizing call after it is submitted, and device printf output is
+ * printed then. */
+/* Submits the calling thread's pending command encoder (if any). An error
+ * while a render pass or the program's encoder is current. */
+cw_result cw_submit(void);
+/* Submits automatically once `commands` commands or `bytes` bytes of staged
+ * uploads are pending, for the current context; 0 means no limit, the
+ * default. CWUA_SUBMIT_COMMANDS and CWUA_SUBMIT_BYTES set the initial limits. */
+cw_result cw_set_submit_limits(uint64_t commands, uint64_t bytes);
+/* Makes the program's own command encoder current on this thread (NULL
+ * clears it), after submitting the pending one. CWUA records into it and
+ * never finishes, submits or releases it; each cw_launch gets its own
+ * compute pass, ended before cw_launch returns, so the program can record
+ * its own commands between CWUA calls. While it is current, calls that need
+ * submitted work and cw_submit return CW_ERROR_INVALID_VALUE. Errors in its
+ * commands surface when the program finishes and submits it. GPU only. */
+cw_result cw_set_command_encoder(WGPUCommandEncoder encoder);
+/* The program's current encoder, or CWUA's pending one (created if there is
+ * none), for the program's own commands in order with CWUA's. Don't finish
+ * or release CWUA's. NULL on CPU contexts. */
+WGPUCommandEncoder cw_get_command_encoder(void);
 
 /* ------------------------------------------------------------- launch */
 /* cw_launch(kernel, groups, args...) launches `kernel` over `groups`
@@ -2510,122 +2567,136 @@ cw_result cw__take_launch_result(void);
  * the graphics section), laid out as on the host. Storage-buffer "vertex
  * pulling" (const Vertex *verts; verts[cw_vertex_index]) works too.
  *
- * Render passes draw into textures. cw_render_pass_begin starts one on
- * texture views (with their formats, which a cw_texture's view can leave
- * out), and cw_render_pass_wrap draws into a render pass encoder the
- * program began itself. Draws are recorded and submitted at
- * cw_render_pass_end, without waiting; read results back with
- * cw_memcpy_from_texture or cw_texture_read.
+ * Draws render into textures:
  *
- *   cw_draw(pass, vs, fs, config, (vertex shader args), (fragment shader args))
+ *   cw_texture_clear(target.view, (WGPUColor){0, 0, 0, 1});
+ *   cw_draw(vs, fs, config, (vertex shader args), (fragment shader args))
  *
  * draws with `config` (a const cw_draw_config *, usually written
- * cw_draw_config(.vertex_count = 3, ...)). Each argument group is
- * converted and type-checked against its shader's parameters, as in
- * cw_launch; the fragment shader's group leaves out its first (input)
- * parameter, which must have the vertex shader's return type. Pipelines are
- * created on first use of each combination of shaders, pass formats, state
- * in the config and pointer aliasing, and cached; cw_draw_prepare takes
- * the same arguments and only creates the pipeline. cw_draw_depth_only
- * draws without a fragment shader.
+ * cw_draw_config(.color = {{.view = target.view}}, .vertex_count = 3, ...)),
+ * which names the targets: texture views, with their formats, which a
+ * cw_texture's view can leave out. Each argument group is converted and
+ * type-checked against its shader's parameters, as in cw_launch; the
+ * fragment shader's group leaves out its first (input) parameter, which
+ * must have the vertex shader's return type. Pipelines are created on first
+ * use of each combination of shaders, target formats, state in the config
+ * and pointer aliasing, and cached; cw_draw_prepare takes the same
+ * arguments and only creates the pipeline. cw_draw_depth_only draws
+ * without a fragment shader.
+ *
+ * Render passes are implicit: draws are recorded into the thread's pending
+ * command encoder, and consecutive draws to the same targets share one
+ * render pass, which ends at the next draw to other targets or anything
+ * else recorded (a launch, a copy, a clear) or submitted. Draws load their
+ * targets and store them (unless discarded); a pending clear of a target
+ * becomes the next pass's load operation. Read results back with
+ * cw_texture_read or cw_memcpy_from_texture.
+ *
+ * For what a pass needs set when it begins (occlusion queries, timestamps,
+ * other load operations), begin the pass yourself, make it current with
+ * cw_set_render_pass, and draw with a config without targets.
  *
  * WebGPU tracks resource use per render pass: a buffer written by a fragment
  * shader cannot be read as a vertex buffer, index buffer or read-only
  * storage in the same pass.
  */
-typedef struct cw_render_pass cw_render_pass;
 
-/* A color target: a texture view, with its format and sample count. A view
+/* A color target: a texture view, with its format and sample count (a view
  * of a cw_texture can leave both out; the runtime then attaches its mip
- * level 0 (or the cw_texture_view's first level) and first layer. load_op
- * defaults to clear (to clear_value), store_op to store. depth_slice
- * selects the slice of a 3D texture. */
+ * level 0, or the cw_texture_view's first level, and first layer),
+ * resolve_view for a multisampled target, depth_slice for a 3D texture,
+ * and discard to drop the contents after the pass instead of storing them.
+ * blend NULL means no blending (cw_blend_alpha, cw_blend_additive and
+ * cw_blend_premultiplied are presets); write_mask 0 means all channels
+ * (CW_COLOR_WRITE_NONE writes none). Draws load the target's contents:
+ * clear it first with cw_texture_clear. */
+#define CW_COLOR_WRITE_NONE 0x100u
 typedef struct cw_color_attachment {
   WGPUTextureView view;
   WGPUTextureFormat format;
   uint32_t sample_count;        /* 0 means 1 */
   WGPUTextureView resolve_view; /* multisample resolve target, or NULL */
-  WGPULoadOp load_op;
-  WGPUStoreOp store_op;
-  WGPUColor clear_value;
   uint32_t depth_slice;
+  int discard;
+  const WGPUBlendState *blend;
+  WGPUColorWriteMask write_mask;
 } cw_color_attachment;
+extern const WGPUBlendState cw_blend_alpha, cw_blend_additive, cw_blend_premultiplied;
 
-/* The depth/stencil target, likewise. Load ops default to clear, store ops
- * to store, for the aspects the format has. */
+/* The depth/stencil target, likewise; the read-only flags keep an aspect
+ * unchanged (and let shaders sample it in the same pass). Clear it first
+ * with cw_clear_depth. */
 typedef struct cw_depth_stencil_attachment {
   WGPUTextureView view;
   WGPUTextureFormat format;
   uint32_t sample_count;
-  WGPULoadOp depth_load_op;
-  WGPUStoreOp depth_store_op;
-  float depth_clear_value;    /* the usual value for a less-than test is 1.0f */
   int depth_read_only;
-  WGPULoadOp stencil_load_op;
-  WGPUStoreOp stencil_store_op;
-  uint32_t stencil_clear_value;
   int stencil_read_only;
+  int discard;
 } cw_depth_stencil_attachment;
 
 #define CW_MAX_COLOR_ATTACHMENTS 8
-typedef struct cw_render_pass_desc {
-  cw_color_attachment color[CW_MAX_COLOR_ATTACHMENTS]; /* used up to the first empty one */
-  const cw_depth_stencil_attachment *depth_stencil;     /* or NULL */
-  WGPUQuerySet occlusion_query_set;
-  const WGPUPassTimestampWrites *timestamp_writes;
-  const char *label;
-} cw_render_pass_desc;
 
-/* Begins a render pass on the current context. */
-cw_result cw_render_pass_begin(const cw_render_pass_desc *desc, cw_render_pass **out);
-/* Records draws into `encoder`, a pass the program began (and ends) itself.
- * desc gives the attachments' formats and sample counts; its views, load and
- * store operations are not used. */
-cw_result cw_render_pass_wrap(WGPURenderPassEncoder encoder, const cw_render_pass_desc *desc,
-                                  cw_render_pass **out);
-/* Ends the pass and submits it without waiting (begun passes), and frees
- * `pass`. As with launches, WebGPU validation errors in the pass's commands
- * are reported by the next synchronizing call; cw_draw itself reports
- * argument errors and pipelines that cannot be created. */
-cw_result cw_render_pass_end(cw_render_pass *pass);
-/* The pass's encoder, for mixing in the program's own WebGPU commands. */
-WGPURenderPassEncoder cw_render_pass_get_encoder(cw_render_pass *pass);
-/* Dynamic state, kept by later draws in the pass. */
-void cw_render_pass_set_viewport(cw_render_pass *pass, float x, float y, float width, float height,
-                                   float min_depth, float max_depth);
-void cw_render_pass_set_scissor(cw_render_pass *pass, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
-void cw_render_pass_set_blend_constant(cw_render_pass *pass, WGPUColor color);
-void cw_render_pass_set_stencil_reference(cw_render_pass *pass, uint32_t reference);
+/* A viewport (width 0: the whole target; min_depth and max_depth both 0
+ * mean 0 to 1) and a scissor rectangle (width 0: the whole target). */
+typedef struct cw_viewport {
+  float x, y, width, height, min_depth, max_depth;
+} cw_viewport;
+typedef struct cw_scissor {
+  uint32_t x, y, width, height;
+} cw_scissor;
 
-/* Per-color-target state. blend NULL means no blending (cw_blend_alpha,
- * cw_blend_additive and cw_blend_premultiplied are presets); write_mask
- * 0 means all channels (CW_COLOR_WRITE_NONE writes none). */
-#define CW_COLOR_WRITE_NONE 0x100u
-typedef struct cw_color_target {
-  const WGPUBlendState *blend;
-  WGPUColorWriteMask write_mask;
-} cw_color_target;
-extern const WGPUBlendState cw_blend_alpha, cw_blend_additive, cw_blend_premultiplied;
+/* Clears a color target (a texture view usable as a render attachment) to
+ * `color`. The clear is recorded into the pending encoder; when the next
+ * recorded command is a draw to the view, it becomes that render pass's
+ * load operation, at no extra cost. */
+cw_result cw_texture_clear(WGPUTextureView view, WGPUColor color);
+/* Clears a depth/stencil target: the aspects its format has. format may be
+ * left out (0) for a view of a cw_texture. */
+cw_result cw_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float depth, uint32_t stencil);
 
-/* What to draw and the pipeline state. Zero-initialized fields take WebGPU's
- * defaults (triangle list, counter-clockwise front faces, no culling, depth
- * compare "always" with writes off, no stencil test, all samples).
- * Formats and sample counts come from the render pass.
+/* What a render pipeline needs to know about the program's render pass,
+ * which WebGPU can't report: its attachments' formats and sample count. */
+typedef struct cw_render_targets {
+  WGPUTextureFormat color[CW_MAX_COLOR_ATTACHMENTS]; /* used up to the first Undefined */
+  WGPUTextureFormat depth_stencil;                   /* or Undefined */
+  uint32_t sample_count;                             /* 0 means 1 */
+} cw_render_targets;
+/* Makes the program's own render pass current on this thread (NULL clears
+ * it): draws whose config has no targets go into it. CWUA never ends it.
+ * While it is current, launches, copies and calls that need submitted work
+ * return CW_ERROR_INVALID_VALUE. */
+cw_result cw_set_render_pass(WGPURenderPassEncoder pass, const cw_render_targets *targets);
+/* The current render pass (the program's, or CWUA's for the latest draws),
+ * or NULL. CWUA's ends at the next call that records anything else. */
+WGPURenderPassEncoder cw_get_render_pass(void);
+
+/* What to draw, where, and the pipeline state. Zero-initialized fields take
+ * WebGPU's defaults (triangle list, counter-clockwise front faces, no
+ * culling, depth compare "always" with writes off, no stencil test, all
+ * samples).
  *
+ *   color[i], depth: the targets (up to the first color target without a
+ *     view). Consecutive draws to the same targets share a render pass.
+ *     Without targets, the draw goes into the program's render pass
+ *     (cw_set_render_pass), and only color[i].blend and write_mask are used.
  *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
  *   indices: a device pointer to index_count indices of index_format (uint32
  *     by default) makes the draw indexed; base_vertex is added to each
  *   indirect: a device pointer to WebGPU's indirect draw arguments (indexed
  *     if indices is set, which then only supplies the buffer and format)
  *   primitive, depth_stencil, multisample: WebGPU's pipeline state (the
- *     depth_stencil format and multisample count come from the pass; zero
+ *     depth_stencil format and multisample count come from the targets; zero
  *     stencil read and write masks and a zero multisample mask mean all
  *     bits; an undefined depth compare means "always")
- *   targets[i]: color target i; `blend` applies to the targets without their
- *     own that can blend. Targets the fragment shader has no output for are
- *     not written.
+ *   blend: applies to the color targets without their own that can blend.
+ *     Targets the fragment shader has no output for are not written.
+ *   viewport, scissor, stencil_reference, blend_constant: the dynamic state
+ *     for this draw (zero: the whole target, reference 0, constant 0).
  */
 typedef struct cw_draw_config {
+  cw_color_attachment color[CW_MAX_COLOR_ATTACHMENTS];
+  cw_depth_stencil_attachment depth;
   uint32_t vertex_count, instance_count, first_vertex, first_instance;
   const void *indices;
   WGPUIndexFormat index_format;
@@ -2636,33 +2707,36 @@ typedef struct cw_draw_config {
   WGPUDepthStencilState depth_stencil;
   WGPUMultisampleState multisample;
   const WGPUBlendState *blend;
-  cw_color_target targets[CW_MAX_COLOR_ATTACHMENTS];
+  cw_viewport viewport;
+  cw_scissor scissor;
+  uint32_t stencil_reference;
+  WGPUColor blend_constant;
 } cw_draw_config;
 #define cw_draw_config(...) (&(const cw_draw_config){__VA_ARGS__})
 
-void cw__draw_begin(cw_render_pass *pass, const cw_draw_config *config, int mode);
-cw_result cw__draw_end(void);
+void cw__draw_start(const cw_draw_config *config, int mode);
+cw_result cw__draw_finish(void);
 #define CW__UNPAREN(...) __VA_ARGS__
 #define CW__FSCALL(f, in, args) CW__FSCALL2(f, in, CW__UNPAREN args)
 #define CW__FSCALL2(f, in, ...) f(in __VA_OPT__(,) __VA_ARGS__)
-#define CW__DRAW(mode, pass, vs, fs, config, vargs, fargs)       \
+#define CW__DRAW(mode, vs, fs, config, vargs, fargs)              \
   (__extension__({                                                 \
     extern __typeof__(vs) __cw_stub_##vs;                        \
     extern __typeof__(fs) __cw_stub_##fs;                        \
     static __typeof__(vs vargs) cw_vout_;                        \
-    cw__draw_begin((pass), (config), (mode));                    \
+    cw__draw_start((config), (mode));                            \
     __cw_stub_##vs vargs;                                        \
     CW__FSCALL(__cw_stub_##fs, cw_vout_, fargs);             \
-    cw__draw_end();                                              \
+    cw__draw_finish();                                           \
   }))
-#define cw_draw(pass, vs, fs, config, vargs, fargs) CW__DRAW(0, pass, vs, fs, config, vargs, fargs)
-#define cw_draw_prepare(pass, vs, fs, config, vargs, fargs) CW__DRAW(1, pass, vs, fs, config, vargs, fargs)
-#define cw_draw_depth_only(pass, vs, config, vargs)               \
+#define cw_draw(vs, fs, config, vargs, fargs) CW__DRAW(0, vs, fs, config, vargs, fargs)
+#define cw_draw_prepare(vs, fs, config, vargs, fargs) CW__DRAW(1, vs, fs, config, vargs, fargs)
+#define cw_draw_depth_only(vs, config, vargs)                     \
   (__extension__({                                                 \
     extern __typeof__(vs) __cw_stub_##vs;                        \
-    cw__draw_begin((pass), (config), 2);                         \
+    cw__draw_start((config), 2);                                 \
     __cw_stub_##vs vargs;                                        \
-    cw__draw_end();                                              \
+    cw__draw_finish();                                           \
   }))
 
 /* Textures and samplers.
@@ -2955,7 +3029,7 @@ void cw__set_print_streams(void *out, void *err);
  * cw__take_launch_result(). */
 void cw__launch(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles, const void *frame);
 /* Called by shader stubs inside cw_draw: records the shader's arguments
- * for cw__draw_end. */
+ * for cw__draw_finish. */
 void cw__shader_args(const cw__kernel *k, void *const *ptrs, const void *args, void *const *handles);
 
 #ifdef __cplusplus
@@ -3944,6 +4018,11 @@ struct cw_context {
   int lost;
   int destroying;
 
+  /* Command encoders (the cwua section): the threads' states holding an
+   * encoder for this context, and the automatic submit limits (0: none). */
+  struct cw__cmd_state *cmd_states;
+  uint64_t submit_commands, submit_bytes;
+
   /* Device printf and assert (the print section). */
   WGPUBuffer print_buf;
   uint64_t print_size;
@@ -4123,6 +4202,82 @@ void cw__host_destroy(cw_context *c);
 #ifdef __EMSCRIPTEN__
 int cw__js_can_block(void);
 #endif
+/* the cwua section: the thread's pending command encoder and current
+ * render pass. Launches, uploads, device copies and draws are recorded into
+ * the pending encoder (or the program's, cw_set_command_encoder); calls that
+ * need submitted work submit it first. */
+/* What makes two draws' targets the same (compared bytewise). */
+typedef struct cw__tkey {
+  WGPUTextureView color[CW_MAX_COLOR_ATTACHMENTS], resolve[CW_MAX_COLOR_ATTACHMENTS];
+  uint32_t slice[CW_MAX_COLOR_ATTACHMENTS];
+  int discard[CW_MAX_COLOR_ATTACHMENTS];
+  WGPUTextureView depth;
+  int depth_ro, stencil_ro, depth_discard;
+} cw__tkey;
+typedef struct cw__rpass {
+  cw_context *ctx;
+  WGPURenderPassEncoder pass;
+  int begun;                  /* CWUA's implicit pass (else the program's) */
+  int vp_set, sc_set;         /* a draw set the viewport or scissor */
+  cw__tkey key;
+  unsigned ncolor;
+  WGPUTextureFormat color[CW_MAX_COLOR_ATTACHMENTS];
+  WGPUTextureFormat depth;
+  uint32_t samples;
+} cw__rpass;
+/* A pending clear (cw_texture_clear, cw_clear_depth). */
+typedef struct cw__clear {
+  WGPUTextureView key, att; /* the view given, and the one attached (both referenced) */
+  int depth;
+  WGPUColor color;
+  float d;
+  uint32_t stencil;
+  WGPUTextureFormat format;
+} cw__clear;
+typedef struct cw__cmd_state {
+  cw_context *ctx;              /* the context of the encoder and render pass */
+  WGPUCommandEncoder enc;       /* CWUA's pending encoder, or the program's */
+  int program;                  /* enc is the program's */
+  WGPUComputePassEncoder cpass; /* a compute pass left open in CWUA's encoder */
+  cw__rpass *rp;                /* the current render pass */
+  cw__clear *clears;            /* pending clears */
+  unsigned nclears, cap_clears;
+  uint64_t commands, bytes;     /* recorded since the last submit */
+  struct cw__cmd_state *next;   /* in ctx->cmd_states while enc is set */
+} cw__cmd_state;
+static _Thread_local cw__cmd_state cw__cmd;
+enum { CW__CMD_USE, CW__CMD_RECORD, CW__CMD_SYNC };
+/* Before a call on c (caller holds c's lock). A pending encoder of another
+ * context is submitted first. CW__CMD_RECORD: the call records commands, an
+ * error while a render pass is current. CW__CMD_SYNC: the call needs
+ * submitted work: the pending encoder is submitted, and it is an error while
+ * a render pass or the program's encoder is current. */
+cw_result cw__cmd_prep(cw_context *c, int how, const char *what);
+/* The encoder to record into: the program's, or the pending one (created if
+ * needed), with its open compute pass ended. Caller holds the lock. */
+WGPUCommandEncoder cw__cmd_encoder(cw_context *c);
+/* After recording a command: counts it, and submits at the limits. */
+void cw__cmd_done(cw_context *c, uint64_t staged);
+void cw__cmd_end_compute(void);
+/* Ends CWUA's implicit render pass. */
+void cw__cmd_end_pass(void);
+/* Records the pending clears (the render section). Caller holds the lock. */
+void cw__cmd_flush_clears(cw_context *c);
+/* The encoder (created if needed), passes left as they are. */
+WGPUCommandEncoder cw__cmd_raw_encoder(cw_context *c);
+/* Submits this thread's pending encoder of c. Caller holds the lock. */
+void cw__cmd_submit(cw_context *c);
+/* A copy-source buffer holding n bytes of data (rounded up to 4). */
+WGPUBuffer cw__upload_buffer(cw_context *c, const void *data, uint64_t n);
+/* Recorded commands of c may still be unsubmitted (on this or another
+ * thread), so freed resources are released without being destroyed. */
+static inline int cw__cmd_pending(cw_context *c) {
+  return c->cmd_states || (cw__cmd.ctx == c && (cw__cmd.rp || cw__cmd.nclears));
+}
+/* Drops every thread's encoder and render pass of c (context teardown). */
+void cw__cmd_drop_all(cw_context *c);
+void cw__submit_limits_from_env(cw_context *c);
+
 /* For APIs that need a GPU context. */
 #define CW__NEED_GPU(c, what)                                                                              \
   do {                                                                                                     \
@@ -4334,6 +4489,7 @@ static cw_result cw__ctx_finish(cw_context *c, cw_context **out) {
   c->float32_filterable = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Filterable);
   const char *validate = getenv("CWUA_VALIDATE");
   c->validate = validate && *validate && strcmp(validate, "0") != 0;
+  cw__submit_limits_from_env(c);
   pthread_mutex_init(&c->lock, NULL);
   cw__tls_ctx = c;
   if (out) *out = c;
@@ -4553,6 +4709,7 @@ void cw_context_destroy(cw_context *c) {
   pthread_mutex_lock(&cw__teardown_lock);
   pthread_mutex_lock(&c->lock);
   c->destroying = 1;
+  cw__cmd_drop_all(c);
   cw__release_render(c);
   cw__release_pipelines(c);
   cw__free_textures(c);
@@ -4582,6 +4739,10 @@ cw_result cw_device_synchronize(void) {
   cw_context *c = cw__current(&r);
   if (!c) return r;
   pthread_mutex_lock(&c->lock);
+  if ((r = cw__cmd_prep(c, CW__CMD_SYNC, "cw_device_synchronize")) != CW_SUCCESS) {
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   if (c->host) {
     r = cw__flush_errors(c);
     pthread_mutex_unlock(&c->lock);
@@ -4609,6 +4770,14 @@ EM_ASYNC_JS(void, cw__js_wait_frame, (void), {
 #endif
 
 cw_result cw_wait_frame(void) {
+  cw_context *fc = cw__tls_ctx;
+  if (fc && cw__cmd.ctx == fc) { /* the frame's work is submitted first */
+    if (cw__cmd.rp && !cw__cmd.rp->begun)
+      return cw__fail(CW_ERROR_INVALID_VALUE, "cw_wait_frame: the program's render pass is current");
+    pthread_mutex_lock(&fc->lock);
+    cw__cmd_submit(fc);
+    pthread_mutex_unlock(&fc->lock);
+  }
 #ifdef __EMSCRIPTEN__
   if (!cw__js_can_block()) {
     fprintf(stderr, "cwua: error: cw_wait_frame was called outside main under JSPI (for example in an "
@@ -4621,6 +4790,248 @@ cw_result cw_wait_frame(void) {
   if (c && !c->host) wgpuInstanceProcessEvents(c->instance);
 #endif
   return CW_SUCCESS;
+}
+
+/* ------------------------------------------------------------- command encoders */
+static pthread_key_t cw__cmd_key;
+static pthread_once_t cw__cmd_once = PTHREAD_ONCE_INIT;
+
+static void cw__cmd_unlink(cw__cmd_state *st) {
+  for (cw__cmd_state **p = &st->ctx->cmd_states; *p; p = &(*p)->next)
+    if (*p == st) {
+      *p = st->next;
+      break;
+    }
+  st->next = NULL;
+}
+
+/* Releases st's encoder and render pass without submitting. */
+static void cw__cmd_release(cw__cmd_state *st) {
+  if (!st->ctx) return;
+  if (st->cpass) {
+    wgpuComputePassEncoderEnd(st->cpass);
+    wgpuComputePassEncoderRelease(st->cpass);
+  }
+  if (st->rp) {
+    if (st->rp->begun) wgpuRenderPassEncoderEnd(st->rp->pass);
+    wgpuRenderPassEncoderRelease(st->rp->pass);
+    free(st->rp);
+  }
+  for (unsigned i = 0; i < st->nclears; ++i) {
+    wgpuTextureViewRelease(st->clears[i].key);
+    wgpuTextureViewRelease(st->clears[i].att);
+  }
+  free(st->clears);
+  if (st->enc) {
+    cw__cmd_unlink(st);
+    wgpuCommandEncoderRelease(st->enc);
+  }
+  memset(st, 0, sizeof *st);
+}
+
+/* A thread's pending work is submitted when it exits. */
+static void cw__cmd_thread_exit(void *p) {
+  cw__cmd_state *st = p;
+  cw_context *c = st->ctx;
+  if (!c) return;
+  pthread_mutex_lock(&c->lock);
+  if (st == &cw__cmd && !c->lost) cw__cmd_submit(c); /* runs on the exiting thread */
+  cw__cmd_release(st);
+  pthread_mutex_unlock(&c->lock);
+}
+static void cw__cmd_make_key(void) { pthread_key_create(&cw__cmd_key, cw__cmd_thread_exit); }
+
+void cw__submit_limits_from_env(cw_context *c) {
+  const char *n = getenv("CWUA_SUBMIT_COMMANDS"), *b = getenv("CWUA_SUBMIT_BYTES");
+  c->submit_commands = n ? strtoull(n, NULL, 0) : 0;
+  c->submit_bytes = b ? strtoull(b, NULL, 0) : 0;
+}
+
+void cw__cmd_end_compute(void) {
+  if (!cw__cmd.cpass) return;
+  wgpuComputePassEncoderEnd(cw__cmd.cpass);
+  wgpuComputePassEncoderRelease(cw__cmd.cpass);
+  cw__cmd.cpass = NULL;
+}
+
+void cw__cmd_end_pass(void) {
+  cw__rpass *p = cw__cmd.rp;
+  if (!p || !p->begun) return;
+  wgpuRenderPassEncoderEnd(p->pass);
+  wgpuRenderPassEncoderRelease(p->pass);
+  free(p);
+  cw__cmd.rp = NULL;
+}
+
+void cw__cmd_submit(cw_context *c) {
+  if (cw__cmd.ctx != c || cw__cmd.program || (cw__cmd.rp && !cw__cmd.rp->begun)) return;
+  cw__cmd_end_pass();
+  if (cw__cmd.nclears) cw__cmd_flush_clears(c);
+  if (!cw__cmd.enc) {
+    cw__cmd.ctx = NULL;
+    return;
+  }
+  cw__cmd_end_compute();
+  cw__push_scope(c);
+  WGPUCommandBuffer cb = wgpuCommandEncoderFinish(cw__cmd.enc, NULL);
+  wgpuQueueSubmit(c->queue, 1, &cb);
+  wgpuCommandBufferRelease(cb);
+  cw__pop_scope_async(c);
+  cw__cmd_unlink(&cw__cmd);
+  wgpuCommandEncoderRelease(cw__cmd.enc);
+  memset(&cw__cmd, 0, sizeof cw__cmd);
+}
+
+cw_result cw__cmd_prep(cw_context *c, int how, const char *what) {
+  cw_context *o = cw__cmd.ctx;
+  if (o && o != c) { /* the thread's encoder belongs to another context */
+    if ((cw__cmd.rp && !cw__cmd.rp->begun) || cw__cmd.program)
+      return cw__fail(CW_ERROR_INVALID_VALUE, "%s: a render pass or the program's command encoder of another context "
+                                              "is current on this thread", what);
+    pthread_mutex_lock(&o->lock);
+    cw__cmd_submit(o);
+    pthread_mutex_unlock(&o->lock);
+  }
+  if (how == CW__CMD_USE) return CW_SUCCESS;
+  if (cw__cmd.rp && !cw__cmd.rp->begun)
+    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the program's render pass is current (end it, and clear it with "
+                                            "cw_set_render_pass(NULL, NULL))", what);
+  if (how == CW__CMD_SYNC) {
+    if (cw__cmd.program)
+      return cw__fail(CW_ERROR_INVALID_VALUE, "%s needs submitted work, but the program's command encoder is current: "
+                                              "submit it and clear it with cw_set_command_encoder(NULL) first", what);
+    cw__cmd_submit(c);
+  }
+  return CW_SUCCESS;
+}
+
+WGPUCommandEncoder cw__cmd_encoder(cw_context *c) {
+  cw__cmd_end_pass();
+  if (cw__cmd.nclears) cw__cmd_flush_clears(c);
+  cw__cmd_raw_encoder(c);
+  cw__cmd_end_compute();
+  return cw__cmd.enc;
+}
+
+WGPUCommandEncoder cw__cmd_raw_encoder(cw_context *c) {
+  if (!cw__cmd.enc) {
+    WGPUCommandEncoderDescriptor d = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
+    d.label = CW__SV("cwua command encoder");
+    cw__cmd.enc = wgpuDeviceCreateCommandEncoder(c->device, &d);
+    cw__cmd.ctx = c;
+    cw__cmd.next = c->cmd_states;
+    c->cmd_states = &cw__cmd;
+    pthread_once(&cw__cmd_once, cw__cmd_make_key);
+    pthread_setspecific(cw__cmd_key, &cw__cmd);
+  }
+  return cw__cmd.enc;
+}
+
+void cw__cmd_done(cw_context *c, uint64_t staged) {
+  if (cw__cmd.program) return;
+  cw__cmd.commands++;
+  cw__cmd.bytes += staged;
+  if ((c->submit_commands && cw__cmd.commands >= c->submit_commands) ||
+      (c->submit_bytes && cw__cmd.bytes >= c->submit_bytes))
+    cw__cmd_submit(c); /* (not while the program's render pass is current) */
+}
+
+WGPUBuffer cw__upload_buffer(cw_context *c, const void *data, uint64_t n) {
+  WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+  d.size = (n + 3) & ~(uint64_t)3;
+  if (!d.size) d.size = 4;
+  d.usage = WGPUBufferUsage_CopySrc;
+  d.mappedAtCreation = 1;
+  WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
+  void *p = b ? wgpuBufferGetMappedRange(b, 0, d.size) : NULL;
+  if (p) memcpy(p, data, n);
+  if (b) wgpuBufferUnmap(b);
+  return b;
+}
+
+void cw__cmd_drop_all(cw_context *c) {
+  while (c->cmd_states) cw__cmd_release(c->cmd_states);
+  if (cw__cmd.ctx == c) cw__cmd_release(&cw__cmd); /* a render pass without an encoder */
+}
+
+cw_result cw_submit(void) {
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  r = cw__cmd_prep(c, CW__CMD_USE, "cw_submit");
+  if (r == CW_SUCCESS && cw__cmd.rp && !cw__cmd.rp->begun)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_submit: the program's render pass is current");
+  else if (r == CW_SUCCESS && cw__cmd.program)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_submit: the current command encoder is the program's: finish and submit "
+                                         "it yourself, and clear it with cw_set_command_encoder(NULL)");
+  else if (r == CW_SUCCESS)
+    cw__cmd_submit(c);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+cw_result cw_set_submit_limits(uint64_t commands, uint64_t bytes) {
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  c->submit_commands = commands;
+  c->submit_bytes = bytes;
+  pthread_mutex_unlock(&c->lock);
+  return CW_SUCCESS;
+}
+
+cw_result cw_set_command_encoder(WGPUCommandEncoder enc) {
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  if (!enc) {
+    if (!cw__cmd.program) return CW_SUCCESS;
+    if (cw__cmd.rp && !cw__cmd.rp->begun)
+      return cw__fail(CW_ERROR_INVALID_VALUE, "cw_set_command_encoder: the program's render pass is current");
+    c = cw__cmd.ctx;
+    pthread_mutex_lock(&c->lock);
+    cw__cmd_end_pass();
+    if (cw__cmd.nclears) cw__cmd_flush_clears(c); /* into the program's encoder */
+    pthread_mutex_unlock(&c->lock);
+    pthread_mutex_lock(&c->lock);
+    cw__cmd_release(&cw__cmd);
+    pthread_mutex_unlock(&c->lock);
+    return CW_SUCCESS;
+  }
+  CW__NEED_GPU(c, "cw_set_command_encoder");
+  pthread_mutex_lock(&c->lock);
+  r = cw__cmd_prep(c, CW__CMD_USE, "cw_set_command_encoder");
+  if (r == CW_SUCCESS && cw__cmd.rp && !cw__cmd.rp->begun)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_set_command_encoder: the program's render pass is current");
+  else if (r == CW_SUCCESS && cw__cmd.program)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_set_command_encoder: the program's command encoder is already current "
+                                         "(clear it with cw_set_command_encoder(NULL) first)");
+  if (r == CW_SUCCESS) {
+    cw__cmd_submit(c); /* CWUA's pending work comes first */
+    wgpuCommandEncoderAddRef(enc);
+    cw__cmd.enc = enc;
+    cw__cmd.program = 1;
+    cw__cmd.ctx = c;
+    cw__cmd.next = c->cmd_states;
+    c->cmd_states = &cw__cmd;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+WGPUCommandEncoder cw_get_command_encoder(void) {
+  cw_context *c = cw_get_context();
+  if (!c || c->host) return NULL;
+  pthread_mutex_lock(&c->lock);
+  WGPUCommandEncoder e = NULL;
+  if (cw__cmd_prep(c, CW__CMD_USE, "cw_get_command_encoder") == CW_SUCCESS) {
+    if (cw__cmd.rp && !cw__cmd.rp->begun) e = cw__cmd.enc; /* not usable until the program's pass ends */
+    else e = cw__cmd_encoder(c);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return e;
 }
 
 /* ------------------------------------------------------------- runtime: devlink
@@ -5193,7 +5604,7 @@ cw_result cw_free(void *dptr) {
   if (c->host) {
     free((void *)a->addr);
   } else { /* WebGPU keeps the buffer alive until queued work using it has finished. */
-    wgpuBufferDestroy(a->buf);
+    if (!cw__cmd_pending(c)) wgpuBufferDestroy(a->buf); /* not while recorded commands may use it */
     wgpuBufferRelease(a->buf);
   }
   size_t i = (size_t)(a - c->allocs);
@@ -5296,26 +5707,37 @@ cw_result cw__read_bytes(cw_context *c, WGPUBuffer src, uint64_t off, void *dst,
   return r;
 }
 
+/* Records a write of n bytes at off (4-byte aligned) into the pending
+ * encoder: staged now, copied in order with the encoder's other commands. */
+static void cw__record_write(cw_context *c, WGPUBuffer dst, uint64_t off, const void *src, size_t n) {
+  cw__push_scope(c);
+  WGPUBuffer up = cw__upload_buffer(c, src, n);
+  WGPUCommandEncoder e = cw__cmd_encoder(c);
+  wgpuCommandEncoderCopyBufferToBuffer(e, up, 0, dst, off, n);
+  wgpuBufferRelease(up);
+  cw__pop_scope_async(c);
+  cw__cmd_done(c, n);
+}
+
 /* Write n bytes at off. Unaligned edges are merged with the current
- * contents (a blocking read). Caller holds the lock. */
+ * contents (which submits, then reads them). Caller holds the lock and has
+ * called cw__cmd_prep(CW__CMD_RECORD). */
 static cw_result cw__write_bytes(cw_context *c, WGPUBuffer dst, uint64_t off, const void *src, size_t n) {
   if (!n) return CW_SUCCESS;
   if (off % 4 == 0 && n % 4 == 0) {
-    cw__push_scope(c);
-    wgpuQueueWriteBuffer(c->queue, dst, off, src, n);
-    cw__pop_scope_async(c);
+    cw__record_write(c, dst, off, src, n);
     return CW_SUCCESS;
   }
+  cw_result r = cw__cmd_prep(c, CW__CMD_SYNC, "an unaligned copy to device memory");
+  if (r != CW_SUCCESS) return r;
   uint64_t lo = off & ~(uint64_t)3, hi = CW__ROUND_UP(off + n, 4);
   unsigned char *tmp = malloc(hi - lo);
   if (!tmp) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
-  cw_result r = cw__read_bytes(c, dst, lo, tmp, 4);
+  r = cw__read_bytes(c, dst, lo, tmp, 4);
   if (r == CW_SUCCESS && hi - lo > 4) r = cw__read_bytes(c, dst, hi - 4, tmp + (hi - lo - 4), 4);
   if (r == CW_SUCCESS) {
     memcpy(tmp + (off - lo), src, n);
-    cw__push_scope(c);
-    wgpuQueueWriteBuffer(c->queue, dst, lo, tmp, hi - lo);
-    cw__pop_scope_async(c);
+    cw__record_write(c, dst, lo, tmp, hi - lo);
   }
   free(tmp);
   return r;
@@ -5343,6 +5765,10 @@ cw_result cw_memcpy(void *dst, const void *src, size_t n) {
   }
   if (da && (r = cw__check_range(da, doff, n, "cw_memcpy (destination)")) != CW_SUCCESS) goto out;
   if (sa && (r = cw__check_range(sa, soff, n, "cw_memcpy (source)")) != CW_SUCCESS) goto out;
+  if ((da || sa) &&
+      (r = cw__cmd_prep(c, da ? CW__CMD_RECORD : CW__CMD_SYNC, da ? "cw_memcpy" : "cw_memcpy (device to host)")) !=
+          CW_SUCCESS)
+    goto out;
   if ((!da && !sa) || c->host) { /* CPU contexts: device memory is host memory */
     memmove(dst, src, n);
   } else if (da && !sa) {
@@ -5354,14 +5780,12 @@ cw_result cw_memcpy(void *dst, const void *src, size_t n) {
     if (r == CW_SUCCESS) r = pr;
   } else if (doff % 4 == 0 && soff % 4 == 0 && n % 4 == 0) {
     cw__push_scope(c);
-    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+    WGPUCommandEncoder e = cw__cmd_encoder(c);
     wgpuCommandEncoderCopyBufferToBuffer(e, sa->buf, soff, da->buf, doff, n);
-    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-    wgpuQueueSubmit(c->queue, 1, &cb);
-    wgpuCommandBufferRelease(cb);
-    wgpuCommandEncoderRelease(e);
     cw__pop_scope_async(c);
-  } else { /* unaligned device to device: through the host */
+    cw__cmd_done(c, 0);
+  } else { /* unaligned device to device: through the host, after a submit */
+    if ((r = cw__cmd_prep(c, CW__CMD_SYNC, "an unaligned device to device copy")) != CW_SUCCESS) goto out;
     void *tmp = malloc(n);
     if (!tmp) {
       r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -5386,18 +5810,16 @@ cw_result cw_memset(void *dptr, int value, size_t n) {
   cw__alloc *a = cw__lookup(c, dptr, &off);
   if (!a) r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_memset: %p is not a device pointer", dptr);
   else if (c->lost) r = cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
-  else if ((r = cw__check_range(a, off, n, "cw_memset")) == CW_SUCCESS) {
+  else if ((r = cw__cmd_prep(c, CW__CMD_RECORD, "cw_memset")) != CW_SUCCESS) {
+  } else if ((r = cw__check_range(a, off, n, "cw_memset")) == CW_SUCCESS) {
     if (c->host)
       memset(dptr, value, n);
     else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
       cw__push_scope(c);
-      WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+      WGPUCommandEncoder e = cw__cmd_encoder(c);
       wgpuCommandEncoderClearBuffer(e, a->buf, off, n);
-      WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-      wgpuQueueSubmit(c->queue, 1, &cb);
-      wgpuCommandBufferRelease(cb);
-      wgpuCommandEncoderRelease(e);
       cw__pop_scope_async(c);
+      cw__cmd_done(c, 0);
     } else {
       void *tmp = malloc(n);
       if (!tmp) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -5410,6 +5832,26 @@ cw_result cw_memset(void *dptr, int value, size_t n) {
   }
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+
+cw_result cw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset) {
+  cw_result r = CW_SUCCESS;
+  if (!buffer || !offset) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_get_buffer: buffer and offset must not be NULL");
+  *buffer = NULL;
+  *offset = 0;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  if (c->host) return cw__fail(CW_ERROR_UNSUPPORTED, "cw_get_buffer: a CPU context has no WebGPU buffers");
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  cw__alloc *a = cw__lookup(c, ptr, &off);
+  if (a) {
+    *buffer = a->buf;
+    *offset = off;
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (!a) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_get_buffer: %p is not a device pointer", ptr);
+  return CW_SUCCESS;
 }
 
 /* ------------------------------------------------------------- runtime: launch
@@ -6057,6 +6499,8 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
   if (c->assert_failed) return cw__fail(CW_ERROR_DEVICE_ASSERT, "%s (cw_get_last_error clears it)", c->assert_msg);
   if (k->stage != CW__STAGE_COMPUTE)
     return cw__fail(CW_ERROR_INVALID_VALUE, "%s is a shader; draw it with cw_draw", k->name);
+  cw_result cr = cw__cmd_prep(c, CW__CMD_RECORD, "kernel launch");
+  if (cr != CW_SUCCESS) return cr;
   unsigned maxg = c->limits.maxComputeWorkgroupsPerDimension;
   if (g.x > maxg || g.y > maxg || g.z > maxg)
     return cw__fail(CW_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of %u workgroups per dimension",
@@ -6077,21 +6521,26 @@ static cw_result cw__launch_kernel(cw_context *c, const cw__kernel *k, void *con
     cw__push_scope(c);
     WGPUBindGroup bg[4];
     cw__make_groups(c, s, m, bg);
-    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(c->device, NULL);
-    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
+    /* In CWUA's pending encoder consecutive launches share one
+     * compute pass; in the program's each launch has its own. */
+    int keep = !cw__cmd.program;
+    WGPUComputePassEncoder pass = cw__cmd.cpass; /* NULL in the program's encoder */
+    if (!pass || cw__cmd.ctx != c) {
+      pass = wgpuCommandEncoderBeginComputePass(cw__cmd_encoder(c), NULL);
+      if (keep) cw__cmd.cpass = pass;
+    }
     wgpuComputePassEncoderSetPipeline(pass, m->pipe);
     for (unsigned g = 0; g < m->ngroups; ++g)
       wgpuComputePassEncoderSetBindGroup(pass, g, bg[g] ? bg[g] : c->empty_bg, 0, NULL);
     if (s->imm) wgpuComputePassEncoderSetImmediates(pass, 0, args, k->args_size);
     wgpuComputePassEncoderDispatchWorkgroups(pass, g.x, g.y, g.z);
-    wgpuComputePassEncoderEnd(pass);
-    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
-    wgpuQueueSubmit(c->queue, 1, &cb);
-    wgpuCommandBufferRelease(cb);
-    wgpuComputePassEncoderRelease(pass);
-    wgpuCommandEncoderRelease(enc);
+    if (!keep) {
+      wgpuComputePassEncoderEnd(pass);
+      wgpuComputePassEncoderRelease(pass);
+    }
     cw__release_groups(s, bg);
     cw__pop_scope_async(c);
+    cw__cmd_done(c, 0);
   }
   free(s);
   free(args);
@@ -6167,8 +6616,14 @@ cw_result cw_event_record(cw_event **out) {
   cw_event *e;
   if ((r = cw__new_event(c, out, &e)) != CW_SUCCESS) return r;
   pthread_mutex_lock(&c->lock);
-  cw__record(c, e);
+  r = cw__cmd_prep(c, CW__CMD_SYNC, "cw_event_record");
+  if (r == CW_SUCCESS) cw__record(c, e);
   pthread_mutex_unlock(&c->lock);
+  if (r != CW_SUCCESS) {
+    free(e);
+    *out = NULL;
+    return r;
+  }
   *out = e;
   return CW_SUCCESS;
 }
@@ -6183,7 +6638,11 @@ cw_result cw_memcpy_async(void *dst, const void *src, size_t n, cw_event **out) 
   pthread_mutex_lock(&c->lock);
   size_t soff, doff;
   cw__alloc *sa = cw__lookup(c, src, &soff), *da = cw__lookup(c, dst, &doff);
-  if (sa && !da && n && !c->host) {
+  /* The event needs the copy submitted. */
+  r = cw__cmd_prep(c, CW__CMD_SYNC, "cw_memcpy_async");
+  if (r != CW_SUCCESS) {
+    pthread_mutex_unlock(&c->lock);
+  } else if (sa && !da && n && !c->host) {
     if (soff > sa->size || n > sa->size - soff) {
       r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_memcpy_async: %zu bytes at offset %zu overruns a %zu-byte allocation",
                   n, soff, sa->size);
@@ -6206,6 +6665,7 @@ cw_result cw_memcpy_async(void *dst, const void *src, size_t n, cw_event **out) 
     r = cw_memcpy(dst, src, n);
     if (r == CW_SUCCESS) {
       pthread_mutex_lock(&c->lock);
+      cw__cmd_submit(c);
       cw__record(c, e);
       pthread_mutex_unlock(&c->lock);
     }
@@ -6244,8 +6704,8 @@ cw_result cw_event_wait(cw_event *e) {
   if (!e) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_event_wait: event is NULL");
   cw_context *c = e->ctx;
   pthread_mutex_lock(&c->lock);
-  cw_result r = CW_SUCCESS;
-  if (!e->done) r = cw__wait(c, e->future);
+  cw_result r = cw__cmd_prep(c, CW__CMD_SYNC, "cw_event_wait");
+  if (r == CW_SUCCESS && !e->done) r = cw__wait(c, e->future);
   if (r == CW_SUCCESS) r = cw__finish(e);
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -6494,10 +6954,12 @@ static void cw__registry_remove(cw_context *c, struct cw__texture *t) {
 }
 
 /* ------------------------------------------------------------- textures */
-static void cw__release_texture(struct cw__texture *t) {
+/* Releases t; destroys an owned texture at once unless recorded commands may
+ * still use it (`pending`), when WebGPU frees it after the work is done. */
+static void cw__release_texture(struct cw__texture *t, int pending) {
   for (unsigned i = 0; i < t->nviews; ++i) wgpuTextureViewRelease(t->views[i].view);
   if (t->view) wgpuTextureViewRelease(t->view);
-  if (t->owned) wgpuTextureDestroy(t->tex);
+  if (t->owned && !pending) wgpuTextureDestroy(t->tex);
   wgpuTextureRelease(t->tex);
   free(t);
 }
@@ -6590,7 +7052,7 @@ cw_result cw_texture_create(const cw_texture_desc *d, cw_texture *out) {
   t->usage = td.usage;
   r = cw__publish_texture(c, t, "cw_texture_create");
   if (r != CW_SUCCESS) {
-    cw__release_texture(t);
+    cw__release_texture(t, 0);
     pthread_mutex_unlock(&c->lock);
     return r;
   }
@@ -6657,7 +7119,7 @@ cw_result cw_texture_view(cw_texture pt, const cw_texture_view_desc *d, cw_textu
   if (d->format) t->format = d->format;
   r = cw__publish_texture(c, t, "cw_texture_view");
   if (r != CW_SUCCESS) {
-    cw__release_texture(t);
+    cw__release_texture(t, 0);
     pthread_mutex_unlock(&c->lock);
     return r;
   }
@@ -6684,7 +7146,7 @@ cw_result cw_texture_destroy(cw_texture tt) {
   if (*pp) *pp = t->next;
   cw__registry_remove(c, t);
   if (t->parent) t->parent->nchildren--;
-  cw__release_texture(t);
+  cw__release_texture(t, cw__cmd_pending(c));
   pthread_mutex_unlock(&c->lock);
   return CW_SUCCESS;
 }
@@ -6693,7 +7155,7 @@ void cw__free_textures(cw_context *c) {
   while (c->textures) {
     struct cw__texture *t = c->textures;
     c->textures = t->next;
-    cw__release_texture(t);
+    cw__release_texture(t, 0);
   }
   free(c->reg);
   c->reg = NULL;
@@ -6848,7 +7310,8 @@ static cw_result cw__copy_to(cw_context *c, const WGPUTexelCopyTextureInfo *ti, 
   pthread_mutex_lock(&c->lock);
   size_t off;
   cw__alloc *a = cw__lookup(c, src, &off);
-  if (a) {
+  if ((r = cw__cmd_prep(c, CW__CMD_RECORD, cw__what)) != CW_SUCCESS) {
+  } else if (a) {
     if (bpr % 256 && cp.rows * cp.layers > 1)
       r = cw__fail(CW_ERROR_INVALID_VALUE, "%s: copies from device memory need bytes_per_row to be a multiple of 256 "
                                             "(it is %llu)", cw__what, (unsigned long long)bpr);
@@ -6860,18 +7323,34 @@ static cw_result cw__copy_to(cw_context *c, const WGPUTexelCopyTextureInfo *ti, 
       bi.layout = lay;
       bi.layout.offset = off;
       cw__push_scope(c);
-      WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+      WGPUCommandEncoder e = cw__cmd_encoder(c);
       wgpuCommandEncoderCopyBufferToTexture(e, &bi, &cp.tex, &cp.size);
-      WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-      wgpuQueueSubmit(c->queue, 1, &cb);
-      wgpuCommandBufferRelease(cb);
-      wgpuCommandEncoderRelease(e);
       cw__pop_scope_async(c);
+      cw__cmd_done(c, 0);
     }
-  } else {
-    cw__push_scope(c);
-    wgpuQueueWriteTexture(c->queue, &cp.tex, src, cw__span(&cp, bpr, rpi), &lay, &cp.size);
-    cw__pop_scope_async(c);
+  } else { /* staged with rows padded to 256, then copied in order */
+    uint32_t pbpr = CW__ROUND_UP(cp.tight_bpr, 256);
+    uint64_t n = (uint64_t)pbpr * cp.rows * cp.layers;
+    unsigned char *tmp = n ? calloc(1, n) : NULL;
+    if (n && !tmp) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else if (n) {
+      const unsigned char *in = src;
+      for (uint32_t z = 0; z < cp.layers; ++z)
+        for (uint32_t y = 0; y < cp.rows; ++y)
+          memcpy(tmp + ((uint64_t)z * cp.rows + y) * pbpr, in + z * rpi * bpr + y * bpr, cp.tight_bpr);
+      cw__push_scope(c);
+      WGPUBuffer up = cw__upload_buffer(c, tmp, n);
+      WGPUTexelCopyBufferInfo bi = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+      bi.buffer = up;
+      bi.layout.bytesPerRow = pbpr;
+      bi.layout.rowsPerImage = cp.rows;
+      WGPUCommandEncoder e = cw__cmd_encoder(c);
+      wgpuCommandEncoderCopyBufferToTexture(e, &bi, &cp.tex, &cp.size);
+      wgpuBufferRelease(up);
+      cw__pop_scope_async(c);
+      cw__cmd_done(c, n);
+      free(tmp);
+    }
   }
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -6896,6 +7375,10 @@ static cw_result cw__copy_from(cw_context *c, void *dst, const WGPUTexelCopyText
   size_t off;
   cw__alloc *a = cw__lookup(c, dst, &off);
   WGPUTexelCopyBufferInfo bi = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+  if ((r = cw__cmd_prep(c, a ? CW__CMD_RECORD : CW__CMD_SYNC, cw__what)) != CW_SUCCESS) {
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   if (a) {
     if (bpr % 256 && cp.rows * cp.layers > 1)
       r = cw__fail(CW_ERROR_INVALID_VALUE, "%s: copies to device memory need bytes_per_row to be a multiple of 256 "
@@ -6910,13 +7393,10 @@ static cw_result cw__copy_from(cw_context *c, void *dst, const WGPUTexelCopyText
       bi.layout.bytesPerRow = (uint32_t)bpr;
       bi.layout.rowsPerImage = (uint32_t)rpi;
       cw__push_scope(c);
-      WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+      WGPUCommandEncoder e = cw__cmd_encoder(c);
       wgpuCommandEncoderCopyTextureToBuffer(e, &cp.tex, &bi, &cp.size);
-      WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-      wgpuQueueSubmit(c->queue, 1, &cb);
-      wgpuCommandBufferRelease(cb);
-      wgpuCommandEncoderRelease(e);
       cw__pop_scope_async(c);
+      cw__cmd_done(c, 0);
     }
     pthread_mutex_unlock(&c->lock);
     return r;
@@ -7036,22 +7516,13 @@ cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out)
  * render passes, render pipelines and draws.
  *
  * cw_draw expands to calls of the two shaders' stubs between
- * cw__draw_begin and cw__draw_end. Each stub hands its converted
- * arguments to cw__shader_args; cw__draw_end resolves them like a
+ * cw__draw_start and cw__draw_finish. Each stub hands its converted
+ * arguments to cw__shader_args; cw__draw_finish resolves them like a
  * launch's, finds or creates the render pipeline for the shaders' modules,
- * the pass's formats and the config's state, and records the draw. */
+ * the current render pass's formats and the config's state, and records
+ * the draw into that pass. */
 
 /* ------------------------------------------------------------- passes */
-struct cw_render_pass {
-  cw_context *ctx;
-  WGPUCommandEncoder enc; /* NULL for a wrapped pass */
-  WGPURenderPassEncoder pass;
-  unsigned ncolor;
-  WGPUTextureFormat color[CW_MAX_COLOR_ATTACHMENTS];
-  WGPUTextureFormat depth;
-  uint32_t samples;
-};
-
 const WGPUBlendState cw_blend_alpha = {
     .color = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_SrcAlpha,
               .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha},
@@ -7075,12 +7546,12 @@ static int cw__has_stencil(WGPUTextureFormat f) {
   return i && (i->kind == 'S' || i->kind == 'D');
 }
 
-/* Formats and sample count of desc's attachments (and their views when
- * views is not NULL). */
-static cw_result cw__pass_formats(cw_context *c, const cw_render_pass_desc *d, cw_render_pass *p,
+/* Formats, sample count and key of a config's targets, and their
+ * attachments (loaded and stored or discarded) when ca is not NULL. */
+static cw_result cw__pass_formats(cw_context *c, const cw_draw_config *d, cw__rpass *p,
                                 WGPURenderPassColorAttachment *ca, WGPURenderPassDepthStencilAttachment *da,
                                 const char *cw__what) {
-  p->samples = 0;
+  memset(p, 0, sizeof *p);
   for (unsigned i = 0; i < CW_MAX_COLOR_ATTACHMENTS; ++i) {
     const cw_color_attachment *a = &d->color[i];
     if (!a->view) break;
@@ -7088,179 +7559,292 @@ static cw_result cw__pass_formats(cw_context *c, const cw_render_pass_desc *d, c
     uint32_t s;
     if (t) {
       if (a->format && a->format != t->format)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: color attachment %u is %s, not the format given", cw__what, i,
+        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: color target %u is %s, not the format given", cw__what, i,
                         cw__fmt_name(t->format));
       p->color[i] = t->format;
       s = t->samples;
     } else {
       if (!a->format)
         return cw__fail(CW_ERROR_INVALID_VALUE,
-                        "%s: color attachment %u needs its format (only a cw_texture's view can leave it out)",
+                        "%s: color target %u needs its format (only a cw_texture's view can leave it out)",
                         cw__what, i);
       p->color[i] = a->format;
       s = a->sample_count ? a->sample_count : 1;
     }
     if (p->samples && s != p->samples)
-      return cw__fail(CW_ERROR_INVALID_VALUE, "%s: attachments have different sample counts (%u and %u)", cw__what,
+      return cw__fail(CW_ERROR_INVALID_VALUE, "%s: targets have different sample counts (%u and %u)", cw__what,
                      p->samples, s);
     p->samples = s;
+    p->key.color[i] = a->view;
+    p->key.resolve[i] = a->resolve_view;
+    p->key.slice[i] = a->depth_slice;
+    p->key.discard[i] = a->discard != 0;
     if (ca) {
       WGPURenderPassColorAttachment x = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
       x.view = t ? cw__texture_view(c, t, 0, WGPUTextureAspect_All, 1) : a->view;
       if (t ? t->dim == WGPUTextureDimension_3D : a->depth_slice != 0) x.depthSlice = a->depth_slice;
       struct cw__texture *rt = cw__registry_find(c, a->resolve_view);
       x.resolveTarget = rt ? cw__texture_view(c, rt, 0, WGPUTextureAspect_All, 1) : a->resolve_view;
-      x.loadOp = a->load_op ? a->load_op : WGPULoadOp_Clear;
-      x.storeOp = a->store_op ? a->store_op : WGPUStoreOp_Store;
-      x.clearValue = a->clear_value;
+      x.loadOp = WGPULoadOp_Load;
+      x.storeOp = a->discard ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
       ca[i] = x;
     }
     p->ncolor = i + 1;
   }
   p->depth = WGPUTextureFormat_Undefined;
-  const cw_depth_stencil_attachment *a = d->depth_stencil;
-  if (a) {
-    if (!a->view) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment has no view", cw__what);
+  const cw_depth_stencil_attachment *a = &d->depth;
+  if (a->view) {
     struct cw__texture *t = cw__registry_find(c, a->view);
     uint32_t s;
     if (t) {
       if (a->format && a->format != t->format)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment is %s, not the format given", cw__what,
+        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil target is %s, not the format given", cw__what,
                         cw__fmt_name(t->format));
       p->depth = t->format;
       s = t->samples;
     } else {
       if (!a->format)
         return cw__fail(CW_ERROR_INVALID_VALUE,
-                        "%s: the depth/stencil attachment needs its format (only a cw_texture's view can leave it out)",
+                        "%s: the depth/stencil target needs its format (only a cw_texture's view can leave it out)",
                         cw__what);
       p->depth = a->format;
       s = a->sample_count ? a->sample_count : 1;
     }
     if (p->samples && s != p->samples)
-      return cw__fail(CW_ERROR_INVALID_VALUE, "%s: attachments have different sample counts (%u and %u)", cw__what,
+      return cw__fail(CW_ERROR_INVALID_VALUE, "%s: targets have different sample counts (%u and %u)", cw__what,
                      p->samples, s);
     p->samples = s;
+    p->key.depth = a->view;
+    p->key.depth_ro = a->depth_read_only != 0;
+    p->key.stencil_ro = a->stencil_read_only != 0;
+    p->key.depth_discard = a->discard != 0;
     if (da) {
       WGPURenderPassDepthStencilAttachment x = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
       x.view = t ? cw__texture_view(c, t, 0, WGPUTextureAspect_All, 1) : a->view;
+      x.depthClearValue = 0; /* (the default, NaN, is rejected by the wasm bindings even when unused) */
+      WGPUStoreOp st = a->discard ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
       if (cw__has_depth(p->depth) || !cw__format_info(p->depth)) {
         x.depthReadOnly = a->depth_read_only != 0;
         if (!a->depth_read_only) {
-          x.depthLoadOp = a->depth_load_op ? a->depth_load_op : WGPULoadOp_Clear;
-          x.depthStoreOp = a->depth_store_op ? a->depth_store_op : WGPUStoreOp_Store;
+          x.depthLoadOp = WGPULoadOp_Load;
+          x.depthStoreOp = st;
         }
-        x.depthClearValue = a->depth_clear_value;
       }
       if (cw__has_stencil(p->depth)) {
         x.stencilReadOnly = a->stencil_read_only != 0;
         if (!a->stencil_read_only) {
-          x.stencilLoadOp = a->stencil_load_op ? a->stencil_load_op : WGPULoadOp_Clear;
-          x.stencilStoreOp = a->stencil_store_op ? a->stencil_store_op : WGPUStoreOp_Store;
+          x.stencilLoadOp = WGPULoadOp_Load;
+          x.stencilStoreOp = st;
         }
-        x.stencilClearValue = a->stencil_clear_value;
       }
       *da = x;
     }
   }
-  if (!p->ncolor && !a) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the pass has no attachments", cw__what);
   if (!p->samples) p->samples = 1;
   return CW_SUCCESS;
 }
 
-cw_result cw_render_pass_begin(const cw_render_pass_desc *d, cw_render_pass **out) {
-  cw_result r = CW_SUCCESS;
-  cw_context *c = cw__current(&r);
-  if (!c) return r;
-  CW__NEED_GPU(c, "render passes");
-  if (!d || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_render_pass_begin: desc and out must not be NULL");
-  *out = NULL;
-  cw_render_pass *p = calloc(1, sizeof *p);
-  if (!p) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
-  WGPURenderPassColorAttachment ca[CW_MAX_COLOR_ATTACHMENTS];
-  WGPURenderPassDepthStencilAttachment da;
-  pthread_mutex_lock(&c->lock);
-  if (c->lost) r = cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
-  else r = cw__pass_formats(c, d, p, ca, &da, "cw_render_pass_begin");
-  if (r != CW_SUCCESS) {
-    pthread_mutex_unlock(&c->lock);
-    free(p);
-    return r;
-  }
-  p->ctx = c;
-  cw__push_scope(c);
-  p->enc = wgpuDeviceCreateCommandEncoder(c->device, NULL);
-  WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-  rd.label = CW__SV(d->label ? d->label : "cwua render pass");
-  rd.colorAttachmentCount = p->ncolor;
-  rd.colorAttachments = ca;
-  rd.depthStencilAttachment = d->depth_stencil ? &da : NULL;
-  rd.occlusionQuerySet = d->occlusion_query_set;
-  rd.timestampWrites = d->timestamp_writes;
-  p->pass = wgpuCommandEncoderBeginRenderPass(p->enc, &rd);
-  cw__pop_scope_async(c);
-  pthread_mutex_unlock(&c->lock);
-  *out = p;
-  return CW_SUCCESS;
+/* ------------------------------------------------------------- clears */
+static cw__clear *cw__find_clear(WGPUTextureView key, int depth) {
+  for (unsigned i = 0; i < cw__cmd.nclears; ++i)
+    if (cw__cmd.clears[i].key == key && cw__cmd.clears[i].depth == depth) return &cw__cmd.clears[i];
+  return NULL;
+}
+static void cw__drop_clear(cw__clear *x) {
+  wgpuTextureViewRelease(x->key);
+  wgpuTextureViewRelease(x->att);
+  *x = cw__cmd.clears[--cw__cmd.nclears];
 }
 
-cw_result cw_render_pass_wrap(WGPURenderPassEncoder enc, const cw_render_pass_desc *d, cw_render_pass **out) {
-  cw_result r = CW_SUCCESS;
-  cw_context *c = cw__current(&r);
-  if (!c) return r;
-  CW__NEED_GPU(c, "render passes");
-  if (!enc || !d || !out)
-    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_render_pass_wrap: encoder, desc and out must not be NULL");
-  *out = NULL;
-  cw_render_pass *p = calloc(1, sizeof *p);
-  if (!p) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
-  pthread_mutex_lock(&c->lock);
-  r = cw__pass_formats(c, d, p, NULL, NULL, "cw_render_pass_wrap");
-  pthread_mutex_unlock(&c->lock);
-  if (r != CW_SUCCESS) {
-    free(p);
-    return r;
-  }
-  p->ctx = c;
-  wgpuRenderPassEncoderAddRef(enc);
-  p->pass = enc;
-  *out = p;
-  return CW_SUCCESS;
-}
-
-cw_result cw_render_pass_end(cw_render_pass *p) {
-  if (!p) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_render_pass_end: pass is NULL");
-  cw_context *c = p->ctx;
-  pthread_mutex_lock(&c->lock);
-  if (p->enc) {
+void cw__cmd_flush_clears(cw_context *c) {
+  WGPUCommandEncoder e = cw__cmd_raw_encoder(c);
+  cw__cmd_end_compute();
+  for (unsigned i = 0; i < cw__cmd.nclears; ++i) {
+    cw__clear *x = &cw__cmd.clears[i];
+    WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    WGPURenderPassDepthStencilAttachment da = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    rd.label = CW__SV("cwua clear");
+    if (x->depth) {
+      da.view = x->att;
+      da.depthClearValue = 0;
+      if (cw__has_depth(x->format)) {
+        da.depthLoadOp = WGPULoadOp_Clear;
+        da.depthStoreOp = WGPUStoreOp_Store;
+        da.depthClearValue = x->d;
+      }
+      if (cw__has_stencil(x->format)) {
+        da.stencilLoadOp = WGPULoadOp_Clear;
+        da.stencilStoreOp = WGPUStoreOp_Store;
+        da.stencilClearValue = x->stencil;
+      }
+      rd.depthStencilAttachment = &da;
+    } else {
+      ca.view = x->att;
+      ca.loadOp = WGPULoadOp_Clear;
+      ca.storeOp = WGPUStoreOp_Store;
+      ca.clearValue = x->color;
+      rd.colorAttachmentCount = 1;
+      rd.colorAttachments = &ca;
+    }
     cw__push_scope(c);
-    wgpuRenderPassEncoderEnd(p->pass);
-    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(p->enc, NULL);
-    wgpuQueueSubmit(c->queue, 1, &cb);
-    wgpuCommandBufferRelease(cb);
-    wgpuCommandEncoderRelease(p->enc);
+    WGPURenderPassEncoder pe = wgpuCommandEncoderBeginRenderPass(e, &rd);
+    wgpuRenderPassEncoderEnd(pe);
+    wgpuRenderPassEncoderRelease(pe);
     cw__pop_scope_async(c);
+    wgpuTextureViewRelease(x->key);
+    wgpuTextureViewRelease(x->att);
   }
-  wgpuRenderPassEncoderRelease(p->pass);
+  cw__cmd.nclears = 0;
+}
+
+static cw_result cw__add_clear(WGPUTextureView view, WGPUTextureFormat format, int depth, WGPUColor color, float d,
+                               uint32_t stencil, const char *what) {
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  CW__NEED_GPU(c, what);
+  if (!view) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: view is NULL", what);
+  pthread_mutex_lock(&c->lock);
+  struct cw__texture *t = cw__registry_find(c, view);
+  if (c->lost) r = cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if ((r = cw__cmd_prep(c, CW__CMD_RECORD, what)) != CW_SUCCESS) {
+  } else if (t && format && format != t->format)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "%s: the view is %s, not the format given", what, cw__fmt_name(t->format));
+  else if (depth && !t && !format)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "%s: the view needs its format (only a cw_texture's view can leave it out)",
+                 what);
+  else if (depth && !cw__has_depth(t ? t->format : format) && !cw__has_stencil(t ? t->format : format))
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "%s: %s is not a depth or stencil format", what,
+                 cw__fmt_name(t ? t->format : format));
+  if (r == CW_SUCCESS) {
+    cw__cmd_end_pass(); /* after the draws before it */
+    cw__clear *x = cw__find_clear(view, depth);
+    if (x) cw__drop_clear(x); /* the later clear wins */
+    if (cw__cmd.nclears == cw__cmd.cap_clears) {
+      unsigned n = cw__cmd.cap_clears ? 2 * cw__cmd.cap_clears : 4;
+      cw__clear *p = realloc(cw__cmd.clears, n * sizeof *p);
+      if (!p) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+      else {
+        cw__cmd.clears = p;
+        cw__cmd.cap_clears = n;
+      }
+    }
+  }
+  if (r == CW_SUCCESS) {
+    cw__clear *x = &cw__cmd.clears[cw__cmd.nclears++];
+    x->key = view;
+    x->att = t ? cw__texture_view(c, t, 0, WGPUTextureAspect_All, 1) : view;
+    wgpuTextureViewAddRef(x->key);
+    wgpuTextureViewAddRef(x->att);
+    x->depth = depth;
+    x->color = color;
+    x->d = d;
+    x->stencil = stencil;
+    x->format = t ? t->format : format;
+    cw__cmd.ctx = c;
+  }
   pthread_mutex_unlock(&c->lock);
-  free(p);
+  return r;
+}
+
+cw_result cw_texture_clear(WGPUTextureView view, WGPUColor color) {
+  return cw__add_clear(view, 0, 0, color, 0, 0, "cw_texture_clear");
+}
+cw_result cw_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float depth, uint32_t stencil) {
+  return cw__add_clear(view, format, 1, (WGPUColor){0, 0, 0, 0}, depth, stencil, "cw_clear_depth");
+}
+
+/* ------------------------------------------------------------- implicit passes */
+/* The render pass for a draw to t's targets (attachments ca, da): CWUA's
+ * current one when it has the same targets (and no dynamic state the draw
+ * resets), else a new one in the pending encoder, with pending clears of
+ * its targets as load operations. Caller holds the lock. */
+static WGPURenderPassEncoder cw__implicit_pass(cw_context *c, const cw__rpass *t, WGPURenderPassColorAttachment *ca,
+                                              WGPURenderPassDepthStencilAttachment *da, const cw_draw_config *cfg) {
+  cw__rpass *p = cw__cmd.rp;
+  int vp = cfg->viewport.width > 0, sc = cfg->scissor.width > 0;
+  if (p && p->begun && !memcmp(&p->key, &t->key, sizeof t->key) && !(p->vp_set && !vp) && !(p->sc_set && !sc))
+    return p->pass;
+  cw__cmd_end_pass();
+  for (unsigned i = 0; i < t->ncolor; ++i) {
+    cw__clear *x = cw__find_clear(t->key.color[i], 0);
+    if (!x) continue;
+    ca[i].loadOp = WGPULoadOp_Clear;
+    ca[i].clearValue = x->color;
+    cw__drop_clear(x);
+  }
+  cw__clear *x = t->key.depth ? cw__find_clear(t->key.depth, 1) : NULL;
+  if (x) {
+    if (da->depthLoadOp == WGPULoadOp_Load) {
+      da->depthLoadOp = WGPULoadOp_Clear;
+      da->depthClearValue = x->d;
+    }
+    if (da->stencilLoadOp == WGPULoadOp_Load) {
+      da->stencilLoadOp = WGPULoadOp_Clear;
+      da->stencilClearValue = x->stencil;
+    }
+    cw__drop_clear(x);
+  }
+  WGPUCommandEncoder e = cw__cmd_encoder(c); /* records the other clears first */
+  p = malloc(sizeof *p);
+  *p = *t;
+  p->ctx = c;
+  p->begun = 1;
+  WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+  rd.label = CW__SV("cwua render pass");
+  rd.colorAttachmentCount = t->ncolor;
+  rd.colorAttachments = ca;
+  rd.depthStencilAttachment = t->key.depth ? da : NULL;
+  p->pass = wgpuCommandEncoderBeginRenderPass(e, &rd);
+  cw__cmd.rp = p;
+  return p->pass;
+}
+
+cw_result cw_set_render_pass(WGPURenderPassEncoder pass, const cw_render_targets *t) {
+  cw_result r = CW_SUCCESS;
+  if (!pass) {
+    cw__rpass *p = cw__cmd.rp;
+    if (!p || p->begun) return CW_SUCCESS;
+    wgpuRenderPassEncoderRelease(p->pass);
+    free(p);
+    cw__cmd.rp = NULL;
+    if (!cw__cmd.enc && !cw__cmd.nclears) cw__cmd.ctx = NULL;
+    return CW_SUCCESS;
+  }
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  CW__NEED_GPU(c, "render passes");
+  if (!t) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_set_render_pass: targets must not be NULL");
+  pthread_mutex_lock(&c->lock);
+  r = cw__cmd_prep(c, CW__CMD_RECORD, "cw_set_render_pass");
+  if (r == CW_SUCCESS && cw__cmd.nclears)
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_set_render_pass: clears are pending; record them before beginning your "
+                                         "pass (cw_submit, or cw_get_command_encoder)");
+  if (r == CW_SUCCESS) cw__cmd_end_pass();
+  pthread_mutex_unlock(&c->lock);
+  if (r != CW_SUCCESS) return r;
+  cw__rpass *p = calloc(1, sizeof *p);
+  if (!p) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+  while (p->ncolor < CW_MAX_COLOR_ATTACHMENTS && t->color[p->ncolor] != WGPUTextureFormat_Undefined) {
+    p->color[p->ncolor] = t->color[p->ncolor];
+    ++p->ncolor;
+  }
+  p->depth = t->depth_stencil;
+  p->samples = t->sample_count ? t->sample_count : 1;
+  if (!p->ncolor && !p->depth) {
+    free(p);
+    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_set_render_pass: the targets have no formats");
+  }
+  p->ctx = c;
+  wgpuRenderPassEncoderAddRef(pass);
+  p->pass = pass;
+  cw__cmd.ctx = c;
+  cw__cmd.rp = p;
   return CW_SUCCESS;
 }
 
-WGPURenderPassEncoder cw_render_pass_get_encoder(cw_render_pass *p) { return p ? p->pass : NULL; }
-
-void cw_render_pass_set_viewport(cw_render_pass *p, float x, float y, float w, float h, float zmin, float zmax) {
-  wgpuRenderPassEncoderSetViewport(p->pass, x, y, w, h, zmin, zmax);
-}
-void cw_render_pass_set_scissor(cw_render_pass *p, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
-  wgpuRenderPassEncoderSetScissorRect(p->pass, x, y, w, h);
-}
-void cw_render_pass_set_blend_constant(cw_render_pass *p, WGPUColor color) {
-  wgpuRenderPassEncoderSetBlendConstant(p->pass, &color);
-}
-void cw_render_pass_set_stencil_reference(cw_render_pass *p, uint32_t ref) {
-  wgpuRenderPassEncoderSetStencilReference(p->pass, ref);
-}
+WGPURenderPassEncoder cw_get_render_pass(void) { return cw__cmd.rp ? cw__cmd.rp->pass : NULL; }
 
 /* ------------------------------------------------------------- pipelines */
 /* Everything a render pipeline depends on, compared bytewise (built from a
@@ -7372,7 +7956,7 @@ static int cw__blendable(cw_context *c, WGPUTextureFormat f) {
   return i->kind == 'f' || (i->kind == 'u' && wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Blendable));
 }
 
-static WGPURenderPipeline cw__get_render_pipeline(cw_context *c, cw_render_pass *pass, const cw_draw_config *cfg,
+static WGPURenderPipeline cw__get_render_pipeline(cw_context *c, cw__rpass *pass, const cw_draw_config *cfg,
                                               cw__bound_stage *vs, cw__compiled *vm, cw__bound_stage *fs, cw__compiled *fm,
                                               cw_result *r) {
   cw__pkey key;
@@ -7402,13 +7986,13 @@ static WGPURenderPipeline cw__get_render_pipeline(cw_context *c, cw_render_pass 
   if (!key.ms.mask) key.ms.mask = 0xFFFFFFFF;
   const cw__kernel *fk = fs ? fs->k : NULL;
   for (unsigned i = 0; i < key.ncolor; ++i) {
-    const WGPUBlendState *b = cfg->targets[i].blend;
+    const WGPUBlendState *b = cfg->color[i].blend;
     if (!b && cfg->blend && cw__blendable(c, pass->color[i])) b = cfg->blend;
     if (b) {
       key.blended[i] = 1;
       key.blend[i] = *b;
     }
-    WGPUColorWriteMask m = cfg->targets[i].write_mask;
+    WGPUColorWriteMask m = cfg->color[i].write_mask;
     key.mask[i] = i >= fk->ntargets || m == CW_COLOR_WRITE_NONE ? WGPUColorWriteMask_None
                   : m ? m
                       : WGPUColorWriteMask_All;
@@ -7519,17 +8103,15 @@ typedef struct {
 
 static _Thread_local struct {
   int active, mode, n;
-  cw_render_pass *pass;
   const cw_draw_config *cfg;
   cw__shader_call call[2];
   cw_result err;
 } cw__tls_draw;
 
-void cw__draw_begin(cw_render_pass *pass, const cw_draw_config *config, int mode) {
+void cw__draw_start(const cw_draw_config *config, int mode) {
   cw__tls_draw.active = 1;
   cw__tls_draw.mode = mode;
   cw__tls_draw.n = 0;
-  cw__tls_draw.pass = pass;
   cw__tls_draw.cfg = config;
   cw__tls_draw.err = CW_SUCCESS;
 }
@@ -7585,7 +8167,10 @@ static void cw__set_groups(cw_context *c, WGPURenderPassEncoder pe, cw__bound_st
   if (fs) cw__release_groups(fs, bf);
 }
 
-static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const cw_draw_config *cfg) {
+/* pass: the target formats; ca, da: the attachments of an implicit pass
+ * (NULL: the program's pass). */
+static cw_result cw__draw(cw_context *c, int mode, cw__rpass *pass, WGPURenderPassColorAttachment *ca,
+                          WGPURenderPassDepthStencilAttachment *da, const cw_draw_config *cfg) {
   if (c->lost) return cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return cw__fail(CW_ERROR_DEVICE_ASSERT, "%s (cw_get_last_error clears it)", c->assert_msg);
   int nshaders = mode == 2 ? 1 : 2;
@@ -7598,7 +8183,6 @@ static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const c
   if (fk && strcmp(vk->io_type, fk->io_type))
     return cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: %s outputs %s, but %s takes %s", vk->name, vk->io_type,
                    fk->name, fk->io_type);
-  if (pass->ctx != c) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: the pass belongs to another context");
   cw__bound_stage *st = malloc(2 * sizeof *st);
   if (!st) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
   cw__bound_stage *vs = &st[0], *fs = fk ? &st[1] : NULL;
@@ -7633,8 +8217,21 @@ static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const c
     else if (indoff % 4) r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: indirect is not 4-byte aligned");
   }
   if (r == CW_SUCCESS && mode != 1) {
-    WGPURenderPassEncoder pe = pass->pass;
     cw__push_scope(c);
+    WGPURenderPassEncoder pe = ca ? cw__implicit_pass(c, pass, ca, da, cfg) : cw__cmd.rp->pass;
+    const cw_viewport *v = &cfg->viewport;
+    if (v->width > 0) {
+      int dz = v->min_depth == 0 && v->max_depth == 0;
+      wgpuRenderPassEncoderSetViewport(pe, v->x, v->y, v->width, v->height, dz ? 0 : v->min_depth, dz ? 1 : v->max_depth);
+      if (ca) cw__cmd.rp->vp_set = 1;
+    }
+    if (cfg->scissor.width > 0) {
+      wgpuRenderPassEncoderSetScissorRect(pe, cfg->scissor.x, cfg->scissor.y, cfg->scissor.width, cfg->scissor.height);
+      if (ca) cw__cmd.rp->sc_set = 1;
+    }
+    WGPUColor bc = cfg->blend_constant;
+    if (ca || cfg->stencil_reference) wgpuRenderPassEncoderSetStencilReference(pe, cfg->stencil_reference);
+    if (ca || bc.r || bc.g || bc.b || bc.a) wgpuRenderPassEncoderSetBlendConstant(pe, &bc);
     wgpuRenderPassEncoderSetPipeline(pe, pipe);
     cw__set_groups(c, pe, vs, vm, fs, fm);
     for (unsigned i = 0; i < vs->nvb; ++i)
@@ -7657,26 +8254,39 @@ static cw_result cw__draw(cw_context *c, int mode, cw_render_pass *pass, const c
   return r;
 }
 
-cw_result cw__draw_end(void) {
+cw_result cw__draw_finish(void) {
   int mode = cw__tls_draw.mode;
-  cw_render_pass *pass = cw__tls_draw.pass;
   const cw_draw_config *cfg = cw__tls_draw.cfg;
   cw_result r = cw__tls_draw.err;
   cw__tls_draw.active = 0;
   if (r != CW_SUCCESS) return r;
-  if (!pass) {
-    cw_context *cur = cw_get_context();
-    if (cur && cur->host) return cw__fail(CW_ERROR_UNSUPPORTED, "cw_draw is not supported on a CPU context");
-    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: pass is NULL");
-  }
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  if (c->host) return cw__fail(CW_ERROR_UNSUPPORTED, "cw_draw is not supported on a CPU context");
   cw_draw_config zero;
   if (!cfg) {
     memset(&zero, 0, sizeof zero);
     cfg = &zero;
   }
-  cw_context *c = pass->ctx;
+  int targets = cfg->color[0].view || cfg->depth.view;
+  cw__rpass t;
+  WGPURenderPassColorAttachment ca[CW_MAX_COLOR_ATTACHMENTS];
+  WGPURenderPassDepthStencilAttachment da;
   pthread_mutex_lock(&c->lock);
-  r = cw__draw(c, mode, pass, cfg);
+  if ((r = cw__cmd_prep(c, CW__CMD_USE, "cw_draw")) != CW_SUCCESS) {
+  } else if (targets) {
+    if (cw__cmd.rp && !cw__cmd.rp->begun)
+      r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: the program's render pass is current, so the config can't name "
+                                           "targets");
+    else if ((r = cw__pass_formats(c, cfg, &t, ca, &da, "cw_draw")) == CW_SUCCESS)
+      r = cw__draw(c, mode, &t, ca, &da, cfg);
+  } else if (!cw__cmd.rp || cw__cmd.rp->begun) {
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_draw: the config names no targets (.color, .depth) and no render pass of "
+                                         "the program is current (cw_set_render_pass)");
+  } else {
+    r = cw__draw(c, mode, cw__cmd.rp, NULL, NULL, cfg);
+  }
+  if (r == CW_SUCCESS && mode != 1 && targets) cw__cmd_done(c, 0);
   pthread_mutex_unlock(&c->lock);
   return r;
 }
@@ -7722,10 +8332,34 @@ cw_result cw_arena_allocator_create(void *arena, size_t size, cw_arena_allocator
 
 cw_result cw_arena_allocator_reset(const cw_arena_allocator *a) {
   if (!a || !a->state) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_arena_allocator_reset: no allocator");
-  uint32_t start;
-  cw_result r = cw_memcpy(&start, a->state + 2, 4);
-  if (r != CW_SUCCESS) return r;
-  return cw_memcpy(a->state, &start, 4);
+  /* A device-side copy of the start word over the next-free word, so it can
+   * be recorded; WebGPU can't copy within one buffer, so through a scratch
+   * buffer. */
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  cw__alloc *s = cw__lookup(c, a->state, &off);
+  if ((r = cw__cmd_prep(c, CW__CMD_RECORD, "cw_arena_allocator_reset")) != CW_SUCCESS) {
+  } else if (!s) r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_arena_allocator_reset: the allocator's state was freed");
+  else if (c->lost) r = cw__fail(CW_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if (c->host) a->state[0] = a->state[2];
+  else {
+    cw__push_scope(c);
+    WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+    d.size = 4;
+    d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+    WGPUBuffer t = wgpuDeviceCreateBuffer(c->device, &d);
+    WGPUCommandEncoder e = cw__cmd_encoder(c);
+    wgpuCommandEncoderCopyBufferToBuffer(e, s->buf, off + 8, t, 0, 4);
+    wgpuCommandEncoderCopyBufferToBuffer(e, t, 0, s->buf, off, 4);
+    wgpuBufferRelease(t);
+    cw__pop_scope_async(c);
+    cw__cmd_done(c, 0);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
 }
 
 cw_result cw_arena_allocator_used(const cw_arena_allocator *a, size_t *used) {

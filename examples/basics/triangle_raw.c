@@ -72,13 +72,8 @@ int main(int argc, char **argv) {
   CHECK(cw_memcpy(dverts, verts, sizeof verts));
 
   /* A raw view needs its format (and sample count, if not 1). */
-  cw_render_pass *pass;
-  CHECK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = target_view,
-                                                                .format = WGPUTextureFormat_RGBA8Unorm,
-                                                                .clear_value = {0.1, 0.1, 0.15, 1}}}},
-                             &pass));
-  CHECK(cw_draw(pass, raw_vs, raw_fs, cw_draw_config(.vertex_count = 3), (dverts, 0.9f), (tex_view, s)));
-  CHECK(cw_render_pass_end(pass));
+  CHECK(cw_texture_clear(target_view, (WGPUColor){0.1, 0.1, 0.15, 1}));
+  CHECK(cw_draw(raw_vs, raw_fs, cw_draw_config(.color = {{.view = target_view, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (dverts, 0.9f), (tex_view, s)));
 
   static unsigned char img[W * H * 4];
   CHECK(cw_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));

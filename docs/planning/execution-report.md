@@ -735,3 +735,28 @@ M18 is planned and the release moves to M19 (User). The full scope is in the [pl
 5. **Render passes are thread-local too** (Claude → User). `cw_draw_begin` and `cw_draw_end` replace `cw_render_pass_begin` and `cw_render_pass_end` (User: names). `cw_set_render_pass(rpe, &targets)` is the low-level form. `cw_draw` loses its pass argument. `cw_render_pass_wrap` and the `cw_render_pass_set_*` forwards go, and the internal `cw__draw_begin` and `cw__draw_end` get other names.
 6. **`cw_get_buffer`** (Claude → User) maps a device pointer to its WebGPU buffer and offset.
 7. **CPU contexts** (User). The compute API, encoders included, must run correctly on CPU and GPU contexts alike, while graphics stays GPU-only. The encoder calls are no-ops for the work there, but follow the same rules, so a read inside `cw_begin` … `cw_submit` fails on both (Claude).
+
+### Revised: implicit encoders
+
+Before M18 was built, the explicit `cw_begin` / `cw_submit` / `cw_abort` design was replaced (User):
+
+8. **A pending encoder is always there** (User). The first recorded call on a thread creates it. Calls that need submitted work submit it instead of failing, and `cw_submit()` forces a submit. `cw_begin` and `cw_abort` go (User: "use your suggestion" for abort). This replaces decisions 2 (for the high-level names), 4 and the "same errors on CPU" part of 7.
+9. **One pending encoder per thread** (User), not per context. Threads that hand work to each other submit first, which keeps the execution model explicit.
+10. **Optional submit limits** (User): after a number of commands or staged bytes, both defaulting to no limit. They are set with `cw_set_submit_limits` or `CWUA_SUBMIT_COMMANDS` / `CWUA_SUBMIT_BYTES` (Claude). `cw_wait_frame` also submits (User).
+11. **`cw_get_command_encoder()` returns CWUA's pending encoder** when the program hasn't set its own, creating it if needed, so the program can record into it (User).
+12. **While a render pass is current**, a read or synchronize still returns an error, as do launches and copies (User).
+13. **Render passes are implicit too** (User). The targets go in `cw_draw_config`, and consecutive draws to the same targets share a pass. `cw_draw_begin` and `cw_draw_end` go, and the program's own pass (`cw_set_render_pass`) is the only explicit form, used for occlusion queries and timestamps (User).
+14. **Clears are separate calls** (User): `cw_texture_clear` and `cw_clear_depth`, folded into the next pass on the target. A clear field in the config was considered and declined, since a config shared by several draws would clear before each (User: "keep it as is").
+15. **Dynamic state in the config** (User): viewport, scissor, stencil reference and blend constant.
+16. **Per-target options and pass identity** (Claude; not changed by the User). The targets' options (resolve view, depth slice, `discard`, read-only flags) are on the config's attachments, and two draws share a pass when all of these match.
+
+### Built
+
+- The pending encoder and the current render pass live in one thread-local struct. A context keeps a list of the threads' states that hold an encoder, so destroying it drops them all. A pthread key submits a thread's pending work when it exits (Claude).
+- Freed buffers and destroyed textures are released without `wgpuBufferDestroy` / `wgpuTextureDestroy` while any thread has pending commands for the context, since those commands may still use them. WebGPU frees them once the work is done (Claude).
+- Uploads are staged in a `mappedAtCreation` buffer per call and copied by a recorded command. `wgpuQueueWriteBuffer` would land before earlier recorded commands. Argument uniform buffers still use `wgpuQueueWriteBuffer`: each is new, so its write can't be reordered against anything (Claude).
+- `cw_arena_allocator_reset` is a recorded device copy through a 4-byte scratch buffer, since WebGPU can't copy within one buffer (Claude).
+- `cw_set_context` returns nothing, so switching contexts is checked by the next call instead: it submits the other context's pending encoder, and fails only while that context's program encoder or render pass is current (Claude).
+- `cw_memcpy_async` submits, since its event needs the copy submitted (Claude).
+- WebGPU's default depth clear value (NaN) is set to 0 on every depth attachment: the wasm bindings reject NaN even when the depth is loaded (Claude).
+- Tests: `tests/run/encoders.c` (order, unaligned copies, async copies, limits, the program's encoder, CWUA's encoder, arena), thread hand-off in `tests/run/threads.c` (by `cw_submit`, by thread exit, by the limits), and in `tests/run/graphics.c` one encoder holding compute, render and compute (CWUA's and the program's), implicit passes, and the program's pass. 89/89 ctest pass locally.

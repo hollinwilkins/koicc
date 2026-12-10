@@ -398,10 +398,10 @@ def cmd_linkcheck(a):
     write("v_main.c", "#include <cwua.h>\n"
           "typedef struct { cw_f32_4 pos __position__; cw_f32_3 color; } VA;\n__vertex__ VA vs(void);\n"
           "\n__fragment__ cw_f32_4 fs(VA in) { return cw_f32_4_make(in.color.x, 0, 0, 1); }\n"
-          "int main(void) {\n  cw_render_pass *p = 0;\n"
-          "  return cw_draw(p, vs, fs, cw_draw_config(.vertex_count = 3), (), ()) == CW_SUCCESS;\n}\n")
+          "int main(void) {\n"
+          "  return cw_draw(vs, fs, cw_draw_config(.vertex_count = 3), (), ()) == CW_SUCCESS;\n}\n")
     link_fails([obj("v_vs.c"), obj("v_main.c")], "vertex shader 'vs' and fragment shader 'fs' are drawn together",
-               "v_main.c:8:", "v_vs.c:3:", "v_main.c:5:")
+               "v_main.c:7:", "v_vs.c:3:", "v_main.c:5:")
     print("PASS")
 
 

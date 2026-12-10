@@ -289,12 +289,8 @@ void test_textures_cube(void) {
 void test_textures_depth_compare(void) {
   cw_texture d;
   OK(cw_texture_create(&(cw_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_Depth32Float}, &d));
-  /* Depth32Float cannot be written by copies: clear it in a render pass. */
-  cw_render_pass *pass;
-  OK(cw_render_pass_begin(
-      &(cw_render_pass_desc){.depth_stencil = &(cw_depth_stencil_attachment){.view = d.view, .depth_clear_value = 0.5f}},
-      &pass));
-  OK(cw_render_pass_end(pass));
+  /* Depth32Float cannot be written by copies: clear it (a render pass). */
+  OK(cw_clear_depth(d.view, 0, 0.5f, 0));
   WGPUSampler cmp;
   OK(cw_sampler_create(&(WGPUSamplerDescriptor){.compare = WGPUCompareFunction_Less}, &cmp));
   float *out, o[3];
@@ -305,10 +301,7 @@ void test_textures_depth_compare(void) {
 
   cw_texture ds;
   OK(cw_texture_create(&(cw_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_Depth24PlusStencil8}, &ds));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.depth_stencil = &(cw_depth_stencil_attachment){
-                                                     .view = ds.view, .depth_clear_value = 0.25f, .stencil_clear_value = 9}},
-                          &pass));
-  OK(cw_render_pass_end(pass));
+  OK(cw_clear_depth(ds.view, 0, 0.25f, 9));
   OK(cw_launch(probe_ds, cw_dim3_make(1, 1, 1), ds.view, ds.view, out));
   OK(cw_memcpy(o, out, 2 * sizeof(float)));
   CHECK(fabsf(o[0] - 0.25f) < 1e-3f && o[1] == 9.0f);
