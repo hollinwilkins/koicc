@@ -341,7 +341,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Scope** (Claude, tentative)
 
-- **`cwua-device` crash after "type '<dependent type>' is not supported".** Invalid input such as calling `cw_global_id()` like a function reports that error, then crashes. It must report a clear error about the misuse and exit cleanly. Add the case to `tests/diag/`.
+- **`cwua-device` crash after "type '<dependent type>' is not supported".** Invalid input such as calling `cw_global_id()` like a function reports that error, then crashes. It must report a clear error about the misuse and exit cleanly. Add the case to `tests/errors/`.
 - **The Asyncify stack size.** Emscripten's default of 4 KiB of unwound stack overflowed in the Unity tests and traps with `unreachable`. User programs with deep call stacks under a blocking call can hit the same trap. `cwuacc` links Asyncify programs with a larger default that a program's own `-sASYNCIFY_STACK_SIZE` overrides, and the size is documented.
 - **Split the test files into Unity cases.** Each `tests/run/*.c` file is one large test. Splitting them at their commented sections gives failures that name what broke, and finer shards.
 - **The thread-teardown driver race.** The process-wide teardown lock added in M6 (a fix for a hang inside the NVIDIA 620.x driver) doesn't stop a program's own threads from exiting during teardown, so a narrower form of the race may remain. Try to reproduce it on the current NVIDIA driver; fix it if it reproduces, or record that it doesn't.

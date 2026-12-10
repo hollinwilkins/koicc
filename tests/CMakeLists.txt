@@ -22,14 +22,15 @@ function(cw_adapter_arg var adapter)
   endif()
 endfunction()
 
-# Diagnostics: the device pass in -verify mode.
-file(GLOB DIAG_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/diag/*.c)
-foreach(src ${DIAG_TESTS})
+# Compile errors: the device pass in -verify mode checks each
+# expected-error comment in errors/*.c.
+file(GLOB ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c)
+foreach(src ${ERROR_TESTS})
   get_filename_component(name ${src} NAME_WE)
-  add_test(NAME diag.${name}
-    COMMAND ${RUNNER} diag --bin ${BIN} --include ${PROJECT_SOURCE_DIR}/include
+  add_test(NAME errors.${name}
+    COMMAND ${RUNNER} errors --bin ${BIN} --include ${PROJECT_SOURCE_DIR}/include
             --webgpu-include ${CWUA_DAWN_DIR}/include ${src})
-  set_tests_properties(diag.${name} PROPERTIES LABELS diag)
+  set_tests_properties(errors.${name} PROPERTIES LABELS errors)
 endforeach()
 
 # Runtime tests: Unity test files in run/ (see include/cwtest.h), and the
@@ -359,7 +360,7 @@ endforeach()
 # compile_commands.json (CMAKE_EXPORT_COMPILE_COMMANDS), with the include
 # paths their real builds (through cwuacc) use, so clangd resolves them.
 file(GLOB CWUA_EDITOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c
-     ${CMAKE_CURRENT_SOURCE_DIR}/diag/*.c ${CMAKE_CURRENT_SOURCE_DIR}/simd/*.c ${CMAKE_CURRENT_SOURCE_DIR}/bench/*.c
+     ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c ${CMAKE_CURRENT_SOURCE_DIR}/simd/*.c ${CMAKE_CURRENT_SOURCE_DIR}/bench/*.c
      ${CMAKE_CURRENT_SOURCE_DIR}/stress/*.c ${PROJECT_SOURCE_DIR}/examples/*/*.c)
 add_library(cwua-editor OBJECT EXCLUDE_FROM_ALL ${CWUA_EDITOR_SOURCES})
 target_include_directories(cwua-editor PRIVATE ${PROJECT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/include
