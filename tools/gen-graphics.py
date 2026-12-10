@@ -225,17 +225,30 @@ vf("snorm10_10_10_2", "cw_f32_4", "unsigned", 4, 4)
 w("""/*
  * Textures, samplers, derivatives and vertex formats.
  *
- * Texture and sampler handles
- *   Device code reads textures through handle parameters of kernels and
- *   shaders (and of device functions they call). Handles cannot be stored,
- *   copied into variables or have their address taken. On the host every
- *   texture type is a cw_texture and every sampler type a cw_sampler, so
- *   any CWUA texture can be passed where a shader takes one; the runtime
- *   checks that it fits.
+ * Texture and sampler parameters
+ *   Device code reads textures through texture and sampler parameters of
+ *   kernels and shaders (and of device functions they call), which the
+ *   host passes as WebGPU's own WGPUTextureView and WGPUSampler. They
+ *   cannot be stored, copied into variables or have their address taken.
+ *   A parameter's WGSL type comes from an attribute on a raw WebGPU type:
+ *
+ *     cw_texture_type(dim, sample) WGPUTextureView t
+ *         dim: 1d, 2d, 2d_array, cube, cube_array, 3d or 2d_ms;
+ *         sample: f32, i32, u32 or depth (WGSL texture_*<f32>,
+ *         texture_depth_*, ...)
+ *     cw_storage_texture_type(dim, format[, access]) WGPUTextureView t
+ *         dim: 1d, 2d, 2d_array or 3d; format: a storage texel format such
+ *         as rgba8unorm; access: read, write or read_write, inferred from
+ *         the uses (_load, _store) when left out
+ *     cw_sampler_type(filtering | nonfiltering | comparison) WGPUSampler s
+ *         a WGPUSampler without the attribute is a filtering sampler
+ *
+ *   or from one of the shorthands below, each the raw type with the
+ *   matching attribute (one function can mix both spellings):
  *
  *   cw_texture1d, cw_texture2d, cw_texture2d_array, cw_texture3d,
  *   cw_texture_cube, cw_texture_cube_array, cw_texture2d_ms
- *       float textures (WGSL texture_*<f32>); cw_itexture2d etc. are int
+ *       float textures (texture_*<f32>); cw_itexture2d etc. are int
  *       textures and cw_utexture2d etc. unsigned ones (load only)
  *   cw_depth_texture2d, _2d_array, _cube, _cube_array, _2d_ms
  *       depth textures
@@ -244,7 +257,19 @@ w("""/*
  *       storage textures. The parameter names its texel format:
  *         __texture_format__(rgba8unorm) cw_storage_texture2d out
  *       Read or write access is inferred from the use (_load, _store).
- *   cw_sampler, cw_sampler_comparison
+ *   cw_sampler, cw_sampler_nonfiltering, cw_sampler_comparison
+ *
+ *   A float texture binds as filterable when it is sampled with a filtering
+ *   sampler, and as unfilterable float (which also takes formats such as
+ *   r32float) when it is only loaded or sampled with a non-filtering one. A
+ *   sampler used with a depth texture binds as non-filtering. In a
+ *   cw_wgsl_file function, which can't be inspected, float textures are
+ *   filterable when the function has a filtering sampler.
+ *
+ *   The runtime can't check a raw view against its parameter: a mismatch is
+ *   a WebGPU validation error (CWUA_VALIDATE=1 names the parameter). Views
+ *   of a cw_texture (cwua.h) are checked, and the view of the shape the
+ *   parameter needs is bound for them.
  *
  * Functions are cw_<texture type>_<op>, with WGSL's semantics:
  *   _sample(t, s, coords[, layer])     filtered read (float textures; needs
@@ -282,9 +307,7 @@ w("""/*
  *       unpack4x8unorm and friends on the device, the same math on the host).
  */
 /* ------------------------------------------------------------- handles */
-typedef struct cw__texture *cw_texture; /* a texture (host handle) */
-typedef struct cw__sampler *cw_sampler; /* a sampler (host handle) */
-typedef cw_sampler cw_sampler_comparison;
+typedef WGPUSampler cw_sampler, cw_sampler_nonfiltering, cw_sampler_comparison;
 """)
 kinds = []
 for pfx in ["", "i", "u"]:
@@ -293,7 +316,7 @@ kinds += [f"cw_{k}" for k in DEPTH]
 for pfx in ["", "i", "u"]:
     kinds += [f"cw_{pfx}{k}" for k in STORAGE]
 for i in range(0, len(kinds), 4):
-    w("typedef cw_texture " + ", ".join(kinds[i:i + 4]) + ";")
+    w("typedef WGPUTextureView " + ", ".join(kinds[i:i + 4]) + ";")
 
 w("""
 /* ------------------------------------------------------------- texture functions */""")

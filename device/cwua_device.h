@@ -30,7 +30,8 @@ namespace cwua {
 // declarations in cwua.h.
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
-    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[];
+    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
+    NStorageTextureType[], NSamplerType[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment };
 Kind kindOf(const clang::FunctionDecl *FD);
@@ -48,7 +49,7 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
 // Must match enum cw__param_kind and cw__param_flags in cwua.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
-                  PFExplicit = 64 };
+                  PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256 };
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2 };
 
 struct AttrInfo {

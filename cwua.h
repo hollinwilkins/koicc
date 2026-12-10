@@ -1239,17 +1239,30 @@ static inline cw_f32_4x4 cw_f32_4x4_transpose(cw_f32_4x4 m) { cw_f32_4x4 r = {{{
 /*
  * Textures, samplers, derivatives and vertex formats.
  *
- * Texture and sampler handles
- *   Device code reads textures through handle parameters of kernels and
- *   shaders (and of device functions they call). Handles cannot be stored,
- *   copied into variables or have their address taken. On the host every
- *   texture type is a cw_texture and every sampler type a cw_sampler, so
- *   any CWUA texture can be passed where a shader takes one; the runtime
- *   checks that it fits.
+ * Texture and sampler parameters
+ *   Device code reads textures through texture and sampler parameters of
+ *   kernels and shaders (and of device functions they call), which the
+ *   host passes as WebGPU's own WGPUTextureView and WGPUSampler. They
+ *   cannot be stored, copied into variables or have their address taken.
+ *   A parameter's WGSL type comes from an attribute on a raw WebGPU type:
+ *
+ *     cw_texture_type(dim, sample) WGPUTextureView t
+ *         dim: 1d, 2d, 2d_array, cube, cube_array, 3d or 2d_ms;
+ *         sample: f32, i32, u32 or depth (WGSL texture_*<f32>,
+ *         texture_depth_*, ...)
+ *     cw_storage_texture_type(dim, format[, access]) WGPUTextureView t
+ *         dim: 1d, 2d, 2d_array or 3d; format: a storage texel format such
+ *         as rgba8unorm; access: read, write or read_write, inferred from
+ *         the uses (_load, _store) when left out
+ *     cw_sampler_type(filtering | nonfiltering | comparison) WGPUSampler s
+ *         a WGPUSampler without the attribute is a filtering sampler
+ *
+ *   or from one of the shorthands below, each the raw type with the
+ *   matching attribute (one function can mix both spellings):
  *
  *   cw_texture1d, cw_texture2d, cw_texture2d_array, cw_texture3d,
  *   cw_texture_cube, cw_texture_cube_array, cw_texture2d_ms
- *       float textures (WGSL texture_*<f32>); cw_itexture2d etc. are int
+ *       float textures (texture_*<f32>); cw_itexture2d etc. are int
  *       textures and cw_utexture2d etc. unsigned ones (load only)
  *   cw_depth_texture2d, _2d_array, _cube, _cube_array, _2d_ms
  *       depth textures
@@ -1258,7 +1271,19 @@ static inline cw_f32_4x4 cw_f32_4x4_transpose(cw_f32_4x4 m) { cw_f32_4x4 r = {{{
  *       storage textures. The parameter names its texel format:
  *         __texture_format__(rgba8unorm) cw_storage_texture2d out
  *       Read or write access is inferred from the use (_load, _store).
- *   cw_sampler, cw_sampler_comparison
+ *   cw_sampler, cw_sampler_nonfiltering, cw_sampler_comparison
+ *
+ *   A float texture binds as filterable when it is sampled with a filtering
+ *   sampler, and as unfilterable float (which also takes formats such as
+ *   r32float) when it is only loaded or sampled with a non-filtering one. A
+ *   sampler used with a depth texture binds as non-filtering. In a
+ *   cw_wgsl_file function, which can't be inspected, float textures are
+ *   filterable when the function has a filtering sampler.
+ *
+ *   The runtime can't check a raw view against its parameter: a mismatch is
+ *   a WebGPU validation error (CWUA_VALIDATE=1 names the parameter). Views
+ *   of a cw_texture (cwua.h) are checked, and the view of the shape the
+ *   parameter needs is bound for them.
  *
  * Functions are cw_<texture type>_<op>, with WGSL's semantics:
  *   _sample(t, s, coords[, layer])     filtered read (float textures; needs
@@ -1296,20 +1321,18 @@ static inline cw_f32_4x4 cw_f32_4x4_transpose(cw_f32_4x4 m) { cw_f32_4x4 r = {{{
  *       unpack4x8unorm and friends on the device, the same math on the host).
  */
 /* ------------------------------------------------------------- handles */
-typedef struct cw__texture *cw_texture; /* a texture (host handle) */
-typedef struct cw__sampler *cw_sampler; /* a sampler (host handle) */
-typedef cw_sampler cw_sampler_comparison;
+typedef WGPUSampler cw_sampler, cw_sampler_nonfiltering, cw_sampler_comparison;
 
-typedef cw_texture cw_texture1d, cw_texture2d, cw_texture2d_array, cw_texture3d;
-typedef cw_texture cw_texture_cube, cw_texture_cube_array, cw_texture2d_ms, cw_itexture1d;
-typedef cw_texture cw_itexture2d, cw_itexture2d_array, cw_itexture3d, cw_itexture_cube;
-typedef cw_texture cw_itexture_cube_array, cw_itexture2d_ms, cw_utexture1d, cw_utexture2d;
-typedef cw_texture cw_utexture2d_array, cw_utexture3d, cw_utexture_cube, cw_utexture_cube_array;
-typedef cw_texture cw_utexture2d_ms, cw_depth_texture2d, cw_depth_texture2d_array, cw_depth_texture_cube;
-typedef cw_texture cw_depth_texture_cube_array, cw_depth_texture2d_ms, cw_storage_texture1d, cw_storage_texture2d;
-typedef cw_texture cw_storage_texture2d_array, cw_storage_texture3d, cw_istorage_texture1d, cw_istorage_texture2d;
-typedef cw_texture cw_istorage_texture2d_array, cw_istorage_texture3d, cw_ustorage_texture1d, cw_ustorage_texture2d;
-typedef cw_texture cw_ustorage_texture2d_array, cw_ustorage_texture3d;
+typedef WGPUTextureView cw_texture1d, cw_texture2d, cw_texture2d_array, cw_texture3d;
+typedef WGPUTextureView cw_texture_cube, cw_texture_cube_array, cw_texture2d_ms, cw_itexture1d;
+typedef WGPUTextureView cw_itexture2d, cw_itexture2d_array, cw_itexture3d, cw_itexture_cube;
+typedef WGPUTextureView cw_itexture_cube_array, cw_itexture2d_ms, cw_utexture1d, cw_utexture2d;
+typedef WGPUTextureView cw_utexture2d_array, cw_utexture3d, cw_utexture_cube, cw_utexture_cube_array;
+typedef WGPUTextureView cw_utexture2d_ms, cw_depth_texture2d, cw_depth_texture2d_array, cw_depth_texture_cube;
+typedef WGPUTextureView cw_depth_texture_cube_array, cw_depth_texture2d_ms, cw_storage_texture1d, cw_storage_texture2d;
+typedef WGPUTextureView cw_storage_texture2d_array, cw_storage_texture3d, cw_istorage_texture1d, cw_istorage_texture2d;
+typedef WGPUTextureView cw_istorage_texture2d_array, cw_istorage_texture3d, cw_ustorage_texture1d, cw_ustorage_texture2d;
+typedef WGPUTextureView cw_ustorage_texture2d_array, cw_ustorage_texture3d;
 
 /* ------------------------------------------------------------- texture functions */
 #ifdef __CW_DEVICE__
@@ -2058,6 +2081,9 @@ extern "C" {
 #  define __frag_depth__ __attribute__((cw_frag_depth))
 #  define __sample_mask__ __attribute__((cw_sample_mask))
 #  define __texture_format__(fmt) __attribute__((cw_texture_format(#fmt)))
+#  define cw_texture_type(dim, sample) __attribute__((cw_texture_type(#dim "," #sample)))
+#  define cw_storage_texture_type(dim, ...) __attribute__((cw_storage_texture_type(#dim "," #__VA_ARGS__)))
+#  define cw_sampler_type(kind) __attribute__((cw_sampler_type(#kind)))
 #  define __arena__    __attribute__((cw_arena))
 #else
 /* Host pass: device-only bodies compile as ordinary (dead) host code. All
@@ -2087,6 +2113,9 @@ extern "C" {
 #  define __frag_depth__
 #  define __sample_mask__
 #  define __texture_format__(fmt)
+#  define cw_texture_type(dim, sample)
+#  define cw_storage_texture_type(dim, ...)
+#  define cw_sampler_type(kind)
 #  define __arena__
 #endif
 
@@ -2481,11 +2510,12 @@ cw_result cw__take_launch_result(void);
  * the graphics section), laid out as on the host. Storage-buffer "vertex
  * pulling" (const Vertex *verts; verts[cw_vertex_index]) works too.
  *
- * Render passes draw into textures. cw_render_pass_begin starts one from
- * CWUA textures or any WGPUTextureView (with its format), and
- * cw_render_pass_wrap draws into a render pass encoder the program began
- * itself. Draws are recorded and submitted at cw_render_pass_end, without
- * waiting; read results back with cw_memcpy_from_texture.
+ * Render passes draw into textures. cw_render_pass_begin starts one on
+ * texture views (with their formats, which a cw_texture's view can leave
+ * out), and cw_render_pass_wrap draws into a render pass encoder the
+ * program began itself. Draws are recorded and submitted at
+ * cw_render_pass_end, without waiting; read results back with
+ * cw_memcpy_from_texture or cw_texture_read.
  *
  *   cw_draw(pass, vs, fs, config, (vertex shader args), (fragment shader args))
  *
@@ -2505,28 +2535,25 @@ cw_result cw__take_launch_result(void);
  */
 typedef struct cw_render_pass cw_render_pass;
 
-/* A color target: a CWUA texture (texture != NULL: its mip level 0 and
- * first layer, or a view made with cw_texture_view), or any texture view
- * with its format and sample count. load_op defaults to clear (to
- * clear_value), store_op to store. depth_slice selects the slice of a 3D
- * texture. */
+/* A color target: a texture view, with its format and sample count. A view
+ * of a cw_texture can leave both out; the runtime then attaches its mip
+ * level 0 (or the cw_texture_view's first level) and first layer. load_op
+ * defaults to clear (to clear_value), store_op to store. depth_slice
+ * selects the slice of a 3D texture. */
 typedef struct cw_color_attachment {
-  cw_texture texture;
   WGPUTextureView view;
-  WGPUTextureFormat format;   /* with view */
-  uint32_t sample_count;      /* with view; 0 means 1 */
-  cw_texture resolve_texture; /* multisample resolve target, or */
-  WGPUTextureView resolve_view;
+  WGPUTextureFormat format;
+  uint32_t sample_count;        /* 0 means 1 */
+  WGPUTextureView resolve_view; /* multisample resolve target, or NULL */
   WGPULoadOp load_op;
   WGPUStoreOp store_op;
   WGPUColor clear_value;
   uint32_t depth_slice;
 } cw_color_attachment;
 
-/* The depth/stencil target. Load ops default to clear, store ops to store,
- * for the aspects the format has. */
+/* The depth/stencil target, likewise. Load ops default to clear, store ops
+ * to store, for the aspects the format has. */
 typedef struct cw_depth_stencil_attachment {
-  cw_texture texture;
   WGPUTextureView view;
   WGPUTextureFormat format;
   uint32_t sample_count;
@@ -2638,12 +2665,57 @@ cw_result cw__draw_end(void);
     cw__draw_end();                                              \
   }))
 
-/* Textures. Zero fields take defaults: dimension 2D, depth_or_layers,
- * mip_levels and sample_count 1, and usage TextureBinding | CopySrc |
- * CopyDst, plus RenderAttachment and StorageBinding where the format allows
- * them. Any WebGPU texture format can be used; formats that need an adapter
- * feature (compressed formats, for example) fail with
- * CW_ERROR_UNSUPPORTED where the device lacks it. */
+/* Textures and samplers.
+ *
+ * Kernels and shaders take WebGPU's own WGPUTextureView and WGPUSampler
+ * (see "Texture and sampler parameters" above), which the program creates
+ * with WebGPU (on cw_context_get_device(cw_get_context())) and releases
+ * itself. The functions below
+ * add copies between textures and host or device memory, and an opt-in
+ * convenience layer, cw_texture. */
+
+/* Copies between a texture region and memory (host or device, inferred
+ * from the pointer, as in cw_memcpy). `texture` names the texture, mip
+ * level, origin and aspect, as for wgpuQueueWriteTexture; size may be NULL,
+ * and zero width, height or depth (layers) mean "to the edge of the level".
+ * Rows are bytes_per_row apart (0: tightly packed, in blocks for compressed
+ * formats) and images rows_per_image rows apart (0: tightly packed). For
+ * device memory WebGPU requires bytes_per_row to be a multiple of 256.
+ * Reads into host memory block, like cw_memcpy. Depth/stencil formats copy
+ * the aspect given (depth only or stencil only). */
+cw_result cw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size, const void *src,
+                               size_t bytes_per_row, size_t rows_per_image);
+cw_result cw_memcpy_from_texture(void *dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+                                 size_t bytes_per_row, size_t rows_per_image);
+
+/* Samplers: a WGPUSampler from desc with CWUA's defaults. desc may be NULL
+ * (nearest filtering, clamp to edge); a zero lodMaxClamp means 32 and a zero
+ * maxAnisotropy means 1. Release it with wgpuSamplerRelease. */
+cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out);
+
+/* cw_texture: the opt-in convenience layer. A texture and a view of it,
+ * both public WebGPU handles: pass `view` to kernels, shaders and render
+ * passes and `texture` to WebGPU. Views a cw_texture hands out are known
+ * to the runtime, which
+ *   - checks them against the parameter they're passed to (format, sample
+ *     type, dimension, multisampling) and names the parameter in errors;
+ *   - binds the view of the shape the parameter needs instead (a cube view
+ *     of a 6-layer texture, the depth aspect of a depth-stencil texture, a
+ *     single mip level for storage textures and render targets);
+ *   - lets render-pass attachments leave out their format and sample count.
+ * The program owns both handles through the cw_texture: release them with
+ * cw_texture_destroy (or cw_context_destroy), not with WebGPU. */
+typedef struct cw_texture {
+  WGPUTexture texture;
+  WGPUTextureView view;
+} cw_texture;
+
+/* Zero fields take defaults: dimension 2D, depth_or_layers, mip_levels and
+ * sample_count 1, and usage TextureBinding | CopySrc | CopyDst, plus
+ * RenderAttachment and StorageBinding where the format allows them. Any
+ * WebGPU texture format can be used; formats that need an adapter feature
+ * (compressed formats, for example) fail with CW_ERROR_UNSUPPORTED where
+ * the device lacks it. */
 typedef struct cw_texture_desc {
   WGPUTextureDimension dimension;
   uint32_t width, height, depth_or_layers;
@@ -2655,11 +2727,8 @@ typedef struct cw_texture_desc {
   const char *label;
 } cw_texture_desc;
 cw_result cw_texture_create(const cw_texture_desc *desc, cw_texture *out);
-/* A CWUA texture for a texture the program created; not owned. */
-cw_result cw_texture_wrap(WGPUTexture texture, cw_texture *out);
-/* A texture restricted to some mip levels and layers of `t` (and optionally
- * viewed in another compatible format), usable wherever a texture is: as a
- * shader argument, a render target or a copy source or destination. It
+/* A cw_texture restricted to some mip levels and layers of `t` (and
+ * optionally viewed in another compatible format), usable wherever t is. It
  * shares t's storage and must be destroyed before t. Zero counts mean "the
  * rest". */
 typedef struct cw_texture_view_desc {
@@ -2669,34 +2738,21 @@ typedef struct cw_texture_view_desc {
 } cw_texture_view_desc;
 cw_result cw_texture_view(cw_texture t, const cw_texture_view_desc *desc, cw_texture *out);
 cw_result cw_texture_destroy(cw_texture t);
-WGPUTexture cw_texture_get_texture(cw_texture t);
-WGPUTextureFormat cw_texture_get_format(cw_texture t);
 
-/* Copies between a texture region and memory (host or device, inferred
- * from the pointer, as in cw_memcpy). The region is a mip level of the
- * texture (relative to a view's first level and layer) and a box; zero
- * width, height or depth mean "to the edge". Rows are bytes_per_row apart
- * (0: tightly packed, in blocks for compressed formats) and images
- * rows_per_image rows apart (0: tightly packed). For device memory WebGPU
- * requires bytes_per_row to be a multiple of 256. Reads into host memory
- * block, like cw_memcpy. Depth/stencil formats copy the aspect given
- * (all, depth only or stencil only). */
+/* Copies between a cw_texture and memory, as cw_memcpy_to_texture and
+ * cw_memcpy_from_texture. region may be NULL (all of mip level 0); its mip
+ * level and z are relative to the texture's first level and layer (for a
+ * cw_texture_view), and zero width, height or depth mean "to the edge". */
 typedef struct cw_texture_region {
   uint32_t mip_level;
   uint32_t x, y, z;
   uint32_t width, height, depth;
   WGPUTextureAspect aspect;
 } cw_texture_region;
-cw_result cw_memcpy_to_texture(cw_texture dst, const cw_texture_region *region, const void *src,
-                                   size_t bytes_per_row, size_t rows_per_image);
-cw_result cw_memcpy_from_texture(void *dst, cw_texture src, const cw_texture_region *region,
-                                     size_t bytes_per_row, size_t rows_per_image);
-
-/* Samplers. desc may be NULL (nearest filtering, clamp to edge); a zero
- * lodMaxClamp means 32 and a zero maxAnisotropy means 1. A sampler with a
- * compare function is a comparison sampler. */
-cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, cw_sampler *out);
-cw_result cw_sampler_destroy(cw_sampler s);
+cw_result cw_texture_write(cw_texture dst, const cw_texture_region *region, const void *src, size_t bytes_per_row,
+                           size_t rows_per_image);
+cw_result cw_texture_read(void *dst, cw_texture src, const cw_texture_region *region, size_t bytes_per_row,
+                          size_t rows_per_image);
 
 /* Waits for the next frame. On the web it waits for the browser's next
  * animation frame (requestAnimationFrame), so that a render loop can be a
@@ -2719,7 +2775,7 @@ cw_result cw_wait_frame(void);
 extern "C" {
 #endif
 
-#define CW__ABI_VERSION 8
+#define CW__ABI_VERSION 9
 #define CW__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define CW__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define CW__MAX_VERTEX_BUFFERS 16
@@ -2809,11 +2865,13 @@ enum cw__param_flags {
   CW__P_WRITE = 16,
   CW__P_ARENA = 32,       /* buffer: an arena (array<u32>); its slot is followed by the
                              allocation's start address (low, high words) */
-  CW__P_EXPLICIT = 64     /* bound at (group, binding) by cw_binding: a buffer from the
+  CW__P_EXPLICIT = 64,    /* bound at (group, binding) by cw_binding: a buffer from the
                              pointer to the end of its allocation (no argument slot), a
                              value in a uniform buffer of its own (its bytes are in the
                              argument block at offset, after the block's own fields), a
                              handle in its own entry (offset still indexes the handles) */
+  CW__P_FILTERED = 128,   /* float texture: binds as filterable float (else unfilterable) */
+  CW__P_NONFILTERING = 256 /* sampler: binds as non-filtering (else filtering, or comparison) */
 };
 
 /* Texture sample kinds (cw__param.sample). */
@@ -3896,8 +3954,12 @@ struct cw_context {
   int float32_filterable; /* r32float etc. can be filtered */
   WGPUBindGroupLayout empty_bgl; /* for unused bind groups of render pipelines */
   WGPUBindGroup empty_bg;
-  struct cw__texture *textures; /* all textures and samplers, freed with the context */
-  struct cw__sampler *samplers;
+  struct cw__texture *textures; /* every cw_texture, freed with the context */
+  /* The registry: cw_texture views (cw__texture.view) to their textures, an
+   * open-addressing table of reg_cap (a power of two) slots. */
+  struct cw__texture **reg;
+  size_t reg_cap, reg_n;
+  int validate; /* CWUA_VALIDATE=1: check raw handles against their parameters */
   struct cw__rpipe *rpipes; /* render pipeline cache (the render section) */
 };
 
@@ -3909,27 +3971,22 @@ typedef struct cw__view {
   WGPUTextureView view;
 } cw__view;
 
+/* A cw_texture: its handles and what the runtime knows about it. */
 struct cw__texture {
   struct cw__texture *next;
   cw_context *ctx;
   WGPUTexture tex;
-  int owned;                     /* created by cw_texture_create */
-  struct cw__texture *parent;  /* cw_texture_view */
+  WGPUTextureView view;          /* the cw_texture's view (the registry key) */
+  int owned;                     /* created by cw_texture_create (destroyed with it) */
+  struct cw__texture *parent;    /* cw_texture_view */
   int nchildren;
   WGPUTextureFormat format;      /* view format */
   WGPUTextureDimension dim;
   uint32_t width, height, depth_or_layers; /* of mip level 0 of the whole texture */
   uint32_t base_mip, mip_count, base_layer, layer_count, samples;
   WGPUTextureUsage usage;
-  cw__view views[8];
+  cw__view views[8];             /* other views, made for parameters and attachments */
   unsigned nviews;
-};
-
-struct cw__sampler {
-  struct cw__sampler *next;
-  cw_context *ctx;
-  WGPUSampler sampler;
-  WGPUSamplerBindingType type;
 };
 
 /* Format facts. kind: 'f' filterable float, 'u' unfilterable float, 's'
@@ -3948,6 +4005,9 @@ const cw__format *cw__format_by_name(const char *name);
  * the lock. NULL with the error set on failure. */
 WGPUTextureView cw__texture_view(cw_context *c, struct cw__texture *t, WGPUTextureViewDimension dim,
                                 WGPUTextureAspect aspect, int single_mip);
+/* The cw_texture whose view v is, or NULL for other views. Caller holds the
+ * lock. */
+struct cw__texture *cw__registry_find(cw_context *c, WGPUTextureView v);
 void cw__free_textures(cw_context *c);
 
 /* ------------------------------------------------------------- binding */
@@ -4272,6 +4332,8 @@ static cw_result cw__ctx_finish(cw_context *c, cw_context **out) {
       wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout) &&
       !getenv("CWUA_NO_STD_UNIFORM");
   c->float32_filterable = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Filterable);
+  const char *validate = getenv("CWUA_VALIDATE");
+  c->validate = validate && *validate && strcmp(validate, "0") != 0;
   pthread_mutex_init(&c->lock, NULL);
   cw__tls_ctx = c;
   if (out) *out = c;
@@ -5382,12 +5444,27 @@ static const char *cw__what(const cw__kernel *k) { return k->stage == CW__STAGE_
  * handles are in the next one. */
 static unsigned cw__group_base(const cw__kernel *k) { return k->stage == CW__STAGE_FRAGMENT ? 2 : 0; }
 
-/* The view a texture parameter binds, and its binding's sample type. */
-static cw_result cw__bind_texture(cw_context *c, const cw__kernel *k, const cw__param *p, struct cw__texture *t,
-                                cw__handle *h) {
-  if (!t) return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: texture argument '%s' is NULL", cw__what(k), k->name, p->name);
-  if (t->ctx != c)
-    return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: texture '%s' belongs to another context", cw__what(k), k->name, p->name);
+/* The view a texture parameter binds, and its binding's type (from the
+ * parameter). A view of a cw_texture is checked against the parameter and
+ * replaced by a view of the shape the parameter needs; other views are
+ * bound as they are. */
+static cw_result cw__bind_texture(cw_context *c, const cw__kernel *k, const cw__param *p, WGPUTextureView v,
+                                  cw__handle *h) {
+  if (!v) return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: texture argument '%s' is NULL", cw__what(k), k->name, p->name);
+  if (p->kind == CW__PARAM_STORAGE_TEXTURE) {
+    unsigned acc = p->flags & (CW__P_READ | CW__P_WRITE);
+    h->type = acc == (CW__P_READ | CW__P_WRITE) ? WGPUStorageTextureAccess_ReadWrite
+              : acc == CW__P_READ                 ? WGPUStorageTextureAccess_ReadOnly
+                                                    : WGPUStorageTextureAccess_WriteOnly;
+  } else
+    h->type = p->sample == CW__S_DEPTH  ? WGPUTextureSampleType_Depth
+              : p->sample == CW__S_SINT ? WGPUTextureSampleType_Sint
+              : p->sample == CW__S_UINT ? WGPUTextureSampleType_Uint
+              : p->flags & CW__P_FILTERED ? WGPUTextureSampleType_Float
+                                          : WGPUTextureSampleType_UnfilterableFloat;
+  struct cw__texture *t = cw__registry_find(c, v);
+  h->view = v;
+  if (!t) return CW_SUCCESS;
   const cw__format *f = cw__format_info(t->format);
   char kind = f ? f->kind : 'f';
   int ms = (p->flags & CW__P_MULTISAMPLED) != 0;
@@ -5402,42 +5479,83 @@ static cw_result cw__bind_texture(cw_context *c, const cw__kernel *k, const cw__
       return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: parameter '%s' takes %s textures, not %s", cw__what(k), k->name,
                      p->name, p->format, f ? f->name : "this format");
     single = 1;
-    unsigned acc = p->flags & (CW__P_READ | CW__P_WRITE);
-    h->type = acc == (CW__P_READ | CW__P_WRITE) ? WGPUStorageTextureAccess_ReadWrite
-              : acc == CW__P_READ                 ? WGPUStorageTextureAccess_ReadOnly
-                                                    : WGPUStorageTextureAccess_WriteOnly;
   } else {
     switch (p->sample) {
     case CW__S_DEPTH:
       if (kind != 'd' && kind != 'D')
         return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: parameter '%s' takes a depth texture", cw__what(k), k->name, p->name);
       aspect = WGPUTextureAspect_DepthOnly;
-      h->type = WGPUTextureSampleType_Depth;
       break;
     case CW__S_SINT:
       if (kind != 's')
         return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: parameter '%s' takes a signed integer texture", cw__what(k),
                        k->name, p->name);
-      h->type = WGPUTextureSampleType_Sint;
       break;
     case CW__S_UINT:
       if (kind == 'S' || kind == 'D') aspect = WGPUTextureAspect_StencilOnly;
       else if (kind != 'i')
         return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: parameter '%s' takes an unsigned integer texture", cw__what(k),
                        k->name, p->name);
-      h->type = WGPUTextureSampleType_Uint;
       break;
     default:
       if (kind == 's' || kind == 'i' || kind == 'S')
         return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: parameter '%s' takes a float texture", cw__what(k), k->name, p->name);
       if (kind == 'd' || kind == 'D') aspect = WGPUTextureAspect_DepthOnly;
-      h->type = kind == 'f' || (kind == 'u' && c->float32_filterable) ? WGPUTextureSampleType_Float
-                                                                       : WGPUTextureSampleType_UnfilterableFloat;
+      if ((p->flags & CW__P_FILTERED) && (kind == 'd' || kind == 'D' || (kind == 'u' && !c->float32_filterable)))
+        return cw__fail(CW_ERROR_INVALID_VALUE,
+                        "%s %s: parameter '%s' is sampled with a filtering sampler, but %s textures can't be filtered%s "
+                        "(sample it with a cw_sampler_nonfiltering, or only load from it)",
+                        cw__what(k), k->name, p->name, f ? f->name : "these",
+                        kind == 'u' ? " without the float32-filterable feature" : "");
       break;
     }
   }
   h->view = cw__texture_view(c, t, (WGPUTextureViewDimension)p->dim, aspect, single);
   return h->view ? CW_SUCCESS : CW_ERROR_VALIDATION;
+}
+
+/* CWUA_VALIDATE=1: binds one texture or sampler argument on its own and
+ * waits for WebGPU's verdict, so that a view or sampler that doesn't fit
+ * its parameter is reported with the parameter's name. Caller holds the
+ * lock. */
+static cw_result cw__validate_handle(cw_context *c, const cw__kernel *k, const cw__param *p, const cw__handle *h) {
+  WGPUBindGroupLayoutEntry le = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+  le.binding = 0;
+  le.visibility = cw__stage_bit(k);
+  WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
+  be.binding = 0;
+  if (p->kind == CW__PARAM_SAMPLER) {
+    le.sampler.type = (WGPUSamplerBindingType)h->type;
+    be.sampler = h->sampler;
+  } else if (p->kind == CW__PARAM_TEXTURE) {
+    le.texture.sampleType = (WGPUTextureSampleType)h->type;
+    le.texture.viewDimension = (WGPUTextureViewDimension)p->dim;
+    le.texture.multisampled = (p->flags & CW__P_MULTISAMPLED) != 0;
+    be.textureView = h->view;
+  } else {
+    const cw__format *f = cw__format_by_name(p->format);
+    le.storageTexture.access = (WGPUStorageTextureAccess)h->type;
+    le.storageTexture.format = f ? f->format : WGPUTextureFormat_Undefined;
+    le.storageTexture.viewDimension = (WGPUTextureViewDimension)p->dim;
+    be.textureView = h->view;
+  }
+  WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+  ld.entryCount = 1;
+  ld.entries = &le;
+  char what[256];
+  snprintf(what, sizeof what, "%s %s: %s argument '%s'", cw__what(k), k->name,
+           p->kind == CW__PARAM_SAMPLER ? "sampler" : "texture", p->name);
+  cw__push_scope(c);
+  WGPUBindGroupLayout l = wgpuDeviceCreateBindGroupLayout(c->device, &ld);
+  WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+  bd.layout = l;
+  bd.entryCount = 1;
+  bd.entries = &be;
+  WGPUBindGroup g = wgpuDeviceCreateBindGroup(c->device, &bd);
+  cw_result r = cw__pop_scope_now(c, CW_ERROR_VALIDATION, what);
+  if (g) wgpuBindGroupRelease(g);
+  if (l) wgpuBindGroupLayoutRelease(l);
+  return r;
 }
 
 cw_result cw__resolve_stage(cw_context *c, const cw__kernel *k, void *const *ptrs, const void *args_in,
@@ -5554,19 +5672,18 @@ cw_result cw__resolve_stage(cw_context *c, const cw__kernel *k, void *const *ptr
       continue;
     cw__handle *h = &s->h[p->offset];
     if (p->kind == CW__PARAM_SAMPLER) {
-      struct cw__sampler *sm = handles[nh];
+      WGPUSampler sm = handles[nh];
       if (!sm) return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: sampler argument '%s' is NULL", cw__what(k), k->name, p->name);
-      if (sm->ctx != c)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: sampler '%s' belongs to another context", cw__what(k), k->name,
-                       p->name);
-      int cmp = (p->flags & CW__P_COMPARISON) != 0;
-      if (cmp != (sm->type == WGPUSamplerBindingType_Comparison))
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s %s: parameter '%s' takes a %scomparison sampler", cw__what(k), k->name,
-                       p->name, cmp ? "" : "non-");
-      h->sampler = sm->sampler;
-      h->type = sm->type;
+      h->sampler = sm;
+      h->type = p->flags & CW__P_COMPARISON      ? WGPUSamplerBindingType_Comparison
+                : p->flags & CW__P_NONFILTERING ? WGPUSamplerBindingType_NonFiltering
+                                                 : WGPUSamplerBindingType_Filtering;
     } else {
       cw_result r = cw__bind_texture(c, k, p, handles[nh], h);
+      if (r != CW_SUCCESS) return r;
+    }
+    if (c->validate) {
+      cw_result r = cw__validate_handle(c, k, p, h);
       if (r != CW_SUCCESS) return r;
     }
     if (p->offset + 1 > s->nh) s->nh = p->offset + 1;
@@ -6322,26 +6439,99 @@ static const char *cw__fmt_name(WGPUTextureFormat f) {
   return i ? i->name : "this format";
 }
 
-/* ------------------------------------------------------------- textures */
-static void cw__link_texture(cw_context *c, struct cw__texture *t) {
-  t->next = c->textures;
-  c->textures = t;
+/* ------------------------------------------------------------- registry */
+static size_t cw__reg_slot(WGPUTextureView v, size_t cap) {
+  uint64_t x = (uint64_t)(uintptr_t)v;
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  return (size_t)x & (cap - 1);
 }
 
+static void cw__reg_put(struct cw__texture **tab, size_t cap, struct cw__texture *t) {
+  size_t i = cw__reg_slot(t->view, cap);
+  while (tab[i]) i = (i + 1) & (cap - 1);
+  tab[i] = t;
+}
+
+struct cw__texture *cw__registry_find(cw_context *c, WGPUTextureView v) {
+  if (!v || !c->reg_n) return NULL;
+  for (size_t i = cw__reg_slot(v, c->reg_cap);; i = (i + 1) & (c->reg_cap - 1)) {
+    if (!c->reg[i]) return NULL;
+    if (c->reg[i]->view == v) return c->reg[i];
+  }
+}
+
+static int cw__registry_add(cw_context *c, struct cw__texture *t) {
+  if ((c->reg_n + 1) * 2 > c->reg_cap) {
+    size_t cap = c->reg_cap ? c->reg_cap * 2 : 64;
+    struct cw__texture **tab = calloc(cap, sizeof *tab);
+    if (!tab) return 0;
+    for (size_t i = 0; i < c->reg_cap; ++i)
+      if (c->reg[i]) cw__reg_put(tab, cap, c->reg[i]);
+    free(c->reg);
+    c->reg = tab;
+    c->reg_cap = cap;
+  }
+  cw__reg_put(c->reg, c->reg_cap, t);
+  c->reg_n++;
+  return 1;
+}
+
+static void cw__registry_remove(cw_context *c, struct cw__texture *t) {
+  if (!c->reg_n) return;
+  size_t m = c->reg_cap - 1, i = cw__reg_slot(t->view, c->reg_cap);
+  while (c->reg[i] && c->reg[i] != t) i = (i + 1) & m;
+  if (!c->reg[i]) return;
+  c->reg[i] = NULL;
+  c->reg_n--;
+  /* Reinsert the rest of the cluster, so lookups don't stop at the gap. */
+  for (size_t j = (i + 1) & m; c->reg[j]; j = (j + 1) & m) {
+    struct cw__texture *x = c->reg[j];
+    c->reg[j] = NULL;
+    cw__reg_put(c->reg, c->reg_cap, x);
+  }
+}
+
+/* ------------------------------------------------------------- textures */
 static void cw__release_texture(struct cw__texture *t) {
   for (unsigned i = 0; i < t->nviews; ++i) wgpuTextureViewRelease(t->views[i].view);
+  if (t->view) wgpuTextureViewRelease(t->view);
   if (t->owned) wgpuTextureDestroy(t->tex);
   wgpuTextureRelease(t->tex);
   free(t);
 }
 
+/* Makes t's own view (all its mip levels and layers) and registers it.
+ * Caller holds the lock. */
+static cw_result cw__publish_texture(cw_context *c, struct cw__texture *t, const char *cw__what) {
+  WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+  vd.format = t->format;
+  vd.dimension = t->dim == WGPUTextureDimension_1D   ? WGPUTextureViewDimension_1D
+                 : t->dim == WGPUTextureDimension_3D ? WGPUTextureViewDimension_3D
+                 : t->layer_count > 1                ? WGPUTextureViewDimension_2DArray
+                                                     : WGPUTextureViewDimension_2D;
+  vd.baseMipLevel = t->base_mip;
+  vd.mipLevelCount = t->mip_count;
+  vd.baseArrayLayer = t->base_layer;
+  vd.arrayLayerCount = t->layer_count;
+  cw__push_scope(c);
+  t->view = wgpuTextureCreateView(t->tex, &vd);
+  cw_result r = cw__pop_scope_now(c, CW_ERROR_VALIDATION, cw__what);
+  if (r == CW_SUCCESS && !cw__registry_add(c, t)) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (r != CW_SUCCESS) return r;
+  t->next = c->textures;
+  c->textures = t;
+  return CW_SUCCESS;
+}
+
 cw_result cw_texture_create(const cw_texture_desc *d, cw_texture *out) {
   cw_result r = CW_SUCCESS;
+  if (out) *out = (cw_texture){0};
   cw_context *c = cw__current(&r);
   if (!c) return r;
   CW__NEED_GPU(c, "textures");
   if (!d || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_create: desc and out must not be NULL");
-  *out = NULL;
   if (!d->width) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_create: width is 0");
   const char *feat = NULL;
   pthread_mutex_lock(&c->lock);
@@ -6398,54 +6588,63 @@ cw_result cw_texture_create(const cw_texture_desc *d, cw_texture *out) {
   t->layer_count = td.dimension == WGPUTextureDimension_3D ? 1 : td.size.depthOrArrayLayers;
   t->samples = td.sampleCount;
   t->usage = td.usage;
-  cw__link_texture(c, t);
+  r = cw__publish_texture(c, t, "cw_texture_create");
+  if (r != CW_SUCCESS) {
+    cw__release_texture(t);
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   pthread_mutex_unlock(&c->lock);
-  *out = t;
+  out->texture = t->tex;
+  out->view = t->view;
   return CW_SUCCESS;
 }
 
-cw_result cw_texture_wrap(WGPUTexture tex, cw_texture *out) {
+/* The cw_texture behind t in the current context. Locks the context on
+ * success. */
+static cw_result cw__find_texture(cw_texture t, cw_context **cp, struct cw__texture **out, const char *cw__what) {
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
-  CW__NEED_GPU(c, "textures");
-  if (!tex || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_wrap: texture and out must not be NULL");
-  struct cw__texture *t = calloc(1, sizeof *t);
-  if (!t) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
-  wgpuTextureAddRef(tex);
-  t->tex = tex;
-  t->ctx = c;
-  t->format = wgpuTextureGetFormat(tex);
-  t->dim = wgpuTextureGetDimension(tex);
-  t->width = wgpuTextureGetWidth(tex);
-  t->height = wgpuTextureGetHeight(tex);
-  t->depth_or_layers = wgpuTextureGetDepthOrArrayLayers(tex);
-  t->mip_count = wgpuTextureGetMipLevelCount(tex);
-  t->layer_count = t->dim == WGPUTextureDimension_3D ? 1 : t->depth_or_layers;
-  t->samples = wgpuTextureGetSampleCount(tex);
-  t->usage = wgpuTextureGetUsage(tex);
+  if (!t.view) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the texture is empty (its view is NULL)", cw__what);
   pthread_mutex_lock(&c->lock);
-  cw__link_texture(c, t);
-  pthread_mutex_unlock(&c->lock);
-  *out = t;
+  struct cw__texture *x = cw__registry_find(c, t.view);
+  if (!x) {
+    pthread_mutex_unlock(&c->lock);
+    return cw__fail(CW_ERROR_INVALID_VALUE,
+                    "%s: not a cw_texture of the current context (or already destroyed); for other textures use "
+                    "the WebGPU handles directly", cw__what);
+  }
+  *cp = c;
+  *out = x;
   return CW_SUCCESS;
 }
 
-cw_result cw_texture_view(cw_texture p, const cw_texture_view_desc *d, cw_texture *out) {
-  if (!p || !out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_view: texture and out must not be NULL");
+cw_result cw_texture_view(cw_texture pt, const cw_texture_view_desc *d, cw_texture *out) {
+  if (!out) return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_view: out must not be NULL");
+  *out = (cw_texture){0};
+  cw_context *c = NULL;
+  struct cw__texture *p = NULL;
+  cw_result r = cw__find_texture(pt, &c, &p, "cw_texture_view");
+  if (r != CW_SUCCESS) return r;
   cw_texture_view_desc z = {0};
   if (!d) d = &z;
   if (d->base_mip_level >= p->mip_count || (d->mip_level_count && d->mip_level_count > p->mip_count - d->base_mip_level))
-    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_view: mip levels %u+%u exceed the texture's %u",
-                   d->base_mip_level, d->mip_level_count, p->mip_count);
-  if (d->base_array_layer >= p->layer_count ||
-      (d->array_layer_count && d->array_layer_count > p->layer_count - d->base_array_layer))
-    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_view: layers %u+%u exceed the texture's %u",
-                   d->base_array_layer, d->array_layer_count, p->layer_count);
-  struct cw__texture *t = calloc(1, sizeof *t);
-  if (!t) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
-  cw_context *c = p->ctx;
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_view: mip levels %u+%u exceed the texture's %u", d->base_mip_level,
+                 d->mip_level_count, p->mip_count);
+  else if (d->base_array_layer >= p->layer_count ||
+           (d->array_layer_count && d->array_layer_count > p->layer_count - d->base_array_layer))
+    r = cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_view: layers %u+%u exceed the texture's %u", d->base_array_layer,
+                 d->array_layer_count, p->layer_count);
+  struct cw__texture *t = r == CW_SUCCESS ? calloc(1, sizeof *t) : NULL;
+  if (r == CW_SUCCESS && !t) r = cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (r != CW_SUCCESS) {
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   *t = *p;
+  t->next = NULL;
+  t->view = NULL;
   t->nviews = 0;
   t->nchildren = 0;
   t->owned = 0;
@@ -6456,18 +6655,25 @@ cw_result cw_texture_view(cw_texture p, const cw_texture_view_desc *d, cw_textur
   t->base_layer = p->base_layer + d->base_array_layer;
   t->layer_count = d->array_layer_count ? d->array_layer_count : p->layer_count - d->base_array_layer;
   if (d->format) t->format = d->format;
-  pthread_mutex_lock(&c->lock);
+  r = cw__publish_texture(c, t, "cw_texture_view");
+  if (r != CW_SUCCESS) {
+    cw__release_texture(t);
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   p->nchildren++;
-  cw__link_texture(c, t);
   pthread_mutex_unlock(&c->lock);
-  *out = t;
+  out->texture = t->tex;
+  out->view = t->view;
   return CW_SUCCESS;
 }
 
-cw_result cw_texture_destroy(cw_texture t) {
-  if (!t) return CW_SUCCESS;
-  cw_context *c = t->ctx;
-  pthread_mutex_lock(&c->lock);
+cw_result cw_texture_destroy(cw_texture tt) {
+  if (!tt.view && !tt.texture) return CW_SUCCESS;
+  cw_context *c = NULL;
+  struct cw__texture *t = NULL;
+  cw_result r = cw__find_texture(tt, &c, &t, "cw_texture_destroy");
+  if (r != CW_SUCCESS) return r;
   if (t->nchildren) {
     pthread_mutex_unlock(&c->lock);
     return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_destroy: the texture still has %d view(s); destroy them first",
@@ -6475,19 +6681,13 @@ cw_result cw_texture_destroy(cw_texture t) {
   }
   struct cw__texture **pp = &c->textures;
   while (*pp && *pp != t) pp = &(*pp)->next;
-  if (!*pp) {
-    pthread_mutex_unlock(&c->lock);
-    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_texture_destroy: unknown or already destroyed texture");
-  }
-  *pp = t->next;
+  if (*pp) *pp = t->next;
+  cw__registry_remove(c, t);
   if (t->parent) t->parent->nchildren--;
   cw__release_texture(t);
   pthread_mutex_unlock(&c->lock);
   return CW_SUCCESS;
 }
-
-WGPUTexture cw_texture_get_texture(cw_texture t) { return t ? t->tex : NULL; }
-WGPUTextureFormat cw_texture_get_format(cw_texture t) { return t ? t->format : WGPUTextureFormat_Undefined; }
 
 void cw__free_textures(cw_context *c) {
   while (c->textures) {
@@ -6495,12 +6695,9 @@ void cw__free_textures(cw_context *c) {
     c->textures = t->next;
     cw__release_texture(t);
   }
-  while (c->samplers) {
-    struct cw__sampler *s = c->samplers;
-    c->samplers = s->next;
-    wgpuSamplerRelease(s->sampler);
-    free(s);
-  }
+  free(c->reg);
+  c->reg = NULL;
+  c->reg_cap = c->reg_n = 0;
 }
 
 WGPUTextureView cw__texture_view(cw_context *c, struct cw__texture *t, WGPUTextureViewDimension dim,
@@ -6535,7 +6732,8 @@ WGPUTextureView cw__texture_view(cw_context *c, struct cw__texture *t, WGPUTextu
     x->single_mip = single_mip;
     x->view = v;
   } else {
-    /* Rarely more than a few kinds per texture: drop the oldest. */
+    /* Rarely more than a few kinds per texture: drop the oldest (bind
+     * groups and passes that use it hold their own references). */
     wgpuTextureViewRelease(t->views[0].view);
     memmove(t->views, t->views + 1, (t->nviews - 1) * sizeof *t->views);
     cw__view *x = &t->views[t->nviews - 1];
@@ -6554,18 +6752,22 @@ typedef struct {
   uint32_t tight_bpr, rows, layers; /* bytes per block row, block rows, images */
 } cw__copy;
 
-static cw_result cw__plan_copy(struct cw__texture *t, const cw_texture_region *rg, cw__copy *cp, const char *cw__what) {
-  cw_texture_region z = {0};
-  if (!rg) rg = &z;
-  const cw__format *f = cw__format_info(t->format);
+/* Plans a copy of size (NULL or zero fields: to the edge of the level) at
+ * ti, from what WebGPU reports about the texture. */
+static cw_result cw__plan_copy(const WGPUTexelCopyTextureInfo *ti, const WGPUExtent3D *size, cw__copy *cp,
+                               const char *cw__what) {
+  if (!ti || !ti->texture) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the texture must not be NULL", cw__what);
+  WGPUTexture tx = ti->texture;
+  const cw__format *f = cw__format_info(wgpuTextureGetFormat(tx));
   if (!f) return cw__fail(CW_ERROR_UNSUPPORTED, "%s: copies of this texture format are not supported", cw__what);
-  if (t->samples > 1) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: multisampled textures cannot be copied", cw__what);
-  if (rg->mip_level >= t->mip_count)
-    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: mip level %u, but the texture has %u", cw__what, rg->mip_level,
-                   t->mip_count);
+  if (wgpuTextureGetSampleCount(tx) > 1)
+    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: multisampled textures cannot be copied", cw__what);
+  uint32_t mips = wgpuTextureGetMipLevelCount(tx);
+  if (ti->mipLevel >= mips)
+    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: mip level %u, but the texture has %u", cw__what, ti->mipLevel, mips);
   unsigned bytes = f->bytes;
   if (f->kind == 'D' || f->kind == 'd' || f->kind == 'S') {
-    WGPUTextureAspect a = rg->aspect;
+    WGPUTextureAspect a = ti->aspect;
     if (a == WGPUTextureAspect_All || a == WGPUTextureAspect_Undefined)
       a = f->kind == 'd' ? WGPUTextureAspect_DepthOnly : f->kind == 'S' ? WGPUTextureAspect_StencilOnly : a;
     if (a == WGPUTextureAspect_DepthOnly) bytes = f->depth_bytes;
@@ -6573,31 +6775,54 @@ static cw_result cw__plan_copy(struct cw__texture *t, const cw_texture_region *r
     else return cw__fail(CW_ERROR_INVALID_VALUE, "%s: give the aspect (depth or stencil) to copy of %s", cw__what, f->name);
     if (!bytes) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth of %s cannot be copied", cw__what, f->name);
   }
-  unsigned lvl = t->base_mip + rg->mip_level;
-  uint32_t w = t->width >> lvl, h = t->height >> lvl, d = t->dim == WGPUTextureDimension_3D ? t->depth_or_layers >> lvl
-                                                                                             : t->layer_count;
+  WGPUTextureDimension dim = wgpuTextureGetDimension(tx);
+  unsigned lvl = ti->mipLevel;
+  uint32_t w = wgpuTextureGetWidth(tx) >> lvl, h = dim == WGPUTextureDimension_1D ? 1 : wgpuTextureGetHeight(tx) >> lvl,
+           d = dim == WGPUTextureDimension_3D ? wgpuTextureGetDepthOrArrayLayers(tx) >> lvl
+                                              : wgpuTextureGetDepthOrArrayLayers(tx);
   if (!w) w = 1;
   if (!h) h = 1;
   if (!d) d = 1;
   /* Compressed levels are copied in whole blocks. */
   w = CW__ROUND_UP(w, f->bw);
   h = CW__ROUND_UP(h, f->bh);
-  if (rg->x >= w || rg->y >= h || rg->z >= d)
-    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: origin (%u, %u, %u) is outside the %ux%ux%u level", cw__what, rg->x,
-                   rg->y, rg->z, w, h, d);
-  cp->size.width = rg->width ? rg->width : w - rg->x;
-  cp->size.height = rg->height ? rg->height : h - rg->y;
-  cp->size.depthOrArrayLayers = rg->depth ? rg->depth : d - rg->z;
-  cp->tex = (WGPUTexelCopyTextureInfo)WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-  cp->tex.texture = t->tex;
-  cp->tex.mipLevel = lvl;
-  cp->tex.origin.x = rg->x;
-  cp->tex.origin.y = rg->y;
-  cp->tex.origin.z = rg->z + (t->dim == WGPUTextureDimension_3D ? 0 : t->base_layer);
-  cp->tex.aspect = rg->aspect ? rg->aspect : WGPUTextureAspect_All;
+  const WGPUOrigin3D *o = &ti->origin;
+  if (o->x >= w || o->y >= h || o->z >= d)
+    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: origin (%u, %u, %u) is outside the %ux%ux%u level", cw__what, o->x,
+                   o->y, o->z, w, h, d);
+  cp->size.width = size && size->width ? size->width : w - o->x;
+  cp->size.height = size && size->height ? size->height : h - o->y;
+  cp->size.depthOrArrayLayers = size && size->depthOrArrayLayers ? size->depthOrArrayLayers : d - o->z;
+  cp->tex = *ti;
+  if (!cp->tex.aspect) cp->tex.aspect = WGPUTextureAspect_All;
   cp->tight_bpr = (cp->size.width + f->bw - 1) / f->bw * bytes;
   cp->rows = (cp->size.height + f->bh - 1) / f->bh;
   cp->layers = cp->size.depthOrArrayLayers;
+  return CW_SUCCESS;
+}
+
+/* A cw_texture region as a WebGPU copy location and size (zeros: to the
+ * edge of the level, and of the texture's layers). */
+static cw_result cw__region_copy(const struct cw__texture *t, const cw_texture_region *rg, WGPUTexelCopyTextureInfo *ti,
+                                 WGPUExtent3D *sz, const char *cw__what) {
+  cw_texture_region z = {0};
+  if (!rg) rg = &z;
+  if (rg->mip_level >= t->mip_count)
+    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: mip level %u, but the texture has %u", cw__what, rg->mip_level,
+                    t->mip_count);
+  int is3d = t->dim == WGPUTextureDimension_3D;
+  if (!is3d && rg->z >= t->layer_count)
+    return cw__fail(CW_ERROR_INVALID_VALUE, "%s: layer %u, but the texture has %u", cw__what, rg->z, t->layer_count);
+  *ti = (WGPUTexelCopyTextureInfo)WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  ti->texture = t->tex;
+  ti->mipLevel = t->base_mip + rg->mip_level;
+  ti->origin.x = rg->x;
+  ti->origin.y = rg->y;
+  ti->origin.z = rg->z + (is3d ? 0 : t->base_layer);
+  ti->aspect = rg->aspect ? rg->aspect : WGPUTextureAspect_All;
+  sz->width = rg->width;
+  sz->height = rg->height;
+  sz->depthOrArrayLayers = rg->depth ? rg->depth : is3d ? 0 : t->layer_count - rg->z;
   return CW_SUCCESS;
 }
 
@@ -6607,13 +6832,11 @@ static uint64_t cw__span(const cw__copy *cp, uint64_t bpr, uint64_t rpi) {
   return bpr * rpi * (cp->layers - 1) + bpr * (cp->rows - 1) + cp->tight_bpr;
 }
 
-cw_result cw_memcpy_to_texture(cw_texture dst, const cw_texture_region *region, const void *src,
-                                   size_t bytes_per_row, size_t rows_per_image) {
-  static const char cw__what[] = "cw_memcpy_to_texture";
-  if (!dst || !src) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: texture and source must not be NULL", cw__what);
-  cw_context *c = dst->ctx;
+static cw_result cw__copy_to(cw_context *c, const WGPUTexelCopyTextureInfo *ti, const WGPUExtent3D *size,
+                             const void *src, size_t bytes_per_row, size_t rows_per_image, const char *cw__what) {
+  if (!src) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the source must not be NULL", cw__what);
   cw__copy cp;
-  cw_result r = cw__plan_copy(dst, region, &cp, cw__what);
+  cw_result r = cw__plan_copy(ti, size, &cp, cw__what);
   if (r != CW_SUCCESS) return r;
   uint64_t bpr = bytes_per_row ? bytes_per_row : cp.tight_bpr, rpi = rows_per_image ? rows_per_image : cp.rows;
   if (bpr < cp.tight_bpr || rpi < cp.rows)
@@ -6659,13 +6882,11 @@ static void cw__on_texture_map(WGPUMapAsyncStatus s, WGPUStringView m, void *u1,
   (void)m; (void)u2;
 }
 
-cw_result cw_memcpy_from_texture(void *dst, cw_texture src, const cw_texture_region *region,
-                                     size_t bytes_per_row, size_t rows_per_image) {
-  static const char cw__what[] = "cw_memcpy_from_texture";
-  if (!dst || !src) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: destination and texture must not be NULL", cw__what);
-  cw_context *c = src->ctx;
+static cw_result cw__copy_from(cw_context *c, void *dst, const WGPUTexelCopyTextureInfo *ti, const WGPUExtent3D *size,
+                               size_t bytes_per_row, size_t rows_per_image, const char *cw__what) {
+  if (!dst) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the destination must not be NULL", cw__what);
   cw__copy cp;
-  cw_result r = cw__plan_copy(src, region, &cp, cw__what);
+  cw_result r = cw__plan_copy(ti, size, &cp, cw__what);
   if (r != CW_SUCCESS) return r;
   uint64_t bpr = bytes_per_row ? bytes_per_row : cp.tight_bpr, rpi = rows_per_image ? rows_per_image : cp.rows;
   if (bpr < cp.tight_bpr || rpi < cp.rows)
@@ -6740,8 +6961,54 @@ cw_result cw_memcpy_from_texture(void *dst, cw_texture src, const cw_texture_reg
   return r;
 }
 
+cw_result cw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size, const void *src,
+                               size_t bytes_per_row, size_t rows_per_image) {
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  CW__NEED_GPU(c, "textures");
+  return cw__copy_to(c, texture, size, src, bytes_per_row, rows_per_image, "cw_memcpy_to_texture");
+}
+
+cw_result cw_memcpy_from_texture(void *dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+                                 size_t bytes_per_row, size_t rows_per_image) {
+  cw_result r = CW_SUCCESS;
+  cw_context *c = cw__current(&r);
+  if (!c) return r;
+  CW__NEED_GPU(c, "textures");
+  return cw__copy_from(c, dst, texture, size, bytes_per_row, rows_per_image, "cw_memcpy_from_texture");
+}
+
+cw_result cw_texture_write(cw_texture dst, const cw_texture_region *region, const void *src, size_t bytes_per_row,
+                           size_t rows_per_image) {
+  static const char cw__what[] = "cw_texture_write";
+  cw_context *c = NULL;
+  struct cw__texture *t = NULL;
+  cw_result r = cw__find_texture(dst, &c, &t, cw__what);
+  if (r != CW_SUCCESS) return r;
+  WGPUTexelCopyTextureInfo ti;
+  WGPUExtent3D sz;
+  r = cw__region_copy(t, region, &ti, &sz, cw__what);
+  pthread_mutex_unlock(&c->lock);
+  return r == CW_SUCCESS ? cw__copy_to(c, &ti, &sz, src, bytes_per_row, rows_per_image, cw__what) : r;
+}
+
+cw_result cw_texture_read(void *dst, cw_texture src, const cw_texture_region *region, size_t bytes_per_row,
+                          size_t rows_per_image) {
+  static const char cw__what[] = "cw_texture_read";
+  cw_context *c = NULL;
+  struct cw__texture *t = NULL;
+  cw_result r = cw__find_texture(src, &c, &t, cw__what);
+  if (r != CW_SUCCESS) return r;
+  WGPUTexelCopyTextureInfo ti;
+  WGPUExtent3D sz;
+  r = cw__region_copy(t, region, &ti, &sz, cw__what);
+  pthread_mutex_unlock(&c->lock);
+  return r == CW_SUCCESS ? cw__copy_from(c, dst, &ti, &sz, bytes_per_row, rows_per_image, cw__what) : r;
+}
+
 /* ------------------------------------------------------------- samplers */
-cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, cw_sampler *out) {
+cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out) {
   cw_result r = CW_SUCCESS;
   cw_context *c = cw__current(&r);
   if (!c) return r;
@@ -6752,45 +7019,16 @@ cw_result cw_sampler_create(const WGPUSamplerDescriptor *desc, cw_sampler *out) 
   if (desc) d = *desc;
   if (d.lodMaxClamp == 0 && d.lodMinClamp == 0) d.lodMaxClamp = 32;
   if (!d.maxAnisotropy) d.maxAnisotropy = 1;
-  struct cw__sampler *s = calloc(1, sizeof *s);
-  if (!s) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
   pthread_mutex_lock(&c->lock);
   cw__push_scope(c);
-  s->sampler = wgpuDeviceCreateSampler(c->device, &d);
+  WGPUSampler s = wgpuDeviceCreateSampler(c->device, &d);
   r = cw__pop_scope_now(c, CW_ERROR_VALIDATION, "cw_sampler_create");
+  pthread_mutex_unlock(&c->lock);
   if (r != CW_SUCCESS) {
-    if (s->sampler) wgpuSamplerRelease(s->sampler);
-    free(s);
-    pthread_mutex_unlock(&c->lock);
+    if (s) wgpuSamplerRelease(s);
     return r;
   }
-  s->ctx = c;
-  s->type = d.compare != WGPUCompareFunction_Undefined ? WGPUSamplerBindingType_Comparison
-            : d.magFilter == WGPUFilterMode_Linear || d.minFilter == WGPUFilterMode_Linear ||
-                    d.mipmapFilter == WGPUMipmapFilterMode_Linear
-                ? WGPUSamplerBindingType_Filtering
-                : WGPUSamplerBindingType_NonFiltering;
-  s->next = c->samplers;
-  c->samplers = s;
-  pthread_mutex_unlock(&c->lock);
   *out = s;
-  return CW_SUCCESS;
-}
-
-cw_result cw_sampler_destroy(cw_sampler s) {
-  if (!s) return CW_SUCCESS;
-  cw_context *c = s->ctx;
-  pthread_mutex_lock(&c->lock);
-  struct cw__sampler **pp = &c->samplers;
-  while (*pp && *pp != s) pp = &(*pp)->next;
-  if (!*pp) {
-    pthread_mutex_unlock(&c->lock);
-    return cw__fail(CW_ERROR_INVALID_VALUE, "cw_sampler_destroy: unknown or already destroyed sampler");
-  }
-  *pp = s->next;
-  wgpuSamplerRelease(s->sampler);
-  free(s);
-  pthread_mutex_unlock(&c->lock);
   return CW_SUCCESS;
 }
 
@@ -6845,16 +7083,20 @@ static cw_result cw__pass_formats(cw_context *c, const cw_render_pass_desc *d, c
   p->samples = 0;
   for (unsigned i = 0; i < CW_MAX_COLOR_ATTACHMENTS; ++i) {
     const cw_color_attachment *a = &d->color[i];
-    if (!a->texture && !a->view) break;
+    if (!a->view) break;
+    struct cw__texture *t = cw__registry_find(c, a->view);
     uint32_t s;
-    if (a->texture) {
-      if (a->texture->ctx != c)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: color attachment %u belongs to another context", cw__what, i);
-      p->color[i] = a->texture->format;
-      s = a->texture->samples;
+    if (t) {
+      if (a->format && a->format != t->format)
+        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: color attachment %u is %s, not the format given", cw__what, i,
+                        cw__fmt_name(t->format));
+      p->color[i] = t->format;
+      s = t->samples;
     } else {
       if (!a->format)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: color attachment %u is a view without a format", cw__what, i);
+        return cw__fail(CW_ERROR_INVALID_VALUE,
+                        "%s: color attachment %u needs its format (only a cw_texture's view can leave it out)",
+                        cw__what, i);
       p->color[i] = a->format;
       s = a->sample_count ? a->sample_count : 1;
     }
@@ -6864,11 +7106,10 @@ static cw_result cw__pass_formats(cw_context *c, const cw_render_pass_desc *d, c
     p->samples = s;
     if (ca) {
       WGPURenderPassColorAttachment x = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-      x.view = a->texture ? cw__texture_view(c, a->texture, 0, WGPUTextureAspect_All, 1) : a->view;
-      if (a->texture && a->texture->dim == WGPUTextureDimension_3D) x.depthSlice = a->depth_slice;
-      else if (!a->texture && a->depth_slice) x.depthSlice = a->depth_slice;
-      if (a->resolve_texture) x.resolveTarget = cw__texture_view(c, a->resolve_texture, 0, WGPUTextureAspect_All, 1);
-      else x.resolveTarget = a->resolve_view;
+      x.view = t ? cw__texture_view(c, t, 0, WGPUTextureAspect_All, 1) : a->view;
+      if (t ? t->dim == WGPUTextureDimension_3D : a->depth_slice != 0) x.depthSlice = a->depth_slice;
+      struct cw__texture *rt = cw__registry_find(c, a->resolve_view);
+      x.resolveTarget = rt ? cw__texture_view(c, rt, 0, WGPUTextureAspect_All, 1) : a->resolve_view;
       x.loadOp = a->load_op ? a->load_op : WGPULoadOp_Clear;
       x.storeOp = a->store_op ? a->store_op : WGPUStoreOp_Store;
       x.clearValue = a->clear_value;
@@ -6879,25 +7120,30 @@ static cw_result cw__pass_formats(cw_context *c, const cw_render_pass_desc *d, c
   p->depth = WGPUTextureFormat_Undefined;
   const cw_depth_stencil_attachment *a = d->depth_stencil;
   if (a) {
+    if (!a->view) return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment has no view", cw__what);
+    struct cw__texture *t = cw__registry_find(c, a->view);
     uint32_t s;
-    if (a->texture) {
-      if (a->texture->ctx != c)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment belongs to another context", cw__what);
-      p->depth = a->texture->format;
-      s = a->texture->samples;
-    } else if (a->view) {
+    if (t) {
+      if (a->format && a->format != t->format)
+        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment is %s, not the format given", cw__what,
+                        cw__fmt_name(t->format));
+      p->depth = t->format;
+      s = t->samples;
+    } else {
       if (!a->format)
-        return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment is a view without a format", cw__what);
+        return cw__fail(CW_ERROR_INVALID_VALUE,
+                        "%s: the depth/stencil attachment needs its format (only a cw_texture's view can leave it out)",
+                        cw__what);
       p->depth = a->format;
       s = a->sample_count ? a->sample_count : 1;
-    } else return cw__fail(CW_ERROR_INVALID_VALUE, "%s: the depth/stencil attachment has no texture or view", cw__what);
+    }
     if (p->samples && s != p->samples)
       return cw__fail(CW_ERROR_INVALID_VALUE, "%s: attachments have different sample counts (%u and %u)", cw__what,
                      p->samples, s);
     p->samples = s;
     if (da) {
       WGPURenderPassDepthStencilAttachment x = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-      x.view = a->texture ? cw__texture_view(c, a->texture, 0, WGPUTextureAspect_All, 1) : a->view;
+      x.view = t ? cw__texture_view(c, t, 0, WGPUTextureAspect_All, 1) : a->view;
       if (cw__has_depth(p->depth) || !cw__format_info(p->depth)) {
         x.depthReadOnly = a->depth_read_only != 0;
         if (!a->depth_read_only) {
@@ -6968,7 +7214,9 @@ cw_result cw_render_pass_wrap(WGPURenderPassEncoder enc, const cw_render_pass_de
   *out = NULL;
   cw_render_pass *p = calloc(1, sizeof *p);
   if (!p) return cw__fail(CW_ERROR_OUT_OF_MEMORY, "out of host memory");
+  pthread_mutex_lock(&c->lock);
   r = cw__pass_formats(c, d, p, NULL, NULL, "cw_render_pass_wrap");
+  pthread_mutex_unlock(&c->lock);
   if (r != CW_SUCCESS) {
     free(p);
     return r;

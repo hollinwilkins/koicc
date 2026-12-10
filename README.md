@@ -44,8 +44,8 @@ Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
 M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 (CPU runtime), M12 (device `printf` and `assert`), M13 (link-time
-checks), M14 (inline WGSL), M15 (SIMD vector math on the host) and M16
-(single-header `cwua.h`).
+checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
+(single-header `cwua.h`) and M17 (raw WebGPU textures and samplers).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -141,11 +141,20 @@ What works:
   - render passes that CWUA begins or that wrap your own encoder.
 
   Windows and swap chains are the program's own; `cw_wait_frame()` paces a
-  render loop on the web. See `examples/basics/triangle.c`.
-- Textures and samplers in kernels and shaders (`cw_texture2d`,
-  `cw_storage_texture2d`, `cw_sampler`, ... with
-  `cw_<type>_<op>` functions), in any WebGPU format;
-  copies between textures and host or device memory.
+  render loop on the web. See `examples/basics/triangle.c` and
+  `examples/basics/triangle_raw.c`.
+- Textures and samplers in kernels and shaders, in any WebGPU format, with
+  `cw_<type>_<op>` functions. Kernels and shaders take WebGPU's own
+  `WGPUTextureView` and `WGPUSampler`, which your program creates and owns;
+  an attribute gives the WGSL type
+  (`cw_texture_type(cube, f32) WGPUTextureView env`), or a shorthand such as
+  `cw_texture2d` or `cw_sampler` does. Copies between textures and host or
+  device memory take `WGPUTexelCopyTextureInfo`. `CWUA_VALIDATE=1` names
+  the parameter a raw view or sampler doesn't fit.
+- `cw_texture`, an opt-in convenience layer: a `{texture, view}` pair that
+  CWUA creates with sensible defaults. The runtime checks its views against
+  each parameter and binds the view the parameter needs (cube, array,
+  depth-only, single mip), and render passes don't need its format.
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
 Not supported: pointers to struct fields, null pointers, pointer casts,

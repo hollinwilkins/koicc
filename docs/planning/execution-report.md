@@ -666,3 +666,55 @@ M17 is planned and the release moves to M18 (User). The full scope is in the [pl
 5. **A registry of the views `cw_texture` hands out** (Claude → User). It gives those views today's checks and named errors, and binds a view of the shape the parameter needs, such as cube or depth-only, from a cache. Raw views the program made pass through untouched.
 6. **Render-pass attachments** (User) need a format and sample count with raw views. Both can be left out for registry views.
 7. **`CWUA_VALIDATE=1`** (Claude → User) wraps bind-group creation in WebGPU error scopes, so validation errors from raw views name the kernel or shader and the parameter.
+
+## M17: Raw WebGPU textures and samplers
+
+Kernels and shaders now take `WGPUTextureView` and `WGPUSampler`. `cw_texture` is an opt-in `{texture, view}` pair on top.
+
+### Findings
+
+1. **The shorthand types were never checked against each other** (Finding). Every texture shorthand was a typedef of one handle type, so passing a `cw_texture_cube` to `cw_texture2d_load` compiled, and Tint rejected the generated WGSL. Raw types make this more likely, so the device pass now compares the argument's and parameter's texture or sampler type at every call.
+2. **A depth texture can't pair with a filtering sampler** (Finding). WebGPU only lets depth textures pair with non-filtering and comparison samplers. The old runtime got the sampler's binding type from its descriptor (nearest filtering meant non-filtering). With raw samplers it comes from the shader instead, so a plain `cw_sampler` used to sample a depth texture binds as non-filtering.
+3. **Shader-derived float filterability covers the old cases** (Finding). A float texture that is only loaded binds as unfilterable float. WebGPU accepts filterable formats and depth formats there too, so formats such as `r32float` work without the float32-filterable feature unless they're sampled with a filtering sampler.
+
+### Decisions
+
+1. **How a texture's and sampler's binding types are inferred** (Claude). The device pass's pre-pass (now `HandlePass`, which used to infer only storage access) also records which textures each sampler samples, through device-function calls.
+   - A sampler used with a depth texture is non-filtering.
+   - A float texture sampled with a filtering sampler is filterable float; every other float texture is unfilterable float.
+   - A `cw_wgsl_file` body can't be inspected, so its float textures are filterable when the function has a filtering sampler parameter.
+   - Two new parameter flags carry this, `CW__P_FILTERED` and `CW__P_NONFILTERING`, and the ABI is now 9.
+2. **Attributes** (Claude → User). Each macro passes its arguments to the attribute as one string, `"cube,f32"`, which the emitter parses. That keeps `2d` and `rgba8unorm` as plain words in the source.
+   - `cw_storage_texture_type` takes an optional access.
+   - Errors are reported for an unknown dimension, sample type, format, access or sampler kind.
+   - Errors are also reported for an attribute on a parameter that already has a shorthand type, for an attribute on the wrong raw type or on a non-handle, and for a declared access the code exceeds.
+3. **API** (Claude).
+   - `cw_texture_wrap`, `cw_texture_get_texture`, `cw_texture_get_format` and `cw_sampler_destroy` are gone. The program uses the struct's fields and `wgpuSamplerRelease`.
+   - `cw_memcpy_to_texture` and `cw_memcpy_from_texture` take a `WGPUTexelCopyTextureInfo` and an optional `WGPUExtent3D`, in which zeros mean "to the edge", sized with `wgpuTextureGet*`. An unset aspect means "all".
+   - `cw_texture_write` and `cw_texture_read` keep the region form, relative to a `cw_texture_view`'s first level and layer.
+   - The colour and depth attachments lose `texture` and `resolve_texture`.
+4. **Registry** (Claude → User): an open-addressing hash table in the context, from a `cw_texture`'s view to its record.
+   - A `cw_texture`'s own view covers all of its mip levels and layers, and is 2D-array when it has more than one layer.
+   - At a launch or draw, a recorded view gets the old checks and is replaced by a cached view of the parameter's dimension and aspect, with a single mip level for storage textures.
+   - In a render pass, a recorded view gets a single level and layer, and the attachment's format and sample count come from the record.
+   - Functions given a `cw_texture` that isn't recorded, such as a raw pair or one already destroyed, fail with "not a cw_texture of the current context".
+   - `cw_render_pass_wrap` now takes the context lock, since it reads the registry.
+5. **`CWUA_VALIDATE=1`** (Claude → User).
+   - The context reads it when created.
+   - Each texture and sampler argument is bound alone, in a one-entry bind group inside an error scope, and the runtime waits for the result.
+   - The error reads like "kernel probe: texture argument 't': …".
+   - It is slow, being meant for debugging, and it checks `cw_texture` views as well.
+6. **Examples** (Claude): `triangle.c` uses `cw_texture`, and the new `triangle_raw.c` draws the same image with WebGPU objects only.
+
+Tests:
+- New in `textures.c`:
+  - raw objects for everything, with the raw and shorthand spellings mixed in one kernel;
+  - a cube bound from a 6-layer `cw_texture`;
+  - the depth and stencil aspects of one depth-stencil `cw_texture`;
+  - `r32float` sampled with a non-filtering sampler, in both spellings, and with a filtering one, which needs float32-filterable;
+  - a comparison sampler in a filtering slot, reported by WebGPU at the next synchronization;
+  - `CWUA_VALIDATE=1` naming the parameter;
+  - `cw_texture` functions rejecting raw views.
+- New in `graphics.c`: `test_graphics_raw`, which draws with a raw target, texture and sampler, and needs the raw view's format.
+- New in `tests/errors/graphics.c`: the attribute and type-mismatch errors.
+- All 89 CTest tests pass, including both browsers. The generators still reproduce `cwua.h` byte for byte.

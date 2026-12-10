@@ -155,7 +155,7 @@ void test_vformats(void) {
   cw_texture t;
   OK(cw_texture_create(&(cw_texture_desc){.width = 1, .height = 1, .format = WGPUTextureFormat_R8Unorm}, &t));
   cw_render_pass *pass;
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = t}}}, &pass));
+  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = t.view}}}, &pass));
   OK(cw_draw(pass, vf_vs, vf_fs,
                cw_draw_config(.vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}), (dv),
                (out)));
@@ -178,7 +178,7 @@ void test_vformats(void) {
   OK(cw_malloc((void **)&dv10, sizeof v10));
   OK(cw_memcpy(dv10, &v10, sizeof v10));
   OK(cw_memset(out, 0, sizeof got));
-  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = t}}}, &pass));
+  OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.view = t.view}}}, &pass));
   cw_result r10 = cw_draw(pass, vs10, fs10,
                               cw_draw_config(.vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}),
                               (dv10), (out));

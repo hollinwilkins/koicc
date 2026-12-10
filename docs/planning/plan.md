@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M16 are planned and built. M17 is planned, not built. M18 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M17 are planned and built. M18 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -504,7 +504,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
     - `cw_storage_texture_type(dim, format)` or `cw_storage_texture_type(dim, format, access)`. Without `access`, it is inferred from the uses, as today (Claude).
     - `cw_sampler_type(filtering | nonfiltering | comparison)`. A sampler parameter without the attribute is a filtering sampler.
   - A `WGPUTextureView` parameter without `cw_texture_type` or `cw_storage_texture_type` is a compile error (Claude → User), since CWUA can't guess a texture's dimension.
-  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(cw_get_device(), …)`) and releases them. Destroying the context doesn't touch them. `cw_texture_wrap`, `cw_texture_get_texture` and the context's texture list go.
+  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(cw_context_get_device(cw_get_context()), …)`) and releases them. Destroying the context doesn't touch them. `cw_texture_wrap`, `cw_texture_get_texture` and the context's texture list go.
   - Copies take WebGPU's types: `cw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *dst, const WGPUExtent3D *size, const void *src, …)` and `cw_memcpy_from_texture`. CWUA still infers whether the pointer is host or device memory, and reads into host memory block, as with `cw_memcpy` (Claude).
   - Render-pass attachments take a `WGPUTextureView` with its format and sample count (User). The `texture` field of `cw_color_attachment` goes.
 - **Layouts without queries** (Claude). WebGPU can't report a view's format or dimension, or a sampler's type, so bind group layouts come from the shader:
@@ -515,7 +515,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 - **High-level API, opt-in** (User; shape Claude → User):
   - `cw_texture` is a value struct with public raw handles: `typedef struct cw_texture { WGPUTexture texture; WGPUTextureView view; } cw_texture;`. The program passes `tex.view` to kernels, shaders and render passes, and `tex.texture` to WebGPU.
   - `cw_texture_create(&desc, &tex)` keeps today's defaults (usage flags, mip and layer counts, format features). `cw_texture_view` (mip levels, layers, format) returns another `cw_texture` sharing the storage. `cw_texture_destroy` releases both handles.
-  - Whole-region copies to and from a `cw_texture` stay as simple as today's (Claude, Tentative: names such as `cw_texture_write` and `cw_texture_read`).
+  - Copies to and from a `cw_texture` stay as simple as before: `cw_texture_write` and `cw_texture_read` take an optional region relative to the texture's first mip level and layer (Claude).
   - Typedef shorthands name the WGSL type, as today: `cw_texture2d`, `cw_itexture2d`, `cw_depth_texture_cube`, `cw_storage_texture2d` with `__texture_format__`, `cw_sampler`, `cw_sampler_comparison`, plus a new `cw_sampler_nonfiltering` (User). Each is a `WGPUTextureView` or `WGPUSampler` with the matching attribute, so one kernel can mix both spellings (User).
   - `cw_sampler_create` returns a `WGPUSampler` with CWUA's defaults (a zero `lodMaxClamp` means 32, a zero `maxAnisotropy` means 1). Samplers need no other high-level object (Claude).
 - **The registry** (Claude → User) is how the high-level API works, and programs never see it. The runtime records every view that a `cw_texture` hands out, with its texture's metadata, and removes the record when it releases the view, so a reused pointer can't match a stale record. When a recorded view is an argument:
@@ -922,7 +922,7 @@ cw_draw(pass, vs, fs, cw_draw_config(.vertex_count = 3), (vs args), (fs args));
 #### Render passes
 
 Both forms (Claude → User):
-- `cw_render_pass_begin(desc)` begins a pass on CWUA textures or any `WGPUTextureView` (with its format), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `cw_render_pass_end` submits it without waiting.
+- `cw_render_pass_begin(desc)` begins a pass on texture views (with their formats, which a `cw_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `cw_render_pass_end` submits it without waiting.
 - `cw_render_pass_wrap(encoder, desc)` draws into a render pass the program began itself.
 
 `cw_wait_frame()` lives in `cwua.h` (Claude → User). On the web it waits for the next animation frame, so a render loop can be a plain loop in `main` under JSPI ([Frame loops](#frame-loops)). Natively it returns at once, because presenting already paces frames.
@@ -930,11 +930,10 @@ Both forms (Claude → User):
 #### Textures and samplers
 
 - **Every WebGPU texture format** (User; the texture design otherwise Claude → User). Formats that need a device feature fail with `CW_ERROR_UNSUPPORTED` without it. `cw_init_default` requests every format feature the adapter offers (Claude).
-- **Handle types** name the WGSL type: `cw_texture2d` and the other dimensions (`i`/`u` prefixes for integer textures), `cw_depth_texture*`, `cw_storage_texture*` with `__texture_format__(rgba8unorm)` on the parameter, `cw_sampler` and `cw_sampler_comparison`. On the host they are all `cw_texture` or `cw_sampler`, checked at launch against the parameter.
-- **Functions** are `cw_<type>_<op>` with WGSL's semantics (`cw_texture2d_sample`, `cw_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude).
+- **Parameter types** (M17) are WebGPU's `WGPUTextureView` and `WGPUSampler`, with an attribute giving the WGSL type (`cw_texture_type`, `cw_storage_texture_type`, `cw_sampler_type`), or a shorthand that means the same: `cw_texture2d` and the other dimensions (`i`/`u` prefixes for integer textures), `cw_depth_texture*`, `cw_storage_texture*` with `__texture_format__(rgba8unorm)` on the parameter, `cw_sampler`, `cw_sampler_nonfiltering` and `cw_sampler_comparison`. Bind group layouts come from the shader, since WebGPU can't report a view's or sampler's type ([M17](#m17-raw-webgpu-textures-and-samplers)).
+- **Functions** are `cw_<type>_<op>` with WGSL's semantics (`cw_texture2d_sample`, `cw_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude). Passing a texture or sampler of another type is a compile error, since all the spellings are one C type.
 - **Handles cannot be stored or copied.** They are passed by name to kernels, shaders and device functions (Claude).
-- **Host API:** `cw_texture_create`, `_wrap`, `_view` (mip levels, layers, format) and `_destroy`; `cw_memcpy_to_texture` and `cw_memcpy_from_texture` from host or device memory; `cw_sampler_create` taking a `WGPUSamplerDescriptor`.
-- **M17 replaces this host side** with raw `WGPUTextureView` and `WGPUSampler` arguments and an opt-in `cw_texture` built on them ([M17](#m17-raw-webgpu-textures-and-samplers)).
+- **Host API** (M17): the program creates and releases textures, views and samplers with WebGPU; `cw_memcpy_to_texture` and `cw_memcpy_from_texture` copy between a `WGPUTexelCopyTextureInfo` and host or device memory; `cw_sampler_create` makes a `WGPUSampler` with CWUA's defaults. The opt-in `cw_texture` (`cw_texture_create`, `_view`, `_destroy`, `_write`, `_read`) is a `{texture, view}` pair whose views the runtime checks and reshapes per parameter.
 
 #### Graphics bindings
 
