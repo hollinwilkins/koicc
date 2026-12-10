@@ -516,7 +516,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   //    real object rather than our temporary one.
   // WebGPU headers: Dawn's natively, emdawnwebgpu's under Emscripten.
   // Emscripten's Clang has no _Float16 for wasm32; native __fp16 gives
-  // cw_half the same arithmetic (and device-only code using it compiles).
+  // cw_f16 the same arithmetic (and device-only code using it compiles).
   const Args nativeHalf = {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns",
                            "-D__CW_NATIVE_FP16__"};
   Args host = {tc.cc, "-I", cfg.include};

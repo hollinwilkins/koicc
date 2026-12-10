@@ -45,19 +45,19 @@ static int ri(void) {
 }
 
 #ifdef CW_HAVE_FLOAT16
-static cw_half rh(void) { /* mostly ordinary f16 values, some special ones */
+static cw_f16 rh(void) { /* mostly ordinary f16 values, some special ones */
   static const float sp[] = {0.0f, -0.0f, 1.0f, -1.0f, INFINITY, -INFINITY, NAN, 6e-8f, -6e-8f, 65504.0f, 1e-3f};
   uint32_t r = next();
-  if (r % 8 == 0) return (cw_half)sp[(r >> 3) % (sizeof sp / sizeof *sp)];
-  return (cw_half)(((float)(int)(next() % 2001) - 1000.0f) / (float)(1 + next() % 100));
+  if (r % 8 == 0) return (cw_f16)sp[(r >> 3) % (sizeof sp / sizeof *sp)];
+  return (cw_f16)(((float)(int)(next() % 2001) - 1000.0f) / (float)(1 + next() % 100));
 }
-static void puth(cw_half h) { putf((float)h); }
+static void puth(cw_f16 h) { putf((float)h); }
 #define H2(a) puth(a.x), puth(a.y)
 #define H3(a) puth(a.x), puth(a.y), puth(a.z)
 #define H4(a) puth(a.x), puth(a.y), puth(a.z), puth(a.w)
-#define RH2() cw_half2_make(rh(), rh())
-#define RH3() cw_half3_make(rh(), rh(), rh())
-#define RH4() cw_half4_make(rh(), rh(), rh(), rh())
+#define RH2() cw_f16_2_make(rh(), rh())
+#define RH3() cw_f16_3_make(rh(), rh(), rh())
+#define RH4() cw_f16_4_make(rh(), rh(), rh(), rh())
 #endif
 
 #define F2(a) putf(a.x), putf(a.y)
@@ -67,15 +67,15 @@ static void puth(cw_half h) { putf((float)h); }
 #define I3(a) puti((int)a.x), puti((int)a.y), puti((int)a.z)
 #define I4(a) puti((int)a.x), puti((int)a.y), puti((int)a.z), puti((int)a.w)
 
-#define RF2() cw_float2_make(rf(), rf())
-#define RF3() cw_float3_make(rf(), rf(), rf())
-#define RF4() cw_float4_make(rf(), rf(), rf(), rf())
-#define RI2() cw_int2_make(ri(), ri())
-#define RI3() cw_int3_make(ri(), ri(), ri())
-#define RI4() cw_int4_make(ri(), ri(), ri(), ri())
-#define RU2() cw_uint2_make((unsigned)ri(), (unsigned)ri())
-#define RU3() cw_uint3_make((unsigned)ri(), (unsigned)ri(), (unsigned)ri())
-#define RU4() cw_uint4_make((unsigned)ri(), (unsigned)ri(), (unsigned)ri(), (unsigned)ri())
+#define RF2() cw_f32_2_make(rf(), rf())
+#define RF3() cw_f32_3_make(rf(), rf(), rf())
+#define RF4() cw_f32_4_make(rf(), rf(), rf(), rf())
+#define RI2() cw_i32_2_make(ri(), ri())
+#define RI3() cw_i32_3_make(ri(), ri(), ri())
+#define RI4() cw_i32_4_make(ri(), ri(), ri(), ri())
+#define RU2() cw_u32_2_make((unsigned)ri(), (unsigned)ri())
+#define RU3() cw_u32_3_make((unsigned)ri(), (unsigned)ri(), (unsigned)ri())
+#define RU4() cw_u32_4_make((unsigned)ri(), (unsigned)ri(), (unsigned)ri(), (unsigned)ri())
 
 enum { N = 400 };
 
@@ -91,7 +91,7 @@ enum { N = 400 };
   mark(#T " clamp"); for (int i = 0; i < N; ++i) { T a = R(), b = R(), c = R(); P(T##_clamp(a, b, c)); }
 
 #define FLOATS(T, R, P) FLOATLIKE(T, R, P, putf, float, rf)
-#define HALVES(T, R, P) FLOATLIKE(T, R, P, puth, cw_half, rh)
+#define HALVES(T, R, P) FLOATLIKE(T, R, P, puth, cw_f16, rh)
 #define FLOATLIKE(T, R, P, PS, S, RS)                                                        \
   COMMON(T, R, P, PS, S, RS())                                                                \
   mark(#T " div"); for (int i = 0; i < N; ++i) { T a = R(), b = R(); P(T##_div(a, b)); }    \
@@ -109,26 +109,26 @@ enum { N = 400 };
 #define UINTS(T, R, P) COMMON(T, R, P, puti, unsigned, (unsigned)ri())
 
 #define MATS(n, RV, P)                                                                                   \
-  mark("cw_float" #n "x" #n " mul_float" #n);                                                           \
-  for (int i = 0; i < N; ++i) { cw_float##n##x##n m; for (int k = 0; k < n; ++k) m.c[k] = RV();        \
-    P(cw_float##n##x##n##_mul_float##n(m, RV())); }                                                     \
-  mark("cw_float" #n "x" #n " mul");                                                                    \
-  for (int i = 0; i < N; ++i) { cw_float##n##x##n a, b; for (int k = 0; k < n; ++k) a.c[k] = RV(), b.c[k] = RV(); \
-    cw_float##n##x##n r = cw_float##n##x##n##_mul(a, b); for (int k = 0; k < n; ++k) P(r.c[k]); }      \
-  mark("cw_float" #n "x" #n " transpose");                                                              \
-  for (int i = 0; i < N; ++i) { cw_float##n##x##n a; for (int k = 0; k < n; ++k) a.c[k] = RV();        \
-    cw_float##n##x##n r = cw_float##n##x##n##_transpose(a); for (int k = 0; k < n; ++k) P(r.c[k]); }
+  mark("cw_f32_" #n "x" #n " mul_f32_" #n);                                                           \
+  for (int i = 0; i < N; ++i) { cw_f32_##n##x##n m; for (int k = 0; k < n; ++k) m.c[k] = RV();        \
+    P(cw_f32_##n##x##n##_mul_f32_##n(m, RV())); }                                                     \
+  mark("cw_f32_" #n "x" #n " mul");                                                                    \
+  for (int i = 0; i < N; ++i) { cw_f32_##n##x##n a, b; for (int k = 0; k < n; ++k) a.c[k] = RV(), b.c[k] = RV(); \
+    cw_f32_##n##x##n r = cw_f32_##n##x##n##_mul(a, b); for (int k = 0; k < n; ++k) P(r.c[k]); }      \
+  mark("cw_f32_" #n "x" #n " transpose");                                                              \
+  for (int i = 0; i < N; ++i) { cw_f32_##n##x##n a; for (int k = 0; k < n; ++k) a.c[k] = RV();        \
+    cw_f32_##n##x##n r = cw_f32_##n##x##n##_transpose(a); for (int k = 0; k < n; ++k) P(r.c[k]); }
 
 const char *OPS(unsigned char *out, size_t *len, cw__simd_mark *marks, unsigned *nmarks) {
   out_ = out, len_ = 0, marks_ = marks, nmarks_ = 0, rng = 12345;
-  FLOATS(cw_float2, RF2, F2) FLOATS(cw_float3, RF3, F3) FLOATS(cw_float4, RF4, F4)
-  mark("cw_float3 cross"); for (int i = 0; i < N; ++i) { cw_float3 a = RF3(), b = RF3(); F3(cw_float3_cross(a, b)); }
-  INTS(cw_int2, RI2, I2) INTS(cw_int3, RI3, I3) INTS(cw_int4, RI4, I4)
-  UINTS(cw_uint2, RU2, I2) UINTS(cw_uint3, RU3, I3) UINTS(cw_uint4, RU4, I4)
+  FLOATS(cw_f32_2, RF2, F2) FLOATS(cw_f32_3, RF3, F3) FLOATS(cw_f32_4, RF4, F4)
+  mark("cw_f32_3 cross"); for (int i = 0; i < N; ++i) { cw_f32_3 a = RF3(), b = RF3(); F3(cw_f32_3_cross(a, b)); }
+  INTS(cw_i32_2, RI2, I2) INTS(cw_i32_3, RI3, I3) INTS(cw_i32_4, RI4, I4)
+  UINTS(cw_u32_2, RU2, I2) UINTS(cw_u32_3, RU3, I3) UINTS(cw_u32_4, RU4, I4)
   MATS(2, RF2, F2) MATS(3, RF3, F3) MATS(4, RF4, F4)
 #ifdef CW_HAVE_FLOAT16
-  HALVES(cw_half2, RH2, H2) HALVES(cw_half3, RH3, H3) HALVES(cw_half4, RH4, H4)
-  mark("cw_half3 cross"); for (int i = 0; i < N; ++i) { cw_half3 a = RH3(), b = RH3(); H3(cw_half3_cross(a, b)); }
+  HALVES(cw_f16_2, RH2, H2) HALVES(cw_f16_3, RH3, H3) HALVES(cw_f16_4, RH4, H4)
+  mark("cw_f16_3 cross"); for (int i = 0; i < N; ++i) { cw_f16_3 a = RH3(), b = RH3(); H3(cw_f16_3_cross(a, b)); }
 #endif
   mark("end");
   *len = len_;

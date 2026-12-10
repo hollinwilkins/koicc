@@ -391,13 +391,13 @@ def cmd_linkcheck(a):
     link_fails([obj("m_a.c")], "device function 'nowhere' is called here", "m_a.c:3:", "m_a.c:2:")
 
     # Shaders from two files drawn together with different varyings.
-    va = "typedef struct { cw_float4 pos __position__; cw_float2 uv; } VA;\n"
+    va = "typedef struct { cw_f32_4 pos __position__; cw_f32_2 uv; } VA;\n"
     write("v_vs.c", "#include <cwua.h>\n" + va + "__vertex__ VA vs(void) {\n  VA o;\n"
-          "  o.pos = cw_float4_make(0, 0, 0, 1);\n  o.uv = cw_float2_make(0, 0);\n  return o;\n}\n")
+          "  o.pos = cw_f32_4_make(0, 0, 0, 1);\n  o.uv = cw_f32_2_make(0, 0);\n  return o;\n}\n")
     # main sees a different VA from the one vs was compiled with: C cannot tell.
     write("v_main.c", "#include <cwua.h>\n"
-          "typedef struct { cw_float4 pos __position__; cw_float3 color; } VA;\n__vertex__ VA vs(void);\n"
-          "\n__fragment__ cw_float4 fs(VA in) { return cw_float4_make(in.color.x, 0, 0, 1); }\n"
+          "typedef struct { cw_f32_4 pos __position__; cw_f32_3 color; } VA;\n__vertex__ VA vs(void);\n"
+          "\n__fragment__ cw_f32_4 fs(VA in) { return cw_f32_4_make(in.color.x, 0, 0, 1); }\n"
           "int main(void) {\n  cw_render_pass *p = 0;\n"
           "  return cw_draw(p, vs, fs, cw_draw_config(.vertex_count = 3), (), ()) == CW_SUCCESS;\n}\n")
     link_fails([obj("v_vs.c"), obj("v_main.c")], "vertex shader 'vs' and fragment shader 'fs' are drawn together",

@@ -268,7 +268,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 - Expression linearization, `switch`, constant folding, control-flow lowering, return-path handling ([Expressions and control flow](#expressions-and-control-flow)).
 - Structs, with layout verified against the host and WGSL layout attributes emitted ([Struct layout](#struct-layout)).
 - CWUA vector and matrix types (User) ([Vector and matrix types](#vector-and-matrix-types)).
-- f16 / `cw_half` (User) ([Half precision](#half-precision)).
+- f16 / `cw_f16` (User) ([Half precision](#half-precision)).
 - Workgroup memory, barriers, all built-ins ([Globals, workgroup memory and built-ins](#globals-workgroup-memory-and-built-ins)).
 - Build-time WGSL validation with Tint linked into `cwua-device` (User), with errors mapped to C source lines ([Validation and diagnostics](#validation-and-diagnostics)).
 
@@ -456,7 +456,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 ### M15: SIMD vector math on the host
 
-**Goal:** the vector and matrix types and functions of `<cwua/vec.h>` (`cw_float4`, `cw_float4x4`, ...) use SIMD instructions in host code where the target has them, on x86, ARM and WebAssembly, with a scalar fallback everywhere else (User).
+**Goal:** the vector and matrix types and functions of `<cwua/vec.h>` (`cw_f32_4`, `cw_f32_4x4`, ...) use SIMD instructions in host code where the target has them, on x86, ARM and WebAssembly, with a scalar fallback everywhere else (User).
 
 **Scope**
 
@@ -719,10 +719,10 @@ The translation rules are in [R2](../research/r2-ast-to-wgsl.md). This section r
 
 #### Vector and matrix types
 
-CWUA defines its own vector and matrix types, with the same alignment and usage on host and device (User). Examples: `cw_float2/3/4`, `cw_int2/3/4`, `cw_uint2/3/4`, `cw_half2/4`, `cw_float4x4`.
+CWUA defines its own vector and matrix types, with the same alignment and usage on host and device (User). Examples: `cw_f32_2/3/4`, `cw_i32_2/3/4`, `cw_u32_2/3/4`, `cw_f16_2/4`, `cw_f32_4x4`.
 
 - They are plain C structs, so any host compiler accepts them.
-- `_Alignas` on the C side gives them WGSL's layout: `cw_float3` has alignment 16, like `vec3<f32>`.
+- `_Alignas` on the C side gives them WGSL's layout: `cw_f32_3` has alignment 16, like `vec3<f32>`.
 - The device pass maps them to WGSL `vecN` and `matCxR`.
 - Operations come in both forms (User): typed functions (`cw_dot3(a, b)`, `cw_add4(a, b)`) and type-generic `_Generic` macros over them (`cw_dot(a, b)`, `cw_add(a, b)`).
 
@@ -731,7 +731,7 @@ CWUA defines its own vector and matrix types, with the same alignment and usage 
 f16 is supported (User):
 
 - **Device:** WGSL `f16` with `enable f16;`. The runtime checks the adapter's `shader-f16` feature and reports an error if a kernel needs f16 and the device lacks it.
-- **Host:** at minimum, users must be able to define and store f16 values. `cw_half` is `_Float16` where the host compiler supports it (gcc ≥ 12 and Clang on x86_64, emscripten on wasm32). Otherwise it is 16-bit storage with conversion functions. Full CPU arithmetic is not required.
+- **Host:** at minimum, users must be able to define and store f16 values. `cw_f16` is `_Float16` where the host compiler supports it (gcc ≥ 12 and Clang on x86_64, emscripten on wasm32). Otherwise it is 16-bit storage with conversion functions. Full CPU arithmetic is not required.
 - `array<f16>` stores don't race the way byte stores do ([Byte and 16-bit data](#byte-and-16-bit-data)), because each f16 element is its own memory location in WGSL.
 
 #### Expressions and control flow
@@ -787,7 +787,7 @@ WGSL buffers can only be written a 32-bit word at a time. A byte store is a read
 
 - **Byte and 16-bit loads** are allowed. They are extracted from words.
 - **Plain byte and 16-bit stores are compile errors** that explain the race and offer two fixes:
-  - **packed stores** through a whole-word type such as `cw_uchar4`: fast and race-free;
+  - **packed stores** through a whole-word type such as `cw_u8_4`: fast and race-free;
   - **explicit atomic stores** through `_Atomic unsigned char *` / `_Atomic unsigned short *` ([Atomics](#atomics)): correct, but slower, and they make the whole binding atomic.
 
 #### Atomics
@@ -828,7 +828,7 @@ Shaders are C functions like kernels, and a draw is a host call like a launch. T
 
 #### Shaders and varyings
 
-- `__vertex__` returns its output: a `cw_float4` clip-space position, or a struct of varyings with one `cw_float4` field marked `__position__` (Claude → User).
+- `__vertex__` returns its output: a `cw_f32_4` clip-space position, or a struct of varyings with one `cw_f32_4` field marked `__position__` (Claude → User).
 - The first parameter of a `__fragment__` function is its input, of the vertex shader's return type (Claude → User). It returns a scalar or vector for color target 0, a struct with one field per target, or `void`.
 - Field attributes (Claude → User): `__flat__`, `__linear__`, `__perspective__`, `__centroid__`, `__sample__`, `__invariant__`, and for fragment outputs `__frag_depth__` and `__sample_mask__`. Integer fields are always flat. Locations are assigned in field order.
 - Other parameters are as for kernels: pointers, values, textures and samplers. Vertex shaders cannot write memory, so their pointers must point to const (Claude).
@@ -839,7 +839,7 @@ Shaders are C functions like kernels, and a draw is a host call like a launch. T
 Both hardware vertex attributes and storage-buffer vertex pulling (User: attributes in M7, not later).
 
 - **Attribute records** are pointer parameters: `__vertex__ const Vertex *v` (per vertex) and `__instance__ const Inst *i` (per instance) (names: User; pointer form: Claude → User). The host passes a device pointer to an array of records. In the shader the pointer refers to the current record: `v->pos`; indexing it is an error.
-- **Each field is an attribute**, with the vertex format of its type: 32-bit scalars and vectors, `cw_half2`/`cw_half4`, matrices (one attribute per column) and the packed types (Claude → User).
+- **Each field is an attribute**, with the vertex format of its type: 32-bit scalars and vectors, `cw_f16_2`/`cw_f16_4`, matrices (one attribute per column) and the packed types (Claude → User).
 - **Other formats** (Claude → User: "type macro + unpack"):
   - `cw_vertex_field(unorm8x4) color;` declares a field of any of the 42 WebGPU vertex formats, with a storage type of the format's size (`cw_vertex_unorm8x4`). `cw_vertex_unpack(v->color)` reads it, converted by the GPU in a shader and by the same C conversion on the host (Claude, during execution; see the execution report).
   - The packed wrappers `cw_unorm8x4`, `cw_snorm8x4`, `cw_unorm16x2/x4`, `cw_snorm16x2/x4` and `cw_unorm10_10_10_2` are usable anywhere, buffers included, with `_pack` and `_unpack` functions.

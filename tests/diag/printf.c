@@ -19,11 +19,11 @@ void k_bad(int *p, const char *s, float f, double d) { // expected-error {{'doub
   p[1] = (assert(f > 0), 1);         // allowed: the comma's left side is a statement
 }
 
-typedef struct { cw_float4 pos __position__; } Pos;
+typedef struct { cw_f32_4 pos __position__; } Pos;
 __device__ static void helper(void) { printf("hi\n"); }
 __vertex__ Pos vs_print(void) { // expected-error {{vertex shader 'vs_print' uses printf or assert}}
   helper();
   Pos o;
-  o.pos = cw_float4_make(0, 0, 0, 1);
+  o.pos = cw_f32_4_make(0, 0, 0, 1);
   return o;
 }

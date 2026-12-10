@@ -112,10 +112,10 @@ typedef unsigned cw_size;
 #else
 #  define CW__BUILTIN extern _Thread_local const
 #endif
-CW__BUILTIN cw_uint3 __cw_builtin_global_id;
-CW__BUILTIN cw_uint3 __cw_builtin_local_id;
-CW__BUILTIN cw_uint3 __cw_builtin_workgroup_id;
-CW__BUILTIN cw_uint3 __cw_builtin_num_workgroups;
+CW__BUILTIN cw_u32_3 __cw_builtin_global_id;
+CW__BUILTIN cw_u32_3 __cw_builtin_local_id;
+CW__BUILTIN cw_u32_3 __cw_builtin_workgroup_id;
+CW__BUILTIN cw_u32_3 __cw_builtin_num_workgroups;
 CW__BUILTIN unsigned __cw_builtin_local_index;
 #define cw_global_id     __cw_builtin_global_id      /* workgroup_id * size + local_id */
 #define cw_local_id      __cw_builtin_local_id       /* position within the workgroup */
@@ -125,7 +125,7 @@ CW__BUILTIN unsigned __cw_builtin_local_index;
 /* Graphics built-ins: vertex shaders, and fragment shaders. */
 CW__BUILTIN unsigned __cw_builtin_vertex_index;
 CW__BUILTIN unsigned __cw_builtin_instance_index;
-CW__BUILTIN cw_float4 __cw_builtin_frag_coord;
+CW__BUILTIN cw_f32_4 __cw_builtin_frag_coord;
 CW__BUILTIN _Bool __cw_builtin_front_facing;
 CW__BUILTIN unsigned __cw_builtin_sample_index;
 CW__BUILTIN unsigned __cw_builtin_sample_mask;
@@ -211,7 +211,7 @@ const char *cw_result_name(cw_result r);
  * (cw_device_synchronize, a device-to-host cw_memcpy, cw_event_wait), in
  * the order the records were written. Conversions: %d %i %u %x %X %o %c with
  * int-sized or smaller values (h and hh allowed), %f %e %g %a and their
- * capitals with float or cw_half values, %p with arena pointers (printing
+ * capitals with float or cw_f16 values, %p with arena pointers (printing
  * the device address), %s with string literals only, and %%; flags, widths
  * and precisions, but not '*'. printf returns nothing usable on the device.
  * When the buffer is full, records are dropped and the runtime reports how
@@ -376,7 +376,7 @@ cw_result cw_memset(void *dptr, int value, size_t n);
  * from one arena to another, and null is allowed.
  *
  * Each arena is its own binding of array<u32>: every access is one or more
- * 32-bit words, so stores of single bytes, 16-bit values, a lone cw_half
+ * 32-bit words, so stores of single bytes, 16-bit values, a lone cw_f16
  * and matrices are errors, as are atomics (use cw_arena_allocator or a
  * typed buffer). A kernel can take any number of arenas.
  *
@@ -449,13 +449,13 @@ cw_result cw__take_launch_result(void);
 /* ------------------------------------------------------------- graphics */
 /*
  * Shaders. A __vertex__ function returns the vertex shader's output: a
- * cw_float4 clip-space position, or a struct ("varyings") with one
- * cw_float4 field marked __position__ and other fields that are
+ * cw_f32_4 clip-space position, or a struct ("varyings") with one
+ * cw_f32_4 field marked __position__ and other fields that are
  * interpolated for the fragment shader:
  *
  *   typedef struct {
- *     cw_float4 pos __position__;
- *     cw_float2 uv;                 (perspective-correct by default)
+ *     cw_f32_4 pos __position__;
+ *     cw_f32_2 uv;                 (perspective-correct by default)
  *     int id __flat__;                (integers are always flat)
  *   } Varyings;
  *
@@ -465,7 +465,7 @@ cw_result cw__take_launch_result(void);
  * The first parameter of a __fragment__ function is its input: the vertex
  * shader's return type. In it, the __position__ field holds the fragment's
  * framebuffer position (cw_frag_coord). The fragment shader returns a
- * cw_float4 (or int/unsigned vector) for color target 0, a struct with one
+ * cw_f32_4 (or int/unsigned vector) for color target 0, a struct with one
  * field per color target in order, or void. Fields marked __frag_depth__
  * (float) and __sample_mask__ (unsigned) write depth and coverage instead.
  *

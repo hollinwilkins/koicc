@@ -51,14 +51,14 @@ What works:
 - `cwuacc` as a `cc` replacement: compile, link, multiple sources,
   dependency files (`-MD`), response files, `-E`/`-S`, static libraries of
   device functions, `CC=cwuacc make`.
-- The device language: `int`, `unsigned`, `float`, `cw_half`, enums,
+- The device language: `int`, `unsigned`, `float`, `cw_f16`, enums,
   structs and arrays; `char` and `short` locals, parameters and return values
   (wrapping as in C); `cw_size` and `cw_ptrdiff`, 32-bit on both sides; all operators, including side effects inside
   expressions; `if`, loops, `switch`; constants; device functions calling
   each other across files; `__host__ __device__` functions.
-- Vector and matrix types (`cw_float4`, `cw_int3`, `cw_float4x4`,
+- Vector and matrix types (`cw_f32_4`, `cw_i32_3`, `cw_f32_4x4`,
   ... in `<cwua/vec.h>`) with the same layout on host and device, and
-  operations as typed functions, `cw_<type>_<op>` (`cw_float4_dot`), and
+  operations as typed functions, `cw_<type>_<op>` (`cw_f32_4_dot`), and
   generic macros (`cw_dot(a, b)`). In host code they use SIMD instructions
   (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`;
   half vectors with x86 F16C or AArch64, natively with its FP16 extension)
@@ -105,8 +105,8 @@ What works:
   binding)` binds a parameter where you choose, for example to share bind
   groups with your own pipelines. See "inline WGSL" in `cwua.h`.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
-  writes through the packed types `cw_uchar4`, `cw_char4`,
-  `cw_ushort2`, `cw_short2` (GPU memory is written in 32-bit words).
+  writes through the packed types `cw_u8_4`, `cw_i8_4`,
+  `cw_u16_2`, `cw_i16_2` (GPU memory is written in 32-bit words).
 - Atomics: C11 `<stdatomic.h>` on `_Atomic int` and `_Atomic unsigned` in
   buffers and workgroup memory, `memory_order_relaxed`, plus
   `cw_atomic_fetch_min/max_explicit`; byte and 16-bit atomic loads and
@@ -153,7 +153,7 @@ arenas; orders other than relaxed for atomics; and textures or samplers
 stored in variables. Anything unsupported
 is a compile error, never silently mistranslated.
 
-Half precision (`cw_half`) needs the GPU's shader-f16 feature, and host
+Half precision (`cw_f16`) needs the GPU's shader-f16 feature, and host
 arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.
 
 ## Building CWUA

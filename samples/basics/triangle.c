@@ -8,36 +8,36 @@
 #define H 256
 
 typedef struct {
-  cw_float2 pos;
-  cw_float2 uv;
+  cw_f32_2 pos;
+  cw_f32_2 uv;
   cw_vertex_field(unorm8x4) color; /* 4 bytes, converted by the GPU */
 } Vertex;
 
 typedef struct {
-  cw_float4 pos __position__; /* clip-space position */
-  cw_float2 uv;               /* interpolated */
-  cw_float4 color;
+  cw_f32_4 pos __position__; /* clip-space position */
+  cw_f32_2 uv;               /* interpolated */
+  cw_f32_4 color;
 } Varyings;
 
 /* A checkerboard, written by a kernel. */
 __compute__ cw_workgroup_size(8, 8, 1)
 void checker(__texture_format__(rgba8unorm) cw_storage_texture2d tex) {
-  cw_uint3 g = cw_global_id;
+  cw_u32_3 g = cw_global_id;
   float c = ((g.x / 8 + g.y / 8) & 1) ? 1.0f : 0.25f;
-  cw_storage_texture2d_store(tex, cw_int2_make((int)g.x, (int)g.y), cw_float4_make(c, c, c, 1.0f));
+  cw_storage_texture2d_store(tex, cw_i32_2_make((int)g.x, (int)g.y), cw_f32_4_make(c, c, c, 1.0f));
 }
 
 __vertex__ Varyings vs(__vertex__ const Vertex *v, float scale) {
   Varyings o;
-  o.pos = cw_float4_make(v->pos.x * scale, v->pos.y * scale, 0.0f, 1.0f);
+  o.pos = cw_f32_4_make(v->pos.x * scale, v->pos.y * scale, 0.0f, 1.0f);
   o.uv = v->uv;
   o.color = cw_vertex_unpack(v->color);
   return o;
 }
 
-__fragment__ cw_float4 fs(Varyings in, cw_texture2d tex, cw_sampler s) {
-  cw_float4 t = cw_texture2d_sample(tex, s, in.uv);
-  return cw_float4_make(t.x * in.color.x, t.y * in.color.y, t.z * in.color.z, 1.0f);
+__fragment__ cw_f32_4 fs(Varyings in, cw_texture2d tex, cw_sampler s) {
+  cw_f32_4 t = cw_texture2d_sample(tex, s, in.uv);
+  return cw_f32_4_make(t.x * in.color.x, t.y * in.color.y, t.z * in.color.z, 1.0f);
 }
 
 int main(int argc, char **argv) {

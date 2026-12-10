@@ -223,7 +223,7 @@ std::string printDecl(const std::string &Group) {
 }
 
 // CWUA's vector and matrix types (cwua/vec.h) and their WGSL equivalents.
-// Packed types (cw_uchar4, ...) are one u32 word on the device; their
+// Packed types (cw_u8_4, ...) are one u32 word on the device; their
 // components are bit fields of PackBits bits.
 struct VecInfo {
   const char *Wgsl;
@@ -234,16 +234,16 @@ struct VecInfo {
 };
 const VecInfo *vecInfo(const RecordDecl *RD) {
   static const std::map<std::string, VecInfo> M = {
-      {"cw_float2", {"vec2<f32>", 8, 8, false, false}},    {"cw_float3", {"vec3<f32>", 12, 16, false, false}},
-      {"cw_float4", {"vec4<f32>", 16, 16, false, false}},  {"cw_int2", {"vec2<i32>", 8, 8, false, false}},
-      {"cw_int3", {"vec3<i32>", 12, 16, false, false}},    {"cw_int4", {"vec4<i32>", 16, 16, false, false}},
-      {"cw_uint2", {"vec2<u32>", 8, 8, false, false}},     {"cw_uint3", {"vec3<u32>", 12, 16, false, false}},
-      {"cw_uint4", {"vec4<u32>", 16, 16, false, false}},   {"cw_half2", {"vec2<f16>", 4, 4, true, false}},
-      {"cw_half3", {"vec3<f16>", 6, 8, true, false}},      {"cw_half4", {"vec4<f16>", 8, 8, true, false}},
-      {"cw_float2x2", {"mat2x2<f32>", 16, 8, false, true}}, {"cw_float3x3", {"mat3x3<f32>", 48, 16, false, true}},
-      {"cw_float4x4", {"mat4x4<f32>", 64, 16, false, true}},
-      {"cw_uchar4", {"u32", 4, 4, false, false, 8, false}}, {"cw_char4", {"u32", 4, 4, false, false, 8, true}},
-      {"cw_ushort2", {"u32", 4, 4, false, false, 16, false}}, {"cw_short2", {"u32", 4, 4, false, false, 16, true}},
+      {"cw_f32_2", {"vec2<f32>", 8, 8, false, false}},    {"cw_f32_3", {"vec3<f32>", 12, 16, false, false}},
+      {"cw_f32_4", {"vec4<f32>", 16, 16, false, false}},  {"cw_i32_2", {"vec2<i32>", 8, 8, false, false}},
+      {"cw_i32_3", {"vec3<i32>", 12, 16, false, false}},    {"cw_i32_4", {"vec4<i32>", 16, 16, false, false}},
+      {"cw_u32_2", {"vec2<u32>", 8, 8, false, false}},     {"cw_u32_3", {"vec3<u32>", 12, 16, false, false}},
+      {"cw_u32_4", {"vec4<u32>", 16, 16, false, false}},   {"cw_f16_2", {"vec2<f16>", 4, 4, true, false}},
+      {"cw_f16_3", {"vec3<f16>", 6, 8, true, false}},      {"cw_f16_4", {"vec4<f16>", 8, 8, true, false}},
+      {"cw_f32_2x2", {"mat2x2<f32>", 16, 8, false, true}}, {"cw_f32_3x3", {"mat3x3<f32>", 48, 16, false, true}},
+      {"cw_f32_4x4", {"mat4x4<f32>", 64, 16, false, true}},
+      {"cw_u8_4", {"u32", 4, 4, false, false, 8, false}}, {"cw_i8_4", {"u32", 4, 4, false, false, 8, true}},
+      {"cw_u16_2", {"u32", 4, 4, false, false, 16, false}}, {"cw_i16_2", {"u32", 4, 4, false, false, 16, true}},
       // Packed vertex formats (cwua/graphics.h): opaque words.
       {"cw_unorm8x4", {"u32", 4, 4, false, false}},   {"cw_snorm8x4", {"u32", 4, 4, false, false}},
       {"cw_unorm16x2", {"u32", 4, 4, false, false}},  {"cw_snorm16x2", {"u32", 4, 4, false, false}},
@@ -1378,7 +1378,7 @@ public:
     std::string WT = type(T, L);
     if (WT == "u32") return pre(word(S, A) + " = " + V + ";");
     if (WT == "i32" || WT == "f32") return pre(word(S, A) + " = bitcast<u32>(" + V + ");");
-    if (WT == "f16") return err(L, "storing a single cw_half in an arena is not supported (store a cw_half2)");
+    if (WT == "f16") return err(L, "storing a single cw_f16 in an arena is not supported (store a cw_f16_2)");
     if (WT == "bool") return err(L, "'_Bool' cannot be stored in GPU memory (use int)");
     if (auto *RT = T->getAs<RecordType>()) {
       RecordDecl *RD = RT->getDecl();
@@ -1388,7 +1388,7 @@ public:
         std::string E = WT.substr(5, WT.size() - 6);
         static const char *C = "xyzw";
         if (E == "f16") {
-          if (N == 3) return err(L, "cw_half3 cannot be stored in an arena (it is not whole 32-bit words)");
+          if (N == 3) return err(L, "cw_f16_3 cannot be stored in an arena (it is not whole 32-bit words)");
           for (unsigned i = 0; i < N; i += 2)
             pre(word(S, A, i * 2) + " = pack2x16float(vec2<f32>(" + V + "." + C[i] + C[i + 1] + "));");
           return;
@@ -1804,7 +1804,7 @@ public:
   static const char *SmallStoreMsg() {
     return "storing a single byte or 16-bit value is not supported in device code: GPU memory is written in "
            "32-bit words, so stores by neighboring invocations would overwrite each other. Store whole words "
-           "through a packed type (cw_uchar4, cw_ushort2, ...), or use _Atomic unsigned char/short with "
+           "through a packed type (cw_u8_4, cw_u16_2, ...), or use _Atomic unsigned char/short with "
            "atomic_store_explicit";
   }
 
@@ -3787,7 +3787,7 @@ public:
       case BuiltinType::Long: return "long";
       case BuiltinType::ULong: return "unsigned long";
       case BuiltinType::Float: return "float";
-      case BuiltinType::Float16: case BuiltinType::Half: return "cw_half";
+      case BuiltinType::Float16: case BuiltinType::Half: return "cw_f16";
       default: return "int";
       }
     }
@@ -3865,7 +3865,7 @@ public:
         A.push_back({"float32x" + std::to_string(N), "vec" + std::to_string(N) + "<f32>", i * Stride});
       return true;
     }
-    err(L, "type '" + T.getAsString() + "' has no vertex format; use a 32-bit scalar, vector or matrix, cw_half2/4, "
+    err(L, "type '" + T.getAsString() + "' has no vertex format; use a 32-bit scalar, vector or matrix, cw_f16_2/4, "
            "a packed type, or cw_vertex_field(format)");
     return false;
   }
@@ -3987,7 +3987,7 @@ public:
       if (Depth || Mask) err(FL, "__frag_depth__ and __sample_mask__ apply to fragment shader outputs");
       if (Pos) {
         ++NPos;
-        if (X.Type != "vec4<f32>") err(FL, "the __position__ field must be a cw_float4");
+        if (X.Type != "vec4<f32>") err(FL, "the __position__ field must be a cw_f32_4");
         if (Interp) err(FL, "the __position__ field is not interpolated like other fields");
         X.Attr = std::string("@builtin(position)") + (Inv ? " @invariant" : "");
         X.Position = true;
@@ -4009,7 +4009,7 @@ public:
     }
     if (!FragOut && NPos != 1)
       err(L, NPos ? "a shader input/output struct has one __position__ field"
-                  : "the vertex shader's output struct needs a cw_float4 field marked __position__ (the clip-space "
+                  : "the vertex shader's output struct needs a cw_f32_4 field marked __position__ (the clip-space "
                     "position)");
     return R;
   }
@@ -4063,14 +4063,14 @@ public:
     uint64_t End = 0, MaxA = 4;
     if (Stage == StageFragment) {
       const char *Msg = "the first parameter of a fragment shader is its input, the vertex shader's return type (a "
-                        "cw_float4 position or a struct with a __position__ field)";
+                        "cw_f32_4 position or a struct with a __position__ field)";
       if (FD->getNumParams() == 0) err(L, Msg);
       else {
         const ParmVarDecl *P = FD->getParamDecl(0);
         First = 1;
         QualType T = P->getType();
         auto *RT = T->getAs<RecordType>();
-        bool Float4 = RT && RT->getDecl()->getName() == "cw_float4";
+        bool Float4 = RT && RT->getDecl()->getName() == "cw_f32_4";
         if (!RT || (vecInfo(RT->getDecl()) && !Float4) || hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance))
           err(P->getLocation(), Msg);
         else {
@@ -4301,10 +4301,10 @@ public:
       SP.Ret = RQ;
       if (Stage == StageVertex) {
         auto *RRT = RQ->getAs<RecordType>();
-        bool Float4 = RRT && RRT->getDecl()->getName() == "cw_float4";
+        bool Float4 = RRT && RRT->getDecl()->getName() == "cw_f32_4";
         if (!RRT || (vecInfo(RRT->getDecl()) && !Float4))
-          err(L, "a vertex shader returns its output: a cw_float4 clip-space position, or a struct with a "
-                 "cw_float4 field marked __position__");
+          err(L, "a vertex shader returns its output: a cw_f32_4 clip-space position, or a struct with a "
+                 "cw_f32_4 field marked __position__");
         else K.IoSig = ioSig(RQ, Float4, L);
         K.IoType = RT;
       } else if (!RT.empty()) {

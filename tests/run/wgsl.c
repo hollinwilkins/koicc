@@ -77,7 +77,7 @@ void k_fill(cw_binding(1, 0) int *out, cw_binding(1, 1) int v) {
 /* A bound storage texture written from WGSL, next to a runtime-bound value. */
 __compute__ cw_workgroup_size(8, 8, 1)
 void k_tex(float v, cw_binding(1, 0) __texture_format__(rgba8unorm) cw_storage_texture2d out) {
-  cw_uint3 g = cw_global_id;
+  cw_u32_3 g = cw_global_id;
   (void)g, (void)v; /* used only in WGSL */
   cw_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
 }
@@ -85,14 +85,14 @@ void k_tex(float v, cw_binding(1, 0) __texture_format__(rgba8unorm) cw_storage_t
 /* Shaders: a vertex shader from a file and a fragment shader with an inline
  * statement, each binding all its parameters, in groups 0 and 1. */
 typedef struct {
-  cw_float4 pos __position__;
-  cw_float2 uv;
+  cw_f32_4 pos __position__;
+  cw_f32_2 uv;
 } VsOut;
 
-cw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(cw_binding(0, 0) const cw_float2 *corners);
+cw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(cw_binding(0, 0) const cw_f32_2 *corners);
 
-__fragment__ cw_float4 fs_bound(VsOut in, cw_binding(1, 0) cw_float4 tint, cw_binding(1, 1) const float *gain) {
-  cw_float4 c = tint;
+__fragment__ cw_f32_4 fs_bound(VsOut in, cw_binding(1, 0) cw_f32_4 tint, cw_binding(1, 1) const float *gain) {
+  cw_f32_4 c = tint;
   float g = gain[0];
   (void)g;
   cw_wgsl("$c = vec4<f32>($c.xyz * $g, $c.w);");
@@ -102,20 +102,20 @@ __fragment__ cw_float4 fs_bound(VsOut in, cw_binding(1, 0) cw_float4 tint, cw_bi
 
 /* A C vertex shader bound in group 2, which a runtime-bound fragment shader
  * also uses. */
-__vertex__ VsOut vs_g2(cw_binding(2, 0) const cw_float2 *corners) {
-  cw_float2 c = corners[cw_vertex_index];
+__vertex__ VsOut vs_g2(cw_binding(2, 0) const cw_f32_2 *corners) {
+  cw_f32_2 c = corners[cw_vertex_index];
   VsOut o;
-  o.pos = cw_float4_make(c.x, c.y, 0.0f, 1.0f);
+  o.pos = cw_f32_4_make(c.x, c.y, 0.0f, 1.0f);
   o.uv = c;
   return o;
 }
-__fragment__ cw_float4 fs_plain(VsOut in) {
+__fragment__ cw_f32_4 fs_plain(VsOut in) {
   (void)in;
-  return cw_float4_make(0, 1, 0, 1);
+  return cw_f32_4_make(0, 1, 0, 1);
 }
-__fragment__ cw_float4 fs_auto(VsOut in, const float *g) {
+__fragment__ cw_f32_4 fs_auto(VsOut in, const float *g) {
   (void)in;
-  return cw_float4_make(g[0], 0, 0, 1);
+  return cw_f32_4_make(g[0], 0, 0, 1);
 }
 
 static int on_host(void) { return cw_context_get_device(cw_get_context()) == NULL; }
@@ -218,9 +218,9 @@ void test_wgsl_texture(void) {
 
 void test_wgsl_shaders(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
-  cw_float2 tri[3] = {{-1, -1}, {3, -1}, {-1, 3}};
+  cw_f32_2 tri[3] = {{-1, -1}, {3, -1}, {-1, 3}};
   float gain = 0.5f;
-  cw_float2 *dtri;
+  cw_f32_2 *dtri;
   float *dgain;
   OK(cw_malloc((void **)&dtri, sizeof tri));
   OK(cw_malloc((void **)&dgain, sizeof gain));
@@ -232,7 +232,7 @@ void test_wgsl_shaders(void) {
   cw_render_pass *pass;
   OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = rt}}}, &pass));
   OK(cw_draw(pass, vs_file, fs_bound, cw_draw_config(.vertex_count = 3), (dtri),
-             (cw_float4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
+             (cw_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
   OK(cw_render_pass_end(pass));
   OK(cw_memcpy_from_texture(img, rt, NULL, 0, 0));
   TEST_ASSERT_UINT8_WITHIN(1, 128, img[0]);

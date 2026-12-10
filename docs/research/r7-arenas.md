@@ -74,9 +74,9 @@ The emitter generates every access from the host layout (`ASTRecordLayout`), so 
 |---|---|---|
 | `int`, `unsigned`, `float` | `bitcast<T>(S[A >> 2])` | `S[A >> 2] = bitcast<u32>(v)` |
 | `char`, `short` (and fields) | `extractBits(S[A >> 2], (A & 3) * 8, 8)` | error: 32-bit writes would race with neighbors (as for typed buffers) |
-| `cw_half` | `unpack2x16float(S[A >> 2])[(A >> 1) & 1]` | error (lone 16-bit store); `cw_half2`/`cw_half4` pack whole words |
+| `cw_f16` | `unpack2x16float(S[A >> 2])[(A >> 1) & 1]` | error (lone 16-bit store); `cw_f16_2`/`cw_f16_4` pack whole words |
 | vectors | component by component | component by component |
-| packed (`cw_uchar4`, ...) | one word | one word |
+| packed (`cw_u8_4`, ...) | one word | one word |
 | pointers | one or two words, then `cw__arena_off` | `cw__arena_addr`, then one or two words |
 | structs, arrays ≤ 64 | built field by field / element by element | stored field by field |
 | matrices, atomics, `_Bool` | error | error |
@@ -107,7 +107,7 @@ let end = atomicLoad(&state[1]);
 let p = select(0xffffffffu, o, o <= end && sz <= end - o);   // NULL when full
 ```
 
-Allocations are 16-byte aligned, which suits every CWUA type including `cw_float4`. Memory is freed all at once with `cw_arena_allocator_reset`, which needs no device code. Failed allocations still advance `next`, so `_used` reports `min(next, end) - start`.
+Allocations are 16-byte aligned, which suits every CWUA type including `cw_f32_4`. Memory is freed all at once with `cw_arena_allocator_reset`, which needs no device code. Failed allocations still advance `next`, so `_used` reports `min(next, end) - start`.
 
 Alternatives: passing the allocator to device functions (it would need template parameters of struct type), and lock-free free lists. Both are left for later. A kernel can pass the allocator's arena to device functions.
 
@@ -142,6 +142,6 @@ Conclusion: arenas cost nothing measurable on GPUs, so no "fast path" back to ty
 ## Limits
 
 - Arenas are kernel-only for now. Vertex and fragment shaders can't take arena parameters.
-- No atomics in arena data. Byte, 16-bit, lone `cw_half` and matrix stores are errors.
+- No atomics in arena data. Byte, 16-bit, lone `cw_f16` and matrix stores are errors.
 - Copying a whole struct out of an arena needs every field to be a device value type (no `char` fields). Accessing those fields one by one works.
 - A function with several arenas can't read pointers from non-arena memory (it can't tell which arena they point into).

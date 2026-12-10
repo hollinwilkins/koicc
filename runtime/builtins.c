@@ -2,8 +2,8 @@
  *
  * cwua.h declares them `extern _Thread_local const`; the CPU runtime sets
  * them before each invocation, so this file defines them without const and
- * deliberately does not include cwua.h. The layouts match cw_uint3 and
- * cw_float4. */
+ * deliberately does not include cwua.h. The layouts match cw_u32_3 and
+ * cw_f32_4. */
 typedef struct { _Alignas(16) unsigned x; unsigned y, z; } cw__u3;
 typedef struct { _Alignas(16) float x; float y, z, w; } cw__f4;
 
