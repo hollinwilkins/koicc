@@ -12,7 +12,7 @@
   runner.py run    --bin DIR --tint TINT --work DIR --plugin-clang CLANG --adapter A SRC
       Builds SRC, a whole program, with cwuacc using cwua-device as a plugin
       of CLANG, then runs it as above.
-  runner.py diag   --bin DIR --include DIR --webgpu-include DIR SRC
+  runner.py errors --bin DIR --include DIR --webgpu-include DIR SRC
       Runs the device pass in Clang's -verify mode: SRC carries
       // expected-error {{...}} comments.
   runner.py driver --bin DIR --work DIR
@@ -231,7 +231,7 @@ def cmd_run(a):
     print(f"PASS ({len(mods)} WGSL modules validated)")
 
 
-def cmd_diag(a):
+def cmd_errors(a):
     sh([os.path.join(a.bin, "cwua-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include,
         "-idirafter", a.webgpu_include, "-x", "c", a.src])
     print("PASS")
@@ -467,7 +467,7 @@ def cmd_simd(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "diag", "driver", "linkcheck", "example", "simd"])
+    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "simd"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -494,9 +494,9 @@ def main():
         EXTRA_ENV[k] = v
     if a.mode == "run":
         cmd_run(a)
-    elif a.mode == "diag":
+    elif a.mode == "errors":
         a.src = a.src[0]
-        cmd_diag(a)
+        cmd_errors(a)
     elif a.mode == "driver":
         cmd_driver(a)
     elif a.mode == "linkcheck":

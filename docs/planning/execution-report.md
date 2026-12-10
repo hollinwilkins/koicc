@@ -67,7 +67,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 ### Tests and CI
 
 32. **Test runner** `tests/runner.py`, driven by CTest (Claude):
-    - `diag.*`: the device pass with `-Xclang -verify`;
+    - `errors.*`: the device pass with `-Xclang -verify`;
     - `run.*.{gpu,cpu}`: programs that check their own results, run on the default adapter and with `CWUA_ADAPTER=cpu`. Every generated WGSL module is validated with `tint`;
     - `driver.cc_compat`: cc compatibility;
     - `example.multifile.*`: `make CC=cwuacc` on `examples/multifile`;
@@ -214,8 +214,8 @@ current stable, on pull requests labeled `gfx`) was the user's.
 25. **Diagnostics** (Claude): some rejected types (`char`, `long long`) get one error per mention rather than one per declaration.
 26. **Tests** (Claude):
     - `run/linearize.c`, `control.c` (switch, return paths, loops), `consts.c`, `structs.c`, `vectors.c`, `half.c` (skips without shader-f16) and `workgroup.c` each compare device results with the same `__host__ __device__` code on the CPU. They run on all six variants;
-    - `diag/rejected.c` has one negative test per rejected M4 construct;
-    - `diag/wgsl.c` checks that Tint errors and notes map to C lines.
+    - `errors/rejected.c` has one negative test per rejected M4 construct;
+    - `errors/wgsl.c` checks that Tint errors and notes map to C lines.
 
 ## M5: Pointers, bytes and atomics
 
@@ -246,7 +246,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
     - `run/pointers.c`: pointer variables, out-parameters, templates over a buffer, a local array and a workgroup array, nested template calls, offset launch pointers;
     - `run/bytes.c`: signed and unsigned byte and 16-bit loads, packed types, byte atomics;
     - `run/atomics.c`: histograms in buffers and workgroup memory, min/max, exchange, weak and strong compare-exchange;
-    - `diag/pointers.c`: one negative test per rejected form;
+    - `errors/pointers.c`: one negative test per rejected form;
     - the `multifile` sample now calls a pointer-taking library function from another file.
 
 ## M6: Device math library
@@ -281,7 +281,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 10. **Fixes found along the way** (Claude):
     - The recursion check could blame a function that wasn't recursive.
     - `cwuacc` passed `-l`/`-L`/`-Wl,` to per-file compiles. GCC ignores them, but emcc's Clang rejects them under `-Werror`.
-11. **Tests** (Claude): `run/math.c` (the measurement above; the runner gained a `// cwua-test: ldflags -lm` directive for the reference functions) and `diag/math.c` (the `<math.h>` rules).
+11. **Tests** (Claude): `run/math.c` (the measurement above; the runner gained a `// cwua-test: ldflags -lm` directive for the reference functions) and `errors/math.c` (the `<math.h>` rules).
 12. **Serialized context teardown and test timeouts** (Claude): `run.threads.gpu` hung CI on PR #6. It hung in about 40% of runs on the RTX 2080 and never on lavapipe.
     - Stack traces showed a deadlock inside the NVIDIA 620.x driver. One thread's `vkDestroyDevice` joins a driver thread that is waiting on a worker thread that is exiting (thread-local destructors in libEGL_nvidia) while other threads block on the Vulkan loader lock.
     - `cw_context_destroy` now holds a process-wide lock around Vulkan instance and device teardown. That gave 0 hangs in 120 runs.
@@ -364,7 +364,7 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
     - `run/graphics.c` covers clears and load ops, vertex pulling, attributes with instancing and 16-bit indices, integer targets with flat varyings, depth, stencil with scissor, 4× multisampling with resolve, blending and blend constants, two targets with `__frag_depth__`, a fragment shader writing a buffer, sampling with nearest and linear samplers, culling with `cw_front_facing` and `cw_frag_coord`, indirect draws, depth-only draws, `cw_draw_prepare`, a wrapped encoder, and `cw_wait_frame`.
     - `run/textures.c` covers storage writes and read-write storage, padded and device-memory copies, mip-level and layer views, integer, array and depth textures with a comparison sampler, mismatch errors, compressed formats and wrapped textures.
     - `run/vformats.c` checks one vertex with 20 attributes in every format family against the host conversions.
-    - `diag/graphics.c` covers the compile errors.
+    - `errors/graphics.c` covers the compile errors.
     - The `examples/basics/triangle.c` sample renders a textured triangle.
     - 166 tests pass on the RTX 2080, lavapipe, the uniform-buffer path and the three wasm configurations.
 
@@ -428,7 +428,7 @@ The suite without browser tests now takes 3.2 s at `-j16` (from 18 s), and the b
 
 ## M9: Fixes
 
-1. **`cwua-device` no longer translates expressions Clang rejected** (Claude): it crashed on a compound assignment to an invalid expression, such as `p[cw_global_id().x] += 1` (calling a built-in like a function). `expr()` and `effect()` now skip any expression that `containsErrors()`, and `type()` accepts null and dependent types. Only Clang's own error is reported now, without the follow-on "'<dependent type>' is not supported" errors. `tests/diag/invalid.c` covers it.
+1. **`cwua-device` no longer translates expressions Clang rejected** (Claude): it crashed on a compound assignment to an invalid expression, such as `p[cw_global_id().x] += 1` (calling a built-in like a function). `expr()` and `effect()` now skip any expression that `containsErrors()`, and `type()` accepts null and dependent types. Only Clang's own error is reported now, without the follow-on "'<dependent type>' is not supported" errors. `tests/errors/invalid.c` covers it.
 2. **`cwuacc` reserves 64 KiB for Asyncify's saved stack** (Claude) unless the program passes `-sASYNCIFY_STACK_SIZE`. Emscripten's 4 KiB default trapped with `unreachable` under a few frames with large locals (`test_graphics` under Unity). The asyncify test builds rely on it, so they cover it. Also fixed: `-sASYNCIFY_STACK_SIZE=...` alone counted as `-sASYNCIFY`.
 3. **Test files split into Unity cases** (Claude): `graphics.c` (15 cases), `textures.c` (8), `errors.c` (3: adapter selection, kernels and limits on one context, device loss), `memory.c` (3) and `events.c` (2), each case with its own setup and cleanup. The other files test one scenario each and stay single cases. The runtime binary now holds 49 cases instead of 25.
 4. **`errors.c` restores the environment** (Claude): it unset `CWUA_ADAPTER` and `VK_DRIVER_FILES`, so its `cpu` and `uniform` variants created their later contexts on the GPU. It now restores both, and `runner.py` sets `VK_DRIVER_FILES` to lavapipe for native `cpu` runs, since the runtime picks the driver once per process.
@@ -453,7 +453,7 @@ The suite without browser tests now takes 3.2 s at `-j16` (from 18 s), and the b
 8. **64-bit constant expressions that fit in 32 bits are folded** (Claude), so `sizeof` arithmetic (`bytes + 3 * sizeof(struct rec)`) works in device code. A 64-bit *variable* is still an error.
 9. **ABI 5**: the `CW__P_ARENA` parameter flag and its three-word slot.
 
-Tests: `tests/run/arena.c` covers a host-built list, 300 device-built lists from an allocator (also read back on the host), a 200-node BST built by one invocation and searched by 256 with a `find()` returning an arena pointer, and typed access (casts, byte and vector loads, nested fields and arrays, `&p->field`, arithmetic, comparison, `+=`, `++`, struct copies, `NULL`). `tests/diag/arena.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, node (JSPI, lavapipe, Asyncify), Chrome (JSPI and Asyncify) and Firefox.
+Tests: `tests/run/arena.c` covers a host-built list, 300 device-built lists from an allocator (also read back on the host), a 200-node BST built by one invocation and searched by 256 with a `find()` returning an arena pointer, and typed access (casts, byte and vector loads, nested fields and arrays, `&p->field`, arithmetic, comparison, `+=`, `++`, struct copies, `NULL`). `tests/errors/arena.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, node (JSPI, lavapipe, Asyncify), Chrome (JSPI and Asyncify) and Firefox.
 
 ## M11: CPU runtime
 
@@ -499,7 +499,7 @@ Tests: the runtime binary on CPU contexts natively (`run.*.host`, `run.threads.h
 9. **Output streams can be redirected for tests** (Claude): `cw__set_print_streams` (internal). The tests capture with `open_memstream`, which works natively and on wasm.
 10. **ABI 7**: `cw__module.fmts`, `CW__PRINT` and `CW__PRINT_BINDING`.
 
-Tests: `tests/run/printf.c` covers every conversion with flags, widths and precisions (kernel and device function), 200 invocations each printing (drained by a copy), a 64-byte buffer dropping 60 of 64 records, a failed assert (message, sticky launches and syncs, `cw_get_last_error`, recovery), an `NDEBUG` assert removed, and a fragment shader printing. `tests/diag/printf.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, CPU runtime (kernels only), node (JSPI, Asyncify), Chrome (JSPI, Asyncify) and Firefox.
+Tests: `tests/run/printf.c` covers every conversion with flags, widths and precisions (kernel and device function), 200 invocations each printing (drained by a copy), a 64-byte buffer dropping 60 of 64 records, a failed assert (message, sticky launches and syncs, `cw_get_last_error`, recovery), an `NDEBUG` assert removed, and a fragment shader printing. `tests/errors/printf.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, CPU runtime (kernels only), node (JSPI, Asyncify), Chrome (JSPI, Asyncify) and Firefox.
 
 ## M13: Link-time checks
 
@@ -541,7 +541,7 @@ Tests: `driver.linkcheck` and `driver.linkcheck.wasm`. They cover recursion acro
 9. **Kernels can mix, shaders can't** (Claude). A kernel's runtime-bound buffers and values keep group 0 and its textures group 1, so bound parameters must use other groups (checked at compile time). A shader binds all its parameters or none: the runtime's shader groups (vertex 0–1, fragment 2–3) are whole groups. When drawn together, the two shaders must use different groups, checked at `cw_draw` (`CW_ERROR_INVALID_VALUE`). Binding 127 of the print group (0 for kernels, 2 for fragment shaders) is reserved.
 10. **The runtime's layouts are per absolute group** (Claude). `cw__compiled.bgl[4]` is indexed by group, gaps get the empty layout and bind group, and a fragment shader's own layouts now sit at 2 and 3 instead of being moved there by the draw. Explicitly bound parameters carry `group` and `binding` in `cw__param` with the flag `CW__P_EXPLICIT`, and their declarations go in `handles_decl`. **ABI 8.**
 
-Tests: `tests/run/wgsl.c` covers inline statements in a kernel and a device function (locals, a struct type, a static device function, built-ins, `$$`); a kernel with no C alternative (42 on GPUs, `CW_ERROR_UNSUPPORTED` on CPU contexts); a kernel mixing runtime-bound and bound parameters, including a bound pointer at element 64 and a misaligned one; `.wgsl` file kernels with and without a C body, with helpers before and after `main`; a bound storage texture; and a vertex shader from a file with a fragment shader binding a uniform and a buffer, plus a draw rejected because both shaders use group 2. `tests/diag/inline_wgsl.c` covers the errors, and `driver.cc_compat` checks the dependency file, a `make` rebuild after editing the `.wgsl` file, and errors at lines of the `.wgsl` file. All 80 tests pass: native GPU, lavapipe, uniform, CPU runtime, node (JSPI, Asyncify), Chrome and Firefox.
+Tests: `tests/run/wgsl.c` covers inline statements in a kernel and a device function (locals, a struct type, a static device function, built-ins, `$$`); a kernel with no C alternative (42 on GPUs, `CW_ERROR_UNSUPPORTED` on CPU contexts); a kernel mixing runtime-bound and bound parameters, including a bound pointer at element 64 and a misaligned one; `.wgsl` file kernels with and without a C body, with helpers before and after `main`; a bound storage texture; and a vertex shader from a file with a fragment shader binding a uniform and a buffer, plus a draw rejected because both shaders use group 2. `tests/errors/inline_wgsl.c` covers the errors, and `driver.cc_compat` checks the dependency file, a `make` rebuild after editing the `.wgsl` file, and errors at lines of the `.wgsl` file. All 80 tests pass: native GPU, lavapipe, uniform, CPU runtime, node (JSPI, Asyncify), Chrome and Firefox.
 
 ## M15: SIMD vector math on the host
 
@@ -580,7 +580,7 @@ Tests: `simd.sse2`, `simd.sse41`, `simd.avx2` (on CPUs with AVX2), `simd.gcc`, `
    - AVX-512 FP16 isn't used: this machine lacks it and qemu can't emulate it, so it couldn't be tested.
 3. **Speed** (Finding): a `half4` add, lerp and dot loop takes 10.3 ns with F16C SIMD against 14.2 ns plain C (`-march=x86-64-v3`). Without F16C both take about 280 ns, because the compiler converts f16 through library calls. The header recommends `-mf16c` where half math matters.
 
-Tests: the SIMD comparison now also covers `half2`/`half3`/`half4`, 149 operations in all. Two variants are new: `simd.gcc-v3` (gcc with F16C) and `simd.neon-fp16` (native f16 under qemu). The expected strings include the half path (`sse4.1+f16c`, `neon+neon-fp16`). Removing one of the f16 roundings makes the comparison fail, as expected. `diag/inline_wgsl.c` and `run/wgsl.c` use C field names. All 88 tests pass.
+Tests: the SIMD comparison now also covers `half2`/`half3`/`half4`, 149 operations in all. Two variants are new: `simd.gcc-v3` (gcc with F16C) and `simd.neon-fp16` (native f16 under qemu). The expected strings include the half path (`sse4.1+f16c`, `neon+neon-fp16`). Removing one of the f16 roundings makes the comparison fail, as expected. `errors/inline_wgsl.c` and `run/wgsl.c` use C field names. All 88 tests pass.
 4. **`cw_binding` only with `cw_wgsl_file`** (User). Outside a WGSL file body the compiler chooses the bindings, so hand bindings only added collision rules: groups the runtime uses, all-or-none for shaders, and the printf binding. They are now an error there, and those rules are gone. Inline `cw_wgsl` used `cw_binding` to reach pointer memory. Instead it now indexes pointer parameters and variables directly: `$p[i]` becomes the element in the runtime's buffer at `p`'s offset, followed by any C field access. It works for 32-bit and larger elements; arena pointers and byte or halfword elements are compile errors. The runtime still supports bound groups next to its own, and the draw-time check that two shaders' groups are disjoint stays, since a WGSL file shader can be bound in any group.
 
 ## Vector type names
@@ -604,3 +604,4 @@ The old names are gone, not kept as aliases, since nothing has been released. Ea
    - Headers borrow a nearby file's flags.
    - Paths stay out of `.clangd`, because the dependency cache's location differs per machine.
    - `clangd --check` resolves `tests/run/wgsl.c`, `examples/basics/triangle.c` and `include/cwua.h` without errors.
+3. **`tests/diag/` is now `tests/errors/`** (User). The CTest names and label (`errors.<file>`, `-L errors`) and the runner mode follow. These tests compile code that must fail, and `-verify` checks each `expected-error` comment. They don't clash with the runtime test binary `run.errors.*`, which checks runtime error codes.
