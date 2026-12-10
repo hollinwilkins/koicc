@@ -10,12 +10,12 @@ __compute__ koi_workgroup_size(1, 1, 1) void k(int *p) {
   p[1] = dev(2) + both(3);
 }
 
-void host(int *p) {
+void host(int *p, koi_dptr(int) d) {
   dev(1);                                               // expected-error {{cannot call __device__ function 'dev' from host code}}
   k(p);                                                 // expected-error {{kernels cannot be called directly}}
   unsigned i = koi_global_id.x;                        // expected-error {{device built-ins}}
   (void)i;
-  koi_launch(k, koi_dim3_make(1, 1, 1), p);
+  koi_launch(k, koi_dim3_make(1, 1, 1), d);
 }
 
 int not_a_function __device__;                           // expected-error {{'koi_device' only applies to functions}}

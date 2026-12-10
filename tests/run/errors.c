@@ -58,9 +58,9 @@ void test_errors_kernels_and_limits(void) {
   OK(r);
   WGPULimits lim = WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(koi_context_get_device(ctx), &lim);
-  unsigned *d;
-  OK(koi_malloc((void **)&d, 1024));
-  void *ptrs[64] = {d};
+  koi_dptr(unsigned) d;
+  OK(koi_malloc(&d, 1024));
+  koi_dptr(void) ptrs[64] = {d};
 
   /* WGSL the device rejects: KOI_ERROR_INVALID_KERNEL, now and every time. */
   koi__kernel bad = {KOI__ABI_VERSION, "bad", "errors.c", "", "  this is not WGSL;\n",
@@ -110,19 +110,19 @@ void test_errors_kernels_and_limits(void) {
                                     {"b", KOI__PARAM_BUFFER, "f32", 4, 4, 4}};
   koi__kernel mixed = {KOI__ABI_VERSION, "mixed", "errors.c", "", "", "struct CwArgs {\n  o0: u32, o1: u32,\n}\n",
                         "", 0, "", 0, {1, 1, 1}, 2, two, 16, 0, &state5};
-  void *same[2] = {d, d + 4};
+  koi_dptr(void) same[2] = {d, d + 4};
   launch(&mixed, same);
   EXPECT(KOI_ERROR_INVALID_VALUE, koi__take_launch_result());
   CHECK(strstr(koi_get_error_string(), "different element type"));
 
   /* Allocations: larger than any buffer, and larger than a binding. */
-  void *big;
+  koi_dptr(void) big;
   if (lim.maxBufferSize < (uint64_t)SIZE_MAX) {
     EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi_malloc(&big, (size_t)lim.maxBufferSize + 1));
   }
   if (lim.maxStorageBufferBindingSize < ((uint64_t)512 << 20) && lim.maxBufferSize > lim.maxStorageBufferBindingSize + 64) {
     OK(koi_malloc(&big, (size_t)lim.maxStorageBufferBindingSize + 64));
-    void *bp[1] = {big};
+    koi_dptr(void) bp[1] = {big};
     launch(&small, bp);
     EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi__take_launch_result());
     CHECK(strstr(koi_get_error_string(), "can bind at most"));
@@ -141,9 +141,9 @@ void test_errors_kernels_and_limits(void) {
 void test_errors_device_loss(void) {
   koi_context *ctx;
   OK(koi_init_default(&ctx));
-  unsigned *d;
-  void *big, *ptrs[1];
-  OK(koi_malloc((void **)&d, 1024));
+  koi_dptr(unsigned) d;
+  koi_dptr(void) big, ptrs[1];
+  OK(koi_malloc(&d, 1024));
   ptrs[0] = d;
   wgpuDeviceDestroy(koi_context_get_device(ctx));
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_malloc(&big, 16));

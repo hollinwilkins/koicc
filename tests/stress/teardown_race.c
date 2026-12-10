@@ -21,8 +21,8 @@ static volatile long progress, cycles, shorts;
 static void *short_lived(void *arg) {
   (void)arg;
   koi_set_context(shared);
-  unsigned *d, h[64];
-  if (koi_malloc((void **)&d, sizeof h) == KOI_SUCCESS) {
+  unsigned h[64]; koi_dptr(unsigned) d;
+  if (koi_malloc(&d, sizeof h) == KOI_SUCCESS) {
     koi_launch(bump, koi_dim3_make(1, 1, 1), d);
     koi_memcpy(h, d, sizeof h);
     koi_free(d);
@@ -45,8 +45,8 @@ static void *cycler(void *arg) {
   while (!stop) {
     koi_context *c;
     if (koi_init_default(&c) != KOI_SUCCESS) { fprintf(stderr, "init: %s\n", koi_get_error_string()); exit(2); }
-    unsigned *d;
-    koi_malloc((void **)&d, 256);
+    koi_dptr(unsigned) d;
+    koi_malloc(&d, 256);
     koi_launch(bump, koi_dim3_make(1, 1, 1), d);
     koi_device_synchronize();
     koi_context_destroy(c);

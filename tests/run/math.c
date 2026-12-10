@@ -237,10 +237,10 @@ static const Info info[F_COUNT] = {
 void test_math(void) {
   enum { N = 1 << 15 };
   static float x[N], y[N], gpu[N];
-  float *dx, *dy, *dout;
-  OK(koi_malloc((void **)&dx, sizeof x));
-  OK(koi_malloc((void **)&dy, sizeof y));
-  OK(koi_malloc((void **)&dout, sizeof gpu));
+  koi_dptr(float) dx, dy, dout;
+  OK(koi_malloc(&dx, sizeof x));
+  OK(koi_malloc(&dy, sizeof y));
+  OK(koi_malloc(&dout, sizeof gpu));
   int failed = 0;
   printf("%-16s %10s %10s %8s\n", "function", "cpu", "gpu", "bound");
   for (int fn = 0; fn < F_COUNT; ++fn) {
@@ -293,10 +293,10 @@ void test_math(void) {
   float cx[NC];
   int cg[NC];
   memcpy(cx, bits, sizeof cx);
-  float *dcx;
-  int *dcg;
-  OK(koi_malloc((void **)&dcx, sizeof cx));
-  OK(koi_malloc((void **)&dcg, sizeof cg));
+  koi_dptr(float) dcx;
+  koi_dptr(int) dcg;
+  OK(koi_malloc(&dcx, sizeof cx));
+  OK(koi_malloc(&dcg, sizeof cg));
   OK(koi_memcpy(dcx, cx, sizeof cx));
   OK(koi_launch(k_classify, koi_dim3_make(1, 1, 1), dcx, dcg, (unsigned)NC));
   OK(koi_memcpy(cg, dcg, sizeof cg));

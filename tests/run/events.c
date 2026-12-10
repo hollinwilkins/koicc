@@ -19,8 +19,8 @@ static unsigned h[N], h2[N];
 
 /* An event after a launch; argument errors. */
 void test_events_record(void) {
-  unsigned *d;
-  OK(koi_malloc((void **)&d, sizeof h));
+  koi_dptr(unsigned) d;
+  OK(koi_malloc(&d, sizeof h));
   OK(koi_launch(fill_value, koi_dim3_make(N / 64, 1, 1), d, 5u, N));
   koi_event *e;
   OK(koi_event_record(&e));
@@ -37,11 +37,11 @@ void test_events_record(void) {
 
 /* Asynchronous copies in every direction: dst is valid after the wait. */
 void test_events_async_copies(void) {
-  unsigned *d, *d2;
+  koi_dptr(unsigned) d, d2;
   koi_event *e;
   koi_result q;
-  OK(koi_malloc((void **)&d, sizeof h));
-  OK(koi_malloc((void **)&d2, sizeof h));
+  OK(koi_malloc(&d, sizeof h));
+  OK(koi_malloc(&d2, sizeof h));
   OK(koi_launch(fill_value, koi_dim3_make(N / 64, 1, 1), d, 5u, N));
   memset(h, 0, sizeof h);
   OK(koi_memcpy_async(h, d, sizeof h, &e));

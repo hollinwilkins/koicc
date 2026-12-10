@@ -100,10 +100,10 @@ void test_control(void) {
   enum { N = 100 };
   static int out[8 * N];
   static unsigned uout[N];
-  int *d;
-  unsigned *du;
-  OK(koi_malloc((void **)&d, sizeof out));
-  OK(koi_malloc((void **)&du, sizeof uout));
+  koi_dptr(int) d;
+  koi_dptr(unsigned) du;
+  OK(koi_malloc(&d, sizeof out));
+  OK(koi_malloc(&du, sizeof uout));
   OK(koi_launch(control, koi_dim3_make((N + 63) / 64, 1, 1), d, du, N));
   OK(koi_memcpy(out, d, sizeof out));
   OK(koi_memcpy(uout, du, sizeof uout));

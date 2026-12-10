@@ -5,10 +5,16 @@
 __compute__ koi_workgroup_size(1, 1, 1)
 void touch(int *p) { p[0] = 1; }
 
+/* A kernel may spell its pointer parameters as koi_dptr: the same as T *. */
+__compute__ koi_workgroup_size(64, 1, 1)
+void dptr_scale(koi_dptr(float) out, koi_dptr(const float) in, float s) {
+  out[koi_global_id.x] = in[koi_global_id.x] * s;
+}
+
 /* No current context. */
 void test_memory_no_context(void) {
   koi_context *ctx = koi_get_context();
-  void *p;
+  koi_dptr(void) p;
   koi_set_context(NULL);
   EXPECT(KOI_ERROR_NO_CONTEXT, koi_malloc(&p, 16));
   EXPECT(KOI_ERROR_NO_CONTEXT, koi_device_synchronize());
@@ -20,9 +26,9 @@ void test_memory_no_context(void) {
 void test_memory_copies(void) {
   unsigned char src[37], back[37];
   for (int i = 0; i < 37; ++i) src[i] = (unsigned char)(i * 7 + 1);
-  unsigned char *d, *e;
-  OK(koi_malloc((void **)&d, 64));
-  OK(koi_malloc((void **)&e, 64));
+  koi_dptr(unsigned char) d, e;
+  OK(koi_malloc(&d, 64));
+  OK(koi_malloc(&e, 64));
   OK(koi_memset(d, 0xab, 64));
   OK(koi_memcpy(d + 3, src, 37));
   OK(koi_memcpy(back, d + 3, 37));
@@ -43,20 +49,35 @@ void test_memory_copies(void) {
   OK(koi_free(e));
 }
 
+void test_memory_dptr_params(void) {
+  float h[64], r[64];
+  for (int i = 0; i < 64; ++i) h[i] = (float)i;
+  koi_dptr(float) in, out;
+  OK(koi_malloc(&in, sizeof h));
+  OK(koi_malloc(&out, sizeof h));
+  OK(koi_memcpy(in, h, sizeof h));
+  OK(koi_launch(dptr_scale, koi_dim3_make(1, 1, 1), out, in, 3.0f));
+  OK(koi_memcpy(r, out, sizeof r));
+  for (int i = 0; i < 64; ++i) TEST_ASSERT_EQUAL_FLOAT(3.0f * i, r[i]);
+  OK(koi_free(in));
+  OK(koi_free(out));
+}
+
 /* Errors returned by the call itself. */
 void test_memory_errors(void) {
-  unsigned char src[8] = {0}, *d;
-  OK(koi_malloc((void **)&d, 64));
+  unsigned char src[8] = {0};
+  koi_dptr(unsigned char) d;
+  OK(koi_malloc(&d, 64));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_memcpy(d + 60, src, 8));    /* overruns */
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_free(d + 4));              /* not the start */
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_memset(src, 0, 4));        /* host pointer */
   int host = 0;
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(touch, koi_dim3_make(1, 1, 1), &host));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(touch, koi_dim3_make(1, 1, 1), (koi_dptr(int))&host)); /* cast: past the compile-time check */
   CHECK(strstr(koi_get_error_string(), "not a device pointer"));
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(touch, koi_dim3_make(1, 1, 1), (int *)(d + 2)));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(touch, koi_dim3_make(1, 1, 1), (koi_dptr(int))(d + 2)));
   CHECK(strstr(koi_get_error_string(), "aligned"));
-  EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi_launch(touch, koi_dim3_make(1u << 30, 1, 1), (int *)d));
-  OK(koi_launch(touch, koi_dim3_make(0, 1, 1), (int *)d)); /* empty grid */
+  EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi_launch(touch, koi_dim3_make(1u << 30, 1, 1), (koi_dptr(int))d));
+  OK(koi_launch(touch, koi_dim3_make(0, 1, 1), (koi_dptr(int))d)); /* empty grid */
   OK(koi_device_synchronize());
   OK(koi_free(d));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_free(d)); /* double free */

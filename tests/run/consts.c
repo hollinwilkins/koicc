@@ -38,10 +38,10 @@ void test_consts(void) {
   enum { N = 100 };
   static int iout[N];
   static float fout[N];
-  int *di;
-  float *df;
-  OK(koi_malloc((void **)&di, sizeof iout));
-  OK(koi_malloc((void **)&df, sizeof fout));
+  koi_dptr(int) di;
+  koi_dptr(float) df;
+  OK(koi_malloc(&di, sizeof iout));
+  OK(koi_malloc(&df, sizeof fout));
   OK(koi_launch(k_consts, koi_dim3_make((N + 63) / 64, 1, 1), di, df, N));
   OK(koi_memcpy(iout, di, sizeof iout));
   OK(koi_memcpy(fout, df, sizeof fout));

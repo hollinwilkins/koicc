@@ -126,15 +126,15 @@ static koi_texture make_target(WGPUTextureFormat f, uint32_t samples) {
   return t;
 }
 static void read_rgba8(koi_texture t, unsigned char *img) { OK(koi_texture_read(img, t, NULL, 0, 0)); }
-static koi_f32_2 *upload_tri(void) { /* the top-left half triangle, for vertex pulling */
+static koi_dptr(koi_f32_2) upload_tri(void) { /* the top-left half triangle, for vertex pulling */
   koi_f32_2 tri[3] = {{-1, 1}, {1, 1}, {-1, -1}};
-  koi_f32_2 *d;
-  OK(koi_malloc((void **)&d, sizeof tri));
+  koi_dptr(koi_f32_2) d;
+  OK(koi_malloc(&d, sizeof tri));
   OK(koi_memcpy(d, tri, sizeof tri));
   return d;
 }
 /* An indexed quad and two instances with offsets and tints. */
-static void upload_quad(Vertex **dquad, Instance **dinst, uint16_t **didx) {
+static void upload_quad(koi_dptr(Vertex) *dquad, koi_dptr(Instance) *dinst, koi_dptr(uint16_t) *didx) {
   Vertex quad[4] = {{{-0.5f, 0.5f}, {{255, 255, 255, 255}}},
                     {{0.0f, 0.5f}, {{255, 255, 255, 255}}},
                     {{-0.5f, 0.0f}, {{255, 255, 255, 255}}},
@@ -143,14 +143,14 @@ static void upload_quad(Vertex **dquad, Instance **dinst, uint16_t **didx) {
                       {{1.0f, -1.0f}, koi_unorm8x4_pack(koi_f32_4_make(0, 1, 0, 1))}};
   uint16_t idx[6] = {0, 1, 2, 2, 1, 3};
   CHECK(sizeof(Vertex) == 16); /* koi_f32_2 is 8-byte aligned */
-  OK(koi_malloc((void **)dquad, sizeof quad));
-  OK(koi_malloc((void **)dinst, sizeof inst));
-  OK(koi_malloc((void **)didx, sizeof idx));
+  OK(koi_malloc(dquad, sizeof quad));
+  OK(koi_malloc(dinst, sizeof inst));
+  OK(koi_malloc(didx, sizeof idx));
   OK(koi_memcpy(*dquad, quad, sizeof quad));
   OK(koi_memcpy(*dinst, inst, sizeof inst));
   OK(koi_memcpy(*didx, idx, sizeof idx));
 }
-static void free_quad(Vertex *dquad, Instance *dinst, uint16_t *didx) {
+static void free_quad(koi_dptr(Vertex) dquad, koi_dptr(Instance) dinst, koi_dptr(uint16_t) didx) {
   OK(koi_free(dquad));
   OK(koi_free(dinst));
   OK(koi_free(didx));
@@ -178,7 +178,7 @@ void test_graphics_load_op(void) {
   OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
   OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(1, 0.5f, 0, 1))));
 
-  koi_f32_2 *dtri = upload_tri();
+  koi_dptr(koi_f32_2) dtri = upload_tri();
   OK(koi_draw(vs_pull, fs_solid, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (koi_f32_4_make(0, 0, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 0, 255, 255);
@@ -192,9 +192,9 @@ void test_graphics_load_op(void) {
 void test_graphics_attributes(void) {
   unsigned char img[W * H * 4];
   koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  Vertex *dquad;
-  Instance *dinst;
-  uint16_t *didx;
+  koi_dptr(Vertex) dquad;
+  koi_dptr(Instance) dinst;
+  koi_dptr(uint16_t) didx;
   upload_quad(&dquad, &dinst, &didx);
   OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0.2, 1}));
   OK(koi_draw(vs_attrs, fs_colored,
@@ -214,9 +214,9 @@ void test_graphics_attributes(void) {
 /* Integer target and flat instance ids. */
 void test_graphics_integer_target(void) {
   unsigned char img[W * H * 4];
-  Vertex *dquad;
-  Instance *dinst;
-  uint16_t *didx;
+  koi_dptr(Vertex) dquad;
+  koi_dptr(Instance) dinst;
+  koi_dptr(uint16_t) didx;
   upload_quad(&dquad, &dinst, &didx);
 
   koi_texture ut = make_target(WGPUTextureFormat_RGBA8Uint, 1);
@@ -295,7 +295,7 @@ void test_graphics_stencil(void) {
 void test_graphics_multisample(void) {
   unsigned char img[W * H * 4];
   koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_f32_2 *dtri = upload_tri();
+  koi_dptr(koi_f32_2) dtri = upload_tri();
 
   koi_texture ms = make_target(WGPUTextureFormat_RGBA8Unorm, 4);
   OK(koi_texture_clear(ms.view, (WGPUColor){0, 0, 0, 0}));
@@ -373,8 +373,8 @@ void test_graphics_targets_and_frag_depth(void) {
 /* A fragment shader writing device memory: one hit per pixel. */
 void test_graphics_fragment_writes_memory(void) {
   koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  unsigned *hits, h[W * H];
-  OK(koi_malloc((void **)&hits, sizeof h));
+  unsigned h[W * H]; koi_dptr(unsigned) hits;
+  OK(koi_malloc(&hits, sizeof h));
   OK(koi_memset(hits, 0, sizeof h));
   OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
   OK(koi_draw(vs_full, fs_count, koi_draw_config(.color = {{.view = rt.view, .write_mask = KOI_COLOR_WRITE_NONE}}, .vertex_count = 3),
@@ -476,8 +476,8 @@ void test_graphics_indirect(void) {
   unsigned char img[W * H * 4];
   koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   uint32_t args[4] = {3, 1, 0, 0};
-  uint32_t *dargs;
-  OK(koi_malloc((void **)&dargs, sizeof args));
+  koi_dptr(uint32_t) dargs;
+  OK(koi_malloc(&dargs, sizeof args));
   OK(koi_memcpy(dargs, args, sizeof args));
   OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
   OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .indirect = dargs), (0.0f), (koi_f32_4_make(0, 1, 1, 1))));
@@ -549,10 +549,11 @@ void test_graphics_program_pass(void) {
  * once: Koi's pending encoder and the program's. */
 static void compute_render_compute(int program) {
   koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_f32_2 *tri;
-  float *out, h[2] = {0, 0};
-  OK(koi_malloc((void **)&tri, 3 * sizeof *tri));
-  OK(koi_malloc((void **)&out, sizeof h));
+  koi_dptr(koi_f32_2) tri;
+  float h[2] = {0, 0};
+  koi_dptr(float) out;
+  OK(koi_malloc(&tri, 3 * sizeof *tri));
+  OK(koi_malloc(&out, sizeof h));
   OK(koi_memset(tri, 0, 3 * sizeof *tri));
   WGPUDevice dev = koi_context_get_device(koi_get_context());
   WGPUCommandEncoder enc = NULL;

@@ -56,7 +56,7 @@ void test_bytes(void) {
     sh[i] = (short)(i * -2111 + 77);
     pairs[i] = koi_i16_2_make(i * 1000 - 9000, -i * 3);
   }
-  void *d[8];
+  koi_dptr(void) d[8];
   size_t sz[8] = {sizeof ub, sizeof sb, sizeof uh, sizeof sh, sizeof packed, sizeof pairs, sizeof out, sizeof flags};
   void *h[8] = {ub, sb, uh, sh, packed, pairs, out, flags};
   for (int i = 0; i < 8; ++i) {

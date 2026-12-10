@@ -127,8 +127,8 @@ void test_textures_copies(void) {
   CHECK(part[0] == (2 * 4 + 1) * 4 && part[15] == (3 * 4 + 2) * 4 + 3);
 
   /* Through device memory: texture -> buffer (256-byte rows) -> texture. */
-  unsigned char *dev;
-  OK(koi_malloc((void **)&dev, 256 * N));
+  koi_dptr(unsigned char) dev;
+  OK(koi_malloc(&dev, 256 * N));
   OK(koi_texture_read(dev, level0, NULL, 256, 0));
   unsigned char row[256 * 2];
   OK(koi_memcpy(row, dev, sizeof row));
@@ -154,8 +154,8 @@ void test_textures_sampling(void) {
   koi_texture t = make_filled();
   WGPUSampler s;
   OK(koi_sampler_create(NULL, &s));
-  float *out, o[4];
-  OK(koi_malloc((void **)&out, 64));
+  float o[4]; koi_dptr(float) out;
+  OK(koi_malloc(&out, 64));
   OK(koi_launch(probe, koi_dim3_make(1, 1, 1), t.view, s, out));
   OK(koi_memcpy(o, out, sizeof o));
   CHECK(o[0] == 1.0f && o[1] == 1.0f && o[2] == 8.0f && o[3] == 1.0f);
@@ -189,8 +189,8 @@ void test_textures_raw(void) {
   OK(koi_launch(fill_texture, koi_dim3_make(1, 1, 1), view));
   float zero[4] = {0};
   OK(koi_memcpy_to_texture(&(WGPUTexelCopyTextureInfo){.texture = otex}, NULL, zero, 0, 0));
-  float *out, o[3];
-  OK(koi_malloc((void **)&out, 64));
+  float o[3]; koi_dptr(float) out;
+  OK(koi_malloc(&out, 64));
   OK(koi_launch(probe_raw, koi_dim3_make(1, 1, 1), view, s, oview, aview, out));
   OK(koi_memcpy(o, out, sizeof o));
   CHECK(o[0] == 1.0f && o[1] == 1.0f && o[2] == 3.0f);
@@ -243,8 +243,8 @@ void test_textures_integer_and_arrays(void) {
   int av[3] = {-1, -2, -3};
   OK(koi_texture_write(u, NULL, uv, 0, 0));
   OK(koi_texture_write(a, NULL, av, 0, 0));
-  int *iout, io[3];
-  OK(koi_malloc((void **)&iout, 16));
+  int io[3]; koi_dptr(int) iout;
+  OK(koi_malloc(&iout, 16));
   OK(koi_launch(probe_int, koi_dim3_make(1, 1, 1), u.view, a.view, iout));
   OK(koi_memcpy(io, iout, sizeof io));
   CHECK(io[0] == 7 && io[1] == -2 && io[2] == 3);
@@ -274,8 +274,8 @@ void test_textures_cube(void) {
   OK(koi_texture_write(c, NULL, v, 0, 0));
   WGPUSampler s;
   OK(koi_sampler_create(NULL, &s));
-  float *out, o[3];
-  OK(koi_malloc((void **)&out, 16));
+  float o[3]; koi_dptr(float) out;
+  OK(koi_malloc(&out, 16));
   OK(koi_launch(probe_cube, koi_dim3_make(1, 1, 1), c.view, s, out));
   OK(koi_memcpy(o, out, sizeof o));
   CHECK(o[0] == 0.0f && o[1] == 3.0f && o[2] == 5.0f);
@@ -293,8 +293,8 @@ void test_textures_depth_compare(void) {
   OK(koi_clear_depth(d.view, 0, 0.5f, 0));
   WGPUSampler cmp;
   OK(koi_sampler_create(&(WGPUSamplerDescriptor){.compare = WGPUCompareFunction_Less}, &cmp));
-  float *out, o[3];
-  OK(koi_malloc((void **)&out, 16));
+  float o[3]; koi_dptr(float) out;
+  OK(koi_malloc(&out, 16));
   OK(koi_launch(probe_depth, koi_dim3_make(1, 1, 1), d.view, cmp, out));
   OK(koi_memcpy(o, out, sizeof o));
   CHECK(o[0] == 0.5f && o[1] == 0.0f && o[2] == 1.0f); /* passes when ref < texel */
@@ -321,8 +321,8 @@ void test_textures_unfilterable(void) {
   OK(koi_texture_write(f, NULL, v, 0, 0));
   WGPUSampler s;
   OK(koi_sampler_create(NULL, &s));
-  float *out, o[4];
-  OK(koi_malloc((void **)&out, 64));
+  float o[4]; koi_dptr(float) out;
+  OK(koi_malloc(&out, 64));
   OK(koi_launch(probe_r32, koi_dim3_make(1, 1, 1), f.view, s, out));
   OK(koi_memcpy(o, out, sizeof(float)));
   CHECK(o[0] == 2.0f);
@@ -346,8 +346,8 @@ void test_textures_mismatched_parameters(void) {
   WGPUSampler s, cmp;
   OK(koi_sampler_create(NULL, &s));
   OK(koi_sampler_create(&(WGPUSamplerDescriptor){.compare = WGPUCompareFunction_Less}, &cmp));
-  float *out;
-  OK(koi_malloc((void **)&out, 64));
+  koi_dptr(float) out;
+  OK(koi_malloc(&out, 64));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(probe, koi_dim3_make(1, 1, 1), u.view, s, out)); /* uint as float */
   CHECK(strstr(koi_get_error_string(), "'t' takes a float texture"));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(probe_depth, koi_dim3_make(1, 1, 1), t.view, cmp, out));
@@ -381,8 +381,8 @@ void test_textures_validate(void) {
   WGPUTextureView view = wgpuTextureCreateView(tex, NULL);
   WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
   WGPUSampler s = wgpuDeviceCreateSampler(device(), &sd);
-  float *out;
-  OK(koi_malloc((void **)&out, 64));
+  koi_dptr(float) out;
+  OK(koi_malloc(&out, 64));
   EXPECT(KOI_ERROR_VALIDATION, koi_launch(probe, koi_dim3_make(1, 1, 1), view, s, out));
   CHECK(strstr(koi_get_error_string(), "kernel probe: texture argument 't'"));
   OK(koi_free(out));

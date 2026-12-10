@@ -75,11 +75,11 @@ void test_lang(void) {
   static unsigned hashes[N];
   static float polys[N];
   static Acc accs[N];
-  int *ds; unsigned *dh; float *dp; Acc *da;
-  OK(koi_malloc((void **)&ds, sizeof steps));
-  OK(koi_malloc((void **)&dh, sizeof hashes));
-  OK(koi_malloc((void **)&dp, sizeof polys));
-  OK(koi_malloc((void **)&da, sizeof accs));
+  koi_dptr(int) ds; koi_dptr(unsigned) dh; koi_dptr(float) dp; koi_dptr(Acc) da;
+  OK(koi_malloc(&ds, sizeof steps));
+  OK(koi_malloc(&dh, sizeof hashes));
+  OK(koi_malloc(&dp, sizeof polys));
+  OK(koi_malloc(&da, sizeof accs));
   OK(koi_launch(lang, koi_dim3_make((N + 31) / 32, 1, 1), ds, dh, dp, da, N));
   OK(koi_memcpy(steps, ds, sizeof steps));
   OK(koi_memcpy(hashes, dh, sizeof hashes));
@@ -96,8 +96,8 @@ void test_lang(void) {
 
   enum { W = 16, H = 6 };
   static unsigned out[W * H];
-  unsigned *dout;
-  OK(koi_malloc((void **)&dout, sizeof out));
+  koi_dptr(unsigned) dout;
+  OK(koi_malloc(&dout, sizeof out));
   OK(koi_launch(ids, koi_dim3_make(W / 4, H / 2, 1), dout, W));
   OK(koi_memcpy(out, dout, sizeof out));
   for (unsigned y = 0; y < H; ++y)

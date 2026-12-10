@@ -14,10 +14,10 @@ int main(void) {
   for (int i = 0; i < n; ++i) { a[i] = (float)i; b[i] = 2.0f * i; }
 
   CHECK(koi_init_default(NULL));
-  float *da, *db, *dc;
-  CHECK(koi_malloc((void **)&da, bytes));
-  CHECK(koi_malloc((void **)&db, bytes));
-  CHECK(koi_malloc((void **)&dc, bytes));
+  koi_dptr(float) da, db, dc;
+  CHECK(koi_malloc(&da, bytes));
+  CHECK(koi_malloc(&db, bytes));
+  CHECK(koi_malloc(&dc, bytes));
   CHECK(koi_memcpy(da, a, bytes));
   CHECK(koi_memcpy(db, b, bytes));
   CHECK(koi_launch(vecadd, koi_dim3_make((n + 255) / 256, 1, 1), dc, da, db, n));

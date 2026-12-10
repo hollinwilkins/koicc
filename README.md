@@ -20,11 +20,12 @@ void saxpy(float *y, const float *x, float a, int n) {
 }
 
 int main(void) {
-  float hx[1024], hy[1024], *x, *y;
+  float hx[1024], hy[1024];
+  koi_dptr(float) x, y;           /* device pointers */
   /* ... fill hx, hy ... */
   koi_init_default(NULL);
-  koi_malloc((void **)&x, sizeof hx);
-  koi_malloc((void **)&y, sizeof hy);
+  koi_malloc(&x, sizeof hx);
+  koi_malloc(&y, sizeof hy);
   koi_memcpy(x, hx, sizeof hx);
   koi_memcpy(y, hy, sizeof hy);
   koi_launch(saxpy, koi_dim3_make(1024 / 64, 1, 1), y, x, 2.0f, 1024);
@@ -44,7 +45,9 @@ M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
 M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 (CPU runtime), M12 (device `printf` and `assert`), M13 (link-time
 checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
-(single-header `koi.h`) and M17 (raw WebGPU textures and samplers).
+(single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
+(command encoders on the thread), M19 (the rename to Koi) and M20 (the
+device pointer type).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -125,6 +128,11 @@ What works:
 - The runtime: contexts (your own `WGPUDevice` or `koi_init_default`),
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
+- Device pointers have their own type, `koi_dptr(float)`: they keep pointer
+  arithmetic and comparisons, and `koicc` rejects host code that
+  dereferences one, converts one to a host pointer without a cast, or passes
+  a host pointer to a kernel or shader. Device code uses them as ordinary
+  pointers, and kernels keep their `float *` parameters.
 - Command encoders handled for you: launches, uploads, device copies and
   draws are recorded into the calling thread's pending command encoder, in
   program order, and submitted together by the next call that needs the

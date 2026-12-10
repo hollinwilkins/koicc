@@ -35,9 +35,9 @@ static char failure[512];
 static void work(int id) {
   static _Thread_local float in[N], out[N];
   for (int i = 0; i < N; ++i) in[i] = (float)(i + id);
-  float *din, *dout;
-  W_OK(koi_malloc((void **)&din, sizeof in));
-  W_OK(koi_malloc((void **)&dout, sizeof out));
+  koi_dptr(float) din, dout;
+  W_OK(koi_malloc(&din, sizeof in));
+  W_OK(koi_malloc(&dout, sizeof out));
   for (int r = 0; r < ROUNDS; ++r) {
     W_OK(koi_memcpy(din, in, sizeof in));
     W_OK(koi_launch(scale, koi_dim3_make(N / 64, 1, 1), dout, din, (float)(r + 1), N));
@@ -87,7 +87,7 @@ void test_threads_shared_context(void) {
 
 /* Each thread's pending work is its own: another thread sees it once it is
  * submitted (koi_submit, the submit limits, or the thread's exit). */
-static unsigned *hand;
+static koi_dptr(unsigned) hand;
 static pthread_barrier_t step;
 static int hand_mode; /* 0: koi_submit, 1: exit, 2: submit limits */
 
@@ -117,7 +117,7 @@ static void hand_off(int mode) {
   failed = 0;
   hand_mode = mode;
   OK(koi_init_default(&shared));
-  OK(koi_malloc((void **)&hand, sizeof h));
+  OK(koi_malloc(&hand, sizeof h));
   OK(koi_memset(hand, 0, sizeof h));
   OK(koi_device_synchronize());
   pthread_barrier_init(&step, NULL, 2);

@@ -48,7 +48,7 @@ void test_atomics(void) {
   static unsigned in[N], hist[16], fsum, last, wg_out[G * 5];
   static int minmax[2] = {1 << 30, -(1 << 30)}, strong;
   for (int i = 0; i < N; ++i) in[i] = (unsigned)(i * 7919 % 1000);
-  void *din, *dh, *dm, *df, *dl, *dw, *ds;
+  koi_dptr(void) din, dh, dm, df, dl, dw, ds;
   OK(koi_malloc(&din, sizeof in));
   OK(koi_malloc(&dh, sizeof hist));
   OK(koi_malloc(&dm, sizeof minmax));

@@ -67,11 +67,11 @@ void test_linearize(void) {
   enum { N = 100 };
   static int oi[4 * N], slots[2 * N];
   static float of[N];
-  int *di, *ds;
-  float *df;
-  OK(koi_malloc((void **)&di, sizeof oi));
-  OK(koi_malloc((void **)&df, sizeof of));
-  OK(koi_malloc((void **)&ds, sizeof slots));
+  koi_dptr(int) di, ds;
+  koi_dptr(float) df;
+  OK(koi_malloc(&di, sizeof oi));
+  OK(koi_malloc(&df, sizeof of));
+  OK(koi_malloc(&ds, sizeof slots));
   OK(koi_memset(ds, 0, sizeof slots));
   OK(koi_launch(linearize, koi_dim3_make((N + 63) / 64, 1, 1), di, df, ds, N));
   OK(koi_memcpy(oi, di, sizeof oi));

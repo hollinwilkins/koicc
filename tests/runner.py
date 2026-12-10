@@ -250,8 +250,8 @@ def cmd_driver(a):
     write("k.h", "#include <koi.h>\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p);\n")
     write("k.c", '#include "k.h"\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 7; }\n')
     write("main.c", '#include "k.h"\n#include <stdio.h>\nint main(void) {\n'
-          '  int *d, h = 0;\n  if (koi_init_default(NULL)) return 2;\n'
-          '  koi_malloc((void **)&d, 4);\n  koi_launch(k, koi_dim3_make(1, 1, 1), d);\n'
+          '  koi_dptr(int) d;\n  int h = 0;\n  if (koi_init_default(NULL)) return 2;\n'
+          '  koi_malloc(&d, 4);\n  koi_launch(k, koi_dim3_make(1, 1, 1), d);\n'
           '  koi_memcpy(&h, d, 4);\n  printf("h=%d\\n", h);\n  return h != 7;\n}\n')
     write("bad.c", "#include <koi.h>\n__device__ double f(double x) { return x; }\n")
 

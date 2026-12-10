@@ -28,14 +28,14 @@ int main(void) {
   for (unsigned i = 0; i < n; ++i) { h[i] = i % 1000; expect += h[i]; }
 
   CHECK(koi_init_default(NULL));
-  unsigned *a, *b;
-  CHECK(koi_malloc((void **)&a, n * sizeof *a));
-  CHECK(koi_malloc((void **)&b, n * sizeof *b));
+  koi_dptr(unsigned) a, b;
+  CHECK(koi_malloc(&a, n * sizeof *a));
+  CHECK(koi_malloc(&b, n * sizeof *b));
   CHECK(koi_memcpy(a, h, n * sizeof *a));
   for (unsigned len = n; len > 1;) {
     unsigned groups = (len + 2 * WG - 1) / (2 * WG);
     CHECK(koi_launch(block_sum, koi_dim3_make(groups, 1, 1), a, b, len));
-    unsigned *t = a; a = b; b = t;
+    koi_dptr(unsigned) t = a; a = b; b = t;
     len = groups;
   }
   unsigned sum;

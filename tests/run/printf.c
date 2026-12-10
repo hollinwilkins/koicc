@@ -79,7 +79,7 @@ static void release(void) {
 }
 
 void test_printf_kernel(void) {
-  void *arena;
+  koi_dptr(void) arena;
   OK(koi_malloc(&arena, 64));
   int i = -42;
   unsigned u = 3054;
@@ -131,7 +131,7 @@ void test_printf_each(void) {
   capture();
   OK(koi_launch(k_printf_each, koi_dim3_make(4, 1, 1), (unsigned)N));
   int dummy;
-  void *d;
+  koi_dptr(void) d;
   OK(koi_malloc(&d, 4));
   OK(koi_memcpy(&dummy, d, 4)); /* a device-to-host copy drains too */
   OK(koi_free(d));
@@ -170,10 +170,11 @@ void test_printf_dropped(void) {
 void test_printf_assert(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("assert aborts on a CPU context");
   enum { N = 64 };
-  int v[N], *dv, *dout;
+  int v[N];
+  koi_dptr(int) dv, dout;
   for (int i = 0; i < N; ++i) v[i] = i == 37 ? 11 : i % 10;
-  OK(koi_malloc((void **)&dv, sizeof v));
-  OK(koi_malloc((void **)&dout, sizeof(int)));
+  OK(koi_malloc(&dv, sizeof v));
+  OK(koi_malloc(&dout, sizeof(int)));
   OK(koi_memcpy(dv, v, sizeof v));
   capture();
   OK(koi_launch(k_assert_off, koi_dim3_make(1, 1, 1), dout)); /* NDEBUG */
