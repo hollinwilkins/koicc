@@ -360,6 +360,7 @@ public:
 
   // ---- types
   std::string type(QualType QT, SourceLocation L) {
+    if (QT.isNull() || QT->isDependentType()) return "i32"; // an invalid expression Clang already reported
     QualType T = QT.getCanonicalType().getUnqualifiedType();
     if (auto *BT = T->getAs<BuiltinType>()) {
       switch (BT->getKind()) {
@@ -1501,6 +1502,7 @@ public:
   }
 
   std::string expr(const Expr *E) {
+    if (E->containsErrors()) return "0i"; // Clang has reported it; don't translate a broken tree
     SourceLocation L = E->getExprLoc();
     std::string F;
     if (fold(E, F)) return F;
@@ -2015,6 +2017,7 @@ public:
 
   // E evaluated only for its side effects, as pre-statements.
   void effect(const Expr *E) {
+    if (E->containsErrors()) return;
     E = skipParens(E);
     if (auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->isAssignmentOp()) {

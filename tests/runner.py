@@ -49,6 +49,10 @@ def adapter_env(env, adapter):
     env.update(EXTRA_ENV)
     if adapter:
         env["CWUA_ADAPTER"] = adapter
+    if adapter == "cpu" and os.path.exists(LAVAPIPE_ICD):
+        # What the runtime would choose itself, set up front: errors.c
+        # replaces the drivers for a moment, after which the runtime can't.
+        env.setdefault("VK_DRIVER_FILES", LAVAPIPE_ICD)
     env["CWUA_DEBUG"] = "1"  # print the adapter in the log
     return env
 
