@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M9 are planned and built. M10–M13 are planned; M14 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M9 are planned and built. M10–M14 are planned; M15 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -26,7 +26,8 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M11: CPU runtime](#m11-cpu-runtime)
   - [M12: Device `printf` and `assert`](#m12-device-printf-and-assert)
   - [M13: Link-time checks across files](#m13-link-time-checks-across-files)
-  - [M14: Release packaging and public documentation](#m14-release-packaging-and-public-documentation)
+  - [M14: Inline WGSL](#m14-inline-wgsl)
+  - [M15: Release packaging and public documentation](#m15-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -166,9 +167,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M14 in order](diagrams/phases.svg)
+![Milestones M1 to M15 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M14 are the former backlog, in the order agreed (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M15 are the former backlog, in the order agreed (User); M14 was added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -433,7 +434,35 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M9.
 
-### M14: Release packaging and public documentation
+### M14: Inline WGSL
+
+**Goal:** write device code directly in WGSL where C can't express it, inline in a function body or from a `.wgsl` file, with the function's arguments bound to chosen groups and bindings (User).
+
+**Scope** (Claude, tentative)
+
+- **Inline WGSL in device function bodies** (User): a construct in a `__device__` function's body whose text is copied into the generated WGSL. The function's parameters are reachable from the WGSL text by name.
+- **A WGSL file as a function's body** (User): a declaration names a `.wgsl` file instead of giving a C body. `cwuacc` finds it like an `#include` and lists it in dependency files, so `make` rebuilds when it changes.
+- **Arguments bound to chosen groups and bindings** (User), with macros on the parameters, for example `cw_binding(1, 0) const float *in`. The runtime binds each argument at its stated group and binding, instead of assigning bindings itself ([Binding model and aliasing](#binding-model-and-aliasing)).
+- The device pass checks what it can (the WGSL text parses, the names it uses exist), and Tint validates the module. Errors point into the C source or the `.wgsl` file, with its line numbers.
+- Works for kernels and for vertex and fragment shaders, on native, wasm and both browsers.
+
+**Done when:** kernels and shaders with inline WGSL bodies, with WGSL file bodies and with explicitly bound arguments pass on native, wasm and both browsers; and editing an imported `.wgsl` file rebuilds the object under `make`.
+
+**Depends on:** M9.
+
+**Open questions**
+
+| ID | Question |
+|---|---|
+| Q14.1 | Inline syntax: a statement among C statements (`cw_wgsl("...");`), or only a whole-body form? |
+| Q14.2 | How WGSL text names C parameters and locals: by plain name, or marked (`$x`) so CWUA can rename them? |
+| Q14.3 | Which parameter types WGSL code sees: values (scalars, vectors, structs) only, or pointers too, and as what? |
+| Q14.4 | What a `.wgsl` body file holds: only the function body, or also module-scope helpers (functions, structs, constants)? |
+| Q14.5 | Are bindings explicit for every buffer and texture argument of such a function, or can some be left to the runtime? Where do scalar arguments go? |
+| Q14.6 | Can normal C kernels use explicit bindings too, for example to share bind groups with the program's own pipelines? |
+| Q14.7 | What does a WGSL-bodied function do on the host and in the CPU runtime (M11): an optional C body used there, or `CW_ERROR_UNSUPPORTED`? |
+
+### M15: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
