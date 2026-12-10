@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-09
-**Status:** M1–M9 are planned and built. M10–M14 are planned; M15 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M10 are planned and built. M11–M14 are planned; M15 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -889,6 +889,7 @@ Covered by [M8](#m8-browser-validation). Node with Dawn's `webgpu` package is th
 | [R4](../research/r4-sync-wasm.md) | Synchronous semantics on native and wasm | Complete; tested in Chrome and Firefox in M8 |
 | [R5](../research/r5-device-stdlib.md) | Device standard library | Complete |
 | [R6](../research/r6-graphics.md) | Graphics integration | Complete; decided in M7 |
+| [R7](../research/r7-arenas.md) | Arenas | Complete; built in M10 |
 
 ## Appendix B: Measured limits and costs
 

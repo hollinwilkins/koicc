@@ -372,6 +372,8 @@ char *cw__link_module(const cw__bound_stage *s) {
   for (unsigned j = 0; j < s->nbind; ++j)
     cw__sb_printf(&b, "@group(%u) @binding(%u) var<storage, %s> cw_b%u: array<%s>;\n", g, j,
               s->readonly[j] ? "read" : "read_write", j, s->elem_of[j]);
+  for (unsigned j = 0; j < s->nbind; ++j) /* arenas: the allocation's address (CW__P_ARENA) */
+    if (!strcmp(s->elem_of[j], "u32")) cw__sb_printf(&b, "var<private> cw_b%u_base: vec2<u32>;\n", j);
   if (k->args_decl[0]) {
     cw__sb_puts(&b, k->args_decl);
     if (s->imm) cw__sb_puts(&b, "var<immediate> cw_args: CwArgs;\n");

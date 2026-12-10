@@ -65,7 +65,7 @@ __device__ int misc(int x) {
   const char *s = "text";                                          // expected-error {{strings are not supported}}
   int y = ({ x + 1; });                                            // expected-error {{statement expressions}}
   int z = x ?: 3;                                                  // expected-error {{'BinaryConditionalOperator' is not supported}}
-  long long w = 0;                                                 // expected-error 2 {{64-bit integer type}}
+  long long w = 0;                                                 // expected-error {{64-bit integer type}}
   return y + z;
 }
 

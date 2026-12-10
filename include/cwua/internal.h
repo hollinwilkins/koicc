@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define CW__ABI_VERSION 4
+#define CW__ABI_VERSION 5
 #define CW__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define CW__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define CW__MAX_VERTEX_BUFFERS 16
@@ -73,7 +73,9 @@ enum cw__param_flags {
   CW__P_MULTISAMPLED = 2, /* texture */
   CW__P_COMPARISON = 4,   /* sampler */
   CW__P_READ = 8,         /* storage texture access */
-  CW__P_WRITE = 16
+  CW__P_WRITE = 16,
+  CW__P_ARENA = 32        /* buffer: an arena (array<u32>); its slot is followed by the
+                             allocation's start address (low, high words) */
 };
 
 /* Texture sample kinds (cw__param.sample). */

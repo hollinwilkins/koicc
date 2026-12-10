@@ -21,7 +21,7 @@ const char NDevice[] = "cw_device", NHost[] = "cw_host", NCompute[] = "cw_comput
            NLinear[] = "cw_linear", NPerspective[] = "cw_perspective", NCentroid[] = "cw_centroid",
            NSample[] = "cw_sample", NInvariant[] = "cw_invariant", NFragDepth[] = "cw_frag_depth",
            NSampleMask[] = "cw_sample_mask", NTextureFormat[] = "cw_texture_format",
-           NVertexFormat[] = "cw_vertex_format";
+           NVertexFormat[] = "cw_vertex_format", NArena[] = "cw_arena";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -125,5 +125,6 @@ ParsedAttrInfoRegistry::Add<CwuaAttr<NFragDepth, TField>> A16(NFragDepth, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NSampleMask, TField>> A17(NSampleMask, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NTextureFormat, TParam, AString>> A18(NTextureFormat, "");
 ParsedAttrInfoRegistry::Add<CwuaAttr<NVertexFormat, TField, AString>> A19(NVertexFormat, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NArena, TParam>> A20(NArena, "");
 } // namespace
 } // namespace cwua
