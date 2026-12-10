@@ -6,25 +6,32 @@
 //   3. the host compiler on the stub;
 //   4. a relocatable link (cc -r) merging both objects into the one object
 //      file the build system asked for.
-// Linking uses the host's C++ driver (Dawn is C++) and adds libcwua and Dawn.
+// Linking uses the host's C++ driver (Dawn is C++) and adds the runtime (the
+// implementation part of cwua.h, compiled once and cached) and Dawn.
 //
 // Environment:
 //   CWUA_HOSTCC     host C compiler (default: cc)
 //   CWUA_HOSTCXX    host C++ driver for linking (default: derived from CWUA_HOSTCC)
 //   CWUA_PLUGIN_CLANG  run the device pass as a plugin in this clang binary
 //                   instead of the standalone cwua-device
+//   CWUA_CACHE_DIR  where compiled runtimes are kept (default: $XDG_CACHE_HOME/cwua
+//                   or ~/.cache/cwua)
 //   CWUA_VERBOSE=1  print every command;  CWUA_KEEP=1 keep intermediate files
 //
 // Options of its own:
 //   -Xcwua <arg>    pass <arg> to the device pass only
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -569,6 +576,62 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 
 } // namespace
 
+// ------------------------------------------------------------- runtime
+// The runtime is the implementation part of cwua.h. cwuacc compiles it
+// (CWUA_IMPLEMENTATION, _GNU_SOURCE) once per compiler, target and set of
+// code-generation flags taken from the link command, and caches the object
+// in $CWUA_CACHE_DIR (default $XDG_CACHE_HOME/cwua or ~/.cache/cwua).
+std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &link, const std::string &tmp) {
+  Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DCWUA_IMPLEMENTATION", "-w", "-I", cfg.include};
+  if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
+  else cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
+  bool opt = false;
+  for (size_t i = 0; i < link.size(); ++i) {
+    const std::string &a = link[i];
+    bool val = a == "-target" || a == "--sysroot";
+    if (startsWith(a, "-O") || startsWith(a, "-g") || startsWith(a, "-fsanitize") || a == "-pthread" ||
+        startsWith(a, "-m") || startsWith(a, "--target=") || startsWith(a, "--sysroot=") || val ||
+        a == "-fPIC" || a == "-fpic" || a == "-fPIE" || a == "-fpie" || a == "-fno-omit-frame-pointer") {
+      opt |= startsWith(a, "-O");
+      cmd.push_back(a);
+      if (val && i + 1 < link.size()) cmd.push_back(link[++i]);
+    }
+  }
+  if (!opt) cmd.push_back("-O2");
+  std::ifstream h(cfg.include + "/cwua.h", std::ios::binary);
+  if (!h) die("cannot read " + cfg.include + "/cwua.h");
+  std::string key((std::istreambuf_iterator<char>(h)), std::istreambuf_iterator<char>());
+  for (auto &a : cmd) key += "\n" + a;
+  uint64_t x = 1469598103934665603ull; // FNV-1a
+  for (unsigned char c : key) x = (x ^ c) * 1099511628211ull;
+  char hex[17];
+  snprintf(hex, sizeof hex, "%016llx", (unsigned long long)x);
+  std::string dir = env("CWUA_CACHE_DIR");
+  if (dir.empty() && !env("XDG_CACHE_HOME").empty()) dir = env("XDG_CACHE_HOME") + "/cwua";
+  if (dir.empty() && !env("HOME").empty()) dir = env("HOME") + "/.cache/cwua";
+  if (dir.empty() || (mkdir(dir.c_str(), 0777) && errno != EEXIST)) dir = tmp; // no cache: build it here
+  std::string obj = dir + "/runtime-" + hex + (tc.emcc ? "-wasm32" : "") + ".o";
+  struct stat st;
+  if (stat(obj.c_str(), &st) == 0) return obj;
+  // Parallel links of one build would all compile it: the first does while
+  // the others wait for the lock, then find the object.
+  int lock = open((obj + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
+  if (lock >= 0) flock(lock, LOCK_EX);
+  if (stat(obj.c_str(), &st) == 0) {
+    if (lock >= 0) close(lock);
+    return obj;
+  }
+  std::string part = obj + ".part" + std::to_string(getpid());
+  cmd.insert(cmd.end(), {"-x", "c", "-c", "/dev/null", "-include", cfg.include + "/cwua.h", "-o", part});
+  if (run(cmd)) {
+    unlink(part.c_str());
+    die("compiling the CWUA runtime (cwua.h with CWUA_IMPLEMENTATION) failed");
+  }
+  if (rename(part.c_str(), obj.c_str())) die("cannot create " + obj);
+  if (lock >= 0) close(lock);
+  return obj;
+}
+
 int main(int argc, char **argv) {
   Args args(argv + 1, argv + argc);
   g_verbose = !env("CWUA_VERBOSE").empty();
@@ -670,9 +733,10 @@ int main(int argc, char **argv) {
         } else ++it;
       link.push_back("-sJSPI_EXPORTS=" + exports);
     }
-    link.insert(link.end(), {"-L" + cfg.wasmLibdir, "-lcwua", "--use-port=emdawnwebgpu"});
+    link.insert(link.end(), {runtimeObject(cfg, tc, link, tmp.path), "--use-port=emdawnwebgpu"});
   }
   else {
+    link.push_back(runtimeObject(cfg, tc, link, tmp.path));
     link.push_back("-L" + cfg.libdir);
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
   }

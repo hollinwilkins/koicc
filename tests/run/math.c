@@ -1,12 +1,12 @@
 /* Math accuracy on the GPU and on the CPU, against double-precision libm
  * references, over sampled domains where inputs and results are finite
  * normal floats: the cw_safe_ functions (the same C code on both sides),
- * and <math.h> in device code (WGSL built-ins, cwua/math.h implementations
+ * and <math.h> in device code (WGSL built-ins, cwua.h implementations
  * and exact functions; libm on the host). Fails if a measured error exceeds
  * the documented bound. Prints the maximum errors in ULP. Also checks the
  * classification macros on special values. */
 #include "cwtest.h"
-#include <cwua/math.h>
+#include <cwua.h>
 #include <float.h>
 #include <math.h>
 #include <string.h>

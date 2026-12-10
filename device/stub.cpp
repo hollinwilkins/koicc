@@ -34,7 +34,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   // Files read for cw_wgsl_file bodies; cwuacc adds them to dependency files.
   for (auto &D : T.WgslDeps) OS << "// CWUA-DEP " << D << "\n";
   OS
-     << "#include <cwua/internal.h>\n#include <string.h>\n\n";
+     << "#include <cwua.h>\n#include <string.h>\n\n";
 
   size_t NItems = T.Structs.size() + T.Items.size();
   if (NItems) {

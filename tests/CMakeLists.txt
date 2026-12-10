@@ -28,7 +28,7 @@ file(GLOB ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c)
 foreach(src ${ERROR_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_test(NAME errors.${name}
-    COMMAND ${RUNNER} errors --bin ${BIN} --include ${PROJECT_SOURCE_DIR}/include
+    COMMAND ${RUNNER} errors --bin ${BIN} --include ${CMAKE_BINARY_DIR}/include
             --webgpu-include ${CWUA_DAWN_DIR}/include ${src})
   set_tests_properties(errors.${name} PROPERTIES LABELS errors)
 endforeach()
@@ -74,7 +74,7 @@ function(cw_test_obj var kind name src)
   endif()
   add_custom_command(OUTPUT ${obj}
     COMMAND ${cc} -std=c11 -O2 ${UNITY_INCLUDES} ${ARGN} -MD -MF ${obj}.d -c ${src} -o ${obj}
-    DEPENDS ${src} cwuacc cwua-device DEPFILE ${obj}.d
+    DEPENDS ${src} cwuacc cwua-device ${CWUA_HEADER} DEPFILE ${obj}.d
     COMMENT "cwuacc (${kind}) ${name}" VERBATIM)
   set(${var} ${obj} PARENT_SCOPE)
 endfunction()
@@ -127,7 +127,7 @@ function(cw_test_binary name)
     if(tc STREQUAL "native")
       set(out ${TBIN}/native/${name})
       set(link ${CWUACC} ${objs_native} ${NATIVE_LINK} -lm -o ${out})
-      set(deps ${objs_native} cwua)
+      set(deps ${objs_native} ${CWUA_HEADER})
     else()
       set(out ${TBIN}/${tc}/${name}.mjs)
       # node links at -O1: Binaryen's -O2 passes more than double the link
@@ -143,7 +143,7 @@ function(cw_test_binary name)
         list(APPEND link -sASYNCIFY)
       endif()
       list(APPEND link -o ${out})
-      set(deps ${objs_wasm} cwua-wasm ${CWUA_WASM_LIBDIR}/libcwua.a)
+      set(deps ${objs_wasm} ${CWUA_HEADER} ${CWUA_WASM_LIBDIR}/cwua_jspi.js)
     endif()
     add_custom_command(OUTPUT ${out}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${TBIN}/${tc}
@@ -252,7 +252,7 @@ if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
       COMMAND ${CMAKE_COMMAND} -E make_directory ${TBIN}/node-jspi
       COMMAND ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} -std=c11 -O2 -Wall -Werror ${src}
               -O1 -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH -sENVIRONMENT=node -sEXPORTED_RUNTIME_METHODS=ENV -o ${out}
-      DEPENDS ${src} cwuacc cwua-device cwua-wasm ${CWUA_WASM_LIBDIR}/libcwua.a
+      DEPENDS ${src} cwuacc cwua-device ${CWUA_HEADER} ${CWUA_WASM_LIBDIR}/cwua_jspi.js
       COMMENT "cwuacc (node-jspi) ${name}" VERBATIM)
     add_custom_target(tests-wasm-${name} ALL DEPENDS ${out})
     cw_unity_test(wasm.${name}.cpu node-jspi ${name} "wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu ${src})
@@ -285,6 +285,15 @@ endif()
 # Driver compatibility.
 add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver --adapter cpu)
 set_tests_properties(driver.cc_compat PROPERTIES LABELS driver)
+# cwua.h as a single header (M16): strict user code, a warning-free
+# implementation (native and wasm), and a double include.
+set(header_emsdk)
+if(CWUA_WASM_LIBDIR)
+  set(header_emsdk --emsdk ${CWUA_EMSDK_DIR})
+endif()
+add_test(NAME driver.header COMMAND ${RUNNER} header --work ${WORK}/header --include ${PROJECT_SOURCE_DIR}
+         --webgpu-include ${CWUA_DAWN_DIR}/include --llvm ${CWUA_LLVM_DIR} ${header_emsdk})
+set_tests_properties(driver.header PROPERTIES LABELS driver)
 # Checks across files when cwuacc links (M13), native and wasm.
 add_test(NAME driver.linkcheck COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck)
 set_tests_properties(driver.linkcheck PROPERTIES LABELS driver)
@@ -322,7 +331,8 @@ if(CWUA_WASM_LIBDIR)
 endif()
 foreach(v ${SIMD_VARIANTS})
   add_test(NAME simd.${v} COMMAND ${RUNNER} simd --variant ${v} --work ${WORK}/simd.${v}
-           --include ${PROJECT_SOURCE_DIR}/include --llvm ${CWUA_LLVM_DIR} --arm64 ${CWUA_ARM64_DIR}
+           --include ${PROJECT_SOURCE_DIR} --webgpu-include ${CWUA_DAWN_DIR}/include --llvm ${CWUA_LLVM_DIR}
+           --arm64 ${CWUA_ARM64_DIR}
            --emsdk ${CWUA_EMSDK_DIR})
   set_tests_properties(simd.${v} PROPERTIES LABELS simd)
 endforeach()
@@ -363,5 +373,5 @@ file(GLOB CWUA_EDITOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/
      ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c ${CMAKE_CURRENT_SOURCE_DIR}/simd/*.c ${CMAKE_CURRENT_SOURCE_DIR}/bench/*.c
      ${CMAKE_CURRENT_SOURCE_DIR}/stress/*.c ${PROJECT_SOURCE_DIR}/examples/*/*.c)
 add_library(cwua-editor OBJECT EXCLUDE_FROM_ALL ${CWUA_EDITOR_SOURCES})
-target_include_directories(cwua-editor PRIVATE ${PROJECT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(cwua-editor PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include
                            ${CWUA_UNITY_DIR}/src ${CWUA_DAWN_DIR}/include)

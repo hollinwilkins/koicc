@@ -5,7 +5,7 @@
  * is the host's own, so only the kernels run there. */
 #define _POSIX_C_SOURCE 200809L
 #include "cwtest.h"
-#include <cwua/internal.h> /* cw__set_print_streams */
+#include <cwua.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>

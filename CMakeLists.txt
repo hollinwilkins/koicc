@@ -40,7 +40,32 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 find_package(Threads REQUIRED)
 find_package(Dawn REQUIRED CONFIG PATHS "${CWUA_DAWN_DIR}/lib64/cmake/Dawn" NO_DEFAULT_PATH)
 
-add_subdirectory(runtime)
+# cwua.h is the whole C side: API, definitions and (with CWUA_IMPLEMENTATION)
+# the runtime, which cwuacc compiles itself. The build tree's include/ holds
+# a copy, mirroring the install layout cwuacc expects.
+set(CWUA_HEADER "${CMAKE_BINARY_DIR}/include/cwua.h")
+add_custom_command(OUTPUT "${CWUA_HEADER}"
+  COMMAND ${CMAKE_COMMAND} -E copy "${PROJECT_SOURCE_DIR}/cwua.h" "${CWUA_HEADER}"
+  DEPENDS "${PROJECT_SOURCE_DIR}/cwua.h" VERBATIM)
+add_custom_target(cwua-header ALL DEPENDS "${CWUA_HEADER}")
+
+# wasm32: cwuacc links with Emscripten when it is available; the JSPI hook
+# it adds lives in lib/wasm32.
+set(CWUA_EMSDK_DIR "${CWUA_DEPS_DIR}/emsdk-7.0.4" CACHE PATH "emsdk (tools/fetch-deps.sh emsdk)")
+set(CWUA_EMCC "${CWUA_EMSDK_DIR}/upstream/emscripten/emcc")
+if(EXISTS "${CWUA_EMCC}")
+  set(CWUA_WASM_LIBDIR "${CMAKE_BINARY_DIR}/lib/wasm32" CACHE INTERNAL "")
+  add_custom_command(OUTPUT "${CWUA_WASM_LIBDIR}/cwua_jspi.js"
+    COMMAND ${CMAKE_COMMAND} -E copy "${PROJECT_SOURCE_DIR}/driver/cwua_jspi.js" "${CWUA_WASM_LIBDIR}/cwua_jspi.js"
+    DEPENDS "${PROJECT_SOURCE_DIR}/driver/cwua_jspi.js" VERBATIM)
+  add_custom_target(cwua-wasm ALL DEPENDS "${CWUA_WASM_LIBDIR}/cwua_jspi.js")
+  install(FILES "${PROJECT_SOURCE_DIR}/driver/cwua_jspi.js" DESTINATION lib/wasm32)
+  message(STATUS "wasm32: ${CWUA_EMCC}")
+else()
+  set(CWUA_WASM_LIBDIR "" CACHE INTERNAL "")
+  message(STATUS "wasm32: emsdk not found, skipped")
+endif()
+
 if(CWUA_BUILD_DEVICE)
   add_subdirectory(device)
 endif()
@@ -51,5 +76,5 @@ if(CWUA_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-install(DIRECTORY include/ DESTINATION include)
+install(FILES cwua.h DESTINATION include)
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION share/doc/cwua)

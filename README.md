@@ -44,7 +44,8 @@ Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
 M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 (CPU runtime), M12 (device `printf` and `assert`), M13 (link-time
-checks), M14 (inline WGSL) and M15 (SIMD vector math on the host).
+checks), M14 (inline WGSL), M15 (SIMD vector math on the host) and M16
+(single-header `cwua.h`).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -57,7 +58,7 @@ What works:
   expressions; `if`, loops, `switch`; constants; device functions calling
   each other across files; `__host__ __device__` functions.
 - Vector and matrix types (`cw_f32_4`, `cw_i32_3`, `cw_f32_4x4`,
-  ... in `<cwua/vec.h>`) with the same layout on host and device, and
+  ...) with the same layout on host and device, and
   operations as typed functions, `cw_<type>_<op>` (`cw_f32_4_dot`), and
   generic macros (`cw_dot(a, b)`). In host code they use SIMD instructions
   (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`;
@@ -114,9 +115,9 @@ What works:
 - Workgroup memory (`__workgroup__`) and barriers.
 - `<math.h>` in device code: the float functions (`sinf`, `expf`, `powf`,
   ...) compile to the GPU's built-ins, with WebGPU's accuracy; functions
-  WGSL lacks (`erff`, `tgammaf`, `roundf`, ...) come from `<cwua/math.h>`.
+  WGSL lacks (`erff`, `tgammaf`, `roundf`, ...) come from `cwua.h`.
   The host uses libm as usual.
-- `<cwua/math.h>`: accurate versions, `cw_safe_sinf`, `cw_safe_expf`,
+- Accurate versions, `cw_safe_sinf`, `cw_safe_expf`,
   ..., with the same documented error bounds on CPU and GPU (≤ 1 ULP for
   sqrt and division, ≤ 2 ULP for exp, log, pow and trig over the full range,
   ≤ 4 ULP for the others), measured on every test configuration.
@@ -143,7 +144,7 @@ What works:
   render loop on the web. See `examples/basics/triangle.c`.
 - Textures and samplers in kernels and shaders (`cw_texture2d`,
   `cw_storage_texture2d`, `cw_sampler`, ... with
-  `cw_<type>_<op>` functions in `<cwua/graphics.h>`), in any WebGPU format;
+  `cw_<type>_<op>` functions), in any WebGPU format;
   copies between textures and host or device memory.
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
@@ -202,7 +203,13 @@ can be used straight from the build tree, or installed with
 `cwuacc` accepts the same arguments as `cc`. For each C file it runs the
 CWUA device compiler (`cwua-device`, built on Clang 21) and then your C
 compiler, and merges the results into one object file. Linking uses the
-matching C++ driver (Dawn is C++) and adds `libcwua` and Dawn.
+matching C++ driver (Dawn is C++) and adds the runtime and Dawn.
+
+`cwua.h` is a single STB-style file: the API and definitions, then the
+runtime inside `#ifdef CWUA_IMPLEMENTATION`. Programs only include it;
+`cwuacc` compiles the implementation itself (once per compiler, target and
+code-generation flags, cached in `~/.cache/cwua`) and links it, so you never
+define `CWUA_IMPLEMENTATION`. It needs C11.
 
 | Variable | Meaning |
 |---|---|
@@ -210,6 +217,7 @@ matching C++ driver (Dawn is C++) and adds `libcwua` and Dawn.
 | `CWUA_HOSTCXX` | Host C++ driver used for linking (default: derived from `CWUA_HOSTCC`) |
 | `CWUA_VERBOSE=1` | Print every command `cwuacc` runs |
 | `CWUA_KEEP=1` | Keep intermediate files (generated stubs) |
+| `CWUA_CACHE_DIR` | Where compiled runtimes are kept (default `$XDG_CACHE_HOME/cwua` or `~/.cache/cwua`) |
 | `CWUA_PLUGIN_CLANG` | Run the device pass as a plugin in this Clang 21 binary instead of `cwua-device` |
 
 `-Xcwua <arg>` passes an argument to the device pass only.
@@ -265,13 +273,12 @@ on the include path, so programs can mix CWUA with their own WebGPU code
 ## Repository layout
 
 ```
-include/        public headers (cwua.h, cwua/*.h)
+cwua.h          the whole C side: API, definitions and runtime (C11)
 device/         cwua-device: Clang plugin and standalone device compiler (C++)
 driver/         cwuacc (C++)
-runtime/        libcwua (C11)
-tests/          diagnostics, runtime and driver tests (ctest)
-examples/        example projects
-tools/          dependency fetching, header generator
+tests/          compile-error, runtime and driver tests (ctest)
+examples/       example projects
+tools/          dependency fetching, generators for regions of cwua.h
 docs/           research notes and the project plan
 ```
 

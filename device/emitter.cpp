@@ -75,7 +75,7 @@ const char *stageName(unsigned S) {
   return S == StageVertex ? "vertex shaders" : S == StageFragment ? "fragment shaders" : "kernels";
 }
 
-// Texture and sampler handle types (cwua/graphics.h), found through the
+// Texture and sampler handle types (cwua.h), found through the
 // typedef that names them. Dim is a WGPUTextureViewDimension.
 struct HandleInfo {
   unsigned Kind; // PTexture, PStorageTexture, PSampler
@@ -157,7 +157,7 @@ char storageFormatChan(const std::string &F) {
 }
 
 // Vertex formats for cw_vertex_field(fmt): host size and alignment of the
-// storage type (cwua/graphics.h).
+// storage type (cwua.h).
 bool vertexFormatHost(const std::string &F, unsigned &Size, unsigned &Align) {
   static const std::map<std::string, std::pair<unsigned, unsigned>> M = [] {
     std::map<std::string, std::pair<unsigned, unsigned>> R;
@@ -222,7 +222,7 @@ std::string printDecl(const std::string &Group) {
          "}\n";
 }
 
-// CWUA's vector and matrix types (cwua/vec.h) and their WGSL equivalents.
+// CWUA's vector and matrix types (cwua.h) and their WGSL equivalents.
 // Packed types (cw_u8_4, ...) are one u32 word on the device; their
 // components are bit fields of PackBits bits.
 struct VecInfo {
@@ -244,7 +244,7 @@ const VecInfo *vecInfo(const RecordDecl *RD) {
       {"cw_f32_4x4", {"mat4x4<f32>", 64, 16, false, true}},
       {"cw_u8_4", {"u32", 4, 4, false, false, 8, false}}, {"cw_i8_4", {"u32", 4, 4, false, false, 8, true}},
       {"cw_u16_2", {"u32", 4, 4, false, false, 16, false}}, {"cw_i16_2", {"u32", 4, 4, false, false, 16, true}},
-      // Packed vertex formats (cwua/graphics.h): opaque words.
+      // Packed vertex formats (cwua.h): opaque words.
       {"cw_unorm8x4", {"u32", 4, 4, false, false}},   {"cw_snorm8x4", {"u32", 4, 4, false, false}},
       {"cw_unorm16x2", {"u32", 4, 4, false, false}},  {"cw_snorm16x2", {"u32", 4, 4, false, false}},
       {"cw_unorm10_10_10_2", {"u32", 4, 4, false, false}},
@@ -305,7 +305,7 @@ public:
   std::map<const VarDecl *, std::string> GlobalName;
   std::set<std::string> StubTypeDone;
   // static device functions called by emitted code; others are not emitted
-  // (headers such as cwua/math.h define many)
+  // (headers such as cwua.h define many)
   std::set<const FunctionDecl *> NeededStatic;
   // texture and sampler parameters: their WGSL names
   std::map<const VarDecl *, std::string> HandleNames;
@@ -2527,7 +2527,7 @@ public:
   }
   // <math.h> in device code, float versions only. Exact functions and the
   // functions with a WGSL built-in map to WGSL (with WGSL's accuracy); the
-  // others call their cwua/math.h implementation, which cwua.h includes. Returns false if FD is not a math function.
+  // others call their cwua.h implementation, which cwua.h includes. Returns false if FD is not a math function.
   bool libmCall(const CallExpr *C, const FunctionDecl *FD, std::string &R) {
     SourceLocation L = C->getExprLoc();
     std::string N = FD->getName().str();
@@ -2541,7 +2541,7 @@ public:
         {"exp2f", "exp2"},  {"logf", "log"},     {"log2f", "log2"},   {"powf", "pow"},
         {"frexpf", ""},     {"modff", ""},       {"copysignf", ""},   {"sincosf", ""},
     };
-    // No WGSL built-in: the cwua/math.h implementation.
+    // No WGSL built-in: the cwua.h implementation.
     static const std::map<std::string, std::string> Impl = {
         {"expm1f", "cw_safe_expm1f"}, {"log10f", "cw_safe_log10f"}, {"log1pf", "cw_safe_log1pf"},
         {"cbrtf", "cw_safe_cbrtf"},   {"hypotf", "cw_safe_hypotf"}, {"erff", "cw_safe_erff"},
@@ -2625,7 +2625,7 @@ public:
       for (auto *D : Ctx.getTranslationUnitDecl()->lookup(&Ctx.Idents.get(It->second)))
         if (auto *F = dyn_cast<FunctionDecl>(D)) Fn = F->getDefinition() ? F->getDefinition() : F;
       if (!Fn || !Fn->hasBody()) {
-        err(L, "'" + N + "' in device code needs <cwua/math.h>, which <cwua.h> includes");
+        err(L, "'" + N + "' in device code needs CWUA's implementation of it from <cwua.h>");
         R = "0.0f";
         return true;
       }
@@ -2661,7 +2661,7 @@ public:
   }
 
   // ---- printf and assert (see "printf and assert" in cwua.h, CW__PRINT in
-  // cwua/internal.h)
+  // cwua.h)
   std::set<const FunctionDecl *> FnPrint; // functions that print or assert
 
   static unsigned fnv(const std::string &S) {
@@ -4588,7 +4588,7 @@ public:
   }
 
   // Template instantiation, as the runtime does it (see CW__TEMPLATE in
-  // cwua/internal.h).
+  // cwua.h).
   static bool targLocal(const std::string &A, std::string &Ty, std::string &Ex) {
     if (A.compare(0, 2, "F:") != 0) return false;
     size_t C = A.find(':', 2);
