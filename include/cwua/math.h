@@ -47,7 +47,7 @@
  * correct. Host code compiled with -ffast-math (or anything else that lets
  * the compiler reorder floating-point operations) loses these bounds.
  *
- * This header is included automatically in device code.
+ * <cwua.h> includes this header.
  */
 #ifndef CWUA_MATH_H
 #define CWUA_MATH_H

@@ -291,7 +291,7 @@ Changes from reviewing this report. Entries marked superseded above point here.
 
 R1. **`<math.h>` in device code is fast by default** (User). The float functions compile to WGSL built-ins with WebGPU's accuracy (`sqrtf sinf cosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf expf exp2f logf log2f powf`), and the host uses libm as usual.
    - Functions without a WGSL built-in call the `<cwua/math.h>` implementation: `expm1f log10f log1pf cbrtf hypotf erff erfcf tgammaf lgammaf`, and the exact `roundf fmodf remainderf nextafterf fdimf` (Claude). Formulas such as `exp(x) - 1` would lose all accuracy near 0, so these functions have no fast form.
-   - `<cwua.h>` includes `<cwua/math.h>` in device code, so these work without an extra include (Claude). One side effect: device code sees `cwua_safe_*` even if the file doesn't include `<cwua/math.h>`; the host compile then reports the missing include.
+   - `<cwua.h>` includes `<cwua/math.h>` for host and device code alike (User), so these functions and `cwua_safe_*` need no extra include, and both compiles see the same declarations.
    - `isnan isinf isfinite isnormal signbit` are bit tests (Claude). In device code `<cwua/math.h>` redefines them as Clang built-ins, because musl (Emscripten) defines them with double arithmetic. `sincosf` works too.
    - Double versions and `fmaf` are still errors. Unsuffixed double constants also stay errors (User).
    - Measured default accuracy (32768 samples): on the RTX 2080, `expf` 59 ULP (WebGPU allows 3 + 2|x|), `powf` 41, `logf` 2.5, `sqrtf` 0.9, `sinf` 3.3e-7 absolute on [−π, π]. lavapipe: `expf` 61, `powf` 36, `logf` 1.6, `sqrtf` 0.5.
@@ -299,7 +299,7 @@ R2. **No range reduction for `sinf`/`cosf`/`tanf`** (User): they are WGSL's `sin
 R3. **`cwua_fast_*` removed; the accurate functions are `cwua_safe_<name>f`** (User): `cwua_safe_sqrtf divf hypotf cbrtf expf exp2f expm1f logf log2f log10f log1pf powf sinf cosf sincosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf`.
    - The exact functions and the classification functions no longer have `cwua_` names; use the `<math.h>` names (Claude).
    - The opaque barrier (M6 #4) is now paid only by `cwua_safe_*` calls.
-   - There is no fast reciprocal square root (WGSL `inverseSqrt`) any more; it could come back as `cwua_float_rsqrt` if wanted.
+   - There is no fast reciprocal square root (WGSL `inverseSqrt`) any more; programs can write their own if needed (User).
 R4. **Confirmed unchanged** (User): M4 #12 (signed overflow in constants is an error), M4 #22 (barriers are device-only) and M6 #9 (unused static device functions are not compiled).
 R5. **Vector API naming `cwua_<type>_<op>`** (User): `cwua_float4_add`, `cwua_float3_cross`, `cwua_float4x4_identity`, `cwua_float4x4_mul` (m·m), `cwua_float4x4_mul_float4` (m·v), `cwua_uchar4_make/pack/unpack`. The generic macros stay `cwua_<op>`.
    - Names that already follow the pattern are unchanged: `cwua_dim3_make`, `cwua_half_from_float`/`cwua_half_to_float`, `cwua_float_as_uint` and the other bit casts (Claude).
@@ -311,6 +311,6 @@ R6. **`char` and `short` locals** (User): they are held in an `i32`/`u32` that w
    - Test: `run/smallint.c`.
 R7. **`cwua_size` and `cwua_ptrdiff`** (User): `unsigned` and `int` typedefs in `<cwua.h>`, 32-bit on host and device, so they work in shared structs, buffers and kernel parameters. A pointer difference converts to `cwua_ptrdiff`.
    - Where `size_t`, `ptrdiff_t`, `ssize_t`, `intptr_t` or `uintptr_t` is 64-bit, device code using it gets an error naming the replacement (Claude). On wasm32 they are 32-bit and work.
-   - Found while testing (unchanged from M5): inside a function, comparing two pointer parameters is an error even if every caller passes the same buffer, because each parameter is its own storage.
+   - Inside a function, comparing or subtracting two pointer parameters stays an error (M5 rule, confirmed by User), even if every caller passes the same buffer, because each parameter is its own storage.
 R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxml2 2.13.9 (no Python, iconv, zlib or ICU) into the LLVM release's `lib/`, where the prebuilt `ld.lld` finds it through its `$ORIGIN/../lib` runpath. The wrapper and the system-library symlink are gone.
    - This lld only links `cwua-device` when building CWUA. `cwuacc` links user programs with the host compiler.

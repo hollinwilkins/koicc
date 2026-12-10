@@ -1613,8 +1613,7 @@ public:
   }
   // <math.h> in device code, float versions only. Exact functions and the
   // functions with a WGSL built-in map to WGSL (with WGSL's accuracy); the
-  // others call their cwua/math.h implementation, which cwua.h includes in
-  // device code. Returns false if FD is not a math function.
+  // others call their cwua/math.h implementation, which cwua.h includes. Returns false if FD is not a math function.
   bool libmCall(const CallExpr *C, const FunctionDecl *FD, std::string &R) {
     SourceLocation L = C->getExprLoc();
     std::string N = FD->getName().str();
@@ -1712,7 +1711,7 @@ public:
       for (auto *D : Ctx.getTranslationUnitDecl()->lookup(&Ctx.Idents.get(It->second)))
         if (auto *F = dyn_cast<FunctionDecl>(D)) Fn = F->getDefinition() ? F->getDefinition() : F;
       if (!Fn || !Fn->hasBody()) {
-        err(L, "'" + N + "' in device code needs <cwua/math.h>, which <cwua.h> includes in device code");
+        err(L, "'" + N + "' in device code needs <cwua/math.h>, which <cwua.h> includes");
         R = "0.0f";
         return true;
       }

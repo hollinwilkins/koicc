@@ -217,9 +217,8 @@ cwua_result cwua__take_launch_result(void);
 }
 #endif
 
-/* Device code gets <cwua/math.h>: it implements the <math.h> functions that
- * have no WGSL built-in. */
-#ifdef __CWUA_DEVICE__
+/* <cwua/math.h>: the cwua_safe_ functions, and the implementations of the
+ * <math.h> functions that have no WGSL built-in. Included for host and device
+ * code alike, so both see the same declarations. */
 #include <cwua/math.h>
-#endif
 #endif /* CWUA_H */
