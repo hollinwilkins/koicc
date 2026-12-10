@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M18 are planned and built. M19 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M18 are planned and built. M19 and M20 are planned. M21 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -31,7 +31,9 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M16: Single-header cwua.h](#m16-single-header-cwuah)
   - [M17: Raw WebGPU textures and samplers](#m17-raw-webgpu-textures-and-samplers)
   - [M18: Command encoders and render passes on the thread](#m18-command-encoders-and-render-passes-on-the-thread)
-  - [M19: Release packaging and public documentation](#m19-release-packaging-and-public-documentation)
+  - [M19: Rename to Koi](#m19-rename-to-koi)
+  - [M20: Device pointer type](#m20-device-pointer-type)
+  - [M21: Release packaging and public documentation](#m21-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -171,9 +173,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M19 in order](diagrams/phases.svg)
+![Milestones M1 to M21 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M19 are the former backlog, in the order agreed (User); M14–M18 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M21 are the former backlog, in the order agreed (User); M14–M20 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -577,7 +579,70 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M17.
 
-### M19: Release packaging and public documentation
+### M19: Rename to Koi
+
+**Goal:** the project, its header, its tools and every public and private name change from CWUA to Koi before the first release (User).
+
+**Scope**
+
+- **Identifiers** (User):
+  - the `cw_` prefix becomes `koi_` and `cw__` becomes `koi__`, for functions, types, macros, statics and generated symbols (`__cw_stub_` → `__koi_stub_`);
+  - `CW_` constants and macros become `KOI_` (`CW_SUCCESS` → `KOI_SUCCESS`, `CW_ERROR_*` → `KOI_ERROR_*`), and `CW__` becomes `KOI__`;
+  - `__CW_DEVICE__` becomes `__KOI_DEVICE__`, and the plugin's attribute and annotation names (`cw_host`, `cw_device`, `cw_intrinsic:`) take `koi_`.
+- **The device language's keywords stay** (User): `__compute__`, `__vertex__`, `__fragment__`, `__device__`, `__arena__`, `__workgroup__` and the rest have no prefix today.
+- **Files and tools** (User):
+  - `cwua.h` → `koi.h`, `CWUA_IMPLEMENTATION` → `KOI_IMPLEMENTATION`;
+  - `cwuacc` → `koicc`, `cwuacc.cfg` → `koicc.cfg`;
+  - `cwua-device` → `koi-device`, `cwua-plugin.so` → `koi-plugin.so`, `device/cwua_device.h` → `device/koi_device.h`;
+  - `cwua_jspi.js` → `koi_jspi.js`;
+  - `tests/include/cwtest.h` → `koitest.h` (Claude).
+- **Environment and build variables** (User): every `CWUA_*` variable becomes `KOI_*`, both the runtime ones (`KOI_ADAPTER`, `KOI_VALIDATE`, `KOI_SUBMIT_COMMANDS`, `KOI_DEBUG`, …) and the CMake and test ones (`KOI_LLVM_DIR`, `KOI_DEPS_DIR`, `KOI_BROWSER_TESTS`, …). The old names are not read: nothing has been released (Claude).
+- **Prose** (User): "Koi" in prose, lowercase `koi` in code and command lines. Messages print as `koi: error: …`.
+- **Infrastructure** (User):
+  - the Gitea repository becomes `hollin/koi` (Gitea redirects the old URL); the local remote is updated;
+  - the CI runner service `cwua-gitea-runner` becomes `koi-gitea-runner`, from `~/.local/share/koi-ci/`;
+  - the dependency cache `~/.cache/cwua-deps` becomes `~/.cache/koi-deps`;
+  - the local checkout `~/.t3/projects/cwua` keeps its path (T3 Code tracks it).
+- **Documents** (User): the README and `plan.md` use the new names throughout. The execution report and research documents are history and keep the old names, with one note at the top of each saying CWUA was renamed to Koi in M19.
+- **Tests:** the full suite, renamed, passes on native, wasm and both browsers. A check fails the build if `cw_`, `CW_`, `cwua` or `CWUA` appears in code, scripts or the README outside the history documents (Claude).
+
+**Done when:** no CWUA name is left outside the history documents, and the suite passes in CI from the renamed repository and runner.
+
+**Depends on:** M18.
+
+### M20: Device pointer type
+
+**Goal:** device pointers have their own type, `koi_dptr(T)`, so host code that dereferences one or passes it where a host pointer belongs fails to compile, and host pointers passed to kernels fail to compile too (User).
+
+**Scope**
+
+- **The type** (User: typed): `koi_dptr(T)` is a pointer to `T` in device memory, `koi_dptr(float) d;`. It keeps the element type, pointer arithmetic (`d + 4`, `end - d`), comparisons and `NULL`, so it fits everywhere a `float *` device pointer did.
+- **Where the checks run** (Claude): in the device pass, which reads every file whatever the host compiler is. There, `koi_dptr(T)` is `T __attribute__((noderef)) *`, Clang's sugar for pointers that must not be dereferenced, which follows the pointer through arithmetic, `__typeof__`, struct fields and casts. The plugin's host-code checker reports the misuses as errors. The host pass stays plugin-free: there, `koi_dptr(T)` is a plain `T *`, so any C compiler still builds Koi programs and the generated code doesn't change.
+- **Errors in host code** (User: compile errors):
+  - dereferencing a `koi_dptr`: `*d`, `d[i]`, `d->field`;
+  - converting one to a host pointer implicitly: assigning it to a `float *` or `void *`, or passing it to a function that takes one (`memcpy`, `fwrite`, the program's own functions);
+  - passing a host pointer (a pointer that isn't a `koi_dptr`) to a kernel's or shader's pointer parameter through `koi_launch`, `koi_draw` or `koi_draw_prepare`. Arrays decay to host pointers, so `koi_launch(k, g, host_array)` is an error.
+  - An explicit cast (`(float *)d`) is allowed: it is deliberate, and it is the way out for code that needs the address (Claude).
+- **Device code is exempt** (User): kernel, shader and device function bodies use `koi_dptr` values as ordinary pointers, including `koi_dptr` fields of shared structs. On CPU contexts, where kernels run on the host, the same holds, since the host pass has no checks.
+- **Kernels keep their signatures** (Claude): parameters stay `float *out`, `const float *in`. `koi_launch` passes `koi_dptr` arguments to them without an error, since that's the one place a device pointer meets a kernel. A kernel parameter declared as `koi_dptr(float)` is allowed and means the same.
+- **The API takes `koi_dptr`** (Claude):
+  - `koi_malloc(&d, size)` where `d` is a `koi_dptr(T)`; the plugin requires the address of a `koi_dptr`, so an allocation can't land in a host pointer. The old `koi_malloc((void **)&d, size)` spelling still works when `d` is a `koi_dptr`.
+  - `koi_free`, `koi_memset`, `koi_get_buffer` and the device side of `koi_memcpy_to_texture` / `koi_memcpy_from_texture` take `koi_dptr(void)` or `koi_dptr(const void)`.
+  - `koi_memcpy` and `koi_memcpy_async` take `koi_dptr(void)` and `koi_dptr(const void)` for both ends: a host pointer converts to a `koi_dptr` silently, so one function still infers the direction from the pointers. Passing a host pointer where a device pointer is required stays a runtime error ("is not a device pointer"), as now.
+  - Public structs that hold device pointers use `koi_dptr`: `koi_arena_allocator` (`arena`, `state`), the draw config's index and indirect buffers.
+- **Arenas** (Claude): structs shared between host and device code declare their pointer fields as `koi_dptr(struct node) next`, so the host can write device pointers into them without a cast and can't follow them. Device code reads them as ordinary pointers.
+- **Other compilers** (Claude): `koi_dptr` is also defined for host-only translation units compiled without `koicc` (plain `T *`), so code that includes `koi.h` without Koi kernels still builds.
+- **Migration** (User: everything): every test and example declares its device pointers as `koi_dptr`, since the launch check rejects plain pointers. The README's examples and the API docs in `koi.h` use `koi_dptr`.
+- **Tests:**
+  - `-verify` diagnostic tests for each error above: dereference, `d[i]`, `d->field`, implicit conversion by assignment and by argument, a host pointer and a host array passed through `koi_launch` and `koi_draw`, `koi_malloc` into a host pointer;
+  - the allowed uses compile without diagnostics: arithmetic, comparisons, `NULL`, explicit casts, `koi_memcpy` in each direction, `koi_dptr` struct fields written on the host and read in a kernel, kernels with `koi_dptr` parameters;
+  - the existing compute, graphics, arena and CPU-context tests, migrated, passing unchanged on native, wasm and both browsers.
+
+**Done when:** every test and example uses `koi_dptr`, the diagnostic tests pass, and dereferencing a device pointer or launching with a host pointer fails to compile on native and wasm.
+
+**Depends on:** M19.
+
+### M21: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
