@@ -21,4 +21,4 @@ jobs:
       - name: Build
         run: cmake --build build -j "$(nproc)"
       - name: Test
-        run: cd build && ctest -j 8 --output-on-failure
+        run: cd build && ctest -j "$(nproc)" --output-on-failure

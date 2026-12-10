@@ -399,3 +399,13 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
 12. **Safari is untested** (User): there is no macOS runner.
 
 13. **Identifier prefixes are `cw_` and `cw__`** (User): the public API uses `cw_`/`CW_` (formerly `cwua_`/`CWUA_`). Everything private uses `cw__`/`CW__`: the ABI shared with generated code, and runtime internals (formerly `rt_`, `RT_` and bare names such as `ROUND_UP`, `sbuf` or `g_lock`), statics and macros included. Every symbol `libcwua.a` defines now starts with `cw_` or `cw__`. Environment and CMake variables keep `CWUA_` (`CWUA_ADAPTER`, `CWUA_BROWSER_TESTS`), as do the project, tool and file names (`cwuacc`, `<cwua.h>`, `libcwua`). Three runtime internals were renamed to avoid clashing with ABI names: `cw__launch_kernel`, `cw__compiled` and `cw__bound_stage`.
+
+## After M8: faster tests
+
+The suite without browser tests took 36 s at `-j8`. It now takes 18 s at `-j16`, using about 35% less CPU.
+
+1. **Each program is built once per toolchain** (Claude): a `build.<kind>.<name>.<toolchain>` test is a CTest fixture, and every run test of that program reuses it (`runner.py build`, then `run --prebuilt`). The toolchains are native, node-jspi, node-asyncify, web-jspi and web-asyncify. Native programs were built four times (gpu, cpu, uniform, storage-args) and node JSPI programs twice. Chrome and Firefox now share the web build. CTest adds the fixture's build test automatically when a run test is selected with `-R` or `-L`. Build tests are labeled `build`, and web builds also `browser`, so `-LE browser` skips them. The wasm-only tests are now named `wasm.<name>.cpu`.
+2. **Native test programs link with LLVM's lld** (Claude) through `-B<llvm>/bin -fuse-ld=lld`, which `cwuacc` passes to the link: 0.07 s instead of 0.37 s with GNU ld on Dawn's static library. The driver and `make` sample tests still use the default linker.
+3. **node builds link at `-O1`** (Claude): the C code is still compiled at `-O2`, but Binaryen's post-link `-O2` passes (`wasm-opt`, import/export minification) more than doubled the emcc link (0.96 s → 0.40 s). Browser builds keep `-O2`, so pull requests labeled `gfx` still cover those passes.
+4. **CI runs `ctest -j $(nproc)`** (Claude), 16 jobs on the CI machine instead of 8.
+5. **GPU device creation serializes** (Finding): 16 processes creating a device on the RTX 2080 at once take 2.5 s, about 0.16 s each, with or without `VK_DRIVER_FILES` restricted to the NVIDIA driver. The suite's 60 or so GPU processes (native and node) therefore set a floor of about 10 s. Lowering it would mean running fewer tests on the GPU, so it stays.

@@ -126,7 +126,7 @@ lavapipe for CPU-only machines), and about 12 GB of disk for LLVM.
 tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, emsdk, node webgpu into ~/.cache/cwua-deps
 cmake -S . -B build
 cmake --build build -j
-cd build && ctest -j8                # tests run on the GPU, on lavapipe, and as wasm in node
+cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as wasm in node
 ```
 
 `emsdk` and `node` are optional; without them the wasm runtime and tests are
