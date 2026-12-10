@@ -823,3 +823,14 @@ The full scope is in the [plan](plan.md#m20-device-pointer-type).
 - The checks are in the device pass's `HostChecker` (`device/emitter.cpp`), for host-only functions.
 - 40 test and example files migrated, most by a script that redeclared every variable passed to `koi_malloc`, the rest by hand: helpers that take or return device pointers, arrays of device pointers, and the arena test's shared `struct node`, whose `next` is now a `koi_dptr`.
 - New `tests/errors/dptr.c` (every error, and the allowed uses with no diagnostics) and `test_memory_dptr_params` (a kernel declared with `koi_dptr` parameters).
+
+## M21 planning
+
+macOS support is planned as M21, and the release moves to M22 (User: "compile for Linux and MacOS"). Linux x86_64 already builds, so the milestone is macOS on Apple Silicon. The full scope is in the [plan](plan.md#m21-macos).
+
+### Decisions
+
+- **Tested on a real Mac** (User): a MacBook on the local network, over SSH as `koidev`. Cross-compiling from Linux (osxcross) was the first choice, but it only shows that code compiles, and it needs Apple's SDK copied off a Mac. CI stays Linux-only until a Mac mini can be a runner (User).
+- **Fibers use minicoro** (User), on Linux too, so both systems share one fiber path.
+- **A trial build came first** (Claude), with throwaway patches on the Mac: `koicc`, `koi-device` and the plugin build with the pinned LLVM's macOS release, and the compute examples (`vecadd`, `reduce`, `matmul`, `inplace`) run on Metal. It found every item in the plan's scope that is marked "tried", and the device-code and test problems listed there.
+- **Workgroup memory on Mach-O** (Claude, tried): a custom thread-local zero-fill section, found per thread from an anchor variable and its `$tlv$init` template symbol, clears file-scope and function-local `__workgroup__` variables on each thread separately.

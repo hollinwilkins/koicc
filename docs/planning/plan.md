@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M20 are planned and built. M21 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M20 are planned and built. M21 is planned. M22 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -33,7 +33,8 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M18: Command encoders and render passes on the thread](#m18-command-encoders-and-render-passes-on-the-thread)
   - [M19: Rename to Koi](#m19-rename-to-koi)
   - [M20: Device pointer type](#m20-device-pointer-type)
-  - [M21: Release packaging and public documentation](#m21-release-packaging-and-public-documentation)
+  - [M21: macOS](#m21-macos)
+  - [M22: Release packaging and public documentation](#m22-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -173,9 +174,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M21 in order](diagrams/phases.svg)
+![Milestones M1 to M22 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M21 are the former backlog, in the order agreed (User); M14–M20 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M22 are the former backlog, in the order agreed (User); M14–M21 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -642,7 +643,37 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M19.
 
-### M21: Release packaging and public documentation
+### M21: macOS
+
+**Goal:** Koi builds and passes its tests on macOS on Apple Silicon, as it does on Linux x86_64 (User: Linux and macOS).
+
+**Scope**
+
+- **Platforms** (Claude → User): macOS arm64 joins Linux x86_64. Intel Macs and Linux arm64 come later: LLVM publishes no Intel macOS release, so an Intel `koicc` would mean building LLVM.
+- **Where it is tested** (User): on a MacBook (M2, macOS 26) on the local network, over SSH as the `koidev` user. CI stays on the Linux runner until a Mac mini becomes a macOS runner, in a later milestone (User: getting one).
+- **Dependencies** (Claude): `tools/fetch-deps.sh` picks each download by `uname`: LLVM 21.1.8 `macOS-ARM64`, Dawn's `macos-latest` release (`lib/` instead of `lib64/`), and a pinned CMake, since the Mac has no package manager. zstd, Unity, emsdk and the node `webgpu` package fetch as on Linux; the libxml2 build for lld is Linux-only. The macOS SDK comes from the installed Xcode or Command Line Tools.
+- **Building the toolchain** (Claude, tried): the pinned Clang builds `koicc`, `koi-device` and the plugin, as on Linux. `koi-device` links with the pinned `ld64.lld`; the plugin is a `koi-plugin.dylib` that resolves Clang's symbols when it is loaded (`-undefined dynamic_lookup`). One construct that libc++ rejects (a `std::vector` built from a Clang field iterator) is rewritten.
+- **`koicc` on macOS** (Claude, tried):
+  - finds itself with `_NSGetExecutablePath` instead of `/proc/self/exe`;
+  - gives the device pass the SDK (`SDKROOT`, or `xcrun --show-sdk-path` once, cached);
+  - asks Apple's linker for its map with `-Wl,-map,<file>`; the link-time checks read it unchanged, since it names archive members the same way;
+  - links Dawn with its frameworks (`Metal`, `QuartzCore`, `Foundation`, `IOKit`, `IOSurface`, `CoreFoundation`) and libc++, without `-ldl` and `-lrt`;
+  - compiles the runtime with `_DARWIN_C_SOURCE` where Linux has `_GNU_SOURCE`.
+- **Fibers use minicoro** (User): the CPU runtime's barrier fibers switch with [minicoro](https://github.com/edubart/minicoro), on Linux and macOS, instead of `ucontext`, which macOS deprecates. It is copied into `koi.h`'s implementation part from a pinned release by a generator, with its names given the `koi__` prefix so a program can use its own minicoro (Claude). It is public domain or MIT-0, listed in `THIRD_PARTY_NOTICES.md`. wasm keeps Emscripten fibers under Asyncify and one call per invocation under JSPI.
+- **Workgroup memory** (Claude, tried): `__workgroup__` variables go in the Mach-O section `__DATA,__koi_wg` as thread-local zero-fill data, so each thread's copies stay together as they do in ELF's `koi_wg`. The runtime finds this thread's copy from a thread-local anchor in the section: its address on this thread, minus its offset in the section's template (the anchor's `$tlv$init` symbol and `getsectiondata`).
+- **Device code under Apple's headers** (Claude): `assert` expands to `__builtin_expect` and `__assert_rtn` instead of glibc's `__assert_fail`, and `<math.h>` spells `sincosf` as `__sincosf`. The device pass recognizes both, so device `assert` and the math library work unchanged.
+- **Adapters** (Claude): there is no lavapipe on macOS. The `gpu` tests run on Metal; the `cpu` and `uniform` tests, which need lavapipe, are not registered; the `host` tests run the CPU runtime. Dawn's Metal backend is the default adapter.
+- **Tests** (Claude):
+  - `tests/run/threads.c` uses a small barrier of its own instead of `pthread_barrier_t`, which macOS lacks.
+  - The SIMD comparison runs natively for AArch64 NEON on the Mac, instead of under qemu; the x86 variants and the gcc build are Linux-only.
+  - wasm runs under node, as on Linux. Chrome and Firefox run the browser tests on macOS too, with WebGPU on Metal, by hand (`fetch-deps.sh browsers` fetches the macOS builds).
+- **Docs:** the README's build steps cover macOS; the plan's platform notes say which tests run where.
+
+**Done when:** on the MacBook, a fresh clone builds with `tools/fetch-deps.sh` and CMake, and the native (Metal and CPU runtime), wasm (node) and browser (Chrome and Firefox) tests pass; Linux CI passes, including the CPU runtime on minicoro.
+
+**Depends on:** M20.
+
+### M22: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
