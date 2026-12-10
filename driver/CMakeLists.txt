@@ -1,4 +1,4 @@
-add_executable(cwuacc cwuacc.cpp)
+add_executable(cwuacc cwuacc.cpp linkcheck.cpp)
 target_compile_options(cwuacc PRIVATE -Wall -Wextra)
 
 # Link libraries for programs: libcwua, Dawn and Dawn's system dependencies.

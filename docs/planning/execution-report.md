@@ -501,3 +501,23 @@ Tests: the runtime binary on CPU contexts natively (`run.*.host`, `run.threads.h
 
 Tests: `tests/run/printf.c` covers every conversion with flags, widths and precisions (kernel and device function), 200 invocations each printing (drained by a copy), a 64-byte buffer dropping 60 of 64 records, a failed assert (message, sticky launches and syncs, `cw_get_last_error`, recovery), an `NDEBUG` assert removed, and a fragment shader printing. `tests/diag/printf.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, CPU runtime (kernels only), node (JSPI, Asyncify), Chrome (JSPI, Asyncify) and Firefox.
 
+## M13: Link-time checks
+
+### Findings
+
+1. **Weak device functions did not link** (Finding): each object defining one also defined a strong link anchor `__cw_devfn_<name>`, so two files with the same weak function failed with "multiple definition of `__cw_devfn_<name>`". Anchors are weak now. A weak definition still pulls in its archive member.
+2. **Conflicting definitions are rare after the linker** (Finding). Two strong definitions of a device function or constant already fail as duplicate host symbols. Structs can't conflict, because their WGSL names carry a hash of their layout. What's left is weak (and similar) functions. So the check is cheap insurance, and the test uses weak functions.
+3. **C rejects mismatched varyings in one file** (Finding): `cw_draw` passes the vertex output to the fragment stub, so differing types are a C type error. A link-time mismatch needs the drawing file to see a different definition of the shared type than the shader's file did. The test does exactly that.
+
+### Decisions
+
+1. **The note is plain bytes in the object** (Claude): a string between `\001CWUA-NOTE-1` and `\001CWUA-END`, in a used `static const char` array in the stub. ELF and wasm objects both store it verbatim, so `cwuacc` finds it by scanning the file with no object-format reader. Archive members are read with a small `ar` reader (GNU, BSD, thin). The note costs a few hundred bytes per object in the program.
+2. **Note lines** (Claude): `I` items (name, hash of the WGSL, definition location), `C` calls between device functions (caller, callee, call location, callee's declaration location), `S` shaders (stage, name, I/O type, varyings), `W` shader pairs drawn together (found from the `cw_draw` expansion).
+3. **Used archive members come from the linker map** (User): `cwuacc` adds `-Wl,-Map=<temp>` (GNU ld, lld and wasm-ld all accept it) and takes every `lib.a(member)` it names. If the program passes its own `-Map=`, that file is read. With another `-Map` spelling, the checks are skipped.
+4. **The checks run after a successful link** (Claude). If one fails, the output file is removed and `cwuacc` exits 1, like a linker error.
+5. **A missing device function is explained after the linker fails** (Claude). Its anchor is undefined, so the link fails first; `cwuacc` then finds `__cw_devfn_<name>` in the linker's "undefined" lines, and names each call and the declaration. It searches the command-line objects and every member of the command-line archives and `-l` libraries found on `-L` paths, since there's no map.
+6. **Only recursion spanning files is reported at link** (Claude). Cycles within one file are already compile errors.
+7. **Programs linked without `cwuacc` keep the runtime's checks** (as planned).
+
+Tests: `driver.linkcheck` and `driver.linkcheck.wasm`. They cover recursion across two objects, and through an archive member; an unused archive member that isn't checked; a weak function defined differently; a missing function; and mismatched varyings. Each error names both locations. The rest of the suite still links: 79 tests pass.
+

@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+#include "linkcheck.h"
 
 using Args = std::vector<std::string>;
 
@@ -136,6 +137,35 @@ int run(const Args &cmd) {
   int st;
   while (waitpid(pid, &st, 0) < 0)
     if (errno != EINTR) die("waitpid failed");
+  if (WIFEXITED(st)) return WEXITSTATUS(st);
+  return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+}
+
+// Like run, with the command's stderr also returned in err.
+int runStderr(const Args &cmd, const std::string &errFile, std::string &err) {
+  if (g_verbose) {
+    for (size_t i = 0; i < cmd.size(); ++i) fprintf(stderr, "%s%s", i ? " " : "+ ", cmd[i].c_str());
+    fprintf(stderr, "\n");
+  }
+  std::vector<char *> argv;
+  for (auto &a : cmd) argv.push_back(const_cast<char *>(a.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = fork();
+  if (pid < 0) die("fork failed");
+  if (pid == 0) {
+    FILE *f = fopen(errFile.c_str(), "w");
+    if (f) dup2(fileno(f), 2);
+    execvp(argv[0], argv.data());
+    fprintf(stderr, "cwuacc: error: cannot run %s: %s\n", argv[0], strerror(errno));
+    _exit(127);
+  }
+  int st;
+  while (waitpid(pid, &st, 0) < 0)
+    if (errno != EINTR) die("waitpid failed");
+  std::ifstream f(errFile);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  err = ss.str();
   if (WIFEXITED(st)) return WEXITSTATUS(st);
   return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
 }
@@ -601,5 +631,49 @@ int main(int argc, char **argv) {
     link.push_back("-L" + cfg.libdir);
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
   }
-  return run(link);
+
+  // Checks across files (driver/linkcheck.cpp): the objects on the command
+  // line, and the archive members the linker map says were used.
+  Args objs, archives, libDirs, libs;
+  for (size_t k = 0; k < inv.inputs.size(); ++k) {
+    const std::string &p = ordered[inv.inputPos[k]];
+    if (endsWith(p, ".a")) archives.push_back(p);
+    else if (!endsWith(p, ".so") && p.find(".so.") == std::string::npos && !endsWith(p, ".dylib")) objs.push_back(p);
+  }
+  std::string map;
+  bool userMap = false;
+  for (size_t i = 0; i < link.size(); ++i) {
+    const std::string &a = link[i];
+    if (startsWith(a, "-L")) libDirs.push_back(a.size() > 2 ? a.substr(2) : (i + 1 < link.size() ? link[i + 1] : ""));
+    if (startsWith(a, "-l") && a.size() > 2) libs.push_back(a.substr(2));
+    size_t m = a.find("-Map");
+    if (m != std::string::npos && startsWith(a, "-Wl,")) {
+      userMap = true;
+      if (a.compare(m, 5, "-Map=") == 0) map = a.substr(m + 5, a.find(',', m) == std::string::npos ? std::string::npos : a.find(',', m) - m - 5);
+    }
+  }
+  for (auto &l : libs) // for naming the callers of missing device functions
+    for (auto &d : libDirs)
+      if (std::ifstream(d + "/lib" + l + ".a")) {
+        archives.push_back(d + "/lib" + l + ".a");
+        break;
+      }
+  if (!userMap) {
+    map = tmp.path + "/link.map";
+    link.push_back("-Wl,-Map=" + map);
+  }
+  std::string err;
+  int rc = runStderr(link, tmp.path + "/link.err", err);
+  fputs(err.c_str(), stderr);
+  if (rc) {
+    cwua::explainMissing(err, objs, archives);
+    return rc;
+  }
+  if (!map.empty() && cwua::checkLink(objs, map)) {
+    std::string out = inv.output.empty() ? (tc.emcc ? "a.out.js" : "a.out") : inv.output;
+    unlink(out.c_str());
+    if (tc.emcc) unlink((stripExt(out) + ".wasm").c_str());
+    return 1;
+  }
+  return 0;
 }

@@ -43,7 +43,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
 M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
-(CPU runtime) and M12 (device `printf` and `assert`).
+(CPU runtime), M12 (device `printf` and `assert`) and M13 (link-time
+checks).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -82,6 +83,11 @@ What works:
   build with `-g`, `break` on the kernel, and print built-ins as
   `__cw_builtin_local_index` and so on (`cw_local_index` is a macro). It
   runs natively and on wasm (node, Chrome, Firefox; JSPI and Asyncify).
+- Checks across files when `cwuacc` links: recursion through several files,
+  a device function defined differently in two files, a called device
+  function no object defines, and vertex and fragment shaders drawn
+  together whose varyings differ, each naming both source locations.
+  Archive members count when the linker used them (from a linker map).
 - `printf` and `assert` in kernels, device functions and fragment shaders.
   Formats are checked at compile time and stay on the host; the device
   writes ids and values to a buffer (1 MiB, `cw_set_printf_buffer_size`)
