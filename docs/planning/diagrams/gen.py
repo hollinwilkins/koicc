@@ -99,7 +99,7 @@ for i in range(3):
 s.arrow("m4", "b", "m5", "t", via=[(835, 115), (125, 115)])
 for i in range(4, 7):
     s.arrow(ms[i][0], "r", ms[i + 1][0], "l")
-s.box("later", 30, 232, 910, 50, ["Later (unplanned)", "void * arena · CPU emulation · device printf/assert · vertex attributes · link-time checks · release + docs"],
+s.box("later", 30, 232, 910, 50, ["Later (unplanned)", "void * arena · CPU emulation · device printf/assert · link-time checks · release + docs"],
       kind="later", dashed=True)
 s.save("phases.svg")
 
@@ -208,4 +208,31 @@ s.arrow("p", "l", "r", "r")
 s.text(20, 280, "Asyncify does the same with a compile-time transform. Under JSPI, blocking only works below a promising entry point (main).",
        size=12)
 s.save("wasm-sync.svg")
+# ---------------------------------------------------------------- 7. draw path
+s = Svg(1000, 580)
+s.box("drawm", 20, 30, 300, 64, ["cwua_draw(pass, vs, fs, config,", "(vs args), (fs args))"], kind="tool", bold_first=False)
+s.box("vstub", 20, 140, 300, 64, ["__cwua_stub_vs(vs args)", "converted, typed like vs"], kind="tool", bold_first=False)
+s.box("fstub", 20, 240, 300, 80, ["__cwua_stub_fs(vout, fs args)", "vout: static __typeof__(vs(...))", "→ input type checked by C"],
+      kind="tool", bold_first=False)
+s.group(370, 20, 380, 520, "libcwua")
+s.box("rec", 400, 50, 320, 50, ["record each stage's arguments"], kind="rt", bold_first=False)
+s.box("res", 400, 125, 320, 64, ["resolve per stage", "buffers · attributes · textures"], kind="rt")
+s.box("mods", 400, 215, 320, 64, ["module cache per stage", "(shader, binding key)"], kind="rt")
+s.box("pipe", 400, 305, 320, 80, ["render pipeline cache", "vs + fs modules, pass formats,", "config state (WebGPU structs)"], kind="rt")
+s.box("enc", 400, 415, 320, 80, ["encode the draw", "groups 0-1 vs, 2-3 fs", "vertex / index buffers, draw"], kind="rt")
+s.box("pass", 800, 415, 180, 80, ["render pass", "begun or wrapped"], kind="ext")
+s.box("dawn", 800, 305, 180, 80, ["Dawn / WebGPU", "create pipeline"], kind="ext")
+s.box("end", 20, 415, 300, 80, ["cwua_render_pass_end", "submit (no wait)"], kind="tool")
+s.arrow("drawm", "b", "vstub", "t")
+s.arrow("vstub", "b", "fstub", "t")
+s.arrow("vstub", "r", "rec", "l", via=[(350, 172), (350, 75)])
+s.arrow("fstub", "r", "rec", "l", via=[(360, 280), (360, 75)])
+s.arrow("rec", "b", "res", "t")
+s.arrow("res", "b", "mods", "t")
+s.arrow("mods", "b", "pipe", "t")
+s.arrow("pipe", "b", "enc", "t")
+s.arrow("pipe", "r", "dawn", "l", label="miss", dashed=True)
+s.arrow("enc", "r", "pass", "l")
+s.arrow("end", "r", "pass", "b", via=[(345, 455), (345, 558), (890, 558)])
+s.save("draw.svg")
 print("ok")

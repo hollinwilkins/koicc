@@ -28,32 +28,56 @@ namespace cwua {
 
 // Annotation names attached by the attribute handlers (attrs.cpp) and by the
 // declarations in cwua.h / cwua/vec.h.
-extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[];
+extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
+    NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
+    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[];
 
-enum Kind { KHost, KDevice, KHostDevice, KCompute };
+enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment };
 Kind kindOf(const clang::FunctionDecl *FD);
 bool hasAnnotation(const clang::Decl *D, llvm::StringRef Prefix, std::string *Out = nullptr);
+// On D itself (not its redeclarations); *Out is the value after "name:".
+bool hasOwnAnnotation(const clang::Decl *D, llvm::StringRef Prefix, std::string *Out = nullptr);
 inline bool onDevice(Kind K) { return K != KHost; }
+inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFragment; }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum cwua__flags in include/cwua/internal.h.
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8 };
 
+// Must match enum cwua__param_kind and cwua__param_flags in cwua/internal.h.
+enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
+enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16 };
+enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2 };
+
+struct AttrInfo {
+  std::string Format;
+  unsigned Offset = 0, Location = 0;
+};
+
 // One kernel parameter as described to the runtime (cwua__param).
 struct ParamInfo {
   std::string Name;
-  bool Buffer = false;
-  std::string WgslType; // buffer: element type; scalar: value type
+  unsigned Kind = PScalar;
+  std::string WgslType; // buffer: element type; scalar: value type; handle: WGSL type
   std::string CType;    // C type used for the parameter in the launch stub
   unsigned Size = 0, Align = 0, Offset = 0;
+  unsigned Flags = 0, Dim = 0, Sample = 0;
+  std::string Format;
+  std::vector<AttrInfo> Attrs;
+  bool isPtr() const { return Kind == PBuffer || Kind == PVertex || Kind == PInstance; }
+  bool isHandle() const { return Kind == PTexture || Kind == PStorageTexture || Kind == PSampler; }
 };
 
 struct KernelInfo {
-  std::string Name, Deps, Body, ArgsDecl;
+  std::string Name, Deps, Body, ArgsDecl, HandlesDecl, IoType;
   unsigned Wg[3] = {1, 1, 1};
+  unsigned Stage = StageCompute, NTargets = 0;
   std::vector<ParamInfo> Params;
+  std::string InputCType; // fragment: C type of the input parameter (stub signature only)
+  std::string RetCType;   // shaders: C return type in the stub ("" for void)
   unsigned ArgsSize = 0, Flags = 0;
   clang::SourceLocation Loc;
+  const clang::FunctionDecl *FD = nullptr;
 };
 
 // A named piece of module-scope WGSL (cwua__item).

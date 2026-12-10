@@ -21,6 +21,12 @@ _Thread_local const cwua_uint3 __cwua_builtin_local_id;
 _Thread_local const cwua_uint3 __cwua_builtin_workgroup_id;
 _Thread_local const cwua_uint3 __cwua_builtin_num_workgroups;
 _Thread_local const unsigned __cwua_builtin_local_index;
+_Thread_local const unsigned __cwua_builtin_vertex_index;
+_Thread_local const unsigned __cwua_builtin_instance_index;
+_Thread_local const cwua_float4 __cwua_builtin_frag_coord;
+_Thread_local const _Bool __cwua_builtin_front_facing;
+_Thread_local const unsigned __cwua_builtin_sample_index;
+_Thread_local const unsigned __cwua_builtin_sample_mask;
 
 static _Thread_local char tls_msg[2048];
 static _Thread_local cwua_context *tls_ctx;
@@ -219,6 +225,7 @@ static cwua_result ctx_finish(cwua_context *c, cwua_context **out) {
   c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
   c->std_uniform =
       wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout);
+  c->float32_filterable = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Filterable);
   pthread_mutex_init(&c->lock, NULL);
   tls_ctx = c;
   if (out) *out = c;
@@ -331,12 +338,24 @@ cwua_result cwua_init_default(cwua_context **out) {
   WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
   dd.label = RT_SV("cwua");
   dd.requiredLimits = &lim;
-  /* f16 kernels need shader-f16; request it whenever it is offered. */
-  WGPUFeatureName dfeats[] = {WGPUFeatureName_ShaderF16};
-  if (wgpuAdapterHasFeature(c->adapter, WGPUFeatureName_ShaderF16)) {
-    dd.requiredFeatureCount = 1;
-    dd.requiredFeatures = dfeats;
-  }
+  /* Request the optional features CWUA programs can use whenever they are
+   * offered: f16, texture formats and their capabilities, and draw state. */
+  static const WGPUFeatureName want[] = {
+      WGPUFeatureName_ShaderF16,          WGPUFeatureName_Depth32FloatStencil8,
+      WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_TextureCompressionBCSliced3D,
+      WGPUFeatureName_TextureCompressionETC2, WGPUFeatureName_TextureCompressionASTC,
+      WGPUFeatureName_TextureCompressionASTCSliced3D, WGPUFeatureName_RG11B10UfloatRenderable,
+      WGPUFeatureName_BGRA8UnormStorage,  WGPUFeatureName_Float32Filterable,
+      WGPUFeatureName_Float32Blendable,   WGPUFeatureName_TextureFormatsTier1,
+      WGPUFeatureName_TextureFormatsTier2, WGPUFeatureName_Unorm16TextureFormats,
+      WGPUFeatureName_DepthClipControl,   WGPUFeatureName_IndirectFirstInstance,
+      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances};
+  WGPUFeatureName dfeats[sizeof want / sizeof *want];
+  size_t nfeats = 0;
+  for (size_t i = 0; i < sizeof want / sizeof *want; ++i)
+    if (wgpuAdapterHasFeature(c->adapter, want[i])) dfeats[nfeats++] = want[i];
+  dd.requiredFeatureCount = nfeats;
+  dd.requiredFeatures = dfeats;
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback = on_lost;
   dd.deviceLostCallbackInfo.userdata1 = c;
@@ -415,7 +434,9 @@ void cwua_context_destroy(cwua_context *c) {
   pthread_mutex_lock(&teardown_lock);
   pthread_mutex_lock(&c->lock);
   c->destroying = 1;
+  rt_release_render(c);
   rt_release_pipelines(c);
+  rt_free_textures(c);
   rt_free_all(c);
   rt_free_staging(c);
   free(c->pending);
@@ -448,4 +469,29 @@ cwua_result cwua_device_synchronize(void) {
   if (r == CWUA_SUCCESS) r = rt_flush_errors(c);
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+
+/* ------------------------------------------------------------- frames */
+#ifdef __EMSCRIPTEN__
+EM_ASYNC_JS(void, cwua__js_wait_frame, (void), {
+  await new Promise(function(r) {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(function() { r(); });
+    else setTimeout(r, 0);
+  });
+});
+#endif
+
+cwua_result cwua_wait_frame(void) {
+#ifdef __EMSCRIPTEN__
+  if (!cwua__js_can_block()) {
+    fprintf(stderr, "cwua: error: cwua_wait_frame was called outside main under JSPI (for example in an "
+                    "emscripten_set_main_loop callback, which is already called once per frame).\n");
+    abort();
+  }
+  cwua__js_wait_frame();
+#else
+  cwua_context *c = tls_ctx;
+  if (c) wgpuInstanceProcessEvents(c->instance);
+#endif
+  return CWUA_SUCCESS;
 }

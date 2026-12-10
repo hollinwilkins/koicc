@@ -5,9 +5,9 @@
 **C/WebGPU Unified Architecture**: CUDA-style GPU programming in plain C11,
 running on WebGPU.
 
-Write device functions and kernels in ordinary C, mark them with
-`__device__` or `__compute__`, and build with `cwuacc`, a drop-in replacement
-for `cc`. Device code is translated to WGSL at compile time and runs through
+Write device functions, kernels and shaders in ordinary C, mark them with
+`__device__`, `__compute__`, `__vertex__` or `__fragment__`, and build with
+`cwuacc`, a drop-in replacement for `cc`. Device code is translated to WGSL at compile time and runs through
 [Dawn](https://dawn.googlesource.com/dawn) on Vulkan, Metal or D3D12, and later in
 the browser through WebAssembly.
 
@@ -41,7 +41,8 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 ## Status
 
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
-M4 (device language), M5 (pointers, bytes, atomics) and M6 (math library).
+M4 (device language), M5 (pointers, bytes, atomics), M6 (math library) and
+M7 (graphics).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -87,12 +88,31 @@ What works:
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
 
+- Graphics: `__vertex__` and `__fragment__` shaders, drawn into textures
+  with `cwua_draw(pass, vs, fs, config, (vs args), (fs args))`. Each
+  argument group is type-checked against its shader, and so is the fragment
+  shader's input against the vertex shader's output. Covered:
+  - varyings as a returned struct (`__position__`, `__flat__`, ...);
+  - hardware vertex attributes from records (`__vertex__ const Vertex *v`,
+    `__instance__`) in every WebGPU vertex format;
+  - indexed, instanced and indirect draws;
+  - pipelines created implicitly and cached;
+  - the full render state as WebGPU's own structs (depth, stencil, blending,
+    multisampling, several targets);
+  - render passes that CWUA begins or that wrap your own encoder.
+
+  Windows and swap chains are the program's own; `cwua_wait_frame()` paces a
+  render loop on the web. See `samples/basics/triangle.c`.
+- Textures and samplers in kernels and shaders (`cwua_texture2d`,
+  `cwua_storage_texture2d`, `cwua_sampler`, ... with
+  `cwua_<type>_<op>` functions in `<cwua/graphics.h>`), in any WebGPU format;
+  copies between textures and host or device memory.
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
 Not supported: pointers to struct fields, null pointers, pointer casts,
-pointers stored in memory or returned, and orders other than relaxed for
-atomics. Not yet: graphics (M7). Anything unsupported is a compile error,
-never silently mistranslated.
+pointers stored in memory or returned, orders other than relaxed for
+atomics, and textures or samplers stored in variables. Anything unsupported
+is a compile error, never silently mistranslated.
 
 Half precision (`cwua_half`) needs the GPU's shader-f16 feature, and host
 arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.

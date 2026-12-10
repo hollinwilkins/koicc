@@ -5,7 +5,7 @@
       Builds SRC with cwuacc into one program, runs it (it checks its own
       results and exits non-zero on failure), and validates every WGSL module
       the runtime generated with tint.
-  runner.py diag   --bin DIR --include DIR SRC
+  runner.py diag   --bin DIR --include DIR --webgpu-include DIR SRC
       Runs the device pass in Clang's -verify mode: SRC carries
       // expected-error {{...}} comments.
   runner.py driver --bin DIR --work DIR
@@ -111,7 +111,8 @@ def cmd_run(a):
 
 
 def cmd_diag(a):
-    sh([os.path.join(a.bin, "cwua-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include, "-x", "c", a.src])
+    sh([os.path.join(a.bin, "cwua-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include,
+        "-idirafter", a.webgpu_include, "-x", "c", a.src])
     print("PASS")
 
 
@@ -186,6 +187,7 @@ def main():
     p.add_argument("--bin", required=True)
     p.add_argument("--tint")
     p.add_argument("--include")
+    p.add_argument("--webgpu-include")
     p.add_argument("--work")
     p.add_argument("--adapter", default="")
     p.add_argument("--plugin-clang", default="")

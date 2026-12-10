@@ -35,5 +35,5 @@
 <path d="M 700 185.0 L 750 185.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <rect x="30" y="232" width="910" height="50" rx="8" fill="#f6f6f6" stroke="#9a9a9a" stroke-width="1.6" stroke-dasharray="6 4"/>
 <text x="485.0" y="253.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Later (unplanned)</text>
-<text x="485.0" y="270.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">void * arena · CPU emulation · device printf/assert · vertex attributes · link-time checks · release + docs</text>
+<text x="485.0" y="270.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">void * arena · CPU emulation · device printf/assert · link-time checks · release + docs</text>
 </svg>

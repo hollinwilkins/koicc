@@ -44,8 +44,152 @@ const std::map<std::string, std::string> &builtinVars() {
       {"__cwua_builtin_workgroup_id", "cw_workgroup_id"},
       {"__cwua_builtin_num_workgroups", "cw_num_workgroups"},
       {"__cwua_builtin_local_index", "cw_local_index"},
+      {"__cwua_builtin_vertex_index", "cw_vertex_index"},
+      {"__cwua_builtin_instance_index", "cw_instance_index"},
+      {"__cwua_builtin_frag_coord", "cw_frag_coord"},
+      {"__cwua_builtin_front_facing", "cw_front_facing"},
+      {"__cwua_builtin_sample_index", "cw_sample_index"},
+      {"__cwua_builtin_sample_mask", "cw_sample_mask"},
   };
   return M;
+}
+// The stage a built-in belongs to (compute, vertex or fragment) and its C name.
+// Fragment-only intrinsics are recorded with the built-ins as "!<C name>".
+unsigned builtinStage(const std::string &W) {
+  if (W[0] == '!') return StageFragment;
+  if (W == "cw_vertex_index" || W == "cw_instance_index") return StageVertex;
+  if (W == "cw_frag_coord" || W == "cw_front_facing" || W == "cw_sample_index" || W == "cw_sample_mask")
+    return StageFragment;
+  return StageCompute;
+}
+std::string builtinCName(const std::string &W) { return W[0] == '!' ? W.substr(1) : "cwua_" + W.substr(3); }
+// Intrinsics WGSL allows in fragment shaders only: discard, derivatives and
+// sampling with implicit derivatives.
+bool fragmentOnly(StringRef N) {
+  return N == "cwua_discard" || N.contains("_dpdx") || N.contains("_dpdy") || N.contains("_fwidth") ||
+         N.ends_with("_sample") || N.ends_with("_sample_bias") || N.ends_with("_sample_compare");
+}
+const char *stageName(unsigned S) {
+  return S == StageVertex ? "vertex shaders" : S == StageFragment ? "fragment shaders" : "kernels";
+}
+
+// Texture and sampler handle types (cwua/graphics.h), found through the
+// typedef that names them. Dim is a WGPUTextureViewDimension.
+struct HandleInfo {
+  unsigned Kind; // PTexture, PStorageTexture, PSampler
+  std::string Wgsl; // sampled: full type; storage: the stem (texture_storage_2d)
+  unsigned Dim = 0, Sample = 0, Flags = 0;
+  char Chan = 'f'; // storage: channel type of the texel format (f, i, u)
+};
+const HandleInfo *handleInfo(QualType T) {
+  static const std::map<std::string, HandleInfo> M = [] {
+    std::map<std::string, HandleInfo> R;
+    struct K { const char *C, *W; unsigned Dim; bool MS; };
+    const K Sampled[] = {{"texture1d", "texture_1d", 1, false},       {"texture2d", "texture_2d", 2, false},
+                         {"texture2d_array", "texture_2d_array", 3, false}, {"texture3d", "texture_3d", 6, false},
+                         {"texture_cube", "texture_cube", 4, false}, {"texture_cube_array", "texture_cube_array", 5, false},
+                         {"texture2d_ms", "texture_multisampled_2d", 2, true}};
+    const char *Pfx[] = {"", "i", "u"}, *Sc[] = {"f32", "i32", "u32"};
+    for (int c = 0; c < 3; ++c)
+      for (auto &k : Sampled)
+        R[std::string("cwua_") + Pfx[c] + k.C] = {PTexture, std::string(k.W) + "<" + Sc[c] + ">", k.Dim,
+                                                  (unsigned)(c + 1), k.MS ? (unsigned)PFMultisampled : 0u};
+    const K Depth[] = {{"depth_texture2d", "texture_depth_2d", 2, false},
+                       {"depth_texture2d_array", "texture_depth_2d_array", 3, false},
+                       {"depth_texture_cube", "texture_depth_cube", 4, false},
+                       {"depth_texture_cube_array", "texture_depth_cube_array", 5, false},
+                       {"depth_texture2d_ms", "texture_depth_multisampled_2d", 2, true}};
+    for (auto &k : Depth) R[std::string("cwua_") + k.C] = {PTexture, k.W, k.Dim, 4, k.MS ? (unsigned)PFMultisampled : 0u};
+    const K Storage[] = {{"storage_texture1d", "texture_storage_1d", 1, false},
+                         {"storage_texture2d", "texture_storage_2d", 2, false},
+                         {"storage_texture2d_array", "texture_storage_2d_array", 3, false},
+                         {"storage_texture3d", "texture_storage_3d", 6, false}};
+    const char Ch[] = {'f', 'i', 'u'};
+    for (int c = 0; c < 3; ++c)
+      for (auto &k : Storage) {
+        HandleInfo H{PStorageTexture, k.W, k.Dim, 0, 0};
+        H.Chan = Ch[c];
+        R[std::string("cwua_") + Pfx[c] + k.C] = H;
+      }
+    R["cwua_sampler"] = {PSampler, "sampler", 0, 0, 0};
+    R["cwua_sampler_comparison"] = {PSampler, "sampler_comparison", 0, 0, PFComparison};
+    R["cwua_texture"] = {0, "", 0, 0, 0}; // the generic host handle
+    return R;
+  }();
+  while (!T.isNull()) {
+    if (auto *TT = T->getAs<TypedefType>()) {
+      auto It = M.find(TT->getDecl()->getName().str());
+      if (It != M.end()) return &It->second;
+      T = TT->getDecl()->getUnderlyingType();
+      continue;
+    }
+    break;
+  }
+  return nullptr;
+}
+bool isHandleType(QualType T) {
+  if (handleInfo(T)) return true;
+  // The underlying struct pointers (spelled without the typedefs).
+  if (auto *PT = T.getCanonicalType()->getAs<PointerType>())
+    if (auto *RT = PT->getPointeeType()->getAs<RecordType>()) {
+      StringRef N = RT->getDecl()->getName();
+      return N == "cwua__texture" || N == "cwua__sampler";
+    }
+  return false;
+}
+
+// Storage texel formats and their channel types.
+char storageFormatChan(const std::string &F) {
+  static const std::map<std::string, char> M = {
+      {"r8unorm", 'f'},    {"r8snorm", 'f'},    {"r8uint", 'u'},     {"r8sint", 'i'},     {"r16unorm", 'f'},
+      {"r16snorm", 'f'},   {"r16uint", 'u'},    {"r16sint", 'i'},    {"r16float", 'f'},   {"rg8unorm", 'f'},
+      {"rg8snorm", 'f'},   {"rg8uint", 'u'},    {"rg8sint", 'i'},    {"rg16unorm", 'f'},  {"rg16snorm", 'f'},
+      {"rg16uint", 'u'},   {"rg16sint", 'i'},   {"rg16float", 'f'},  {"rgba8unorm", 'f'}, {"rgba8snorm", 'f'},
+      {"rgba8uint", 'u'},  {"rgba8sint", 'i'},  {"bgra8unorm", 'f'}, {"rgba16unorm", 'f'}, {"rgba16snorm", 'f'},
+      {"rgba16uint", 'u'}, {"rgba16sint", 'i'}, {"rgba16float", 'f'}, {"r32uint", 'u'},   {"r32sint", 'i'},
+      {"r32float", 'f'},   {"rg32uint", 'u'},   {"rg32sint", 'i'},   {"rg32float", 'f'},  {"rgba32uint", 'u'},
+      {"rgba32sint", 'i'}, {"rgba32float", 'f'}, {"rgb10a2uint", 'u'}, {"rgb10a2unorm", 'f'}, {"rg11b10ufloat", 'f'},
+  };
+  auto It = M.find(F);
+  return It == M.end() ? 0 : It->second;
+}
+
+// Vertex formats for cwua_vertex_field(fmt): host size and alignment of the
+// storage type (cwua/graphics.h).
+bool vertexFormatHost(const std::string &F, unsigned &Size, unsigned &Align) {
+  static const std::map<std::string, std::pair<unsigned, unsigned>> M = [] {
+    std::map<std::string, std::pair<unsigned, unsigned>> R;
+    for (const char *S : {"uint8", "sint8", "unorm8", "snorm8"}) {
+      std::string B = S;
+      R[B] = {1, 1}, R[B + "x2"] = {2, 2}, R[B + "x4"] = {4, 4};
+    }
+    for (const char *S : {"uint16", "sint16", "unorm16", "snorm16", "float16"}) {
+      std::string B = S;
+      R[B] = {2, 2}, R[B + "x2"] = {4, 4}, R[B + "x4"] = {8, 4};
+    }
+    for (const char *S : {"float32", "uint32", "sint32"}) {
+      std::string B = S;
+      R[B] = {4, 4}, R[B + "x2"] = {8, 4}, R[B + "x3"] = {12, 4}, R[B + "x4"] = {16, 4};
+    }
+    R["unorm10_10_10_2"] = {4, 4};
+    R["unorm8x4_bgra"] = {4, 4};
+    R["snorm10_10_10_2"] = {4, 4};
+    return R;
+  }();
+  auto It = M.find(F);
+  if (It == M.end()) return false;
+  Size = It->second.first, Align = It->second.second;
+  return true;
+}
+
+// The WGSL type a vertex format is read as in the shader ("" if unknown).
+std::string vertexFormatRead(const std::string &F) {
+  unsigned Sz, Al;
+  if (!vertexFormatHost(F, Sz, Al)) return "";
+  if (F == "unorm10_10_10_2" || F == "snorm10_10_10_2" || F == "unorm8x4_bgra") return "vec4<f32>";
+  std::string S = F.substr(0, 4) == "uint" ? "u32" : F.substr(0, 4) == "sint" ? "i32" : "f32";
+  size_t X = F.find('x');
+  return X == std::string::npos ? S : "vec" + F.substr(X + 1) + "<" + S + ">";
 }
 
 // Must match the runtime's prelude (runtime/devlink.c).
@@ -54,7 +198,13 @@ const char Prelude[] = "// Generated by the CWUA runtime.\n"
                        "var<private> cw_local_id: vec3<u32>;\n"
                        "var<private> cw_workgroup_id: vec3<u32>;\n"
                        "var<private> cw_num_workgroups: vec3<u32>;\n"
-                       "var<private> cw_local_index: u32;\n\n";
+                       "var<private> cw_local_index: u32;\n"
+                       "var<private> cw_vertex_index: u32;\n"
+                       "var<private> cw_instance_index: u32;\n"
+                       "var<private> cw_frag_coord: vec4<f32>;\n"
+                       "var<private> cw_front_facing: bool;\n"
+                       "var<private> cw_sample_index: u32;\n"
+                       "var<private> cw_sample_mask: u32;\n\n";
 
 // CWUA's vector and matrix types (cwua/vec.h) and their WGSL equivalents.
 // Packed types (cwua_uchar4, ...) are one u32 word on the device; their
@@ -78,6 +228,11 @@ const VecInfo *vecInfo(const RecordDecl *RD) {
       {"cwua_float4x4", {"mat4x4<f32>", 64, 16, false, true}},
       {"cwua_uchar4", {"u32", 4, 4, false, false, 8, false}}, {"cwua_char4", {"u32", 4, 4, false, false, 8, true}},
       {"cwua_ushort2", {"u32", 4, 4, false, false, 16, false}}, {"cwua_short2", {"u32", 4, 4, false, false, 16, true}},
+      // Packed vertex formats (cwua/graphics.h): opaque words.
+      {"cwua_unorm8x4", {"u32", 4, 4, false, false}},   {"cwua_snorm8x4", {"u32", 4, 4, false, false}},
+      {"cwua_unorm16x2", {"u32", 4, 4, false, false}},  {"cwua_snorm16x2", {"u32", 4, 4, false, false}},
+      {"cwua_unorm10_10_10_2", {"u32", 4, 4, false, false}},
+      {"cwua_unorm16x4", {"vec2<u32>", 8, 8, false, false}}, {"cwua_snorm16x4", {"vec2<u32>", 8, 8, false, false}},
   };
   auto It = M.find(RD->getName().str());
   return It == M.end() ? nullptr : &It->second;
@@ -107,6 +262,7 @@ struct Ptr {
   QualType Elem;       // pointee type (may be _Atomic)
   bool Scalar = false; // a module-scope scalar (&workgroup_var): not indexed
   bool Bad = false;    // its value was rejected (already reported)
+  bool Attr = false;   // a vertex attribute parameter: the current record
 };
 
 // WGSL size and alignment of a type, and whether it can be shared with the
@@ -134,6 +290,13 @@ public:
   // static device functions called by emitted code; others are not emitted
   // (headers such as cwua/math.h define many)
   std::set<const FunctionDecl *> NeededStatic;
+  // texture and sampler parameters: their WGSL names
+  std::map<const VarDecl *, std::string> HandleNames;
+  // built-ins each function reads directly (WGSL names)
+  std::map<const FunctionDecl *, std::set<std::string>> FnBuiltins;
+  std::set<std::string> CurBuiltins;
+  // storage texture parameters: PFRead / PFWrite, from the access pre-pass
+  std::map<const ParmVarDecl *, unsigned> StorageAccess;
 
   // per-function state
   std::set<std::string> CurDeps;
@@ -143,12 +306,15 @@ public:
   std::set<const VarDecl *> AddrTaken;     // locals whose address is taken: array<T, 1>
   Lines Pre;           // pre-statements of the statement being translated
   std::string CurMark; // " // file.c:L:C" of that statement
+  SourceLocation CurLoc; // and its location
   unsigned TmpN = 0;
 
   Emitter(ASTContext &C, DiagnosticsEngine &D, TuOutput &O)
       : Ctx(C), Diags(D), Out(O), SM(C.getSourceManager()) {}
 
+  std::set<std::pair<unsigned, std::string>> Reported; // each error once (types are checked at every use)
   void err(SourceLocation L, const std::string &M) {
+    if (!Reported.insert({L.getRawEncoding(), M}).second) return;
     Diags.Report(L, Diags.getCustomDiagID(DiagnosticsEngine::Error, "%0")) << M;
   }
   void note(SourceLocation L, const std::string &M) {
@@ -169,6 +335,7 @@ public:
     std::string M = llvm::sys::path::filename(P.getFilename()).str() + ":" + std::to_string(P.getLine()) + ":" +
                     std::to_string(P.getColumn());
     CurMark = " // " + M;
+    CurLoc = L;
     Marks.emplace(M, E);
   }
 
@@ -249,6 +416,11 @@ public:
       err(L, "arrays without a constant size are not supported in device code");
       return "i32";
     }
+    if (isHandleType(QT)) {
+      err(L, "textures and samplers can only be parameters in device code (they cannot be stored, copied into "
+             "variables or returned)");
+      return "i32";
+    }
     if (T->isPointerType()) {
       err(L, "pointers cannot be stored in arrays, structs or returned in device code");
       return "i32";
@@ -307,6 +479,11 @@ public:
   // (for buffers and kernel arguments) with @size/@align where they differ;
   // the struct is marked unshareable if no attributes can make them match.
   std::string structType(RecordDecl *RD, SourceLocation L) {
+    if (RD->getName().starts_with("cwua_vertex_")) { // vertex format storage
+      err(L, "'" + RD->getName().str() + "' values exist only in vertex attribute records in device code; read the "
+                 "field with cwua_vertex_unpack");
+      return "u32";
+    }
     if (auto It = StructName.find(RD); It != StructName.end()) {
       CurDeps.insert(It->second);
       if (Out.Structs[It->second].Flags & FlagF16) CurFlags |= FlagF16;
@@ -337,7 +514,21 @@ public:
     std::vector<std::string> FT;
     std::vector<Layout> FL;
     Layout SL;
+    bool HasVertexField = false;
     for (FieldDecl *F : Fs) {
+      std::string VFmt;
+      if (hasOwnAnnotation(F, NVertexFormat, &VFmt)) { // read as its converted type
+        HasVertexField = true;
+        std::string RT = vertexFormatRead(VFmt);
+        if (RT.empty()) err(F->getLocation(), "unknown vertex format '" + VFmt + "'");
+        FT.push_back(RT.empty() ? "u32" : RT);
+        Layout X;
+        X.Size = Ctx.getTypeSizeInChars(F->getType()).getQuantity();
+        X.Align = Ctx.getTypeAlignInChars(F->getType()).getQuantity();
+        X.Bad = "vertex format field";
+        FL.push_back(X);
+        continue;
+      }
       if (F->isBitField()) err(F->getLocation(), "bit-fields are not supported in device code");
       FT.push_back(type(F->getType(), F->getLocation()));
       FL.push_back(layout(F->getType(), F->getLocation()));
@@ -376,6 +567,8 @@ public:
                std::to_string(roundUp(MaxA, End)) + " in WGSL";
     SL.Size = HostSize;
     SL.Align = MaxA;
+    if (HasVertexField)
+      SL.Bad = "it has cwua_vertex_field members, which only vertex attribute records can have";
 
     std::string Body;
     for (size_t i = 0; i < NF; ++i) {
@@ -570,7 +763,7 @@ public:
   std::string index(const Expr *Idx) { return u32Of(expr(Idx), type(Idx->getType(), Idx->getExprLoc())); }
   static bool isVecType(QualType T) { // vectors (not packed types or matrices)
     if (auto *RT = T.getCanonicalType()->getAs<RecordType>())
-      if (const VecInfo *V = vecInfo(RT->getDecl())) return !V->Matrix && !V->PackBits;
+      if (const VecInfo *V = vecInfo(RT->getDecl())) return !V->Matrix && !V->PackBits && !isWrapType(T);
     return false;
   }
   static bool isMatType(QualType T) {
@@ -643,7 +836,7 @@ public:
         return false;
       }
       P = It->second;
-      Off = "v_" + VD->getName().str();
+      Off = P.Attr ? "0u" : "v_" + VD->getName().str();
       return !P.Bad;
     }
     if (auto *BO = dyn_cast<BinaryOperator>(E); BO && (BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub)) {
@@ -756,6 +949,10 @@ public:
     return false;
   }
   std::string elemRef(const Ptr &P, const std::string &Off) {
+    if (P.Scalar && Off != "0u")
+      err(CurLoc, P.Attr ? "a vertex attribute parameter refers to the current record only (use *p or p->field, "
+                           "without indexing or arithmetic)"
+                         : "this pointer refers to a single variable and cannot be indexed or offset in device code");
     return P.Scalar ? P.Store : P.Store + "[" + Off + "]";
   }
   // A reference to the element (plus the field for p->f).
@@ -934,9 +1131,18 @@ public:
     SourceLocation L = DR->getExprLoc();
     const ValueDecl *D = DR->getDecl();
     std::string N = D->getName().str();
-    if (auto It = builtinVars().find(N); It != builtinVars().end()) return It->second;
+    if (auto It = builtinVars().find(N); It != builtinVars().end()) {
+      CurBuiltins.insert(It->second);
+      return It->second;
+    }
     if (auto *VD = dyn_cast<VarDecl>(D)) {
       if (VD->hasGlobalStorage()) return globalVar(VD, L);
+      if (isHandleType(VD->getType())) {
+        auto It = HandleNames.find(VD);
+        if (It != HandleNames.end()) return It->second;
+        err(L, "unsupported use of texture or sampler '" + N + "' in device code");
+        return "0i";
+      }
       if (VD->getType()->isPointerType()) {
         err(L, "pointers can only be used to access memory, be stored in pointer variables, or be passed to "
                "functions in device code");
@@ -949,11 +1155,26 @@ public:
     return "0i";
   }
 
+  bool AllowVertexField = false; // inside cwua_vertex_unpack
   std::string field(const MemberExpr *ME) {
+    if (auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl()); FD && !AllowVertexField &&
+                                                               hasOwnAnnotation(FD, NVertexFormat))
+      err(ME->getExprLoc(), "read cwua_vertex_field members with cwua_vertex_unpack(" +
+                                std::string(ME->isArrow() ? "p->" : "r.") + FD->getName().str() + ")");
     QualType BT = ME->getBase()->getType();
     if (ME->isArrow()) BT = BT->getPointeeType();
     std::string F = ME->getMemberDecl()->getName().str();
+    if (isWrapType(BT)) return ""; // p.bits is the word(s) itself
     return isVecType(BT) ? "." + F : ".m_" + F;
+  }
+  // The packed vertex-format types (cwua_unorm8x4, ...): one or two opaque words.
+  static bool isWrapType(QualType T) {
+    if (auto *RT = T.getCanonicalType()->getAs<RecordType>()) {
+      StringRef N = RT->getDecl()->getName();
+      return N == "cwua_unorm8x4" || N == "cwua_snorm8x4" || N == "cwua_unorm16x2" || N == "cwua_snorm16x2" ||
+             N == "cwua_unorm16x4" || N == "cwua_snorm16x4" || N == "cwua_unorm10_10_10_2";
+    }
+    return false;
   }
   // A pointer element that can be named several times.
   std::string stableElem(const Ptr &P, const std::string &Off) {
@@ -1037,6 +1258,10 @@ public:
     if (LQ->isAtomicType()) {
       err(L, "plain assignment to an _Atomic object implies seq_cst ordering; use atomic_store_explicit(..., "
              "memory_order_relaxed) in device code");
+      return "0i";
+    }
+    if (isHandleType(LQ)) {
+      err(L, "textures and samplers cannot be assigned in device code");
       return "0i";
     }
     if (LQ->isPointerType()) { // pointer variable: only its offset changes
@@ -1283,6 +1508,7 @@ public:
     if (auto *P = dyn_cast<ParenExpr>(E)) return "(" + expr(P->getSubExpr()) + ")";
     if (auto *G = dyn_cast<GenericSelectionExpr>(E)) return expr(G->getResultExpr());
     if (auto *FE = dyn_cast<FullExpr>(E)) return expr(FE->getSubExpr());
+    if (auto *MT = dyn_cast<MaterializeTemporaryExpr>(E)) return expr(MT->getSubExpr()); // f().x
     if (auto *CL = dyn_cast<CompoundLiteralExpr>(E)) return expr(CL->getInitializer());
     if (auto *A = dyn_cast<AtomicExpr>(E)) return atomic(A);
     if (auto *BO = dyn_cast<BinaryOperator>(E);
@@ -1533,8 +1759,27 @@ public:
       err(L, "kernels cannot be called directly; use cwua_launch");
       return "0i";
     }
+    if (K == KVertex || K == KFragment) {
+      err(L, "shaders cannot be called; draw them with cwua_draw");
+      return "0i";
+    }
     std::string Intr;
     bool IsIntr = hasAnnotation(FD, NIntrinsic, &Intr);
+    if (IsIntr && FD->getName().starts_with("cwua_vertex_") && FD->getName().ends_with("_unpack") &&
+        C->getNumArgs() == 1) { // the attribute already holds the converted value
+      const Expr *AE = skipParens(C->getArg(0)->IgnoreImpCasts());
+      auto *ME = dyn_cast<MemberExpr>(AE);
+      auto *VF = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+      if (!VF || !hasOwnAnnotation(VF, NVertexFormat)) {
+        err(L, "cwua_vertex_unpack takes a cwua_vertex_field member of a vertex attribute record (v->field)");
+        return "0i";
+      }
+      AllowVertexField = true;
+      std::string S = expr(AE);
+      AllowVertexField = false;
+      type(C->getType(), L);
+      return S;
+    }
     if (!onDevice(K) && !IsIntr) {
       std::string R;
       if (libmCall(C, FD, R)) return R;
@@ -1555,6 +1800,28 @@ public:
     for (unsigned i = 0; i < C->getNumArgs(); ++i) {
       const Expr *Arg = C->getArg(i);
       QualType PT = i < FD->getNumParams() ? FD->getParamDecl(i)->getType() : Arg->getType();
+      if (isHandleType(PT)) { // textures and samplers are passed by name
+        const Expr *AE = skipParens(Arg->IgnoreImpCasts());
+        auto *DR = dyn_cast<DeclRefExpr>(AE);
+        auto *VD = DR ? dyn_cast<VarDecl>(DR->getDecl()) : nullptr;
+        if (!VD || !HandleNames.count(VD)) {
+          err(Arg->getExprLoc(), "texture and sampler arguments must be texture or sampler parameters in device code");
+          return "0i";
+        }
+        if (const HandleInfo *HA = handleInfo(VD->getType()), *HP = handleInfo(PT);
+            HA && HP && HA->Kind == PStorageTexture && HP->Kind == PStorageTexture && !IsIntr) {
+          if (!FD->getDefinition())
+            err(Arg->getExprLoc(), "storage textures can only be passed to device functions defined in the same file "
+                                   "(their access is inferred from the uses)");
+          std::string FA, FP;
+          hasOwnAnnotation(VD, NTextureFormat, &FA);
+          if (i < FD->getNumParams()) hasOwnAnnotation(FD->getParamDecl(i), NTextureFormat, &FP);
+          if (FA != FP)
+            err(Arg->getExprLoc(), "storage texture argument has format '" + FA + "' but the parameter '" + FP + "'");
+        }
+        A.push_back(HandleNames[VD]);
+        continue;
+      }
       if (PT->isPointerType()) { // template argument: storage token plus offset
         Ptr P;
         std::string Off;
@@ -1580,6 +1847,7 @@ public:
       if (!isSmall(Arg->getType())) type(Arg->getType(), L); // records f16 use
     }
     if (!isSmall(C->getType())) type(C->getType(), L);
+    if (IsIntr && fragmentOnly(FD->getName())) CurBuiltins.insert("!" + FD->getName().str());
     if (IsIntr) { // "cwua_intrinsic:<template>" with $0, $1, ...
       std::string T = Intr.substr(strlen(NIntrinsic) + 1), R;
       for (size_t N = 0; N < A.size(); ++N) { // an argument used twice is evaluated once
@@ -1741,7 +2009,7 @@ public:
 
   static bool isTemplate(const FunctionDecl *FD) {
     for (auto *P : FD->parameters())
-      if (P->getType()->isPointerType()) return true;
+      if (P->getType()->isPointerType() && !isHandleType(P->getType())) return true;
     return false;
   }
 
@@ -1871,6 +2139,11 @@ public:
           else
             err(VD->getLocation(), "static local variables are not supported in device code (except constants "
                                    "and __workgroup__ variables)");
+          continue;
+        }
+        if (isHandleType(VD->getType())) {
+          err(VD->getLocation(), "texture and sampler variables are not supported in device code (pass them as "
+                                 "parameters)");
           continue;
         }
         if (VD->getType()->isPointerType()) { // offset variable; storage is compile-time
@@ -2116,6 +2389,7 @@ public:
   // ---- functions
   void beginFn(const FunctionDecl *FD) {
     CurFn = FD->getCanonicalDecl();
+    CurBuiltins.clear();
     CurDeps.clear();
     CurFlags = 0;
     PtrVars.clear();
@@ -2126,6 +2400,41 @@ public:
     CurMark.clear();
   }
 
+  // The WGSL type of a texture or sampler parameter. Storage textures need
+  // their texel format (__texture_format__) and take the access the
+  // pre-pass inferred.
+  std::string handleType(const ParmVarDecl *P) {
+    const HandleInfo *H = handleInfo(P->getType());
+    SourceLocation L = P->getLocation();
+    if (!H || !H->Kind) {
+      err(L, "texture and sampler parameters need a specific type, such as cwua_texture2d or cwua_sampler");
+      return "sampler";
+    }
+    std::string Fmt;
+    bool HasFmt = hasOwnAnnotation(P, NTextureFormat, &Fmt);
+    if (H->Kind != PStorageTexture) {
+      if (HasFmt) err(L, "__texture_format__ only applies to storage textures");
+      return H->Wgsl;
+    }
+    if (!HasFmt) {
+      err(L, "storage texture parameter '" + P->getName().str() +
+                 "' needs its texel format, for example __texture_format__(rgba8unorm)");
+      return H->Wgsl + "<rgba8unorm, write>";
+    }
+    char C = storageFormatChan(Fmt);
+    if (!C) err(L, "'" + Fmt + "' is not a storage texture format");
+    else if (C != H->Chan)
+      err(L, "format '" + Fmt + "' holds " + (C == 'f' ? "float" : C == 'i' ? "signed integer" : "unsigned integer") +
+                 " texels; use cwua_" + (C == 'f' ? "" : C == 'i' ? "i" : "u") + "storage_texture" +
+                 H->Wgsl.substr(strlen("texture_storage_")));
+    unsigned A = storageAccess(P);
+    return H->Wgsl + "<" + Fmt + ", " + (A == (PFRead | PFWrite) ? "read_write" : A == PFRead ? "read" : "write") + ">";
+  }
+  unsigned storageAccess(const ParmVarDecl *P) {
+    auto It = StorageAccess.find(P);
+    return It == StorageAccess.end() || !It->second ? (unsigned)PFWrite : It->second;
+  }
+
   void deviceFn(const FunctionDecl *FD) {
     beginFn(FD);
     std::string N = fnName(FD), Params, Prologue;
@@ -2134,6 +2443,14 @@ public:
     for (auto *P : FD->parameters()) {
       std::string PN = P->getName().str();
       if (PN.empty()) PN = "_" + std::to_string(P->getFunctionScopeIndex());
+      if (hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance))
+        err(P->getLocation(), "__vertex__ and __instance__ parameters are vertex attributes, for vertex shaders only");
+      if (isHandleType(P->getType())) { // passed by name; never copied
+        std::string T = handleType(P);
+        Params += (Params.empty() ? "" : ", ") + ("p_" + PN) + ": " + T;
+        HandleNames[P] = "p_" + PN;
+        continue;
+      }
       if (P->getType()->isPointerType()) { // template parameter: storage at instantiation, offset here
         QualType E = P->getType()->getPointeeType();
         if (E->isVoidType() || E->isIncompleteType() || E->isPointerType() || E->isFunctionType()) {
@@ -2177,6 +2494,7 @@ public:
     if (!RT.empty() && !terminates(FD->getBody())) B.push_back("  return " + RT + "();");
     Out.Items.push_back({N, joinDeps(), Head + Prologue + join(B) + "}\n", CurFlags});
     if (FD->getFormalLinkage() == Linkage::External) Out.DefinedExtern.insert(FD->getName().str());
+    FnBuiltins[CurFn] = CurBuiltins;
   }
 
   // The C type naming T in the launch stub, which is compiled without the
@@ -2222,39 +2540,298 @@ public:
     return "struct " + N;
   }
 
-  void kernel(const FunctionDecl *FD) {
+  // ---- entry points: kernels and shaders
+
+  // Field offsets and stride of a vertex attribute record (the host layout:
+  // cwua_vertex_field members have their storage types in both passes).
+  bool recordLayout(const RecordDecl *RD, std::vector<uint64_t> &Off, uint64_t &Stride) {
+    const ASTRecordLayout &RL = Ctx.getASTRecordLayout(RD);
+    for (unsigned i = 0; i < RL.getFieldCount(); ++i) Off.push_back(RL.getFieldOffset(i) / 8);
+    Stride = RL.getSize().getQuantity();
+    return true;
+  }
+
+  struct IoAttr {
+    std::string Format, IoType;
+    unsigned Delta; // byte offset within the field
+  };
+  // The vertex attributes of a field of type T (matrices: one per column).
+  bool fieldAttrs(QualType T, const FieldDecl *F, SourceLocation L, std::vector<IoAttr> &A) {
+    std::string Fmt;
+    if (F && hasOwnAnnotation(F, NVertexFormat, &Fmt)) {
+      std::string RT = vertexFormatRead(Fmt);
+      if (RT.empty()) {
+        err(L, "unknown vertex format '" + Fmt + "'");
+        return false;
+      }
+      A.push_back({Fmt, RT, 0});
+      return true;
+    }
+    QualType C = T.getCanonicalType().getUnqualifiedType();
+    if (auto *ET = C->getAs<EnumType>()) C = ET->getDecl()->getIntegerType().getCanonicalType();
+    std::string W = isSmall(C) ? "" : type(C, L);
+    static const std::map<std::string, std::string> Plain = {
+        {"f32", "float32"},       {"vec2<f32>", "float32x2"}, {"vec3<f32>", "float32x3"}, {"vec4<f32>", "float32x4"},
+        {"i32", "sint32"},        {"vec2<i32>", "sint32x2"},  {"vec3<i32>", "sint32x3"},  {"vec4<i32>", "sint32x4"},
+        {"u32", "uint32"},        {"vec2<u32>", "uint32x2"},  {"vec3<u32>", "uint32x3"},  {"vec4<u32>", "uint32x4"},
+        {"f16", "float16"},       {"vec2<f16>", "float16x2"}, {"vec4<f16>", "float16x4"},
+    };
+    if (auto It = Plain.find(W); It != Plain.end()) {
+      A.push_back({It->second, W, 0});
+      return true;
+    }
+    if (W == "mat2x2<f32>" || W == "mat3x3<f32>" || W == "mat4x4<f32>") {
+      unsigned N = W[3] - '0', Stride = N == 2 ? 8 : 16;
+      for (unsigned i = 0; i < N; ++i)
+        A.push_back({"float32x" + std::to_string(N), "vec" + std::to_string(N) + "<f32>", i * Stride});
+      return true;
+    }
+    err(L, "type '" + T.getAsString() + "' has no vertex format; use a 32-bit scalar, vector or matrix, cwua_half2/4, "
+           "a packed type, or cwua_vertex_field(format)");
+    return false;
+  }
+
+  // A vertex attribute parameter: a buffer slot, its attributes, the private
+  // variable holding the current record and the entry point inputs filling it.
+  void attrParam(const ParmVarDecl *P, unsigned Slot, unsigned &NLoc, ParamInfo &PI, std::string &Privates,
+                 std::string &IO, std::string &Assign) {
+    SourceLocation L = P->getLocation();
+    QualType T = P->getType();
+    if (!T->isPointerType() || isHandleType(T)) {
+      err(L, "__vertex__ and __instance__ parameters must be pointers to a vertex attribute record");
+      return;
+    }
+    QualType E = T->getPointeeType();
+    if (!E.isConstQualified())
+      err(L, "vertex attribute parameters must point to const (the shader cannot write vertex buffers)");
+    PI.Kind = hasOwnAnnotation(P, NInstance) ? PInstance : PVertex;
+    PI.CType = "void *";
+    PI.Offset = Slot;
+    std::string WT = type(E, L), V = "cw_a" + std::to_string(Slot);
+    PI.WgslType = WT;
+    Privates += "var<private> " + V + ": " + WT + ";\n";
+    std::vector<std::string> Parts;
+    auto addAttrs = [&](QualType FT, const FieldDecl *F, uint64_t Off, SourceLocation FL) {
+      std::vector<IoAttr> A;
+      if (!fieldAttrs(FT, F, FL, A)) return;
+      std::vector<std::string> Cols;
+      for (auto &X : A) {
+        std::string N = V + "_" + std::to_string(NLoc);
+        PI.Attrs.push_back({X.Format, (unsigned)(Off + X.Delta), NLoc});
+        IO += ", @location(" + std::to_string(NLoc) + ") " + N + ": " + X.IoType;
+        ++NLoc;
+        Cols.push_back(N);
+      }
+      if (Cols.size() == 1) Parts.push_back(Cols[0]);
+      else {
+        std::string M = type(FT, FL) + "(";
+        for (size_t i = 0; i < Cols.size(); ++i) M += (i ? ", " : "") + Cols[i];
+        Parts.push_back(M + ")");
+      }
+    };
+    auto *RT = E->getAs<RecordType>();
+    if (RT && !vecInfo(RT->getDecl())) {
+      const RecordDecl *RD = RT->getDecl();
+      std::vector<uint64_t> Off;
+      uint64_t Stride = 0;
+      if (!recordLayout(RD, Off, Stride)) return;
+      unsigned i = 0;
+      for (FieldDecl *F : RD->fields()) {
+        QualType FT = F->getType();
+        if (!hasOwnAnnotation(F, NVertexFormat) &&
+            (FT->isArrayType() || (FT->getAs<RecordType>() && !vecInfo(FT->getAs<RecordType>()->getDecl()))))
+          err(F->getLocation(), "fields of vertex attribute records must be scalars, vectors, matrices or packed "
+                                "types (no arrays or nested structs)");
+        else addAttrs(FT, F, Off[i], F->getLocation());
+        ++i;
+      }
+      PI.Size = (unsigned)Stride;
+      PI.Align = (unsigned)Ctx.getTypeAlignInChars(E).getQuantity();
+      std::string C = WT + "(";
+      for (size_t k = 0; k < Parts.size(); ++k) C += (k ? ", " : "") + Parts[k];
+      Assign += "  " + V + " = " + C + ");\n";
+    } else {
+      addAttrs(E, nullptr, 0, L);
+      PI.Size = (unsigned)Ctx.getTypeSizeInChars(E).getQuantity();
+      PI.Align = (unsigned)Ctx.getTypeAlignInChars(E).getQuantity();
+      if (!Parts.empty()) Assign += "  " + V + " = " + Parts[0] + ";\n";
+    }
+  }
+
+  // Inputs and outputs of shaders: the fields of a varyings struct (vertex
+  // output and fragment input) or of a fragment output struct.
+  struct IoField {
+    std::string Member, Type, Attr;
+    bool Position = false;
+  };
+  std::vector<IoField> ioFields(QualType T, bool FragOut, SourceLocation L) {
+    std::vector<IoField> R;
+    auto *RT = T->getAs<RecordType>();
+    if (!RT) return R;
+    unsigned Loc = 0, NPos = 0;
+    for (FieldDecl *F : RT->getDecl()->fields()) {
+      SourceLocation FL = F->getLocation();
+      IoField X;
+      X.Member = "m_" + F->getName().str();
+      X.Type = type(F->getType(), FL);
+      if (!isScalarOrVector(X.Type) || X.Type == "bool") {
+        err(FL, std::string("fields of shader ") + (FragOut ? "output" : "input and output") +
+                    " structs must be numeric scalars or vectors");
+        continue;
+      }
+      bool Flat = hasOwnAnnotation(F, NFlat), Lin = hasOwnAnnotation(F, NLinear),
+           Persp = hasOwnAnnotation(F, NPerspective), Cent = hasOwnAnnotation(F, NCentroid),
+           Samp = hasOwnAnnotation(F, NSample), Inv = hasOwnAnnotation(F, NInvariant),
+           Depth = hasOwnAnnotation(F, NFragDepth), Mask = hasOwnAnnotation(F, NSampleMask),
+           Pos = hasOwnAnnotation(F, NPosition);
+      bool Interp = Flat || Lin || Persp || Cent || Samp;
+      if (FragOut) {
+        if (Interp || Pos || Inv) err(FL, "interpolation and position attributes do not apply to fragment outputs");
+        if (Depth && Mask) err(FL, "a field cannot be both __frag_depth__ and __sample_mask__");
+        if (Depth) {
+          if (X.Type != "f32") err(FL, "__frag_depth__ fields must be float");
+          X.Attr = "@builtin(frag_depth)";
+        } else if (Mask) {
+          if (X.Type != "u32") err(FL, "__sample_mask__ fields must be unsigned");
+          X.Attr = "@builtin(sample_mask)";
+        } else X.Attr = "@location(" + std::to_string(Loc++) + ")";
+        R.push_back(X);
+        continue;
+      }
+      if (Depth || Mask) err(FL, "__frag_depth__ and __sample_mask__ apply to fragment shader outputs");
+      if (Pos) {
+        ++NPos;
+        if (X.Type != "vec4<f32>") err(FL, "the __position__ field must be a cwua_float4");
+        if (Interp) err(FL, "the __position__ field is not interpolated like other fields");
+        X.Attr = std::string("@builtin(position)") + (Inv ? " @invariant" : "");
+        X.Position = true;
+        R.push_back(X);
+        continue;
+      }
+      if (Inv) err(FL, "__invariant__ applies to the __position__ field only");
+      if (Flat + Lin + Persp > 1) err(FL, "choose one of __flat__, __linear__ and __perspective__");
+      if (Cent && Samp) err(FL, "choose one of __centroid__ and __sample__");
+      bool Int = X.Type.find("i32") != std::string::npos || X.Type.find("u32") != std::string::npos;
+      if (Int && (Lin || Persp)) err(FL, "integer fields cannot be interpolated; they are always __flat__");
+      if ((Flat || Int) && (Cent || Samp)) err(FL, "__centroid__ and __sample__ do not apply to __flat__ fields");
+      X.Attr = "@location(" + std::to_string(Loc++) + ")";
+      std::string S = Cent ? "centroid" : Samp ? "sample" : "";
+      if (Flat || Int) X.Attr += " @interpolate(flat)";
+      else if (Lin) X.Attr += " @interpolate(linear" + (S.empty() ? "" : ", " + S) + ")";
+      else if (!S.empty()) X.Attr += " @interpolate(perspective, " + S + ")";
+      R.push_back(X);
+    }
+    if (!FragOut && NPos != 1)
+      err(L, NPos ? "a shader input/output struct has one __position__ field"
+                  : "the vertex shader's output struct needs a cwua_float4 field marked __position__ (the clip-space "
+                    "position)");
+    return R;
+  }
+
+  // Pieces of a shader's module, assembled by finishShader once every
+  // function's built-in use is known.
+  struct ShaderParts {
+    std::string Privates, EntryFn, AttrIO, AttrAssign;
+    QualType Ret, In;
+  };
+  std::map<std::string, ShaderParts> Shaders;
+
+  void entry(const FunctionDecl *FD, unsigned Stage) {
     beginFn(FD);
     KernelInfo K;
     K.Name = FD->getName().str();
+    K.Stage = Stage;
+    K.FD = FD;
     SourceLocation L = FD->getLocation();
     K.Loc = L;
-    if (FD->getFormalLinkage() != Linkage::External) err(L, "kernels must have external linkage (remove 'static')");
-    if (!FD->getReturnType()->isVoidType()) err(L, "kernels must return void");
-    if (FD->isVariadic()) err(L, "kernels cannot be variadic");
-    std::string Wg;
-    if (hasAnnotation(FD, NWorkgroupSize, &Wg))
-      sscanf(Wg.c_str(), "cwua_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
-    else
-      err(L, "kernel '" + K.Name + "' needs a cwua_workgroup_size(x, y, z) attribute");
+    std::string What = Stage == StageCompute ? "kernels" : "shaders";
+    if (FD->getFormalLinkage() != Linkage::External) err(L, What + " must have external linkage (remove 'static')");
+    if (FD->isVariadic()) err(L, What + " cannot be variadic");
+    if (Stage == StageCompute) {
+      if (!FD->getReturnType()->isVoidType()) err(L, "kernels must return void");
+      std::string Wg;
+      if (hasAnnotation(FD, NWorkgroupSize, &Wg))
+        sscanf(Wg.c_str(), "cwua_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
+      else
+        err(L, "kernel '" + K.Name + "' needs a cwua_workgroup_size(x, y, z) attribute");
+    } else if (hasAnnotation(FD, NWorkgroupSize)) {
+      err(L, "cwua_workgroup_size applies to kernels only");
+    }
+    ShaderParts SP;
 
     // Argument block (struct CwArgs, WGSL layout): pointer parameters hold
     // their element offset (u32), by-value parameters their value.
-    std::string Fields, Prologue;
-    unsigned NBuf = 0;
+    std::string Fields, Prologue, InParam;
+    unsigned NBuf = 0, NHandle = 0, NSlot = 0, NLoc = 0, First = 0;
+    unsigned HGroup = Stage == StageFragment ? 3 : 1;
     uint64_t End = 0, MaxA = 4;
-    for (unsigned i = 0; i < FD->getNumParams(); ++i) {
+    if (Stage == StageFragment) {
+      const char *Msg = "the first parameter of a fragment shader is its input, the vertex shader's return type (a "
+                        "cwua_float4 position or a struct with a __position__ field)";
+      if (FD->getNumParams() == 0) err(L, Msg);
+      else {
+        const ParmVarDecl *P = FD->getParamDecl(0);
+        First = 1;
+        QualType T = P->getType();
+        auto *RT = T->getAs<RecordType>();
+        bool Float4 = RT && RT->getDecl()->getName() == "cwua_float4";
+        if (!RT || (vecInfo(RT->getDecl()) && !Float4) || hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance))
+          err(P->getLocation(), Msg);
+        else {
+          std::string PN = P->getName().empty() ? "_0" : P->getName().str(), WT = type(T, P->getLocation());
+          K.IoType = WT;
+          K.InputCType = stubType(T, P->getLocation());
+          SP.In = T;
+          if (!Float4) ioFields(T, false, P->getLocation());
+          InParam = "p_" + PN + ": " + WT;
+          if (AddrTaken.count(P)) Prologue += "  var v_" + PN + " = array<" + WT + ", 1>(p_" + PN + ");\n";
+          else Prologue += "  var v_" + PN + " = p_" + PN + ";\n";
+        }
+      }
+    }
+    for (unsigned i = First; i < FD->getNumParams(); ++i) {
       const ParmVarDecl *P = FD->getParamDecl(i);
       SourceLocation PL = P->getLocation();
       ParamInfo PI;
       PI.Name = P->getName().empty() ? "_" + std::to_string(i) : P->getName().str();
       QualType T = P->getType();
-      if (T->isPointerType()) {
+      bool IsAttr = hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance);
+      if (IsAttr && Stage != StageVertex) {
+        err(PL, "__vertex__ and __instance__ parameters are vertex attributes, for vertex shaders only");
+        continue;
+      }
+      if (IsAttr) {
+        attrParam(P, NSlot++, NLoc, PI, SP.Privates, SP.AttrIO, SP.AttrAssign);
+        PtrVars[P] = {"cw_a" + std::to_string(PI.Offset), "cw_a" + std::to_string(PI.Offset),
+                      T->isPointerType() ? T->getPointeeType() : T, true, false, true};
+      } else if (isHandleType(T)) {
+        const HandleInfo *H = handleInfo(T);
+        PI.WgslType = handleType(P);
+        if (!H || !H->Kind) continue;
+        PI.Kind = H->Kind;
+        PI.CType = H->Kind == PSampler ? "cwua_sampler" : "cwua_texture";
+        PI.Offset = NHandle;
+        PI.Dim = H->Dim;
+        PI.Sample = H->Sample;
+        PI.Flags = H->Flags;
+        if (H->Kind == PStorageTexture) {
+          PI.Flags |= storageAccess(P);
+          hasOwnAnnotation(P, NTextureFormat, &PI.Format);
+        }
+        std::string N = "cw_h" + std::to_string(NHandle++);
+        K.HandlesDecl += "@group(" + std::to_string(HGroup) + ") @binding(" + std::to_string(PI.Offset) + ") var " +
+                         N + ": " + PI.WgslType + ";\n";
+        HandleNames[P] = N;
+      } else if (T->isPointerType()) {
         QualType E = T->getPointeeType();
         if (E->isVoidType() || E->isIncompleteType() || E->isPointerType() || E->isFunctionType()) {
-          err(PL, "kernel pointer parameters must point to a complete non-pointer type");
+          err(PL, What.substr(0, What.size() - 1) + " pointer parameters must point to a complete non-pointer type");
           continue;
         }
-        PI.Buffer = true;
+        if (Stage == StageVertex && !E.isConstQualified())
+          err(PL, "vertex shaders cannot write memory: declare the parameter as a pointer to const");
+        PI.Kind = PBuffer;
+        if (E.isConstQualified()) PI.Flags |= PFConst;
         PI.WgslType = isSmall(E) ? "u32" : type(E, PL); // bytes and halfwords live in 32-bit words
         if (!isSmall(E) && !isSmall(atomicValue(E))) requireShareable(E, PL, "buffer element", true);
         PI.CType = "void *";
@@ -2262,17 +2839,17 @@ public:
         PI.Align = (unsigned)Ctx.getTypeAlignInChars(E).getQuantity();
         PI.Offset = (unsigned)roundUp(4, End);
         End = PI.Offset + 4;
-        std::string K = std::to_string(NBuf++);
-        Fields += "  o" + K + ": u32,\n";
-        PtrVars[P] = {"$b" + K + "$", "$b" + K + "$", E};
-        Prologue += "  var v_" + PI.Name + ": u32 = cw_args.o" + K + ";\n";
+        std::string Kn = std::to_string(NBuf++);
+        Fields += "  o" + Kn + ": u32,\n";
+        PtrVars[P] = {"$b" + Kn + "$", "$b" + Kn + "$", E};
+        Prologue += "  var v_" + PI.Name + ": u32 = cw_args.o" + Kn + ";\n";
       } else {
         PI.WgslType = type(T, PL);
         if (PI.WgslType == "bool") {
-          err(PL, "_Bool kernel parameters are not supported (use int)");
+          err(PL, "_Bool parameters of kernels and shaders are not supported (use int)");
           continue;
         }
-        requireShareable(T, PL, "kernel parameter", false);
+        requireShareable(T, PL, What.substr(0, What.size() - 1) + " parameter", false);
         Layout Lay = layout(T, PL);
         PI.CType = stubType(T, PL);
         PI.Size = (unsigned)Lay.Size;
@@ -2290,16 +2867,146 @@ public:
       }
       K.Params.push_back(PI);
     }
-    if (!K.Params.empty()) {
+    if (End) {
       K.ArgsDecl = "struct CwArgs {\n" + Fields + "}\n";
       K.ArgsSize = (unsigned)roundUp(16, roundUp(MaxA, End));
     }
     Lines B;
     body(FD->getBody(), 1, B);
-    K.Body = Prologue + join(B);
+    if (Stage == StageCompute) {
+      K.Body = Prologue + join(B);
+    } else {
+      QualType RQ = FD->getReturnType();
+      std::string RT = RQ->isVoidType() ? "" : type(RQ, L);
+      SP.Ret = RQ;
+      if (Stage == StageVertex) {
+        auto *RRT = RQ->getAs<RecordType>();
+        bool Float4 = RRT && RRT->getDecl()->getName() == "cwua_float4";
+        if (!RRT || (vecInfo(RRT->getDecl()) && !Float4))
+          err(L, "a vertex shader returns its output: a cwua_float4 clip-space position, or a struct with a "
+                 "cwua_float4 field marked __position__");
+        else if (!Float4) ioFields(RQ, false, L);
+        K.IoType = RT;
+      } else if (!RT.empty()) {
+        auto *RRT = RQ->getAs<RecordType>();
+        if (RRT && !vecInfo(RRT->getDecl())) {
+          for (auto &X : ioFields(RQ, true, L))
+            if (X.Attr.compare(0, 9, "@location") == 0) ++K.NTargets;
+        } else if (!isScalarOrVector(RT) || RT == "bool" || isMatType(RQ)) {
+          err(L, "a fragment shader returns a scalar or vector for color target 0, a struct with one field per "
+                 "target, or void");
+        } else K.NTargets = 1;
+      }
+      if (!RT.empty()) K.RetCType = stubType(RQ, L);
+      SP.EntryFn = "fn cw_entry(" + InParam + ")" + (RT.empty() ? "" : " -> " + RT) + " {\n" + Prologue + join(B);
+      if (!RT.empty() && !terminates(FD->getBody())) SP.EntryFn += "  return " + RT + "();\n";
+      SP.EntryFn += "}\n";
+      Shaders[K.Name] = SP;
+    }
     K.Deps = joinDeps();
     K.Flags |= CurFlags;
+    FnBuiltins[CurFn] = CurBuiltins;
     Out.Kernels.push_back(K);
+  }
+
+  // Built-ins used by FD and everything it calls.
+  std::set<std::string> builtinsOf(const FunctionDecl *FD) {
+    std::set<std::string> R;
+    std::set<const FunctionDecl *> Seen;
+    std::function<void(const FunctionDecl *)> Walk = [&](const FunctionDecl *F) {
+      if (!Seen.insert(F).second) return;
+      auto It = FnBuiltins.find(F);
+      if (It != FnBuiltins.end()) R.insert(It->second.begin(), It->second.end());
+      for (auto *C : CallGraph[F]) Walk(C);
+    };
+    Walk(FD->getCanonicalDecl());
+    return R;
+  }
+
+  // Checks each entry point's built-ins against its stage and assembles the
+  // shaders' entry points.
+  void finishEntries() {
+    for (auto &K : Out.Kernels) {
+      std::set<std::string> Used = builtinsOf(K.FD);
+      for (auto &B : Used)
+        if (builtinStage(B) != K.Stage)
+          err(K.Loc, "'" + builtinCName(B) + "' is only available in " + stageName(builtinStage(B)) + ", but " +
+                         (K.Stage == StageCompute ? "kernel '" : "shader '") + K.Name + "' uses it");
+      if (K.Stage == StageCompute) continue;
+      ShaderParts &SP = Shaders[K.Name];
+      std::string M;
+      if (K.Stage == StageVertex) {
+        bool Struct = !SP.Ret.isNull() && SP.Ret->getAs<RecordType>() &&
+                      !vecInfo(SP.Ret->getAs<RecordType>()->getDecl());
+        std::string Ret = "@builtin(position) vec4<f32>", Make = "  return cw_entry();\n";
+        if (Struct) {
+          std::vector<IoField> F = ioFields(SP.Ret, false, K.Loc);
+          M += "struct CwOut {\n";
+          for (size_t i = 0; i < F.size(); ++i) M += "  " + F[i].Attr + " o" + std::to_string(i) + ": " + F[i].Type + ",\n";
+          M += "}\n";
+          Ret = "CwOut";
+          Make = "  let r = cw_entry();\n  return CwOut(";
+          for (size_t i = 0; i < F.size(); ++i) Make += (i ? ", r." : "r.") + F[i].Member;
+          Make += ");\n";
+        }
+        M += "@vertex\nfn cw_main(@builtin(vertex_index) cw_vi: u32, @builtin(instance_index) cw_ii: u32" +
+             SP.AttrIO + ") -> " + Ret + " {\n" +
+             "  cw_vertex_index = cw_vi; cw_instance_index = cw_ii;\n"
+             "  cw_num_workgroups = vec3<u32>(cw_vi >> 31u);\n" + // opaque zero (cwua__opaque)
+             SP.AttrAssign + Make + "}\n";
+      } else {
+        bool InStruct = !SP.In.isNull() && SP.In->getAs<RecordType>() && !vecInfo(SP.In->getAs<RecordType>()->getDecl());
+        std::string Params, Pre, Arg;
+        if (InStruct) {
+          std::vector<IoField> F = ioFields(SP.In, false, K.Loc);
+          M += "struct CwIn {\n";
+          for (size_t i = 0; i < F.size(); ++i) M += "  " + F[i].Attr + " i" + std::to_string(i) + ": " + F[i].Type + ",\n";
+          M += "}\n";
+          Params = "cw_in: CwIn";
+          Arg = type(SP.In, K.Loc) + "(";
+          for (size_t i = 0; i < F.size(); ++i) {
+            Arg += (i ? ", cw_in.i" : "cw_in.i") + std::to_string(i);
+            if (F[i].Position) Pre += "  cw_frag_coord = cw_in.i" + std::to_string(i) + ";\n";
+          }
+          Arg += ")";
+        } else if (!SP.In.isNull()) {
+          Params = "@builtin(position) cw_in: vec4<f32>";
+          Pre = "  cw_frag_coord = cw_in;\n";
+          Arg = "cw_in";
+        } else {
+          Params = "@builtin(position) cw_fc: vec4<f32>";
+          Pre = "  cw_frag_coord = cw_fc;\n";
+        }
+        Params += ", @builtin(front_facing) cw_ff: bool";
+        Pre += "  cw_front_facing = cw_ff;\n";
+        if (Used.count("cw_sample_index")) {
+          Params += ", @builtin(sample_index) cw_si: u32";
+          Pre += "  cw_sample_index = cw_si;\n";
+        }
+        if (Used.count("cw_sample_mask")) {
+          Params += ", @builtin(sample_mask) cw_sm: u32";
+          Pre += "  cw_sample_mask = cw_sm;\n";
+        }
+        Pre += "  cw_num_workgroups = vec3<u32>(select(0u, 1u, cw_frag_coord.x < 0.0f));\n"; // opaque zero
+        std::string Ret, Make = "  cw_entry(" + Arg + ");\n";
+        auto *RRT = SP.Ret.isNull() ? nullptr : SP.Ret->getAs<RecordType>();
+        if (RRT && !vecInfo(RRT->getDecl())) {
+          std::vector<IoField> F = ioFields(SP.Ret, true, K.Loc);
+          M += "struct CwOut {\n";
+          for (size_t i = 0; i < F.size(); ++i) M += "  " + F[i].Attr + " o" + std::to_string(i) + ": " + F[i].Type + ",\n";
+          M += "}\n";
+          Ret = " -> CwOut";
+          Make = "  let r = cw_entry(" + Arg + ");\n  return CwOut(";
+          for (size_t i = 0; i < F.size(); ++i) Make += (i ? ", r." : "r.") + F[i].Member;
+          Make += ");\n";
+        } else if (!SP.Ret.isNull() && !SP.Ret->isVoidType()) {
+          Ret = " -> @location(0) " + type(SP.Ret, K.Loc);
+          Make = "  return cw_entry(" + Arg + ");\n";
+        }
+        M += "@fragment\nfn cw_main(" + Params + ")" + Ret + " {\n" + Pre + Make + "}\n";
+      }
+      K.Body = SP.Privates + SP.EntryFn + M;
+    }
   }
 
   // WGSL forbids recursion; find cycles in this file's device call graph.
@@ -2356,23 +3063,31 @@ public:
     for (auto *I : Set)
       if (!(I->Flags & FlagTemplate)) M += I->Wgsl + "\n";
     unsigned NB = 0;
+    std::string G = K.Stage == StageFragment ? "2" : "0";
     for (auto &P : K.Params)
-      if (P.Buffer)
-        M += "@group(0) @binding(" + std::to_string(NB) + ") var<storage, read_write> cw_b" + std::to_string(NB) +
-             ": array<" + P.WgslType + ">;\n", ++NB;
+      if (P.Kind == PBuffer)
+        M += "@group(" + G + ") @binding(" + std::to_string(NB) + ") var<storage, " +
+             (K.Stage == StageVertex ? "read" : "read_write") + "> cw_b" + std::to_string(NB) + ": array<" +
+             P.WgslType + ">;\n",
+            ++NB;
     if (!K.ArgsDecl.empty())
-      M += K.ArgsDecl + "@group(0) @binding(" + std::to_string(NB) + ") var<uniform> cw_args: CwArgs;\n";
-    M += "\n@compute @workgroup_size(" + std::to_string(K.Wg[0]) + ", " + std::to_string(K.Wg[1]) + ", " +
-         std::to_string(K.Wg[2]) +
-         ")\n"
-         "fn cw_main(@builtin(global_invocation_id) gid: vec3<u32>,\n"
-         "           @builtin(local_invocation_id) lid: vec3<u32>,\n"
-         "           @builtin(workgroup_id) wid: vec3<u32>,\n"
-         "           @builtin(num_workgroups) nwg: vec3<u32>,\n"
-         "           @builtin(local_invocation_index) lidx: u32) {\n"
-         "  cw_global_id = gid; cw_local_id = lid; cw_workgroup_id = wid;\n"
-         "  cw_num_workgroups = nwg; cw_local_index = lidx;\n";
-    M += K.Body + "}\n";
+      M += K.ArgsDecl + "@group(" + G + ") @binding(" + std::to_string(NB) + ") var<uniform> cw_args: CwArgs;\n";
+    M += K.HandlesDecl;
+    if (K.Stage != StageCompute) {
+      M += "\n" + K.Body;
+    } else {
+      M += "\n@compute @workgroup_size(" + std::to_string(K.Wg[0]) + ", " + std::to_string(K.Wg[1]) + ", " +
+           std::to_string(K.Wg[2]) +
+           ")\n"
+           "fn cw_main(@builtin(global_invocation_id) gid: vec3<u32>,\n"
+           "           @builtin(local_invocation_id) lid: vec3<u32>,\n"
+           "           @builtin(workgroup_id) wid: vec3<u32>,\n"
+           "           @builtin(num_workgroups) nwg: vec3<u32>,\n"
+           "           @builtin(local_invocation_index) lidx: u32) {\n"
+           "  cw_global_id = gid; cw_local_id = lid; cw_workgroup_id = wid;\n"
+           "  cw_num_workgroups = nwg; cw_local_index = lidx;\n";
+      M += K.Body + "}\n";
+    }
     std::set<std::string> Done;
     std::string Insts, B = expandTemplates(M, ByName, Done, Insts, 0) + Insts;
     M.clear();
@@ -2479,8 +3194,10 @@ public:
   // Tint names WGSL identifiers; show the C names instead.
   static std::string demangle(const std::string &M, const KernelInfo &K) {
     static const std::regex Fn("'f_(\\w+?)(_t[0-9a-f]{8})?'"), Var("'[pvwc]_(\\w+?)(_t[0-9a-f]{8})?'"),
-        St("'S_(\\w+)_[0-9a-f]{8}'"), Bi("'cw_(global_id|local_id|workgroup_id|num_workgroups|local_index)'"),
-        Buf("'cw_b([0-9]+)'");
+        St("'S_(\\w+)_[0-9a-f]{8}'"),
+        Bi("'cw_(global_id|local_id|workgroup_id|num_workgroups|local_index|vertex_index|instance_index|frag_coord|"
+           "front_facing|sample_index|sample_mask)'"),
+        Buf("'cw_b([0-9]+)'"), HA("'cw_([ha])([0-9]+)'");
     std::string R = std::regex_replace(M, Fn, "'$1'");
     R = std::regex_replace(R, Var, "'$1'");
     R = std::regex_replace(R, St, "'$1'");
@@ -2491,7 +3208,18 @@ public:
       unsigned N = std::stoul(Mt[1]), I = 0;
       std::string Name = Mt[0];
       for (auto &P : K.Params)
-        if (P.Buffer && I++ == N) Name = "'" + P.Name + "'";
+        if (P.Kind == PBuffer && I++ == N) Name = "'" + P.Name + "'";
+      Out += Mt.prefix().str() + Name;
+      R = Mt.suffix();
+    }
+    R = Out + R;
+    Out.clear();
+    while (std::regex_search(R, Mt, HA)) {
+      bool H = Mt[1] == "h";
+      unsigned N = std::stoul(Mt[2]);
+      std::string Name = Mt[0];
+      for (auto &P : K.Params)
+        if ((H ? P.isHandle() : (P.Kind == PVertex || P.Kind == PInstance)) && P.Offset == N) Name = "'" + P.Name + "'";
       Out += Mt.prefix().str() + Name;
       R = Mt.suffix();
     }
@@ -2548,17 +3276,74 @@ public:
       Kind K = kindOf(FD);
       if (K == KCompute)
         E.err(C->getExprLoc(), "kernels cannot be called directly; use cwua_launch(kernel, groups, ...)");
+      else if (K == KVertex || K == KFragment)
+        E.err(C->getExprLoc(), "shaders cannot be called directly; draw them with cwua_draw");
       else if (!onHost(K))
         E.err(C->getExprLoc(), "cannot call __device__ function '" + FD->getName().str() + "' from host code");
     }
     return true;
   }
+  // __typeof__(vs (args)) in cwua_draw names the vertex shader's output type
+  // without calling it.
+  bool TraverseTypeOfExprTypeLoc(TypeOfExprTypeLoc) { return true; }
+  bool TraverseTypeOfExprType(TypeOfExprType *) { return true; }
   bool VisitDeclRefExpr(DeclRefExpr *D) {
     if (builtinVars().count(D->getDecl()->getName().str()))
       E.err(D->getLocation(), "device built-ins (cwua_global_id etc.) cannot be used in host code");
     if (auto *VD = dyn_cast<VarDecl>(D->getDecl()); VD && hasAnnotation(VD, NWorkgroup))
       E.err(D->getLocation(), "__workgroup__ variables cannot be used in host code");
     return true;
+  }
+};
+
+// Infers the access (read, write or both) of storage texture parameters from
+// the texture functions applied to them. A parameter passed to another device
+// function's parameter shares its access, since WGSL needs the types to match.
+class AccessPass : public RecursiveASTVisitor<AccessPass> {
+public:
+  std::map<const ParmVarDecl *, const ParmVarDecl *> Parent;
+  std::map<const ParmVarDecl *, unsigned> Bits;
+  const ParmVarDecl *find(const ParmVarDecl *P) {
+    while (true) {
+      auto It = Parent.find(P);
+      if (It == Parent.end() || It->second == P) return P;
+      P = It->second;
+    }
+  }
+  static const ParmVarDecl *storageParam(const Expr *E) {
+    auto *DR = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    auto *P = DR ? dyn_cast<ParmVarDecl>(DR->getDecl()) : nullptr;
+    const HandleInfo *H = P ? handleInfo(P->getType()) : nullptr;
+    return H && H->Kind == PStorageTexture ? P : nullptr;
+  }
+  bool VisitCallExpr(CallExpr *C) {
+    const FunctionDecl *FD = C->getDirectCallee();
+    if (!FD) return true;
+    StringRef N = FD->getName();
+    if (N.starts_with("cwua_") && N.contains("storage_texture") && C->getNumArgs() > 0) {
+      if (const ParmVarDecl *P = storageParam(C->getArg(0))) {
+        Parent.emplace(P, P);
+        if (N.ends_with("_load")) Bits[P] |= PFRead;
+        if (N.ends_with("_store")) Bits[P] |= PFWrite;
+      }
+      return true;
+    }
+    const FunctionDecl *Def = FD->getDefinition() ? FD->getDefinition() : FD;
+    for (unsigned i = 0; i < C->getNumArgs() && i < Def->getNumParams(); ++i)
+      if (const ParmVarDecl *A = storageParam(C->getArg(i))) {
+        const ParmVarDecl *Q = Def->getParamDecl(i);
+        Parent.emplace(A, A);
+        Parent.emplace(Q, Q);
+        const ParmVarDecl *RA = find(A), *RQ = find(Q);
+        if (RA != RQ) Parent[RA] = RQ;
+      }
+    return true;
+  }
+  std::map<const ParmVarDecl *, unsigned> result() {
+    std::map<const ParmVarDecl *, unsigned> G, R;
+    for (auto &B : Bits) G[find(B.first)] |= B.second;
+    for (auto &P : Parent) R[P.first] = G[find(P.first)];
+    return R;
   }
 };
 
@@ -2578,6 +3363,11 @@ public:
     T.TuHash = hex8(llvm::xxh3_64bits(Real.str()));
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
+    AccessPass AP;
+    for (Decl *D : Ctx.getTranslationUnitDecl()->decls())
+      if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)))
+        AP.TraverseDecl(FD);
+    Em.StorageAccess = AP.result();
     std::vector<const FunctionDecl *> Deferred; // static device functions, emitted if called
     for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
       if (auto *VD = dyn_cast<VarDecl>(D); VD && hasAnnotation(VD, NWorkgroup) && VD->hasInit())
@@ -2586,7 +3376,9 @@ public:
       if (!FD || !FD->doesThisDeclarationHaveABody()) continue;
       Kind K = kindOf(FD);
       if (onHost(K)) HC.TraverseDecl(FD);
-      if (K == KCompute) Em.kernel(FD);
+      if (K == KCompute) Em.entry(FD, StageCompute);
+      else if (K == KVertex) Em.entry(FD, StageVertex);
+      else if (K == KFragment) Em.entry(FD, StageFragment);
       else if (onDevice(K) && FD->getFormalLinkage() != Linkage::External) Deferred.push_back(FD);
       else if (onDevice(K)) Em.deviceFn(FD);
     }
@@ -2601,6 +3393,7 @@ public:
         }
     }
     Em.checkRecursion();
+    Em.finishEntries();
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     Em.validateKernels();
     if (CI.getDiagnostics().hasErrorOccurred() || OutPath.empty()) return;

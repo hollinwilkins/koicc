@@ -1,4 +1,4 @@
-# Execution report: M1–M6
+# Execution report: M1–M7
 
 Decisions made while executing the plan without asking first, as agreed, so
 they can be reviewed and changed. Each entry says what was decided, why, and
@@ -6,7 +6,9 @@ where it lives. Entries are grouped by milestone. Findings from the plan's
 investigations are listed too.
 
 Tags: **(Claude)** decided during execution; **(Finding)** measured or
-discovered; **(User)** decided in the review after M6.
+discovered; **(User)** decided in the review after M6. M7's design was
+settled with the user before it was built (see the plan); the entries below
+are what was decided while building it.
 
 ## M1: Toolchain foundation
 
@@ -314,3 +316,54 @@ R7. **`cwua_size` and `cwua_ptrdiff`** (User): `unsigned` and `int` typedefs in 
    - Inside a function, comparing or subtracting two pointer parameters stays an error (M5 rule, confirmed by User), even if every caller passes the same buffer, because each parameter is its own storage.
 R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxml2 2.13.9 (no Python, iconv, zlib or ICU) into the LLVM release's `lib/`, where the prebuilt `ld.lld` finds it through its `$ORIGIN/../lib` runpath. The wrapper and the system-library symlink are gone.
    - This lld only links `cwua-device` when building CWUA. `cwuacc` links user programs with the host compiler.
+
+## M7: Graphics
+
+### Findings
+
+1. **The host pass compiles shader bodies** (Finding). The planned `cwua_vertex_field(unorm8x4)`, read as a `cwua_float4` in the device pass and stored as 4 bytes on the host, broke as soon as a shader used the field: `v->color.x` is not valid C for the host's storage type. A field cannot have two types. Decision 1 replaces it.
+2. **WebGPU enum values are the same in Dawn and emdawnwebgpu** (Finding), except Dawn's native-only multi-planar formats. The runtime's format table therefore covers formats 0x01–0x65 for both, and both define all 42 vertex formats (including `snorm10_10_10_2`, which the design's count of 41 had missed).
+3. **Clang wraps `f().x` on a struct in a `MaterializeTemporaryExpr`**, even in C (Finding). The device pass rejected it. It mattered as soon as texture loads returned vectors (`cwua_texture2d_load(t, p, 0).x`). Fixed in all device code.
+4. **Node's Dawn runs the graphics tests** (Finding): the three wasm configurations pass the same render and texture tests as native, read-write storage textures included.
+
+### Decisions
+
+1. **`cwua_vertex_unpack`** (Claude, refines the plan's "type macro + unpack"). A `cwua_vertex_field(fmt)` member has the format's storage type (`cwua_vertex_unorm8x4`, a struct holding `unsigned char v[4]`) in both passes. Shaders read it with `cwua_vertex_unpack(v->color)`, a `_Generic` over 42 per-format `cwua_vertex_<fmt>_unpack` functions.
+   - In a shader it is the attribute the GPU already converted.
+   - On the host it is the same conversion in C, so host code can use it too.
+   - Using the member any other way in device code is an error that names `cwua_vertex_unpack`. All 42 storage types are distinct structs, scalar formats included, so `_Generic` can tell them apart.
+   - The device pass no longer replays a host layout: both passes see the same struct. (`include/cwua/graphics.h`, `tools/gen-graphics.py`, `device/emitter.cpp`)
+2. **Draw errors** (Claude): `cwua_draw` reports argument errors and render pipelines WebGPU rejects at once. Validation errors in a pass's commands are reported at the next synchronizing call, as for launches. `cwua_render_pass_end` submits without waiting, so a frame loop never blocks on error scopes.
+3. **Zero means default in `cwua_draw_config`** (Claude):
+   - Stencil read and write masks of 0 mean all bits; to keep the stencil, use the Keep operations.
+   - A multisample mask of 0 means all samples, and an undefined depth compare means "always".
+   - A write mask of 0 means all channels; `CWUA_COLOR_WRITE_NONE` writes none.
+   - The config-wide `blend` applies only to targets whose format can blend.
+   - Targets the fragment shader has no output for get write mask none, so one shader can draw into a pass with more targets.
+4. **Pipeline cache key** (Claude): a zeroed struct holding both stages' module pointers, the attachment formats and sample count, and the state structs (chain pointers cleared), compared bytewise. Modules live as long as the context, so their pointers identify shader plus binding key.
+5. **Bind groups** (Claude, as proposed in the design): groups 0–1 for the vertex shader, 2–3 for the fragment shader, with an empty group where a stage has nothing; kernels use 0–1. Shaders always take their argument block in a uniform buffer. A buffer binding is read-only when all parameters bound to it point to const. Shaders reuse the kernel module cache, keyed per stage.
+6. **Fragment-only operations** (Claude): `cwua_discard`, derivatives and implicit-derivative sampling (`_sample`, `_sample_bias`, `_sample_compare`) used outside a fragment shader are compile errors, checked through the call graph like the stage built-ins.
+7. **Storage texture access is inferred** from `_load` and `_store` uses (Claude): write-only, read-only or read-write. Storage textures therefore cannot be passed to device functions defined in other files, which is a compile error.
+8. **Textures** (Claude):
+   - **Default usage** is TextureBinding, CopySrc and CopyDst. Formats that allow it also get RenderAttachment and StorageBinding (BGRA8 storage only with its feature). Multisampled textures get TextureBinding and RenderAttachment.
+   - **`cwua_texture_view` makes a child `cwua_texture`** sharing the WebGPU texture. A texture with views cannot be destroyed (`CWUA_ERROR_INVALID_VALUE`).
+   - **WebGPU views are cached** per texture by dimension, aspect and mip range.
+   - **Depth textures bind their depth aspect, stencil-only bindings their stencil aspect.** 32-bit float textures bind as unfilterable unless the device has float32-filterable.
+   - **Unknown formats** (outside the table) can be created and bound, but not copied (`CWUA_ERROR_UNSUPPORTED`).
+9. **Texture copies** (Claude): host sources go through `wgpuQueueWriteTexture`. Host destinations go through a pooled staging buffer with rows padded to 256 bytes, then are copied row by row to the caller's layout. Device memory needs `bytes_per_row` to be a multiple of 256, as WebGPU requires, and is copied directly. Depth/stencil copies take the aspect from the region; single-aspect formats default to theirs.
+10. **Samplers** (Claude): a NULL descriptor is nearest filtering with clamp to edge. A zero `lodMaxClamp` (with zero `lodMinClamp`) means 32, and a zero `maxAnisotropy` means 1. The binding type follows the descriptor: comparison if it has a compare function, filtering if any filter is linear.
+11. **Device features** (Claude): `cwua_init_default` requests every texture-format and draw-state feature the adapter offers (compressed formats, depth32float-stencil8, texture-formats tiers, float32 filterable and blendable, RG11B10 renderable, BGRA8 storage, depth clip control, indirect first instance, dual-source blending, clip distances).
+12. **Buffers** from `cwua_malloc` also have Vertex, Index and Indirect usage (Claude).
+13. **Misuse at run time** (Claude): `cwua_launch` of a shader and `cwua_draw` of a kernel return `CWUA_ERROR_INVALID_VALUE`. The device pass already rejects calling a shader directly.
+14. **`cwua_wait_frame`** (Claude, implementing the design): on wasm it awaits `requestAnimationFrame` (`setTimeout` under node) through `EM_ASYNC_JS`, with the same "outside main" check as other blocking calls. Natively it processes WebGPU events and returns.
+15. **The device pass reports each error once** (Claude). Types are checked at every use, so a bad varyings struct used by two shaders was reported twice.
+16. **Build changes** (Claude): `cwua.h` includes `<webgpu/webgpu.h>`, so the stub compile and the `-verify` diagnostic tests now get the WebGPU include path. The runtime gained `texture.c` and `render.c`, and `launch.c` was reorganized around shared per-stage argument resolution (`rt_resolve_stage`) and a module cache used by kernels and shaders.
+17. **The opaque zero in shaders** (Claude, the follow-up M6 #4 asked for): shader entry points set the private `cw_num_workgroups` from a value that is always zero but that the compiler cannot prove: `vertex_index >> 31` in vertex shaders, `frag_coord.x < 0` in fragment shaders. `cwua_safe_*` functions therefore keep their bounds in shaders, and `cwua_num_workgroups` itself stays a kernel-only built-in.
+18. **Tests** (Claude):
+    - `run/graphics.c` covers clears and load ops, vertex pulling, attributes with instancing and 16-bit indices, integer targets with flat varyings, depth, stencil with scissor, 4× multisampling with resolve, blending and blend constants, two targets with `__frag_depth__`, a fragment shader writing a buffer, sampling with nearest and linear samplers, culling with `cwua_front_facing` and `cwua_frag_coord`, indirect draws, depth-only draws, `cwua_draw_prepare`, a wrapped encoder, and `cwua_wait_frame`.
+    - `run/textures.c` covers storage writes and read-write storage, padded and device-memory copies, mip-level and layer views, integer, array and depth textures with a comparison sampler, mismatch errors, compressed formats and wrapped textures.
+    - `run/vformats.c` checks one vertex with 20 attributes in every format family against the host conversions.
+    - `diag/graphics.c` covers the compile errors.
+    - The `samples/basics/triangle.c` sample renders a textured triangle.
+    - 166 tests pass on the RTX 2080, lavapipe, the uniform-buffer path and the three wasm configurations.
+

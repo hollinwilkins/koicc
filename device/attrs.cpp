@@ -1,9 +1,10 @@
 // attrs.cpp - registers the CWUA attributes with Clang.
 //
-// cwua.h maps __device__, __host__, __compute__ and cwua_workgroup_size(...)
-// to these GNU attributes when __CWUA_DEVICE__ is defined. Each is recorded on
-// the declaration as an AnnotateAttr ("cwua_device", "cwua_workgroup_size:64,1,1"),
-// which the emitter reads back.
+// cwua.h maps the CWUA keywords (__device__, __compute__, __vertex__,
+// __position__, cwua_workgroup_size(...), ...) to these GNU attributes when
+// __CWUA_DEVICE__ is defined. Each is recorded on the declaration as an
+// AnnotateAttr ("cwua_device", "cwua_workgroup_size:64,1,1",
+// "cwua_texture_format:rgba8unorm"), which the emitter reads back.
 #include "cwua_device.h"
 #include "clang/AST/Attr.h"
 #include "clang/Basic/ParsedAttrInfo.h"
@@ -15,7 +16,12 @@ using namespace clang;
 namespace cwua {
 const char NDevice[] = "cwua_device", NHost[] = "cwua_host", NCompute[] = "cwua_compute",
            NWorkgroupSize[] = "cwua_workgroup_size", NWorkgroup[] = "cwua_workgroup",
-           NIntrinsic[] = "cwua_intrinsic";
+           NIntrinsic[] = "cwua_intrinsic", NVertex[] = "cwua_vertex", NFragment[] = "cwua_fragment",
+           NInstance[] = "cwua_instance", NPosition[] = "cwua_position", NFlat[] = "cwua_flat",
+           NLinear[] = "cwua_linear", NPerspective[] = "cwua_perspective", NCentroid[] = "cwua_centroid",
+           NSample[] = "cwua_sample", NInvariant[] = "cwua_invariant", NFragDepth[] = "cwua_frag_depth",
+           NSampleMask[] = "cwua_sample_mask", NTextureFormat[] = "cwua_texture_format",
+           NVertexFormat[] = "cwua_vertex_format";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -26,9 +32,19 @@ bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
       }
   return false;
 }
+bool hasOwnAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
+  for (auto *A : D->specific_attrs<AnnotateAttr>())
+    if (A->getAnnotation() == Pfx || A->getAnnotation().starts_with((Pfx + ":").str())) {
+      if (Out) *Out = A->getAnnotation().substr(Pfx.size() + (A->getAnnotation().size() > Pfx.size() ? 1 : 0)).str();
+      return true;
+    }
+  return false;
+}
 
 Kind kindOf(const FunctionDecl *FD) {
   if (hasAnnotation(FD, NCompute)) return KCompute;
+  if (hasAnnotation(FD, NVertex)) return KVertex;
+  if (hasAnnotation(FD, NFragment)) return KFragment;
   bool D = hasAnnotation(FD, NDevice), H = hasAnnotation(FD, NHost);
   if (D && H) return KHostDevice;
   if (D) return KDevice;
@@ -36,25 +52,36 @@ Kind kindOf(const FunctionDecl *FD) {
 }
 
 namespace {
-template <const char *Name, int NArgs, bool OnVars = false> struct CwuaAttr : public ParsedAttrInfo {
+enum Target { TFn = 1, TVar = 2, TParam = 4, TField = 8 };
+enum ArgKind { ANone, AInts3, AString };
+
+template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaAttr : public ParsedAttrInfo {
   Spelling S[1] = {{ParsedAttr::AS_GNU, Name}};
   CwuaAttr() {
-    NumArgs = NArgs;
+    NumArgs = Args == AInts3 ? 3 : Args == AString ? 1 : 0;
     Spellings = S;
   }
   bool diagAppertainsToDecl(Sema &Se, const ParsedAttr &A, const Decl *D) const override {
-    if (OnVars ? !isa<VarDecl>(D) || isa<ParmVarDecl>(D) : !isa<FunctionDecl>(D)) {
+    bool Ok = ((Targets & TFn) && isa<FunctionDecl>(D)) || ((Targets & TParam) && isa<ParmVarDecl>(D)) ||
+              ((Targets & TVar) && isa<VarDecl>(D) && !isa<ParmVarDecl>(D)) || ((Targets & TField) && isa<FieldDecl>(D));
+    if (!Ok) {
+      std::string What;
+      auto add = [&](const char *W) { What += (What.empty() ? "" : " and ") + std::string(W); };
+      if (Targets & TFn) add("functions");
+      if (Targets & TVar) add("variables");
+      if (Targets & TParam) add("parameters");
+      if (Targets & TField) add("struct fields");
       Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' only applies to %1"))
-          << Name << (OnVars ? "variables" : "functions");
+          << Name << What;
       return false;
     }
     return true;
   }
   AttrHandling handleDeclAttribute(Sema &Se, Decl *D, const ParsedAttr &A) const override {
     std::string Ann = Name;
-    if (NArgs) {
+    if (Args == AInts3) {
       Ann += ":";
-      for (int i = 0; i < NArgs; ++i) {
+      for (int i = 0; i < 3; ++i) {
         Expr *E = A.getArgAsExpr(i);
         auto V = E->getIntegerConstantExpr(Se.Context);
         if (!V || *V < 1) {
@@ -65,16 +92,38 @@ template <const char *Name, int NArgs, bool OnVars = false> struct CwuaAttr : pu
         }
         Ann += (i ? "," : "") + std::to_string(V->getExtValue());
       }
+    } else if (Args == AString) {
+      auto *SL = A.isArgExpr(0) ? dyn_cast<StringLiteral>(A.getArgAsExpr(0)->IgnoreParenCasts()) : nullptr;
+      if (!SL) {
+        Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "'%0' needs a format name"))
+            << Name;
+        return AttributeNotApplied;
+      }
+      Ann += ":" + SL->getString().str();
     }
     D->addAttr(AnnotateAttr::Create(Se.Context, Ann, nullptr, 0, A.getRange()));
     return AttributeApplied;
   }
 };
 
-ParsedAttrInfoRegistry::Add<CwuaAttr<NDevice, 0>> A1(NDevice, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NHost, 0>> A2(NHost, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NCompute, 0>> A3(NCompute, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroupSize, 3>> A4(NWorkgroupSize, "");
-ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroup, 0, true>> A5(NWorkgroup, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NDevice, TFn>> A1(NDevice, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NHost, TFn>> A2(NHost, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NCompute, TFn>> A3(NCompute, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroupSize, TFn, AInts3>> A4(NWorkgroupSize, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NWorkgroup, TVar>> A5(NWorkgroup, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NVertex, TFn | TParam>> A6(NVertex, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NFragment, TFn>> A7(NFragment, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NInstance, TParam>> A8(NInstance, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NPosition, TField>> A9(NPosition, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NFlat, TField>> A10(NFlat, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NLinear, TField>> A11(NLinear, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NPerspective, TField>> A12(NPerspective, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NCentroid, TField>> A13(NCentroid, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NSample, TField>> A14(NSample, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NInvariant, TField>> A15(NInvariant, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NFragDepth, TField>> A16(NFragDepth, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NSampleMask, TField>> A17(NSampleMask, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NTextureFormat, TParam, AString>> A18(NTextureFormat, "");
+ParsedAttrInfoRegistry::Add<CwuaAttr<NVertexFormat, TField, AString>> A19(NVertexFormat, "");
 } // namespace
 } // namespace cwua
