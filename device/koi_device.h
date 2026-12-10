@@ -1,13 +1,13 @@
-// cwua_device.h - shared declarations for the CWUA device compiler.
+// koi_device.h - shared declarations for the Koi device compiler.
 //
 // The device compiler runs as a Clang frontend action over a whole C
-// translation unit (with __CW_DEVICE__ defined). It
+// translation unit (with __KOI_DEVICE__ defined). It
 //   - checks the host/device rules,
 //   - translates device functions and kernels to WGSL,
 //   - validates each kernel whose call graph is complete in the file with
 //     Tint (standalone binary only), mapping errors back to C lines, and
 //   - writes a C "stub" file holding the WGSL, a registration constructor,
-//     kernel launch stubs and link anchors (see the internal section of cwua.h).
+//     kernel launch stubs and link anchors (see the internal section of koi.h).
 // It is built both as a Clang plugin (plugin.cpp) and as a standalone binary
 // with Clang linked in (main.cpp).
 //
@@ -24,10 +24,10 @@
 #include <string>
 #include <vector>
 
-namespace cwua {
+namespace koi {
 
 // Annotation names attached by the attribute handlers (attrs.cpp) and by the
-// declarations in cwua.h.
+// declarations in koi.h.
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
@@ -42,11 +42,11 @@ inline bool onDevice(Kind K) { return K != KHost; }
 inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFragment; }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
-// Must match enum cw__flags in cwua.h (internal section).
+// Must match enum koi__flags in koi.h (internal section).
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
                   FlagPrint = 32, FlagWgslBody = 64 };
 
-// Must match enum cw__param_kind and cw__param_flags in cwua.h (internal section).
+// Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
                   PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256 };
@@ -57,7 +57,7 @@ struct AttrInfo {
   unsigned Offset = 0, Location = 0;
 };
 
-// One kernel parameter as described to the runtime (cw__param).
+// One kernel parameter as described to the runtime (koi__param).
 struct ParamInfo {
   std::string Name;
   unsigned Kind = PScalar;
@@ -65,7 +65,7 @@ struct ParamInfo {
   std::string CType;    // C type used for the parameter in the launch stub
   unsigned Size = 0, Align = 0, Offset = 0;
   unsigned Flags = 0, Dim = 0, Sample = 0;
-  unsigned Group = 0, Binding = 0; // PFExplicit: cw_binding(group, binding)
+  unsigned Group = 0, Binding = 0; // PFExplicit: koi_binding(group, binding)
   std::string Format;
   std::vector<AttrInfo> Attrs;
   std::string PtrExpr; // stub: the pointer passed for this parameter, if not Name (alloc.state)
@@ -82,20 +82,20 @@ struct KernelInfo {
   std::string InputCType; // fragment: C type of the input parameter (stub signature only)
   std::string RetCType;   // shaders: C return type in the stub ("" for void)
   unsigned ArgsSize = 0, Flags = 0;
-  bool NoCBody = false; // cw_wgsl_file without a C body: nothing for CPU contexts
+  bool NoCBody = false; // koi_wgsl_file without a C body: nothing for CPU contexts
   std::string IoSig; // shaders: the varyings (locations, types, interpolation), for link-time checks
   clang::SourceLocation Loc;
   const clang::FunctionDecl *FD = nullptr;
 };
 
-// A named piece of module-scope WGSL (cw__item).
+// A named piece of module-scope WGSL (koi__item).
 struct Item {
   std::string Name, Deps, Wgsl;
   unsigned Flags = 0;
   std::string Loc; // "file:line:col" of the C definition, for link-time checks
 };
 
-// A device printf format or assert (cw__fmt).
+// A device printf format or assert (koi__fmt).
 struct FmtInfo {
   unsigned Id = 0, Kind = 0, Line = 0;
   std::string Text, File, Func;
@@ -109,14 +109,14 @@ struct TuOutput {
   std::set<std::string> DefinedExtern, UsedExtern; // C names of external device functions
   std::vector<KernelInfo> Kernels;
   std::vector<FmtInfo> Fmts;
-  // The link-time note (cwuacc checks across files): tab-separated lines,
+  // The link-time note (koicc checks across files): tab-separated lines,
   //   I name hash loc                item (struct, function, constant)
   //   C caller callee loc declloc    call between device functions
   //   S stage name iotype iosig loc  shader
-  //   W vertex fragment loc          shaders drawn together (cw_draw)
+  //   W vertex fragment loc          shaders drawn together (koi_draw)
   std::vector<std::string> Note;
   std::string StubTypes; // C definitions of struct types used by launch stubs
-  std::set<std::string> WgslDeps; // .wgsl files read (cw_wgsl_file), for dependency files
+  std::set<std::string> WgslDeps; // .wgsl files read (koi_wgsl_file), for dependency files
 };
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);
@@ -132,4 +132,4 @@ extern WgslValidator Validator;
 
 std::unique_ptr<clang::ASTConsumer> createConsumer(clang::CompilerInstance &CI, std::string OutPath);
 
-} // namespace cwua
+} // namespace koi

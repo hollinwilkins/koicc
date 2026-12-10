@@ -2,7 +2,7 @@
  * through addresses of locals, and functions taking pointers to buffers,
  * local arrays and workgroup arrays (instantiated per storage), including
  * calls between such functions and offset device pointers at launch. */
-#include "cwtest.h"
+#include "koitest.h"
 
 #define WG 8
 typedef struct { int key; float val; } Pair;
@@ -27,13 +27,13 @@ __device__ static float total(const Pair *ps, int n) {
   return s;
 }
 
-__compute__ cw_workgroup_size(WG, 1, 1)
+__compute__ koi_workgroup_size(WG, 1, 1)
 void k_pointers(const int *in, int *out, Pair *pairs, float *fout) {
   __workgroup__ int tile[WG + 2];
-  unsigned g = cw_global_id.x, l = cw_local_index;
+  unsigned g = koi_global_id.x, l = koi_local_index;
   tile[l] = in[g];
   if (l < 2) tile[WG + l] = in[g + WG];
-  cw_workgroup_barrier();
+  koi_workgroup_barrier();
 
   int local[4] = {1, 2, 3, 4};
   int x = (int)g, y = 100;
@@ -56,27 +56,27 @@ void k_pointers(const int *in, int *out, Pair *pairs, float *fout) {
   Pair *pp = &pairs[g];
   pp->key += 1;
   pp->val *= 2.0f;
-  cw_storage_barrier();
+  koi_storage_barrier();
   fout[g] = total(pairs + (g & ~3u), 4) + (float)(pp->key > 0);
 }
 
 /* Offset device pointers: the kernel sees in + 3 as its base. */
-__compute__ cw_workgroup_size(1, 1, 1)
+__compute__ koi_workgroup_size(1, 1, 1)
 void k_offset(const int *in, int *out) { out[0] = in[0] + in[1]; }
 
-/* cw_size and cw_ptrdiff: 32-bit on both sides, so usable in a shared
- * struct; pointer differences convert to cw_ptrdiff. */
-typedef struct { cw_size n; cw_ptrdiff step; } Span;
-__device__ static cw_ptrdiff count_until(const int *p, cw_size n, int v) {
+/* koi_size and koi_ptrdiff: 32-bit on both sides, so usable in a shared
+ * struct; pointer differences convert to koi_ptrdiff. */
+typedef struct { koi_size n; koi_ptrdiff step; } Span;
+__device__ static koi_ptrdiff count_until(const int *p, koi_size n, int v) {
   const int *q = p;
   while (q < p + n && *q != v) ++q;
   return q - p;
 }
-__compute__ cw_workgroup_size(1, 1, 1)
-void k_sizes(const int *in, Span s, cw_ptrdiff *out) {
+__compute__ koi_workgroup_size(1, 1, 1)
+void k_sizes(const int *in, Span s, koi_ptrdiff *out) {
   out[0] = count_until(in, s.n, 42) * s.step;
   const int *end = in + s.n;
-  cw_ptrdiff d = end - in;
+  koi_ptrdiff d = end - in;
   out[1] = d;
 }
 
@@ -90,16 +90,16 @@ void test_pointers(void) {
   int *din, *dout;
   Pair *dp;
   float *df;
-  OK(cw_malloc((void **)&din, sizeof in));
-  OK(cw_malloc((void **)&dout, sizeof out));
-  OK(cw_malloc((void **)&dp, sizeof pairs));
-  OK(cw_malloc((void **)&df, sizeof fout));
-  OK(cw_memcpy(din, in, sizeof in));
-  OK(cw_memcpy(dp, pairs, sizeof pairs));
-  OK(cw_launch(k_pointers, cw_dim3_make(G, 1, 1), din, dout, dp, df));
-  OK(cw_memcpy(out, dout, sizeof out));
-  OK(cw_memcpy(pairs, dp, sizeof pairs));
-  OK(cw_memcpy(fout, df, sizeof fout));
+  OK(koi_malloc((void **)&din, sizeof in));
+  OK(koi_malloc((void **)&dout, sizeof out));
+  OK(koi_malloc((void **)&dp, sizeof pairs));
+  OK(koi_malloc((void **)&df, sizeof fout));
+  OK(koi_memcpy(din, in, sizeof in));
+  OK(koi_memcpy(dp, pairs, sizeof pairs));
+  OK(koi_launch(k_pointers, koi_dim3_make(G, 1, 1), din, dout, dp, df));
+  OK(koi_memcpy(out, dout, sizeof out));
+  OK(koi_memcpy(pairs, dp, sizeof pairs));
+  OK(koi_memcpy(fout, df, sizeof fout));
   for (int g = 0; g < N; ++g) {
     int l = g % WG, wg = g / WG * WG;
     int tile[WG + 2];
@@ -119,20 +119,20 @@ void test_pointers(void) {
     CHECK(fout[g] == s + 1.0f);
   }
   int res;
-  OK(cw_launch(k_offset, cw_dim3_make(1, 1, 1), din + 3, dout));
-  OK(cw_memcpy(&res, dout, sizeof res));
+  OK(koi_launch(k_offset, koi_dim3_make(1, 1, 1), din + 3, dout));
+  OK(koi_memcpy(&res, dout, sizeof res));
   CHECK(res == in[3] + in[4]);
 
   int vals[16];
   for (int i = 0; i < 16; ++i) vals[i] = i == 9 ? 42 : i;
-  cw_ptrdiff sres[2];
+  koi_ptrdiff sres[2];
   int *dvals;
-  cw_ptrdiff *dsres;
-  OK(cw_malloc((void **)&dvals, sizeof vals));
-  OK(cw_malloc((void **)&dsres, sizeof sres));
-  OK(cw_memcpy(dvals, vals, sizeof vals));
+  koi_ptrdiff *dsres;
+  OK(koi_malloc((void **)&dvals, sizeof vals));
+  OK(koi_malloc((void **)&dsres, sizeof sres));
+  OK(koi_memcpy(dvals, vals, sizeof vals));
   Span sp = {16, -3};
-  OK(cw_launch(k_sizes, cw_dim3_make(1, 1, 1), dvals, sp, dsres));
-  OK(cw_memcpy(sres, dsres, sizeof sres));
+  OK(koi_launch(k_sizes, koi_dim3_make(1, 1, 1), dvals, sp, dsres));
+  OK(koi_memcpy(sres, dsres, sizeof sres));
   CHECK(sres[0] == -27 && sres[1] == 16);
 }

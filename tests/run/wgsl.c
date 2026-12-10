@@ -1,9 +1,9 @@
-/* Inline WGSL (M14): cw_wgsl statements in kernels, device functions and
+/* Inline WGSL (M14): koi_wgsl statements in kernels, device functions and
  * shaders, pointers indexed from inline WGSL, and .wgsl file bodies
- * (tests/run/wgsl/) with parameters bound by cw_binding. On a CPU context the
+ * (tests/run/wgsl/) with parameters bound by koi_binding. On a CPU context the
  * C alternatives run, and kernels whose body is only WGSL report
- * CW_ERROR_UNSUPPORTED. */
-#include "cwtest.h"
+ * KOI_ERROR_UNSUPPORTED. */
+#include "koitest.h"
 #include <string.h>
 
 typedef struct {
@@ -14,8 +14,8 @@ typedef struct {
 /* A device function with an inline statement and a C alternative. */
 __device__ static unsigned bits(unsigned x) {
   unsigned r = 0;
-#ifdef __CW_DEVICE__
-  cw_wgsl("$r = countOneBits($x); // $$ is a literal dollar");
+#ifdef __KOI_DEVICE__
+  koi_wgsl("$r = countOneBits($x); // $$ is a literal dollar");
 #else
   r = (unsigned)__builtin_popcount(x);
 #endif
@@ -25,14 +25,14 @@ __device__ static unsigned bits(unsigned x) {
 __device__ static float twice(float v) { return 2.0f * v; }
 
 /* Locals, a type, a device function and a built-in from WGSL. */
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void k_inline(unsigned *out, Pair *pairs, unsigned n) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   if (i >= n) return;
   Pair p = {0.0f, 0u};
-#ifdef __CW_DEVICE__
-  cw_wgsl("let q = $Pair($twice(f32($i)),\n"
-          "               $cw_global_id.x * 3u);\n"
+#ifdef __KOI_DEVICE__
+  koi_wgsl("let q = $Pair($twice(f32($i)),\n"
+          "               $koi_global_id.x * 3u);\n"
           "$p = q;");
 #else
   p.a = twice((float)i);
@@ -43,104 +43,104 @@ void k_inline(unsigned *out, Pair *pairs, unsigned n) {
 }
 
 /* No C alternative: fails on a CPU context. */
-__compute__ cw_workgroup_size(1, 1, 1)
+__compute__ koi_workgroup_size(1, 1, 1)
 void k_device_only(int *out) {
   int v = 0;
-  cw_wgsl("$v = 41 + 1;");
+  koi_wgsl("$v = 41 + 1;");
   out[0] = v;
 }
 
 /* Pointer parameters read and written from inline WGSL, at an offset. */
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void k_ptr(const float *in, float *out, float scale, const Pair *pp, unsigned n) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   if (i >= n) return;
-#ifdef __CW_DEVICE__
-  cw_wgsl("$out[$i] = $in[$i] * $scale + $pp[1].a + f32($pp[1].b); // C field names");
+#ifdef __KOI_DEVICE__
+  koi_wgsl("$out[$i] = $in[$i] * $scale + $pp[1].a + f32($pp[1].b); // C field names");
 #else
   out[i] = in[i] * scale + pp[1].a + (float)pp[1].b;
 #endif
 }
 
 /* .wgsl file bodies: without a C body, and with one for CPU contexts. */
-cw_wgsl_file("wgsl/saxpy.wgsl") __compute__ cw_workgroup_size(64, 1, 1)
-void k_file(cw_binding(0, 0) const float *x, cw_binding(0, 1) float *y, cw_binding(0, 2) float a,
-            cw_binding(0, 3) unsigned n);
+koi_wgsl_file("wgsl/saxpy.wgsl") __compute__ koi_workgroup_size(64, 1, 1)
+void k_file(koi_binding(0, 0) const float *x, koi_binding(0, 1) float *y, koi_binding(0, 2) float a,
+            koi_binding(0, 3) unsigned n);
 
-cw_wgsl_file("wgsl/fill.wgsl") __compute__ cw_workgroup_size(64, 1, 1)
-void k_fill(cw_binding(1, 0) int *out, cw_binding(1, 1) int v) {
-  out[cw_global_id.x] = v; /* CPU contexts */
+koi_wgsl_file("wgsl/fill.wgsl") __compute__ koi_workgroup_size(64, 1, 1)
+void k_fill(koi_binding(1, 0) int *out, koi_binding(1, 1) int v) {
+  out[koi_global_id.x] = v; /* CPU contexts */
 }
 
 /* A storage texture written from inline WGSL. */
-__compute__ cw_workgroup_size(8, 8, 1)
-void k_tex(float v, __texture_format__(rgba8unorm) cw_storage_texture2d out) {
-  cw_u32_3 g = cw_global_id;
+__compute__ koi_workgroup_size(8, 8, 1)
+void k_tex(float v, __texture_format__(rgba8unorm) koi_storage_texture2d out) {
+  koi_u32_3 g = koi_global_id;
   (void)g, (void)v; /* used only in WGSL */
-  cw_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
+  koi_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
 }
 
 /* Shaders: a vertex shader from a file, bound in group 0, and a C fragment
  * shader with an inline statement, which the runtime binds (groups 2-3). */
 typedef struct {
-  cw_f32_4 pos __position__;
-  cw_f32_2 uv;
+  koi_f32_4 pos __position__;
+  koi_f32_2 uv;
 } VsOut;
 
-cw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(cw_binding(0, 0) const cw_f32_2 *corners);
+koi_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(koi_binding(0, 0) const koi_f32_2 *corners);
 
-__fragment__ cw_f32_4 fs_inline(VsOut in, cw_f32_4 tint, const float *gain) {
-  cw_f32_4 c = tint;
+__fragment__ koi_f32_4 fs_inline(VsOut in, koi_f32_4 tint, const float *gain) {
+  koi_f32_4 c = tint;
   (void)gain;
-  cw_wgsl("$c = vec4<f32>($c.xyz * $gain[0], $c.w);");
+  koi_wgsl("$c = vec4<f32>($c.xyz * $gain[0], $c.w);");
   (void)in;
   return c;
 }
 
 /* The same file bound in group 2, which a runtime-bound fragment shader also
  * uses. */
-cw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_g2(cw_binding(2, 0) const cw_f32_2 *corners);
-__fragment__ cw_f32_4 fs_plain(VsOut in) {
+koi_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_g2(koi_binding(2, 0) const koi_f32_2 *corners);
+__fragment__ koi_f32_4 fs_plain(VsOut in) {
   (void)in;
-  return cw_f32_4_make(0, 1, 0, 1);
+  return koi_f32_4_make(0, 1, 0, 1);
 }
-__fragment__ cw_f32_4 fs_auto(VsOut in, const float *g) {
+__fragment__ koi_f32_4 fs_auto(VsOut in, const float *g) {
   (void)in;
-  return cw_f32_4_make(g[0], 0, 0, 1);
+  return koi_f32_4_make(g[0], 0, 0, 1);
 }
 
-static int on_host(void) { return cw_context_get_device(cw_get_context()) == NULL; }
+static int on_host(void) { return koi_context_get_device(koi_get_context()) == NULL; }
 
 void test_wgsl_inline(void) {
   enum { N = 100 };
   unsigned *dout, out[N];
   Pair *dp, p[N];
-  OK(cw_malloc((void **)&dout, sizeof out));
-  OK(cw_malloc((void **)&dp, sizeof p));
-  OK(cw_launch(k_inline, cw_dim3_make(2, 1, 1), dout, dp, (unsigned)N));
-  OK(cw_memcpy(out, dout, sizeof out));
-  OK(cw_memcpy(p, dp, sizeof p));
+  OK(koi_malloc((void **)&dout, sizeof out));
+  OK(koi_malloc((void **)&dp, sizeof p));
+  OK(koi_launch(k_inline, koi_dim3_make(2, 1, 1), dout, dp, (unsigned)N));
+  OK(koi_memcpy(out, dout, sizeof out));
+  OK(koi_memcpy(p, dp, sizeof p));
   for (unsigned i = 0; i < N; ++i) {
     TEST_ASSERT_EQUAL_UINT((unsigned)__builtin_popcount(i), out[i]);
     TEST_ASSERT_EQUAL_FLOAT(2.0f * (float)i, p[i].a);
     TEST_ASSERT_EQUAL_UINT(3 * i, p[i].b);
   }
-  OK(cw_free(dout));
-  OK(cw_free(dp));
+  OK(koi_free(dout));
+  OK(koi_free(dp));
 }
 
 void test_wgsl_device_only(void) {
   int *d, r = 0;
-  OK(cw_malloc((void **)&d, sizeof r));
+  OK(koi_malloc((void **)&d, sizeof r));
   if (on_host()) {
-    EXPECT(CW_ERROR_UNSUPPORTED, cw_launch(k_device_only, cw_dim3_make(1, 1, 1), d));
-    CHECK(strstr(cw_get_error_string(), "cw_wgsl at") && strstr(cw_get_error_string(), "wgsl.c:"));
+    EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
+    CHECK(strstr(koi_get_error_string(), "koi_wgsl at") && strstr(koi_get_error_string(), "wgsl.c:"));
   } else {
-    OK(cw_launch(k_device_only, cw_dim3_make(1, 1, 1), d));
-    OK(cw_memcpy(&r, d, sizeof r));
+    OK(koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
+    OK(koi_memcpy(&r, d, sizeof r));
     TEST_ASSERT_EQUAL_INT(42, r);
   }
-  OK(cw_free(d));
+  OK(koi_free(d));
 }
 
 void test_wgsl_pointers(void) {
@@ -150,17 +150,17 @@ void test_wgsl_pointers(void) {
   float *din, *dout;
   Pair *dpp;
   for (int i = 0; i < N; ++i) in[i] = (float)i;
-  OK(cw_malloc((void **)&din, sizeof in));
-  OK(cw_malloc((void **)&dout, (OFF + N) * sizeof(float)));
-  OK(cw_malloc((void **)&dpp, sizeof pp));
-  OK(cw_memcpy(din, in, sizeof in));
-  OK(cw_memcpy(dpp, pp, sizeof pp));
-  OK(cw_launch(k_ptr, cw_dim3_make(2, 1, 1), din, dout + OFF, 3.0f, dpp, (unsigned)N));
-  OK(cw_memcpy(out, dout + OFF, sizeof out));
+  OK(koi_malloc((void **)&din, sizeof in));
+  OK(koi_malloc((void **)&dout, (OFF + N) * sizeof(float)));
+  OK(koi_malloc((void **)&dpp, sizeof pp));
+  OK(koi_memcpy(din, in, sizeof in));
+  OK(koi_memcpy(dpp, pp, sizeof pp));
+  OK(koi_launch(k_ptr, koi_dim3_make(2, 1, 1), din, dout + OFF, 3.0f, dpp, (unsigned)N));
+  OK(koi_memcpy(out, dout + OFF, sizeof out));
   for (int i = 0; i < N; ++i) TEST_ASSERT_EQUAL_FLOAT(3.0f * (float)i + 2.5f, out[i]);
-  OK(cw_free(din));
-  OK(cw_free(dout));
-  OK(cw_free(dpp));
+  OK(koi_free(din));
+  OK(koi_free(dout));
+  OK(koi_free(dpp));
 }
 
 void test_wgsl_file(void) {
@@ -170,60 +170,60 @@ void test_wgsl_file(void) {
   float *dx, *dy;
   int *df;
   for (int i = 0; i < N; ++i) x[i] = (float)i, y[i] = 1.0f;
-  OK(cw_malloc((void **)&dx, sizeof x));
-  OK(cw_malloc((void **)&dy, sizeof y));
-  OK(cw_malloc((void **)&df, sizeof f));
-  OK(cw_memcpy(dx, x, sizeof x));
-  OK(cw_memcpy(dy, y, sizeof y));
+  OK(koi_malloc((void **)&dx, sizeof x));
+  OK(koi_malloc((void **)&dy, sizeof y));
+  OK(koi_malloc((void **)&df, sizeof f));
+  OK(koi_memcpy(dx, x, sizeof x));
+  OK(koi_memcpy(dy, y, sizeof y));
   if (on_host()) {
-    EXPECT(CW_ERROR_UNSUPPORTED, cw_launch(k_file, cw_dim3_make(2, 1, 1), dx, dy, 2.0f, (unsigned)N));
-    CHECK(strstr(cw_get_error_string(), "no C body"));
+    EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(k_file, koi_dim3_make(2, 1, 1), dx, dy, 2.0f, (unsigned)N));
+    CHECK(strstr(koi_get_error_string(), "no C body"));
   } else {
-    OK(cw_launch(k_file, cw_dim3_make(2, 1, 1), dx, dy, 2.0f, (unsigned)N));
-    OK(cw_memcpy(y, dy, sizeof y));
+    OK(koi_launch(k_file, koi_dim3_make(2, 1, 1), dx, dy, 2.0f, (unsigned)N));
+    OK(koi_memcpy(y, dy, sizeof y));
     /* A bound pointer must be aligned to minStorageBufferOffsetAlignment. */
-    EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(k_file, cw_dim3_make(1, 1, 1), dx + 1, dy, 1.0f, 1u));
-    CHECK(strstr(cw_get_error_string(), "'x' has cw_binding"));
+    EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(k_file, koi_dim3_make(1, 1, 1), dx + 1, dy, 1.0f, 1u));
+    CHECK(strstr(koi_get_error_string(), "'x' has koi_binding"));
     for (int i = 0; i < N; ++i) TEST_ASSERT_EQUAL_FLOAT(2.0f * (float)i + 1.0f, y[i]);
   }
-  OK(cw_launch(k_fill, cw_dim3_make(1, 1, 1), df, 21));
-  OK(cw_memcpy(f, df, sizeof f));
+  OK(koi_launch(k_fill, koi_dim3_make(1, 1, 1), df, 21));
+  OK(koi_memcpy(f, df, sizeof f));
   for (int i = 0; i < 64; ++i) TEST_ASSERT_EQUAL_INT(on_host() ? 21 : 42, f[i]);
-  OK(cw_free(dx));
-  OK(cw_free(dy));
-  OK(cw_free(df));
+  OK(koi_free(dx));
+  OK(koi_free(dy));
+  OK(koi_free(df));
 }
 
 void test_wgsl_texture(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("no textures on a CPU context");
-  cw_texture t;
+  koi_texture t;
   unsigned char img[8 * 8 * 4];
-  OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
-  OK(cw_launch(k_tex, cw_dim3_make(1, 1, 1), 1.0f, t.view));
-  OK(cw_texture_read(img, t, NULL, 0, 0));
+  OK(koi_texture_create(&(koi_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
+  OK(koi_launch(k_tex, koi_dim3_make(1, 1, 1), 1.0f, t.view));
+  OK(koi_texture_read(img, t, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(255, img[0]);
   TEST_ASSERT_EQUAL_UINT8(0, img[1]);
   TEST_ASSERT_EQUAL_UINT8(255, img[(7 * 8 + 7) * 4 + 1]);
-  OK(cw_texture_destroy(t));
+  OK(koi_texture_destroy(t));
 }
 
 void test_wgsl_shaders(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
-  cw_f32_2 tri[3] = {{-1, -1}, {3, -1}, {-1, 3}};
+  koi_f32_2 tri[3] = {{-1, -1}, {3, -1}, {-1, 3}};
   float gain = 0.5f;
-  cw_f32_2 *dtri;
+  koi_f32_2 *dtri;
   float *dgain;
-  OK(cw_malloc((void **)&dtri, sizeof tri));
-  OK(cw_malloc((void **)&dgain, sizeof gain));
-  OK(cw_memcpy(dtri, tri, sizeof tri));
-  OK(cw_memcpy(dgain, &gain, sizeof gain));
-  cw_texture rt;
+  OK(koi_malloc((void **)&dtri, sizeof tri));
+  OK(koi_malloc((void **)&dgain, sizeof gain));
+  OK(koi_memcpy(dtri, tri, sizeof tri));
+  OK(koi_memcpy(dgain, &gain, sizeof gain));
+  koi_texture rt;
   unsigned char img[8 * 8 * 4];
-  OK(cw_texture_create(&(cw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
-  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(cw_draw(vs_file, fs_inline, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri),
-             (cw_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
-  OK(cw_texture_read(img, rt, NULL, 0, 0));
+  OK(koi_texture_create(&(koi_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
+  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koi_draw(vs_file, fs_inline, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri),
+             (koi_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
+  OK(koi_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_UINT8_WITHIN(1, 128, img[0]);
   TEST_ASSERT_UINT8_WITHIN(1, 64, img[1]);
   TEST_ASSERT_UINT8_WITHIN(1, 32, img[2]);
@@ -231,14 +231,14 @@ void test_wgsl_shaders(void) {
 
   /* A shader bound in group 2: fine with a fragment shader binding nothing,
    * rejected with one whose buffers the runtime binds in group 2. */
-  OK(cw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(cw_draw(vs_g2, fs_plain, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), ()));
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_draw(vs_g2, fs_auto, cw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (dgain)));
-  CHECK(strstr(cw_get_error_string(), "both use bind group 2"));
-  OK(cw_texture_read(img, rt, NULL, 0, 0));
+  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koi_draw(vs_g2, fs_plain, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), ()));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_draw(vs_g2, fs_auto, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (dgain)));
+  CHECK(strstr(koi_get_error_string(), "both use bind group 2"));
+  OK(koi_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(0, img[0]);
   TEST_ASSERT_EQUAL_UINT8(255, img[1]);
-  OK(cw_texture_destroy(rt));
-  OK(cw_free(dtri));
-  OK(cw_free(dgain));
+  OK(koi_texture_destroy(rt));
+  OK(koi_free(dtri));
+  OK(koi_free(dgain));
 }

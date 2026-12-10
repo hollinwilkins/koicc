@@ -4,7 +4,7 @@
  *
  * Runs the generated test table (cases.h), or every Nth test from the Ith
  * with --shard (1-based), or the tests whose names start with a prefix
- * (--filter) or don't (--exclude, or CWUA_TEST_EXCLUDE in the environment).
+ * (--filter) or don't (--exclude, or KOI_TEST_EXCLUDE in the environment).
  * Tests share one context, created when the first test starts and made
  * current before each one: device setup costs about 0.2 s on a GPU, and the
  * driver serializes it. After a test, the runner synchronizes, so
@@ -12,43 +12,43 @@
  * context is destroyed, and the next test gets a fresh one. Exits non-zero
  * if any test failed. */
 #include "cases.h"
-#include <cwua.h>
+#include <koi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "unity.h"
 
-static cw_context *shared;
+static koi_context *shared;
 
-cw_result cwt_shared_context(cw_context **out) {
-  if (out) *out = cw_get_context();
-  return cw_get_context() ? CW_SUCCESS : CW_ERROR_NO_CONTEXT;
+koi_result cwt_shared_context(koi_context **out) {
+  if (out) *out = koi_get_context();
+  return koi_get_context() ? KOI_SUCCESS : KOI_ERROR_NO_CONTEXT;
 }
 
 void setUp(void) {
   if (cwt_own_context) return;
   if (!shared) {
-    cw_result r = cw_init_default(&shared);
-    if (r != CW_SUCCESS) {
+    koi_result r = koi_init_default(&shared);
+    if (r != KOI_SUCCESS) {
       char m[512];
-      snprintf(m, sizeof m, "cw_init_default: %s", cw_get_error_string());
+      snprintf(m, sizeof m, "koi_init_default: %s", koi_get_error_string());
       shared = NULL;
       TEST_FAIL_MESSAGE(m);
     }
   }
-  cw_set_context(shared);
+  koi_set_context(shared);
 }
 
 void tearDown(void) {
   if (cwt_own_context || !shared) return;
-  cw_result r = cw_device_synchronize();
+  koi_result r = koi_device_synchronize();
   char m[512];
-  snprintf(m, sizeof m, "after the test: %s: %s", cw_result_name(r), cw_get_error_string());
-  if (r != CW_SUCCESS || Unity.CurrentTestFailed) {
-    cw_context_destroy(shared);
+  snprintf(m, sizeof m, "after the test: %s: %s", koi_result_name(r), koi_get_error_string());
+  if (r != KOI_SUCCESS || Unity.CurrentTestFailed) {
+    koi_context_destroy(shared);
     shared = NULL;
   }
-  if (r != CW_SUCCESS) TEST_FAIL_MESSAGE(m);
+  if (r != KOI_SUCCESS) TEST_FAIL_MESSAGE(m);
 }
 
 static int selected(const char *name, const char *filter) {
@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  if (!exclude) exclude = getenv("CWUA_TEST_EXCLUDE"); /* set by test variants (runner.py --env) */
+  if (!exclude) exclude = getenv("KOI_TEST_EXCLUDE"); /* set by test variants (runner.py --env) */
   if (exclude && !*exclude) exclude = NULL;
   UNITY_BEGIN();
   for (int k = 0, n = 0; k < cwt_ncases; ++k) {
@@ -91,6 +91,6 @@ int main(int argc, char **argv) {
     UnitySetTestFile(cwt_cases[k].file);
     UnityDefaultTestRun(cwt_cases[k].fn, cwt_cases[k].name, cwt_cases[k].line);
   }
-  if (shared) cw_context_destroy(shared);
+  if (shared) koi_context_destroy(shared);
   return UNITY_END() ? 1 : 0;
 }

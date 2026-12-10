@@ -1,5 +1,5 @@
 /* Constant folding, constants and globals usable from device code. */
-#include "cwtest.h"
+#include "koitest.h"
 #include <limits.h>
 
 static const int kTable[8] = {3, 1, 4, 1, 5, 9, 2, 6};
@@ -26,9 +26,9 @@ __host__ __device__ static float consts(int x) {
   return local[x % 3] + kScale * (float)kTable[x & 7] + kPair.b * (float)kPair.a + 1e-3f;
 }
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void k_consts(int *iout, float *fout, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i >= n) return;
   iout[i] = folds(i);
   fout[i] = consts(i);
@@ -40,11 +40,11 @@ void test_consts(void) {
   static float fout[N];
   int *di;
   float *df;
-  OK(cw_malloc((void **)&di, sizeof iout));
-  OK(cw_malloc((void **)&df, sizeof fout));
-  OK(cw_launch(k_consts, cw_dim3_make((N + 63) / 64, 1, 1), di, df, N));
-  OK(cw_memcpy(iout, di, sizeof iout));
-  OK(cw_memcpy(fout, df, sizeof fout));
+  OK(koi_malloc((void **)&di, sizeof iout));
+  OK(koi_malloc((void **)&df, sizeof fout));
+  OK(koi_launch(k_consts, koi_dim3_make((N + 63) / 64, 1, 1), di, df, N));
+  OK(koi_memcpy(iout, di, sizeof iout));
+  OK(koi_memcpy(fout, df, sizeof fout));
   for (int i = 0; i < N; ++i) {
     CHECK(iout[i] == folds(i));
     float e = consts(i);

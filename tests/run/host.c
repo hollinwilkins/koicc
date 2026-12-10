@@ -1,8 +1,8 @@
-/* The CPU runtime (cw_init_host): one kernel with workgroup memory and
+/* The CPU runtime (koi_init_host): one kernel with workgroup memory and
  * barriers runs on a CPU context and on the shared context (a GPU one, or
- * another CPU one when CWUA_ADAPTER=host), both live at once; graphics calls
+ * another CPU one when KOI_ADAPTER=host), both live at once; graphics calls
  * on a CPU context are unsupported. */
-#include "cwtest.h"
+#include "koitest.h"
 #include <stdatomic.h>
 
 #define WG 64
@@ -10,46 +10,46 @@
 
 /* Each workgroup reverses its slice of in through workgroup memory and
  * writes its sum, counted with a workgroup atomic that starts at zero. */
-__compute__ cw_workgroup_size(WG, 1, 1)
+__compute__ koi_workgroup_size(WG, 1, 1)
 void k_host_reverse(const int *in, int *out, int *sums) {
   __workgroup__ int tile[WG];
   __workgroup__ _Atomic int sum;
-  unsigned l = cw_local_index, base = cw_workgroup_id.x * WG;
+  unsigned l = koi_local_index, base = koi_workgroup_id.x * WG;
   tile[l] = in[base + l];
   atomic_fetch_add_explicit(&sum, in[base + l], memory_order_relaxed);
-  cw_workgroup_barrier();
+  koi_workgroup_barrier();
   out[base + l] = tile[WG - 1 - l];
-  if (l == 0) sums[cw_workgroup_id.x] = atomic_load_explicit(&sum, memory_order_relaxed);
+  if (l == 0) sums[koi_workgroup_id.x] = atomic_load_explicit(&sum, memory_order_relaxed);
 }
 
 static void run(int *out, int *sums, const int *in) {
   int *din, *dout, *dsums;
-  OK(cw_malloc((void **)&din, sizeof(int) * WG * G));
-  OK(cw_malloc((void **)&dout, sizeof(int) * WG * G));
-  OK(cw_malloc((void **)&dsums, sizeof(int) * G));
-  OK(cw_memcpy(din, in, sizeof(int) * WG * G));
-  OK(cw_launch(k_host_reverse, cw_dim3_make(G, 1, 1), din, dout, dsums));
-  OK(cw_memcpy(out, dout, sizeof(int) * WG * G));
-  OK(cw_memcpy(sums, dsums, sizeof(int) * G));
-  OK(cw_free(din));
-  OK(cw_free(dout));
-  OK(cw_free(dsums));
+  OK(koi_malloc((void **)&din, sizeof(int) * WG * G));
+  OK(koi_malloc((void **)&dout, sizeof(int) * WG * G));
+  OK(koi_malloc((void **)&dsums, sizeof(int) * G));
+  OK(koi_memcpy(din, in, sizeof(int) * WG * G));
+  OK(koi_launch(k_host_reverse, koi_dim3_make(G, 1, 1), din, dout, dsums));
+  OK(koi_memcpy(out, dout, sizeof(int) * WG * G));
+  OK(koi_memcpy(sums, dsums, sizeof(int) * G));
+  OK(koi_free(din));
+  OK(koi_free(dout));
+  OK(koi_free(dsums));
 }
 
 void test_host_with_gpu(void) {
   static int in[WG * G], a[WG * G], b[WG * G];
   int sa[G], sb[G];
   for (int i = 0; i < WG * G; ++i) in[i] = i * 7 % 101;
-  cw_context *shared = cw_get_context(), *host;
-  OK(cw_init_host(&host)); /* current now */
-  CHECK(cw_get_context() == host);
+  koi_context *shared = koi_get_context(), *host;
+  OK(koi_init_host(&host)); /* current now */
+  CHECK(koi_get_context() == host);
   run(a, sa, in);
-  cw_set_context(shared);
+  koi_set_context(shared);
   run(b, sb, in);
-  cw_set_context(host);
+  koi_set_context(host);
   run(b, sb, in); /* again, after the shared context ran */
-  cw_context_destroy(host);
-  cw_set_context(shared);
+  koi_context_destroy(host);
+  koi_set_context(shared);
   for (int g = 0; g < G; ++g) {
     int s = 0;
     for (int l = 0; l < WG; ++l) {
@@ -63,12 +63,12 @@ void test_host_with_gpu(void) {
 }
 
 void test_host_unsupported(void) {
-  cw_context *shared = cw_get_context(), *host;
-  OK(cw_init_host(&host));
-  CHECK(cw_context_get_device(host) == NULL);
-  cw_texture t;
-  EXPECT(CW_ERROR_UNSUPPORTED,
-         cw_texture_create(&(cw_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
-  cw_context_destroy(host);
-  cw_set_context(shared);
+  koi_context *shared = koi_get_context(), *host;
+  OK(koi_init_host(&host));
+  CHECK(koi_context_get_device(host) == NULL);
+  koi_texture t;
+  EXPECT(KOI_ERROR_UNSUPPORTED,
+         koi_texture_create(&(koi_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
+  koi_context_destroy(host);
+  koi_set_context(shared);
 }

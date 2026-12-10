@@ -1,5 +1,7 @@
 # R3: Kernel ABI
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** complete (2026-12-09, measured on hardware)
 **Question:** How do kernel arguments, device allocations and host/device data layout map onto WebGPU, given the buffer-per-allocation decision?
 **Answer:** Bind each *distinct buffer* among a launch's pointer arguments once, as a whole and `read_write`. Pass element offsets and scalar arguments in a small argument block, using immediates where available and a uniform buffer otherwise. Within a C struct of 4-byte scalars, C layout already equals WGSL storage layout. The device pass checks every shared struct and adds WGSL `@size`/`@align` where needed. One WebGPU rule can't be avoided: two writable bindings of the same buffer range are a validation error. CWUA handles it by merging aliased parameters into one binding.

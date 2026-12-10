@@ -1,18 +1,18 @@
 // Errors found by Tint in the generated WGSL are reported at the C source
 // that produced it.
-#include <cwua.h>
+#include <koi.h>
 
 __device__ static void sync_if(int v) {                            // expected-note {{parameter 'v' of 'sync_if' may be non-uniform}}
   if (v > 3)                                                       // expected-note {{control flow depends on possibly non-uniform value}}
-    cw_workgroup_barrier();                                      // expected-error {{WGSL: 'workgroupBarrier' must only be called from uniform control flow}}
+    koi_workgroup_barrier();                                      // expected-error {{WGSL: 'workgroupBarrier' must only be called from uniform control flow}}
 }
 
-__compute__ cw_workgroup_size(64, 1, 1) void k(int *p) {
-  sync_if(p[cw_local_index]);                                    // expected-note {{possibly non-uniform value passed here}} expected-note {{reading from read_write storage buffer 'p' may result in a non-uniform value}}
+__compute__ koi_workgroup_size(64, 1, 1) void k(int *p) {
+  sync_if(p[koi_local_index]);                                    // expected-note {{possibly non-uniform value passed here}} expected-note {{reading from read_write storage buffer 'p' may result in a non-uniform value}}
 }
 
-__compute__ cw_workgroup_size(64, 1, 1) void k2(int *p) {
-  if (cw_local_index < 32u) {                                    // expected-note {{control flow depends}} expected-note {{reading from module-scope private variable 'cw_local_index'}}
-    cw_storage_barrier();                                        // expected-error {{WGSL: 'storageBarrier' must only be called from uniform control flow}}
+__compute__ koi_workgroup_size(64, 1, 1) void k2(int *p) {
+  if (koi_local_index < 32u) {                                    // expected-note {{control flow depends}} expected-note {{reading from module-scope private variable 'koi_local_index'}}
+    koi_storage_barrier();                                        // expected-error {{WGSL: 'storageBarrier' must only be called from uniform control flow}}
   }
 }

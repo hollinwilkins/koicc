@@ -1,8 +1,8 @@
-// plugin.cpp - cwua-device as a Clang plugin (development form).
+// plugin.cpp - koi-device as a Clang plugin (development form).
 //
-//   clang-21 -fsyntax-only -D__CW_DEVICE__ -fplugin=cwua-plugin.so
-//     -Xclang -plugin-arg-cwua -Xclang out=foo.stub.c foo.c
-#include "cwua_device.h"
+//   clang-21 -fsyntax-only -D__KOI_DEVICE__ -fplugin=koi-plugin.so
+//     -Xclang -plugin-arg-koi -Xclang out=foo.stub.c foo.c
+#include "koi_device.h"
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
 
@@ -14,7 +14,7 @@ class Action : public PluginASTAction {
 
 protected:
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override {
-    return cwua::createConsumer(CI, Out);
+    return koi::createConsumer(CI, Out);
   }
   bool ParseArgs(const CompilerInstance &, const std::vector<std::string> &Args) override {
     for (auto &A : Args)
@@ -23,5 +23,5 @@ protected:
   }
   ActionType getActionType() override { return ReplaceAction; }
 };
-FrontendPluginRegistry::Add<Action> P("cwua", "CWUA device pass");
+FrontendPluginRegistry::Add<Action> P("koi", "Koi device pass");
 } // namespace

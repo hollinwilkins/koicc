@@ -1,5 +1,7 @@
 # R2: AST → WGSL translation
 
+> **Renamed:** CWUA was renamed to Koi in M19 (`cw_` → `koi_`, `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `CWUA_*` → `KOI_*`). This document is history and keeps the old names; see the [plan](../planning/plan.md#m19-rename-to-koi).
+
 **Status:** complete (2026-12-09)
 **Question:** How do C11 constructs map to WGSL when translating straight from Clang's AST? Which ones need lowering, and which must be rejected?
 **Answer:** Most of the C subset maps directly or with local lowering. Pointers are the hard part. WGSL pointers can't be stored, can't be offset, and must match their parameter type exactly. Two pointers to the same buffer can't both be passed to a function if either is written. The workable model is to represent each C pointer as a (root, element offset) pair, and to specialize device functions by pointer root during device linking.

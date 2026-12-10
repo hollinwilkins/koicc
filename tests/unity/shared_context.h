@@ -1,6 +1,6 @@
 /* shared_context.h - forced into the examples (-include) when they are built
  * into a Unity test binary: their contexts become the shared one. */
-#include <cwua.h>
-cw_result cwt_shared_context(cw_context **out);
-#define cw_init_default(out) cwt_shared_context(out)
-#define cw_context_destroy(ctx) ((void)(ctx))
+#include <koi.h>
+koi_result cwt_shared_context(koi_context **out);
+#define koi_init_default(out) cwt_shared_context(out)
+#define koi_context_destroy(ctx) ((void)(ctx))

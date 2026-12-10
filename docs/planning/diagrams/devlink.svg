@@ -7,11 +7,11 @@
 <text x="230.0" y="94.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">kernels.o</text>
 <text x="230.0" y="111.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">kernel saxpy: entry WGSL + deps</text>
 <text x="230.0" y="128.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">fn f_twice_t2111 (static)</text>
-<text x="230.0" y="145.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">refs __cw_devfn_scale (link anchor)</text>
+<text x="230.0" y="145.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">refs __koi_devfn_scale (link anchor)</text>
 <rect x="40" y="200" width="380" height="110" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
 <text x="230.0" y="243.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">util.o (in libutil.a)</text>
 <text x="230.0" y="260.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">fn f_scale, fn f_sq, struct S_Range_98c6</text>
-<text x="230.0" y="277.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">defines __cw_devfn_scale</text>
+<text x="230.0" y="277.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">defines __koi_devfn_scale</text>
 <rect x="500" y="60" width="200" height="80" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
 <text x="600.0" y="88.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Registry</text>
 <text x="600.0" y="105.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">filled by constructors</text>

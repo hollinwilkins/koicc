@@ -1,7 +1,7 @@
 /* The M1 device language subset, checked against the same functions run on
  * the host: each __host__ __device__ function is evaluated in a kernel and
  * on the CPU, and the results must match exactly. */
-#include "cwtest.h"
+#include "koitest.h"
 
 typedef struct { int count; float sum; unsigned bits; } Acc;
 
@@ -51,9 +51,9 @@ __host__ __device__ static Acc accumulate(int i) {
   return a;
 }
 
-__compute__ cw_workgroup_size(32, 1, 1)
+__compute__ koi_workgroup_size(32, 1, 1)
 void lang(int *steps, unsigned *hashes, float *polys, Acc *accs, int n) {
-  int i = cw_global_id.x;
+  int i = koi_global_id.x;
   if (i >= n) return;
   steps[i] = collatz_steps(i + 1);
   hashes[i] = mix((unsigned)i);
@@ -62,11 +62,11 @@ void lang(int *steps, unsigned *hashes, float *polys, Acc *accs, int n) {
 }
 
 /* Built-ins and multi-dimensional grids. */
-__compute__ cw_workgroup_size(4, 2, 1)
+__compute__ koi_workgroup_size(4, 2, 1)
 void ids(unsigned *out, unsigned width) {
-  unsigned x = cw_global_id.x, y = cw_global_id.y;
-  unsigned v = cw_local_index + 8u * (cw_workgroup_id.x + cw_num_workgroups.x * cw_workgroup_id.y);
-  out[y * width + x] = v * 4u + cw_local_id.y * 2u + (cw_local_id.x & 1u);
+  unsigned x = koi_global_id.x, y = koi_global_id.y;
+  unsigned v = koi_local_index + 8u * (koi_workgroup_id.x + koi_num_workgroups.x * koi_workgroup_id.y);
+  out[y * width + x] = v * 4u + koi_local_id.y * 2u + (koi_local_id.x & 1u);
 }
 
 void test_lang(void) {
@@ -76,15 +76,15 @@ void test_lang(void) {
   static float polys[N];
   static Acc accs[N];
   int *ds; unsigned *dh; float *dp; Acc *da;
-  OK(cw_malloc((void **)&ds, sizeof steps));
-  OK(cw_malloc((void **)&dh, sizeof hashes));
-  OK(cw_malloc((void **)&dp, sizeof polys));
-  OK(cw_malloc((void **)&da, sizeof accs));
-  OK(cw_launch(lang, cw_dim3_make((N + 31) / 32, 1, 1), ds, dh, dp, da, N));
-  OK(cw_memcpy(steps, ds, sizeof steps));
-  OK(cw_memcpy(hashes, dh, sizeof hashes));
-  OK(cw_memcpy(polys, dp, sizeof polys));
-  OK(cw_memcpy(accs, da, sizeof accs));
+  OK(koi_malloc((void **)&ds, sizeof steps));
+  OK(koi_malloc((void **)&dh, sizeof hashes));
+  OK(koi_malloc((void **)&dp, sizeof polys));
+  OK(koi_malloc((void **)&da, sizeof accs));
+  OK(koi_launch(lang, koi_dim3_make((N + 31) / 32, 1, 1), ds, dh, dp, da, N));
+  OK(koi_memcpy(steps, ds, sizeof steps));
+  OK(koi_memcpy(hashes, dh, sizeof hashes));
+  OK(koi_memcpy(polys, dp, sizeof polys));
+  OK(koi_memcpy(accs, da, sizeof accs));
   for (int i = 0; i < N; ++i) {
     CHECK(steps[i] == collatz_steps(i + 1));
     CHECK(hashes[i] == mix((unsigned)i));
@@ -97,9 +97,9 @@ void test_lang(void) {
   enum { W = 16, H = 6 };
   static unsigned out[W * H];
   unsigned *dout;
-  OK(cw_malloc((void **)&dout, sizeof out));
-  OK(cw_launch(ids, cw_dim3_make(W / 4, H / 2, 1), dout, W));
-  OK(cw_memcpy(out, dout, sizeof out));
+  OK(koi_malloc((void **)&dout, sizeof out));
+  OK(koi_launch(ids, koi_dim3_make(W / 4, H / 2, 1), dout, W));
+  OK(koi_memcpy(out, dout, sizeof out));
   for (unsigned y = 0; y < H; ++y)
     for (unsigned x = 0; x < W; ++x) {
       unsigned lx = x % 4, ly = y % 2, wx = x / 4, wy = y / 2;

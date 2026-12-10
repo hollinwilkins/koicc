@@ -1,9 +1,9 @@
 /* Microbenchmark (I10.1): the cost of arena (untyped array<u32>) access
  * against typed bindings, for streaming reads, struct reads and pointer
  * chasing. See docs/research/r7-arenas.md.
- *   cwuacc -O2 arena.c -o arena && ./arena */
+ *   koicc -O2 arena.c -o arena && ./arena */
 #define _POSIX_C_SOURCE 199309L
-#include <cwua.h>
+#include <koi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,24 +14,24 @@ enum { T = 1 << 16, K = 16, N = T * K, STEPS = 64 };
 struct p4 { float x, y, z, w; };
 struct node { float value; struct node *next; };
 
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void seq_typed(const float *a, float *out) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   float s = 0;
   for (unsigned k = 0; k < K; ++k) s += a[i + k * T];
   out[i] = s;
 }
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void seq_arena(const void *arena, float *out) {
   const float *a = arena;
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   float s = 0;
   for (unsigned k = 0; k < K; ++k) s += a[i + k * T];
   out[i] = s;
 }
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void struct_typed(const struct p4 *a, float *out) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   float s = 0;
   for (unsigned k = 0; k < K / 4; ++k) {
     struct p4 p = a[i + k * T];
@@ -39,10 +39,10 @@ void struct_typed(const struct p4 *a, float *out) {
   }
   out[i] = s;
 }
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void struct_arena(const void *arena, float *out) {
   const struct p4 *a = arena;
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   float s = 0;
   for (unsigned k = 0; k < K / 4; ++k) {
     struct p4 p = a[i + k * T];
@@ -50,9 +50,9 @@ void struct_arena(const void *arena, float *out) {
   }
   out[i] = s;
 }
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void chase_index(const int *next, const float *val, float *out) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   int j = (int)i;
   float s = 0;
   for (int k = 0; k < STEPS; ++k) {
@@ -61,9 +61,9 @@ void chase_index(const int *next, const float *val, float *out) {
   }
   out[i] = s;
 }
-__compute__ cw_workgroup_size(64, 1, 1)
+__compute__ koi_workgroup_size(64, 1, 1)
 void chase_arena(__arena__ const struct node *nodes, float *out) {
-  unsigned i = cw_global_id.x;
+  unsigned i = koi_global_id.x;
   const struct node *n = nodes + i;
   float s = 0;
   for (int k = 0; k < STEPS; ++k) {
@@ -82,23 +82,23 @@ static double now_us(void) {
 #define TIME(label, bytes, launch)                                                                 \
   do {                                                                                             \
     launch;                                                                                        \
-    cw_device_synchronize();                                                                       \
+    koi_device_synchronize();                                                                       \
     double t0 = now_us();                                                                          \
     for (int r = 0; r < reps; ++r) launch;                                                         \
-    if (cw_device_synchronize()) return 1;                                                         \
+    if (koi_device_synchronize()) return 1;                                                         \
     double us = (now_us() - t0) / reps;                                                            \
     printf("%-14s %9.1f us  %7.1f GB/s\n", label, us, (double)(bytes) / us / 1e3);                  \
   } while (0)
 
 int main(int argc, char **argv) {
   int reps = argc > 1 ? atoi(argv[1]) : 20;
-  if (cw_init_default(NULL)) return 1;
+  if (koi_init_default(NULL)) return 1;
   float *a, *out, *val;
   int *next;
   struct node *nodes;
-  if (cw_malloc((void **)&a, N * sizeof(float)) || cw_malloc((void **)&out, T * sizeof(float)) ||
-      cw_malloc((void **)&next, N * sizeof(int)) || cw_malloc((void **)&val, N * sizeof(float)) ||
-      cw_malloc((void **)&nodes, (size_t)N * sizeof(struct node)))
+  if (koi_malloc((void **)&a, N * sizeof(float)) || koi_malloc((void **)&out, T * sizeof(float)) ||
+      koi_malloc((void **)&next, N * sizeof(int)) || koi_malloc((void **)&val, N * sizeof(float)) ||
+      koi_malloc((void **)&nodes, (size_t)N * sizeof(struct node)))
     return 1;
   float *h = malloc(N * sizeof(float));
   int *hn = malloc(N * sizeof(int));
@@ -119,25 +119,25 @@ int main(int argc, char **argv) {
     hnodes[from].value = h[from];
     hnodes[from].next = nodes + to;
   }
-  cw_memcpy(a, h, N * sizeof(float));
-  cw_memcpy(val, h, N * sizeof(float));
-  cw_memcpy(next, hn, N * sizeof(int));
-  cw_memcpy(nodes, hnodes, (size_t)N * sizeof(struct node));
-  cw_dim3 g = cw_dim3_make(T / 64, 1, 1);
+  koi_memcpy(a, h, N * sizeof(float));
+  koi_memcpy(val, h, N * sizeof(float));
+  koi_memcpy(next, hn, N * sizeof(int));
+  koi_memcpy(nodes, hnodes, (size_t)N * sizeof(struct node));
+  koi_dim3 g = koi_dim3_make(T / 64, 1, 1);
   printf("%d invocations, %d MiB streamed, %d dependent loads each, %d reps\n", T, (int)(N * 4 >> 20), STEPS, reps);
-  TIME("(warm-up)", N * 4.0, cw_launch(seq_typed, g, a, out));
-  TIME("seq typed", N * 4.0, cw_launch(seq_typed, g, a, out));
-  TIME("seq arena", N * 4.0, cw_launch(seq_arena, g, a, out));
-  TIME("struct typed", N * 4.0, cw_launch(struct_typed, g, (struct p4 *)a, out));
-  TIME("struct arena", N * 4.0, cw_launch(struct_arena, g, a, out));
-  TIME("chase index", (double)T * STEPS * 8, cw_launch(chase_index, g, next, val, out));
-  TIME("chase arena", (double)T * STEPS * sizeof(struct node), cw_launch(chase_arena, g, nodes, out));
+  TIME("(warm-up)", N * 4.0, koi_launch(seq_typed, g, a, out));
+  TIME("seq typed", N * 4.0, koi_launch(seq_typed, g, a, out));
+  TIME("seq arena", N * 4.0, koi_launch(seq_arena, g, a, out));
+  TIME("struct typed", N * 4.0, koi_launch(struct_typed, g, (struct p4 *)a, out));
+  TIME("struct arena", N * 4.0, koi_launch(struct_arena, g, a, out));
+  TIME("chase index", (double)T * STEPS * 8, koi_launch(chase_index, g, next, val, out));
+  TIME("chase arena", (double)T * STEPS * sizeof(struct node), koi_launch(chase_arena, g, nodes, out));
   /* Same answer from both chases. */
   float r1[4], r2[4];
-  cw_launch(chase_index, g, next, val, out);
-  cw_memcpy(r1, out, sizeof r1);
-  cw_launch(chase_arena, g, nodes, out);
-  cw_memcpy(r2, out, sizeof r2);
+  koi_launch(chase_index, g, next, val, out);
+  koi_memcpy(r1, out, sizeof r1);
+  koi_launch(chase_arena, g, nodes, out);
+  koi_memcpy(r2, out, sizeof r2);
   float want[4];
   for (int i = 0; i < 4; ++i) {
     int j = i;

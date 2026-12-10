@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CWUA test runner, called by CTest.
+"""Koi test runner, called by CTest.
 
   runner.py run    --bin DIR --tint TINT --work DIR --program P [--toolchain T] [--adapter A]
                    [--args "ARGS"] [SRC]
@@ -8,19 +8,19 @@
       generated with tint. T: native, node-* (in node with Dawn's webgpu
       package) or web-* (with --browser chrome|firefox --browser-bin B: in
       that browser, headless on its WebGPU, through browser/harness.html).
-      SRC is read for `// cwua-test: expect-fail <text>`.
+      SRC is read for `// koi-test: expect-fail <text>`.
   runner.py run    --bin DIR --tint TINT --work DIR --plugin-clang CLANG --adapter A SRC
-      Builds SRC, a whole program, with cwuacc using cwua-device as a plugin
+      Builds SRC, a whole program, with koicc using koi-device as a plugin
       of CLANG, then runs it as above.
   runner.py errors --bin DIR --include DIR --webgpu-include DIR SRC
       Runs the device pass in Clang's -verify mode: SRC carries
       // expected-error {{...}} comments.
   runner.py driver --bin DIR --work DIR
   runner.py linkcheck --bin DIR --work DIR [--emsdk DIR]
-      Checks cwuacc's cc compatibility (dependency files, -E, -S, response
+      Checks koicc's cc compatibility (dependency files, -E, -S, response
       files, multiple sources, exit codes).
   runner.py example --bin DIR --work DIR EXAMPLE_DIR
-      Copies a example project and builds it with `make CC=cwuacc`, then runs it.
+      Copies a example project and builds it with `make CC=koicc`, then runs it.
 """
 import argparse, glob, http.server, json, os, shlex, shutil, signal, subprocess, sys, threading, time
 
@@ -49,12 +49,12 @@ EXTRA_ENV = {}
 def adapter_env(env, adapter):
     env.update(EXTRA_ENV)
     if adapter:
-        env["CWUA_ADAPTER"] = adapter
+        env["KOI_ADAPTER"] = adapter
     if adapter == "cpu" and os.path.exists(LAVAPIPE_ICD):
         # What the runtime would choose itself, set up front: errors.c
         # replaces the drivers for a moment, after which the runtime can't.
         env.setdefault("VK_DRIVER_FILES", LAVAPIPE_ICD)
-    env["CWUA_DEBUG"] = "1"  # print the adapter in the log
+    env["KOI_DEBUG"] = "1"  # print the adapter in the log
     return env
 
 
@@ -62,14 +62,14 @@ LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
 
 
 def directives(src):
-    """`// cwua-test: <key> <value>` lines at the top of a test file:
+    """`// koi-test: <key> <value>` lines at the top of a test file:
     expect-fail <text>, ldflags <flags>."""
     d = {}
     with open(src) as f:
         for line in f:
-            if not line.startswith("// cwua-test:"):
+            if not line.startswith("// koi-test:"):
                 break
-            key, _, val = line[len("// cwua-test:"):].strip().partition(" ")
+            key, _, val = line[len("// koi-test:"):].strip().partition(" ")
             d[key] = val
     return d
 
@@ -182,9 +182,9 @@ def run_browser(browser, binary, site, config, work, timeout):
 
 
 def build_plugin_program(a, out):
-    env = dict(os.environ, CWUA_PLUGIN_CLANG=a.plugin_clang)
+    env = dict(os.environ, KOI_PLUGIN_CLANG=a.plugin_clang)
     exe = os.path.join(out, "prog")
-    sh([os.path.join(a.bin, "cwuacc"), "-std=c11", "-O2", "-Wall", "-Werror"] + a.src + ["-o", exe], env=env)
+    sh([os.path.join(a.bin, "koicc"), "-std=c11", "-O2", "-Wall", "-Werror"] + a.src + ["-o", exe], env=env)
     return exe
 
 
@@ -197,7 +197,7 @@ def cmd_run(a):
     expect_fail = directives(a.src[0]).get("expect-fail") if a.src else None
     env = dict(os.environ)
     if tc.startswith("web-"):
-        penv = dict(EXTRA_ENV, CWUA_DEBUG="1", CWUA_DUMP_WGSL="/wgsl")
+        penv = dict(EXTRA_ENV, KOI_DEBUG="1", KOI_DUMP_WGSL="/wgsl")
         config = json.dumps({"env": penv, "args": args, "program": os.path.basename(exe)}).encode()
         res = run_browser(a.browser, a.browser_bin, os.path.dirname(exe), config, work, a.timeout)
         print(res["output"])
@@ -212,18 +212,18 @@ def cmd_run(a):
                 f.write(text)
     elif tc.startswith("node-"):
         # Run in node with Dawn's `webgpu` package. The adapter is chosen by
-        # node's Vulkan drivers, not CWUA_ADAPTER.
+        # node's Vulkan drivers, not KOI_ADAPTER.
         env = adapter_env(env, "")
         if a.adapter == "cpu":
             env["VK_DRIVER_FILES"] = LAVAPIPE_ICD
-        env["CWUA_DUMP_WGSL"] = dump
-        env["CWUA_NODE_MODULES"] = a.node_modules
+        env["KOI_DUMP_WGSL"] = dump
+        env["KOI_NODE_MODULES"] = a.node_modules
         node = glob.glob(os.path.join(a.emsdk, "node", "*", "bin", "node"))[0]
         run_mjs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
         run_program([node, "--experimental-wasm-jspi", run_mjs, exe] + args, env, expect_fail)
     else:
         env = adapter_env(env, a.adapter)
-        env["CWUA_DUMP_WGSL"] = dump
+        env["KOI_DUMP_WGSL"] = dump
         run_program([exe] + args, env, expect_fail)
     mods = sorted(glob.glob(os.path.join(dump, "*.wgsl")))
     for m in mods:
@@ -232,14 +232,14 @@ def cmd_run(a):
 
 
 def cmd_errors(a):
-    sh([os.path.join(a.bin, "cwua-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include,
+    sh([os.path.join(a.bin, "koi-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include,
         "-idirafter", a.webgpu_include, "-x", "c", a.src])
     print("PASS")
 
 
 def cmd_driver(a):
     work = fresh(a.work)
-    cc = os.path.join(a.bin, "cwuacc")
+    cc = os.path.join(a.bin, "koicc")
     src = os.path.join(work, "src")
     os.makedirs(src)
 
@@ -247,13 +247,13 @@ def cmd_driver(a):
         with open(os.path.join(src, name), "w") as f:
             f.write(text)
 
-    write("k.h", "#include <cwua.h>\n__compute__ cw_workgroup_size(1, 1, 1) void k(int *p);\n")
-    write("k.c", '#include "k.h"\n__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 7; }\n')
+    write("k.h", "#include <koi.h>\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p);\n")
+    write("k.c", '#include "k.h"\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 7; }\n')
     write("main.c", '#include "k.h"\n#include <stdio.h>\nint main(void) {\n'
-          '  int *d, h = 0;\n  if (cw_init_default(NULL)) return 2;\n'
-          '  cw_malloc((void **)&d, 4);\n  cw_launch(k, cw_dim3_make(1, 1, 1), d);\n'
-          '  cw_memcpy(&h, d, 4);\n  printf("h=%d\\n", h);\n  return h != 7;\n}\n')
-    write("bad.c", "#include <cwua.h>\n__device__ double f(double x) { return x; }\n")
+          '  int *d, h = 0;\n  if (koi_init_default(NULL)) return 2;\n'
+          '  koi_malloc((void **)&d, 4);\n  koi_launch(k, koi_dim3_make(1, 1, 1), d);\n'
+          '  koi_memcpy(&h, d, 4);\n  printf("h=%d\\n", h);\n  return h != 7;\n}\n')
+    write("bad.c", "#include <koi.h>\n__device__ double f(double x) { return x; }\n")
 
     # Dependency files land next to the real object and name it as target.
     obj = os.path.join(work, "out", "k.o")
@@ -267,7 +267,7 @@ def cmd_driver(a):
 
     # -E and -S go straight to the host compiler.
     r = sh([cc, "-E", os.path.join(src, "k.c")], capture=True)
-    assert "cw_launch" not in r.stdout and "void k(int *p)" in r.stdout
+    assert "koi_launch" not in r.stdout and "void k(int *p)" in r.stdout
     sh([cc, "-S", os.path.join(src, "k.c"), "-o", os.path.join(work, "k.s")])
     assert os.path.exists(os.path.join(work, "k.s"))
 
@@ -286,15 +286,15 @@ def cmd_driver(a):
     sh([cc, "@" + rsp])
     sh([os.path.join(work, "a2")], env=adapter_env(dict(os.environ), a.adapter))
 
-    # cw_wgsl_file (M14): the .wgsl file is in the dependency file, so make
+    # koi_wgsl_file (M14): the .wgsl file is in the dependency file, so make
     # rebuilds the object when it changes; WGSL errors point into the file.
     wsrc = os.path.join(work, "wgsl")
     os.makedirs(os.path.join(wsrc, "shaders"))
     with open(os.path.join(wsrc, "w.c"), "w") as f:
-        f.write('#include <cwua.h>\ncw_wgsl_file("fill.wgsl") __compute__ cw_workgroup_size(1, 1, 1)\n'
-                'void k_w(cw_binding(0, 0) int *p);\n'
-                'cw_wgsl_file("bad.wgsl") __compute__ cw_workgroup_size(1, 1, 1)\n'
-                'void k_bad(cw_binding(0, 0) int *p);\n')
+        f.write('#include <koi.h>\nkoi_wgsl_file("fill.wgsl") __compute__ koi_workgroup_size(1, 1, 1)\n'
+                'void k_w(koi_binding(0, 0) int *p);\n'
+                'koi_wgsl_file("bad.wgsl") __compute__ koi_workgroup_size(1, 1, 1)\n'
+                'void k_bad(koi_binding(0, 0) int *p);\n')
     with open(os.path.join(wsrc, "shaders", "fill.wgsl"), "w") as f:
         f.write("fn main() {\n  $p[0] = 7;\n}\n")
     bad = os.path.join(wsrc, "shaders", "bad.wgsl")
@@ -334,13 +334,13 @@ def cmd_driver(a):
 def cmd_linkcheck(a):
     """Checks across files at link time (M13), natively or with emcc (--emsdk)."""
     work = fresh(a.work)
-    cc = os.path.join(a.bin, "cwuacc")
+    cc = os.path.join(a.bin, "koicc")
     env = dict(os.environ)
     ar = ["ar", "rcs"]
     ext = ""
     if a.emsdk:
         emc = os.path.join(a.emsdk, "upstream", "emscripten")
-        env["CWUA_HOSTCC"] = os.path.join(emc, "emcc")
+        env["KOI_HOSTCC"] = os.path.join(emc, "emcc")
         ar = [os.path.join(emc, "emar"), "rcs"]
         ext = ".js"
 
@@ -365,41 +365,41 @@ def cmd_linkcheck(a):
 
     main = "int main(void) { return 0; }\n"
     # Recursion across files, also through an archive member.
-    write("rec_a.c", "#include <cwua.h>\n__device__ int g(int n);\n"
+    write("rec_a.c", "#include <koi.h>\n__device__ int g(int n);\n"
           "__device__ int f(int n) { return n <= 0 ? 0 : g(n - 1) + 1; }\n"
-          "__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = f(p[0]); }\n" + main)
-    write("rec_b.c", "#include <cwua.h>\n__device__ int f(int n);\n__device__ int g(int n) { return f(n) * 2; }\n")
+          "__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = f(p[0]); }\n" + main)
+    write("rec_b.c", "#include <koi.h>\n__device__ int f(int n);\n__device__ int g(int n) { return f(n) * 2; }\n")
     ra, rb = obj("rec_a.c"), obj("rec_b.c")
     link_fails([ra, rb], "recursion across files", "rec_a.c:3:", "rec_b.c:3:")
     lib = os.path.join(work, "librec.a")
     sh(ar + [lib, rb], env=env)
     link_fails([ra, lib], "recursion across files", "rec_a.c:3:", "rec_b.c:3:")
     # An unused archive member is not checked: g is defined, but nothing reaches it.
-    write("ok_a.c", "#include <cwua.h>\n__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 1; }\n" + main)
+    write("ok_a.c", "#include <koi.h>\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 1; }\n" + main)
     sh([cc, obj("ok_a.c"), lib, "-o", os.path.join(work, "ok" + ext)], env=env)
 
     # The same (weak) device function defined differently in two files.
-    write("w_a.c", "#include <cwua.h>\n__device__ __attribute__((weak)) int pick(void) { return 1; }\n"
-          "__compute__ cw_workgroup_size(1, 1, 1) void ka(int *p) { p[0] = pick(); }\n" + main)
-    write("w_b.c", "#include <cwua.h>\n__device__ __attribute__((weak)) int pick(void) { return 2; }\n"
-          "__compute__ cw_workgroup_size(1, 1, 1) void kb(int *p) { p[0] = pick(); }\n")
+    write("w_a.c", "#include <koi.h>\n__device__ __attribute__((weak)) int pick(void) { return 1; }\n"
+          "__compute__ koi_workgroup_size(1, 1, 1) void ka(int *p) { p[0] = pick(); }\n" + main)
+    write("w_b.c", "#include <koi.h>\n__device__ __attribute__((weak)) int pick(void) { return 2; }\n"
+          "__compute__ koi_workgroup_size(1, 1, 1) void kb(int *p) { p[0] = pick(); }\n")
     link_fails([obj("w_a.c"), obj("w_b.c")], "device function 'pick' is defined differently", "w_a.c:2:", "w_b.c:2:")
 
     # A device function no object defines.
-    write("m_a.c", "#include <cwua.h>\n__device__ int nowhere(int x);\n"
-          "__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = nowhere(p[0]); }\n" + main)
+    write("m_a.c", "#include <koi.h>\n__device__ int nowhere(int x);\n"
+          "__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = nowhere(p[0]); }\n" + main)
     link_fails([obj("m_a.c")], "device function 'nowhere' is called here", "m_a.c:3:", "m_a.c:2:")
 
     # Shaders from two files drawn together with different varyings.
-    va = "typedef struct { cw_f32_4 pos __position__; cw_f32_2 uv; } VA;\n"
-    write("v_vs.c", "#include <cwua.h>\n" + va + "__vertex__ VA vs(void) {\n  VA o;\n"
-          "  o.pos = cw_f32_4_make(0, 0, 0, 1);\n  o.uv = cw_f32_2_make(0, 0);\n  return o;\n}\n")
+    va = "typedef struct { koi_f32_4 pos __position__; koi_f32_2 uv; } VA;\n"
+    write("v_vs.c", "#include <koi.h>\n" + va + "__vertex__ VA vs(void) {\n  VA o;\n"
+          "  o.pos = koi_f32_4_make(0, 0, 0, 1);\n  o.uv = koi_f32_2_make(0, 0);\n  return o;\n}\n")
     # main sees a different VA from the one vs was compiled with: C cannot tell.
-    write("v_main.c", "#include <cwua.h>\n"
-          "typedef struct { cw_f32_4 pos __position__; cw_f32_3 color; } VA;\n__vertex__ VA vs(void);\n"
-          "\n__fragment__ cw_f32_4 fs(VA in) { return cw_f32_4_make(in.color.x, 0, 0, 1); }\n"
+    write("v_main.c", "#include <koi.h>\n"
+          "typedef struct { koi_f32_4 pos __position__; koi_f32_3 color; } VA;\n__vertex__ VA vs(void);\n"
+          "\n__fragment__ koi_f32_4 fs(VA in) { return koi_f32_4_make(in.color.x, 0, 0, 1); }\n"
           "int main(void) {\n"
-          "  return cw_draw(vs, fs, cw_draw_config(.vertex_count = 3), (), ()) == CW_SUCCESS;\n}\n")
+          "  return koi_draw(vs, fs, koi_draw_config(.vertex_count = 3), (), ()) == KOI_SUCCESS;\n}\n")
     link_fails([obj("v_vs.c"), obj("v_main.c")], "vertex shader 'vs' and fragment shader 'fs' are drawn together",
                "v_main.c:7:", "v_vs.c:3:", "v_main.c:5:")
     print("PASS")
@@ -408,12 +408,12 @@ def cmd_linkcheck(a):
 def cmd_example(a):
     work = os.path.join(fresh(a.work), os.path.basename(a.example.rstrip("/")))
     shutil.copytree(a.example, work)
-    sh(["make", "-j4", "CC=" + os.path.join(a.bin, "cwuacc")], cwd=work)
+    sh(["make", "-j4", "CC=" + os.path.join(a.bin, "koicc")], cwd=work)
     sh(["make", "run"], cwd=work, env=adapter_env(dict(os.environ), a.adapter))
     print("PASS")
 
 
-SIMD_VARIANTS = {  # name -> (expected CW_SIMD, compiler, flags)
+SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
     "avx2": ("sse4.1+f16c", "clang", ["-march=x86-64-v3"]),
@@ -426,21 +426,21 @@ SIMD_VARIANTS = {  # name -> (expected CW_SIMD, compiler, flags)
 
 
 def cmd_header(a):
-    """cwua.h as a single header (M16): user code compiles cleanly under strict
-    flags, the implementation compiles without warnings (as cwuacc builds it,
+    """koi.h as a single header (M16): user code compiles cleanly under strict
+    flags, the implementation compiles without warnings (as koicc builds it,
     natively with Clang and gcc, and for wasm), and including the header twice
-    with CWUA_IMPLEMENTATION defines everything once."""
+    with KOI_IMPLEMENTATION defines everything once."""
     work = fresh(a.work)
     user = os.path.join(work, "user.c")
     with open(user, "w") as f:
-        f.write("#include <cwua.h>\n#include <cwua.h>\n"
-                "int main(void) { cw_f32_4 v = cw_f32_4_splat(1.0f); return (int)cw_f32_4_dot(v, v) - 4; }\n")
+        f.write("#include <koi.h>\n#include <koi.h>\n"
+                "int main(void) { koi_f32_4 v = koi_f32_4_splat(1.0f); return (int)koi_f32_4_dot(v, v) - 4; }\n")
     twice = os.path.join(work, "twice.c")
     with open(twice, "w") as f:
-        f.write("#define CWUA_IMPLEMENTATION\n#include <cwua.h>\n#include <cwua.h>\n")
+        f.write("#define KOI_IMPLEMENTATION\n#include <koi.h>\n#include <koi.h>\n")
     inc = ["-I" + a.include, "-idirafter", a.webgpu_include]
-    impl = ["-std=gnu11", "-D_GNU_SOURCE", "-DCWUA_IMPLEMENTATION", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
-            "-Werror", "-x", "c", "-c", "/dev/null", "-include", os.path.join(a.include, "cwua.h")]
+    impl = ["-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
+            "-Werror", "-x", "c", "-c", "/dev/null", "-include", os.path.join(a.include, "koi.h")]
     clang = os.path.join(a.llvm, "bin", "clang")
     compilers = [clang] + (["gcc"] if shutil.which("gcc") else [])
     for cc in compilers:
@@ -455,13 +455,13 @@ def cmd_header(a):
 
 
 def cmd_simd(a):
-    """cwua.h's vector math with SIMD against plain C, bit for bit (M15):
+    """koi.h's vector math with SIMD against plain C, bit for bit (M15):
     tests/simd built for one variant (--variant), run natively, under qemu or
-    in node. --include is the directory holding cwua.h (the source tree)."""
+    in node. --include is the directory holding koi.h (the source tree)."""
     expect, cc_kind, flags = SIMD_VARIANTS[a.variant]
     work = fresh(a.work)
     src = os.path.join(a.include, "tests", "simd")
-    # WebGPU headers for ops.c (cwua.h): Dawn's, or emdawnwebgpu's under Emscripten
+    # WebGPU headers for ops.c (koi.h): Dawn's, or emdawnwebgpu's under Emscripten
     webgpu = ["--use-port=emdawnwebgpu"] if cc_kind == "emcc" else ["-idirafter", a.webgpu_include]
     flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fwrapv",
              "-I" + a.include] + flags
@@ -487,7 +487,7 @@ def cmd_simd(a):
         exe += ".js"
         run = [glob.glob(os.path.join(a.emsdk, "node", "*", "bin", "node"))[0]]
     objs = []
-    for name, extra in (("simd_ops", []), ("scalar_ops", ["-DCW_NO_SIMD"])):
+    for name, extra in (("simd_ops", []), ("scalar_ops", ["-DKOI_NO_SIMD"])):
         o = os.path.join(work, name + ".o")
         sh(cc + flags + webgpu + extra + ["-DOPS=" + name, "-c", os.path.join(src, "ops.c"), "-o", o])
         objs.append(o)

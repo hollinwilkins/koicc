@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates the math-tables region of cwua.h: constants and polynomial tables
+"""Generates the math-tables region of koi.h: constants and polynomial tables
 for the math functions, computed with Python's Decimal at 120 digits. Needs
 no packages. Run: tools/gen-math-tables.py (rewrites the region in place)
 
@@ -176,8 +176,8 @@ def main():
     w("/* Tables for the math functions. */")
     n = 12
     w(f"/* 2/pi in 24-bit pieces: 2/pi = sum c[j] * 2^(-24 (j + 1)). */")
-    w(f"#define CW__TWO_OVER_PI_N {n}")
-    w("static const float cw__two_over_pi[CW__TWO_OVER_PI_N] CW__UNUSED = {")
+    w(f"#define KOI__TWO_OVER_PI_N {n}")
+    w("static const float koi__two_over_pi[KOI__TWO_OVER_PI_N] KOI__UNUSED = {")
     ch = two_over_pi_chunks(n)
     for i in range(0, n, 4):
         w("  " + ", ".join(f"{c}.0f" for c in ch[i:i + 4]) + ",")
@@ -186,11 +186,11 @@ def main():
     rows = erfc_table()
     w("/* erfc(x) = exp(-x^2) * g(x); g as Taylor polynomials in (x - mid) on")
     w(f" * intervals of width {ERFC_W} from {ERFC_LO}, highest power first. */")
-    w(f"#define CW__ERFC_LO {ERFC_LO}f")
-    w(f"#define CW__ERFC_W {ERFC_W}f")
-    w(f"#define CW__ERFC_N {len(rows)}")
-    w(f"#define CW__ERFC_DEG {ERFC_DEG}")
-    w(f"static const float cw__erfc_g[CW__ERFC_N * (CW__ERFC_DEG + 1)] CW__UNUSED = {{")
+    w(f"#define KOI__ERFC_LO {ERFC_LO}f")
+    w(f"#define KOI__ERFC_W {ERFC_W}f")
+    w(f"#define KOI__ERFC_N {len(rows)}")
+    w(f"#define KOI__ERFC_DEG {ERFC_DEG}")
+    w(f"static const float koi__erfc_g[KOI__ERFC_N * (KOI__ERFC_DEG + 1)] KOI__UNUSED = {{")
     for r in rows:
         w("  " + ", ".join(flit(c) for c in reversed(r)) + ",")
     w("};")
@@ -198,20 +198,20 @@ def main():
 
     def poly(name, cs, comment):
         w(f"/* {comment} Highest power first. */")
-        w(f"static const float {name}[{len(cs)}] CW__UNUSED = {{")
+        w(f"static const float {name}[{len(cs)}] KOI__UNUSED = {{")
         rc = list(reversed(cs))
         for i in range(0, len(rc), 4):
             w("  " + ", ".join(flit(c) for c in rc[i:i + 4]) + ",")
         w("};")
         w("")
 
-    poly("cw__tgamma_1_2", cheb_fit(lambda x: lgamma(x).exp(), 1, 2, 12),
+    poly("koi__tgamma_1_2", cheb_fit(lambda x: lgamma(x).exp(), 1, 2, 12),
          "tgamma(x) on [1, 2], in powers of (x - 1.5).")
-    poly("cw__lgr_05_1", cheb_fit(lgr, "0.5", 1, 12),
+    poly("koi__lgr_05_1", cheb_fit(lgr, "0.5", 1, 12),
          "lgamma(x) / ((x - 1)(x - 2)) on [0.5, 1], in powers of (x - 0.75).")
-    poly("cw__lgr_1_2", cheb_fit(lgr, 1, 2, 12),
+    poly("koi__lgr_1_2", cheb_fit(lgr, 1, 2, 12),
          "lgamma(x) / ((x - 1)(x - 2)) on [1, 2], in powers of (x - 1.5).")
-    poly("cw__lgr_2_3", cheb_fit(lgr, 2, 3, 10),
+    poly("koi__lgr_2_3", cheb_fit(lgr, 2, 3, 10),
          "lgamma(x) / ((x - 1)(x - 2)) on [2, 3], in powers of (x - 2.5).")
     # Taylor series, highest power first.
     tanh = []  # tanh x = sum_{n>=1} 2^2n (2^2n - 1) B_2n x^(2n-1) / (2n)!
@@ -219,10 +219,10 @@ def main():
     for n in range(1, 14):
         b = BERN[2 * n]
         tanh.append(Fraction(2 ** (2 * n) * (2 ** (2 * n) - 1)) * b / factorial(2 * n))
-    poly("cw__tanh_series", [D(c.numerator) / D(c.denominator) for c in tanh],
+    poly("koi__tanh_series", [D(c.numerator) / D(c.denominator) for c in tanh],
          "tanh(x) = x * P(x^2) for |x| < 0.55: coefficients of P.")
     asin = [Fraction(comb(2 * n, n), 4 ** n * (2 * n + 1)) for n in range(1, 14)]
-    poly("cw__asin_series", [D(c.numerator) / D(c.denominator) for c in asin],
+    poly("koi__asin_series", [D(c.numerator) / D(c.denominator) for c in asin],
          "asin(x) = x + x^3 * P(x^2) for |x| <= 0.5: coefficients of P.")
     # Constants as float-float pairs (hi = nearest float, lo = rest).
     w("/* Constants: _H is the nearest float, _L the rest. */")
@@ -231,13 +231,13 @@ def main():
               ("LNPI", PI.ln()), ("INVSQRTPI2", 2 / PI.sqrt())]
     for name, v in consts:
         h = f32(v)
-        w(f"#define CW__{name}_H {flit(h)}")
-        w(f"#define CW__{name}_L {flit(v - D(h))}")
+        w(f"#define KOI__{name}_H {flit(h)}")
+        w(f"#define KOI__{name}_L {flit(v - D(h))}")
     # ln2 with 15 significant bits, so k * hi is exact for |k| < 512.
     ln2 = D(2).ln()
     hi = D(int(ln2 * 2 ** 15)) / 2 ** 15
-    w(f"#define CW__LN2_EXP_H {flit(hi)} /* 15 bits: k * this is exact */")
-    w(f"#define CW__LN2_EXP_L {flit(ln2 - hi)}")
+    w(f"#define KOI__LN2_EXP_H {flit(hi)} /* 15 bits: k * this is exact */")
+    w(f"#define KOI__LN2_EXP_L {flit(ln2 - hi)}")
     w("")
     from region import write_region
     write_region("math-tables", "\n".join(out))

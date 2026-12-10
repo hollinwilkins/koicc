@@ -5,7 +5,7 @@ fn saxpy_mad(a: f32, x: f32, y: f32) -> f32 {
 }
 
 fn main() {
-  let i = $cw_global_id.x;
+  let i = $koi_global_id.x;
   if (i < $n) {
     $y[i] = saxpy_mad($a, $x[i], $y[i]);
   }

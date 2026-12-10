@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Generates the graphics region of cwua.h: texture and sampler types and their
+"""Generates the graphics region of koi.h: texture and sampler types and their
 device functions, derivatives, and the vertex attribute formats.
 
 Like tools/gen-vec.py, each device function is a declaration carrying a
-"cw_intrinsic:<wgsl>" annotation for the device pass, and a static inline
+"koi_intrinsic:<wgsl>" annotation for the device pass, and a static inline
 host version (textures cannot be read on the host: those return zero) so
 that device-only bodies still compile into the host program.
-Run: tools/gen-graphics.py (rewrites the region of cwua.h in place)
+Run: tools/gen-graphics.py (rewrites the region of koi.h in place)
 """
 
 out = []
@@ -42,15 +42,15 @@ CHAN = {"": ("f32", "float", "f32"), "i": ("i32", "int", "i32"), "u": ("u32", "u
 
 
 def fvec(n):
-    return "float" if n == 1 else f"cw_f32_{n}"
+    return "float" if n == 1 else f"koi_f32_{n}"
 
 
 def ivec(n):
-    return "int" if n == 1 else f"cw_i32_{n}"
+    return "int" if n == 1 else f"koi_i32_{n}"
 
 
 def uvec(n):
-    return "unsigned" if n == 1 else f"cw_u32_{n}"
+    return "unsigned" if n == 1 else f"koi_u32_{n}"
 
 
 fns = []  # (ret, name, [(type, name)], wgsl)
@@ -62,27 +62,27 @@ def fn(ret, name, params, wgsl):
 
 def sampled_fns(pfx, kind, info):
     stem, dim, arr, cube, ms = info
-    T = f"cw_{pfx}{kind}"
+    T = f"koi_{pfx}{kind}"
     s, cs, vs = CHAN[pfx]
-    ret4 = f"cw_{vs}_4"
-    fc = [("float" if dim == 1 else f"cw_f32_{dim}", "coords")]
-    ic = [("int" if dim == 1 else f"cw_i32_{dim}", "coords")]
+    ret4 = f"koi_{vs}_4"
+    fc = [("float" if dim == 1 else f"koi_f32_{dim}", "coords")]
+    ic = [("int" if dim == 1 else f"koi_i32_{dim}", "coords")]
     lay = [("int", "layer")] if arr else []
     la = ", $3" if arr else ""
     n = 3 + (1 if arr else 0)  # index of the argument after coords[, layer]
     if not ms:
         if pfx == "":  # filtering is only possible on float textures
-            fn(ret4, f"{T}_sample", [(T, "t"), ("cw_sampler", "s")] + fc + lay, f"textureSample($0, $1, $2{la})")
+            fn(ret4, f"{T}_sample", [(T, "t"), ("koi_sampler", "s")] + fc + lay, f"textureSample($0, $1, $2{la})")
             if dim > 1:
-                fn(ret4, f"{T}_sample_bias", [(T, "t"), ("cw_sampler", "s")] + fc + lay + [("float", "bias")],
+                fn(ret4, f"{T}_sample_bias", [(T, "t"), ("koi_sampler", "s")] + fc + lay + [("float", "bias")],
                    f"textureSampleBias($0, $1, $2{la}, ${n})")
                 fn(ret4, f"{T}_sample_grad",
-                   [(T, "t"), ("cw_sampler", "s")] + fc + lay + [(fc[0][0], "ddx"), (fc[0][0], "ddy")],
+                   [(T, "t"), ("koi_sampler", "s")] + fc + lay + [(fc[0][0], "ddx"), (fc[0][0], "ddy")],
                    f"textureSampleGrad($0, $1, $2{la}, ${n}, ${n + 1})")
-                fn(ret4, f"{T}_sample_level", [(T, "t"), ("cw_sampler", "s")] + fc + lay + [("float", "level")],
+                fn(ret4, f"{T}_sample_level", [(T, "t"), ("koi_sampler", "s")] + fc + lay + [("float", "level")],
                    f"textureSampleLevel($0, $1, $2{la}, ${n})")
         if dim == 2 or cube:
-            fn(ret4, f"{T}_gather", [(T, "t"), ("cw_sampler", "s")] + fc + lay + [("int", "component")],
+            fn(ret4, f"{T}_gather", [(T, "t"), ("koi_sampler", "s")] + fc + lay + [("int", "component")],
                f"textureGather(${n}, $0, $1, $2{la})")
         if not cube:
             fn(ret4, f"{T}_load", [(T, "t")] + ic + lay + [("int", "level")],
@@ -96,50 +96,50 @@ def sampled_fns(pfx, kind, info):
             fn("unsigned", f"{T}_num_layers", [(T, "t")], "textureNumLayers($0)")
     else:
         fn(ret4, f"{T}_load", [(T, "t")] + ic + [("int", "sample")], "textureLoad($0, $1, $2)")
-        fn("cw_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
+        fn("koi_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
         fn("unsigned", f"{T}_num_samples", [(T, "t")], "textureNumSamples($0)")
 
 
 def depth_fns(kind, info):
     stem, dim, arr, cube, ms = info
-    T = f"cw_{kind}"
-    fc = [(f"cw_f32_{dim}", "coords")]
-    ic = [(f"cw_i32_{dim}", "coords")]
+    T = f"koi_{kind}"
+    fc = [(f"koi_f32_{dim}", "coords")]
+    ic = [(f"koi_i32_{dim}", "coords")]
     lay = [("int", "layer")] if arr else []
     la = ", $3" if arr else ""
     n = 3 + (1 if arr else 0)
     if not ms:
-        fn("float", f"{T}_sample", [(T, "t"), ("cw_sampler", "s")] + fc + lay, f"textureSample($0, $1, $2{la})")
-        fn("float", f"{T}_sample_level", [(T, "t"), ("cw_sampler", "s")] + fc + lay + [("int", "level")],
+        fn("float", f"{T}_sample", [(T, "t"), ("koi_sampler", "s")] + fc + lay, f"textureSample($0, $1, $2{la})")
+        fn("float", f"{T}_sample_level", [(T, "t"), ("koi_sampler", "s")] + fc + lay + [("int", "level")],
            f"textureSampleLevel($0, $1, $2{la}, ${n})")
-        fn("float", f"{T}_sample_compare", [(T, "t"), ("cw_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
+        fn("float", f"{T}_sample_compare", [(T, "t"), ("koi_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
            f"textureSampleCompare($0, $1, $2{la}, ${n})")
         fn("float", f"{T}_sample_compare_level",
-           [(T, "t"), ("cw_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
+           [(T, "t"), ("koi_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
            f"textureSampleCompareLevel($0, $1, $2{la}, ${n})")
-        fn("cw_f32_4", f"{T}_gather", [(T, "t"), ("cw_sampler", "s")] + fc + lay, f"textureGather($0, $1, $2{la})")
-        fn("cw_f32_4", f"{T}_gather_compare", [(T, "t"), ("cw_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
+        fn("koi_f32_4", f"{T}_gather", [(T, "t"), ("koi_sampler", "s")] + fc + lay, f"textureGather($0, $1, $2{la})")
+        fn("koi_f32_4", f"{T}_gather_compare", [(T, "t"), ("koi_sampler_comparison", "s")] + fc + lay + [("float", "ref")],
            f"textureGatherCompare($0, $1, $2{la}, ${n})")
         if not cube:
             fn("float", f"{T}_load", [(T, "t")] + ic + lay + [("int", "level")],
                f"textureLoad($0, $1{', $2' if arr else ''}, ${2 + (1 if arr else 0)})")
-        fn("cw_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
-        fn("cw_u32_2", f"{T}_dimensions_level", [(T, "t"), ("int", "level")], "textureDimensions($0, $1)")
+        fn("koi_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
+        fn("koi_u32_2", f"{T}_dimensions_level", [(T, "t"), ("int", "level")], "textureDimensions($0, $1)")
         fn("unsigned", f"{T}_num_levels", [(T, "t")], "textureNumLevels($0)")
         if arr:
             fn("unsigned", f"{T}_num_layers", [(T, "t")], "textureNumLayers($0)")
     else:
         fn("float", f"{T}_load", [(T, "t")] + ic + [("int", "sample")], "textureLoad($0, $1, $2)")
-        fn("cw_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
+        fn("koi_u32_2", f"{T}_dimensions", [(T, "t")], "textureDimensions($0)")
         fn("unsigned", f"{T}_num_samples", [(T, "t")], "textureNumSamples($0)")
 
 
 def storage_fns(pfx, kind, info):
     stem, dim, arr = info
-    T = f"cw_{pfx}{kind}"
+    T = f"koi_{pfx}{kind}"
     s, cs, vs = CHAN[pfx]
-    ret4 = f"cw_{vs}_4"
-    ic = [("int" if dim == 1 else f"cw_i32_{dim}", "coords")]
+    ret4 = f"koi_{vs}_4"
+    ic = [("int" if dim == 1 else f"koi_i32_{dim}", "coords")]
     lay = [("int", "layer")] if arr else []
     fn(ret4, f"{T}_load", [(T, "t")] + ic + lay, f"textureLoad($0, $1{', $2' if arr else ''})")
     fn("void", f"{T}_store", [(T, "t")] + ic + lay + [(ret4, "value")],
@@ -163,8 +163,8 @@ for op, wg in [("dpdx", "dpdx"), ("dpdy", "dpdy"), ("fwidth", "fwidth"), ("dpdx_
                ("dpdy_coarse", "dpdyCoarse"), ("fwidth_coarse", "fwidthCoarse"), ("dpdx_fine", "dpdxFine"),
                ("dpdy_fine", "dpdyFine"), ("fwidth_fine", "fwidthFine")]:
     for t in ["f32", "f32_2", "f32_3", "f32_4"]:
-        ct = "float" if t == "f32" else f"cw_{t}"
-        fn(ct, f"cw_{t}_{op}", [(ct, "v")], f"{wg}($0)")
+        ct = "float" if t == "f32" else f"koi_{t}"
+        fn(ct, f"koi_{t}_{op}", [(ct, "v")], f"{wg}($0)")
 
 # ------------------------------------------------------------------ packed formats
 # Wrappers usable anywhere (buffers, attribute records), read with _unpack.
@@ -185,7 +185,7 @@ WRAP = [
      " vec4<u32>(1u, 1024u, 1048576u, 1073741824u))", 4),
 ]
 
-# Every WebGPU vertex format, for cw_vertex_field(fmt): device read type,
+# Every WebGPU vertex format, for koi_vertex_field(fmt): device read type,
 # host storage type (definition or existing type), host size, host align.
 VFMT = []
 
@@ -196,30 +196,30 @@ def vf(name, read, store, size, align):
 
 for sgn, sc, cv in [("uint", "unsigned char", "u32"), ("sint", "signed char", "i32")]:
     vf(f"{sgn}8", "unsigned" if sgn == "uint" else "int", sc, 1, 1)
-    vf(f"{sgn}8x2", f"cw_{cv}_2", f"{sc} v[2]", 2, 2)
-    vf(f"{sgn}8x4", f"cw_{cv}_4", f"{sc} v[4]", 4, 4)
+    vf(f"{sgn}8x2", f"koi_{cv}_2", f"{sc} v[2]", 2, 2)
+    vf(f"{sgn}8x4", f"koi_{cv}_4", f"{sc} v[4]", 4, 4)
 for sgn, sc in [("unorm", "unsigned char"), ("snorm", "signed char")]:
     vf(f"{sgn}8", "float", sc, 1, 1)
-    vf(f"{sgn}8x2", "cw_f32_2", f"{sc} v[2]", 2, 2)
-    vf(f"{sgn}8x4", "cw_f32_4", f"{sc} v[4]", 4, 4)
+    vf(f"{sgn}8x2", "koi_f32_2", f"{sc} v[2]", 2, 2)
+    vf(f"{sgn}8x4", "koi_f32_4", f"{sc} v[4]", 4, 4)
 for sgn, sc, cv in [("uint", "unsigned short", "u32"), ("sint", "short", "i32")]:
     vf(f"{sgn}16", "unsigned" if sgn == "uint" else "int", sc, 2, 2)
-    vf(f"{sgn}16x2", f"cw_{cv}_2", f"{sc} v[2]", 4, 4)
-    vf(f"{sgn}16x4", f"cw_{cv}_4", f"{sc} v[4]", 8, 4)
+    vf(f"{sgn}16x2", f"koi_{cv}_2", f"{sc} v[2]", 4, 4)
+    vf(f"{sgn}16x4", f"koi_{cv}_4", f"{sc} v[4]", 8, 4)
 for sgn, sc in [("unorm", "unsigned short"), ("snorm", "short")]:
     vf(f"{sgn}16", "float", sc, 2, 2)
-    vf(f"{sgn}16x2", "cw_f32_2", f"{sc} v[2]", 4, 4)
-    vf(f"{sgn}16x4", "cw_f32_4", f"{sc} v[4]", 8, 4)
-vf("float16", "float", "cw_f16", 2, 2)
-vf("float16x2", "cw_f32_2", "cw_f16 v[2]", 4, 4)
-vf("float16x4", "cw_f32_4", "cw_f16 v[4]", 8, 4)
+    vf(f"{sgn}16x2", "koi_f32_2", f"{sc} v[2]", 4, 4)
+    vf(f"{sgn}16x4", "koi_f32_4", f"{sc} v[4]", 8, 4)
+vf("float16", "float", "koi_f16", 2, 2)
+vf("float16x2", "koi_f32_2", "koi_f16 v[2]", 4, 4)
+vf("float16x4", "koi_f32_4", "koi_f16 v[4]", 8, 4)
 for sgn, sc, cv in [("float32", "float", "f32"), ("uint32", "unsigned", "u32"), ("sint32", "int", "i32")]:
     vf(sgn, sc, sc, 4, 4)
     for n in (2, 3, 4):
-        vf(f"{sgn}x{n}", f"cw_{cv}_{n}", f"{sc} v[{n}]", 4 * n, 4)
-vf("unorm10_10_10_2", "cw_f32_4", "unsigned", 4, 4)
-vf("unorm8x4_bgra", "cw_f32_4", "unsigned char v[4]", 4, 4)
-vf("snorm10_10_10_2", "cw_f32_4", "unsigned", 4, 4)
+        vf(f"{sgn}x{n}", f"koi_{cv}_{n}", f"{sc} v[{n}]", 4 * n, 4)
+vf("unorm10_10_10_2", "koi_f32_4", "unsigned", 4, 4)
+vf("unorm8x4_bgra", "koi_f32_4", "unsigned char v[4]", 4, 4)
+vf("snorm10_10_10_2", "koi_f32_4", "unsigned", 4, 4)
 
 # ------------------------------------------------------------------ output
 w("""/*
@@ -232,46 +232,46 @@ w("""/*
  *   cannot be stored, copied into variables or have their address taken.
  *   A parameter's WGSL type comes from an attribute on a raw WebGPU type:
  *
- *     cw_texture_type(dim, sample) WGPUTextureView t
+ *     koi_texture_type(dim, sample) WGPUTextureView t
  *         dim: 1d, 2d, 2d_array, cube, cube_array, 3d or 2d_ms;
  *         sample: f32, i32, u32 or depth (WGSL texture_*<f32>,
  *         texture_depth_*, ...)
- *     cw_storage_texture_type(dim, format[, access]) WGPUTextureView t
+ *     koi_storage_texture_type(dim, format[, access]) WGPUTextureView t
  *         dim: 1d, 2d, 2d_array or 3d; format: a storage texel format such
  *         as rgba8unorm; access: read, write or read_write, inferred from
  *         the uses (_load, _store) when left out
- *     cw_sampler_type(filtering | nonfiltering | comparison) WGPUSampler s
+ *     koi_sampler_type(filtering | nonfiltering | comparison) WGPUSampler s
  *         a WGPUSampler without the attribute is a filtering sampler
  *
  *   or from one of the shorthands below, each the raw type with the
  *   matching attribute (one function can mix both spellings):
  *
- *   cw_texture1d, cw_texture2d, cw_texture2d_array, cw_texture3d,
- *   cw_texture_cube, cw_texture_cube_array, cw_texture2d_ms
- *       float textures (texture_*<f32>); cw_itexture2d etc. are int
- *       textures and cw_utexture2d etc. unsigned ones (load only)
- *   cw_depth_texture2d, _2d_array, _cube, _cube_array, _2d_ms
+ *   koi_texture1d, koi_texture2d, koi_texture2d_array, koi_texture3d,
+ *   koi_texture_cube, koi_texture_cube_array, koi_texture2d_ms
+ *       float textures (texture_*<f32>); koi_itexture2d etc. are int
+ *       textures and koi_utexture2d etc. unsigned ones (load only)
+ *   koi_depth_texture2d, _2d_array, _cube, _cube_array, _2d_ms
  *       depth textures
- *   cw_storage_texture1d, _2d, _2d_array, _3d (and cw_istorage_...,
- *   cw_ustorage_...)
+ *   koi_storage_texture1d, _2d, _2d_array, _3d (and koi_istorage_...,
+ *   koi_ustorage_...)
  *       storage textures. The parameter names its texel format:
- *         __texture_format__(rgba8unorm) cw_storage_texture2d out
+ *         __texture_format__(rgba8unorm) koi_storage_texture2d out
  *       Read or write access is inferred from the use (_load, _store).
- *   cw_sampler, cw_sampler_nonfiltering, cw_sampler_comparison
+ *   koi_sampler, koi_sampler_nonfiltering, koi_sampler_comparison
  *
  *   A float texture binds as filterable when it is sampled with a filtering
  *   sampler, and as unfilterable float (which also takes formats such as
  *   r32float) when it is only loaded or sampled with a non-filtering one. A
  *   sampler used with a depth texture binds as non-filtering. In a
- *   cw_wgsl_file function, which can't be inspected, float textures are
+ *   koi_wgsl_file function, which can't be inspected, float textures are
  *   filterable when the function has a filtering sampler.
  *
  *   The runtime can't check a raw view against its parameter: a mismatch is
- *   a WebGPU validation error (CWUA_VALIDATE=1 names the parameter). Views
- *   of a cw_texture (cwua.h) are checked, and the view of the shape the
+ *   a WebGPU validation error (KOI_VALIDATE=1 names the parameter). Views
+ *   of a koi_texture (koi.h) are checked, and the view of the shape the
  *   parameter needs is bound for them.
  *
- * Functions are cw_<texture type>_<op>, with WGSL's semantics:
+ * Functions are koi_<texture type>_<op>, with WGSL's semantics:
  *   _sample(t, s, coords[, layer])     filtered read (float textures; needs
  *                                       uniform control flow, see below)
  *   _sample_bias, _sample_grad, _sample_level, _gather(..., component)
@@ -283,38 +283,38 @@ w("""/*
  * _load and _store. _sample and _sample_bias compute derivatives, so WGSL
  * requires them in uniform control flow; use _sample_level elsewhere.
  *
- * Derivatives (fragment shaders): cw_dpdx(v), cw_dpdy(v), cw_fwidth(v)
- * and their _coarse and _fine variants, for float and cw_f32_2/3/4; also
- * as cw_<type>_<op>. cw_discard() ends the fragment invocation without
+ * Derivatives (fragment shaders): koi_dpdx(v), koi_dpdy(v), koi_fwidth(v)
+ * and their _coarse and _fine variants, for float and koi_f32_2/3/4; also
+ * as koi_<type>_<op>. koi_discard() ends the fragment invocation without
  * writing.
  *
  * Vertex formats
- *   A field of a vertex attribute record (see cwua.h) has the vertex format
- *   of its type: float, int, unsigned and their vectors (32-bit), cw_f16_2/4
+ *   A field of a vertex attribute record (see koi.h) has the vertex format
+ *   of its type: float, int, unsigned and their vectors (32-bit), koi_f16_2/4
  *   (float16x2/x4), matrices (one attribute per column), and the 32-bit
  *   packed types (uint32). Other formats come two ways:
  *
- *   cw_vertex_field(unorm8x4) color;
- *       4 bytes (the storage type cw_vertex_unorm8x4, a struct holding
+ *   koi_vertex_field(unorm8x4) color;
+ *       4 bytes (the storage type koi_vertex_unorm8x4, a struct holding
  *       unsigned char v[4]), read in the shader with
- *       cw_vertex_unpack(v->color): a cw_f32_4 converted by the GPU.
+ *       koi_vertex_unpack(v->color): a koi_f32_4 converted by the GPU.
  *       Every WebGPU vertex format is available. A struct with such fields
  *       can only be used as a vertex attribute record in device code.
- *   cw_unorm8x4 color;   (also snorm8x4, unorm16x2/x4, snorm16x2/x4,
+ *   koi_unorm8x4 color;   (also snorm8x4, unorm16x2/x4, snorm16x2/x4,
  *                           unorm10_10_10_2)
  *       a packed value usable anywhere, buffers included, converted with
- *       cw_unorm8x4_unpack(p) and cw_unorm8x4_pack(v) (WGSL's
+ *       koi_unorm8x4_unpack(p) and koi_unorm8x4_pack(v) (WGSL's
  *       unpack4x8unorm and friends on the device, the same math on the host).
  */
 /* ------------------------------------------------------------- handles */
-typedef WGPUSampler cw_sampler, cw_sampler_nonfiltering, cw_sampler_comparison;
+typedef WGPUSampler koi_sampler, koi_sampler_nonfiltering, koi_sampler_comparison;
 """)
 kinds = []
 for pfx in ["", "i", "u"]:
-    kinds += [f"cw_{pfx}{k}" for k in SAMPLED]
-kinds += [f"cw_{k}" for k in DEPTH]
+    kinds += [f"koi_{pfx}{k}" for k in SAMPLED]
+kinds += [f"koi_{k}" for k in DEPTH]
 for pfx in ["", "i", "u"]:
-    kinds += [f"cw_{pfx}{k}" for k in STORAGE]
+    kinds += [f"koi_{pfx}{k}" for k in STORAGE]
 for i in range(0, len(kinds), 4):
     w("typedef WGPUTextureView " + ", ".join(kinds[i:i + 4]) + ";")
 
@@ -331,10 +331,10 @@ def zero(t):
 
 
 def emit_fns(lst):
-    w("#ifdef __CW_DEVICE__")
+    w("#ifdef __KOI_DEVICE__")
     for ret, name, params, wgsl in lst:
         ps = ", ".join(f"{t} {n}" for t, n in params)
-        w(f'CW__INTRINSIC("{wgsl}") {ret} {name}({ps});')
+        w(f'KOI__INTRINSIC("{wgsl}") {ret} {name}({ps});')
     w("#else")
     for ret, name, params, wgsl in lst:
         ps = ", ".join(f"{t} {n}" for t, n in params)
@@ -353,104 +353,104 @@ def emit_fns(lst):
 emit_fns(fns)
 
 w("""
-#define CW__DERIV(op, v) _Generic((v), float: cw_f32_##op, cw_f32_2: cw_f32_2_##op, \\
-                                    cw_f32_3: cw_f32_3_##op, cw_f32_4: cw_f32_4_##op)(v)""")
+#define KOI__DERIV(op, v) _Generic((v), float: koi_f32_##op, koi_f32_2: koi_f32_2_##op, \\
+                                    koi_f32_3: koi_f32_3_##op, koi_f32_4: koi_f32_4_##op)(v)""")
 for op in ["dpdx", "dpdy", "fwidth", "dpdx_coarse", "dpdy_coarse", "fwidth_coarse", "dpdx_fine", "dpdy_fine",
            "fwidth_fine"]:
-    w(f"#define cw_{op}(v) CW__DERIV({op}, v)")
+    w(f"#define koi_{op}(v) KOI__DERIV({op}, v)")
 w("""
-#ifdef __CW_DEVICE__
-CW__INTRINSIC("discard") void cw_discard(void);
+#ifdef __KOI_DEVICE__
+KOI__INTRINSIC("discard") void koi_discard(void);
 #else
-static inline void cw_discard(void) {}
+static inline void koi_discard(void) {}
 #endif
 
 /* ------------------------------------------------------------- packed formats */""")
 for name, words, unp, pk, n in WRAP:
-    T = f"cw_{name}"
-    V = f"cw_f32_{n}"
+    T = f"koi_{name}"
+    V = f"koi_f32_{n}"
     if words == 1:
         w(f"typedef struct {T} {{ unsigned bits; }} {T};")
     else:
         w(f"typedef struct {T} {{ _Alignas(8) unsigned bits[2]; }} {T};")
-w("#ifdef __CW_DEVICE__")
+w("#ifdef __KOI_DEVICE__")
 for name, words, unp, pk, n in WRAP:
-    T = f"cw_{name}"
-    V = f"cw_f32_{n}"
-    w(f'CW__INTRINSIC("{unp}") {V} {T}_unpack({T} p);')
-    w(f'CW__INTRINSIC("{pk}") {T} {T}_pack({V} v);')
+    T = f"koi_{name}"
+    V = f"koi_f32_{n}"
+    w(f'KOI__INTRINSIC("{unp}") {V} {T}_unpack({T} p);')
+    w(f'KOI__INTRINSIC("{pk}") {T} {T}_pack({V} v);')
 w("#else")
-w("""static inline float cw__clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+w("""static inline float koi__clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 /* WGSL pack rounding: floor(0.5 + x) after scaling. */
-static inline unsigned cw__packn(float x, float lo, float scale, unsigned mask) {
-  float y = cw__clampf(x, lo, 1.0f) * scale;
+static inline unsigned koi__packn(float x, float lo, float scale, unsigned mask) {
+  float y = koi__clampf(x, lo, 1.0f) * scale;
   return (unsigned)(int)floorf(0.5f + y) & mask;
 }
-static inline float cw__unpacks(unsigned bits, unsigned width, float scale) {
+static inline float koi__unpacks(unsigned bits, unsigned width, float scale) {
   int v = (int)(bits << (32 - width)) >> (32 - width);
   float f = (float)v / scale;
   return f < -1.0f ? -1.0f : f;
 }""")
 for name, words, unp, pk, n in WRAP:
-    T = f"cw_{name}"
-    V = f"cw_f32_{n}"
+    T = f"koi_{name}"
+    V = f"koi_f32_{n}"
     if name in ("unorm8x4", "snorm8x4"):
         s = name.startswith("s")
         comps = []
         for i, c in enumerate("xyzw"):
-            comps.append(f"cw__unpacks(p.bits >> {8 * i}, 8, 127.0f)" if s else f"(float)((p.bits >> {8 * i}) & 0xffu) / 255.0f")
+            comps.append(f"koi__unpacks(p.bits >> {8 * i}, 8, 127.0f)" if s else f"(float)((p.bits >> {8 * i}) & 0xffu) / 255.0f")
         w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{{', '.join(comps)}}}; return r; }}")
         lo, sc = ("-1.0f", "127.0f") if s else ("0.0f", "255.0f")
-        parts = " | ".join(f"(cw__packn(v.{c}, {lo}, {sc}, 0xffu) << {8 * i})" for i, c in enumerate("xyzw"))
+        parts = " | ".join(f"(koi__packn(v.{c}, {lo}, {sc}, 0xffu) << {8 * i})" for i, c in enumerate("xyzw"))
         w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{{parts}}}; return r; }}")
     elif name in ("unorm16x2", "snorm16x2"):
         s = name.startswith("s")
-        comps = [f"cw__unpacks(p.bits >> {16 * i}, 16, 32767.0f)" if s else f"(float)((p.bits >> {16 * i}) & 0xffffu) / 65535.0f"
+        comps = [f"koi__unpacks(p.bits >> {16 * i}, 16, 32767.0f)" if s else f"(float)((p.bits >> {16 * i}) & 0xffffu) / 65535.0f"
                  for i in range(2)]
         w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{{', '.join(comps)}}}; return r; }}")
         lo, sc = ("-1.0f", "32767.0f") if s else ("0.0f", "65535.0f")
-        parts = " | ".join(f"(cw__packn(v.{c}, {lo}, {sc}, 0xffffu) << {16 * i})" for i, c in enumerate("xy"))
+        parts = " | ".join(f"(koi__packn(v.{c}, {lo}, {sc}, 0xffffu) << {16 * i})" for i, c in enumerate("xy"))
         w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{{parts}}}; return r; }}")
     elif name in ("unorm16x4", "snorm16x4"):
         s = name.startswith("s")
         comps = []
         for i in range(4):
             word, sh = i // 2, 16 * (i % 2)
-            comps.append(f"cw__unpacks(p.bits[{word}] >> {sh}, 16, 32767.0f)" if s
+            comps.append(f"koi__unpacks(p.bits[{word}] >> {sh}, 16, 32767.0f)" if s
                          else f"(float)((p.bits[{word}] >> {sh}) & 0xffffu) / 65535.0f")
         w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{{', '.join(comps)}}}; return r; }}")
         lo, sc = ("-1.0f", "32767.0f") if s else ("0.0f", "65535.0f")
-        p0 = f"(cw__packn(v.x, {lo}, {sc}, 0xffffu) | (cw__packn(v.y, {lo}, {sc}, 0xffffu) << 16))"
-        p1 = f"(cw__packn(v.z, {lo}, {sc}, 0xffffu) | (cw__packn(v.w, {lo}, {sc}, 0xffffu) << 16))"
+        p0 = f"(koi__packn(v.x, {lo}, {sc}, 0xffffu) | (koi__packn(v.y, {lo}, {sc}, 0xffffu) << 16))"
+        p1 = f"(koi__packn(v.z, {lo}, {sc}, 0xffffu) | (koi__packn(v.w, {lo}, {sc}, 0xffffu) << 16))"
         w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{{{{p0}, {p1}}}}}; return r; }}")
     else:  # unorm10_10_10_2
         w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{(float)(p.bits & 1023u) / 1023.0f, "
           f"(float)((p.bits >> 10) & 1023u) / 1023.0f, (float)((p.bits >> 20) & 1023u) / 1023.0f, "
           f"(float)(p.bits >> 30) / 3.0f}}; return r; }}")
-        w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{cw__packn(v.x, 0.0f, 1023.0f, 1023u) | "
-          f"(cw__packn(v.y, 0.0f, 1023.0f, 1023u) << 10) | (cw__packn(v.z, 0.0f, 1023.0f, 1023u) << 20) | "
-          f"(cw__packn(v.w, 0.0f, 3.0f, 3u) << 30)}}; return r; }}")
+        w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{koi__packn(v.x, 0.0f, 1023.0f, 1023u) | "
+          f"(koi__packn(v.y, 0.0f, 1023.0f, 1023u) << 10) | (koi__packn(v.z, 0.0f, 1023.0f, 1023u) << 20) | "
+          f"(koi__packn(v.w, 0.0f, 3.0f, 3u) << 30)}}; return r; }}")
 w("#endif")
 
 w("""
 /* ------------------------------------------------------------- vertex fields */
-/* Storage types of the vertex formats, for cw_vertex_field(fmt): each a
+/* Storage types of the vertex formats, for koi_vertex_field(fmt): each a
  * struct holding v (an array for vector formats), laid out as the format. */""")
 for name, read, store, size, align in VFMT:
     if "[" in store:
-        w(f"typedef struct cw_vertex_{name} {{ _Alignas({align}) {store}; }} cw_vertex_{name};")
+        w(f"typedef struct koi_vertex_{name} {{ _Alignas({align}) {store}; }} koi_vertex_{name};")
     else:
-        w(f"typedef struct cw_vertex_{name} {{ {store} v; }} cw_vertex_{name};")
-w("""#ifdef __CW_DEVICE__
-#  define cw_vertex_field(fmt) __attribute__((cw_vertex_format(#fmt))) cw_vertex_##fmt
+        w(f"typedef struct koi_vertex_{name} {{ {store} v; }} koi_vertex_{name};")
+w("""#ifdef __KOI_DEVICE__
+#  define koi_vertex_field(fmt) __attribute__((koi_vertex_format(#fmt))) koi_vertex_##fmt
 #else
-#  define cw_vertex_field(fmt) cw_vertex_##fmt
+#  define koi_vertex_field(fmt) koi_vertex_##fmt
 #endif
-/* cw_vertex_unpack(r.field): the value of a cw_vertex_field member,
+/* koi_vertex_unpack(r.field): the value of a koi_vertex_field member,
  * converted as the GPU converts the format (in a shader, the attribute). */
-#ifdef __CW_DEVICE__""")
+#ifdef __KOI_DEVICE__""")
 for name, read, store, size, align in VFMT:
-    w(f'CW__INTRINSIC("$0") {read} cw_vertex_{name}_unpack(cw_vertex_{name} x);')
+    w(f'KOI__INTRINSIC("$0") {read} koi_vertex_{name}_unpack(koi_vertex_{name} x);')
 w("#else")
 
 
@@ -459,13 +459,13 @@ def conv(name, e):
     if name.startswith("unorm8"):
         return f"(float){e} / 255.0f"
     if name.startswith("snorm8"):
-        return f"cw__clampf((float){e} / 127.0f, -1.0f, 1.0f)"
+        return f"koi__clampf((float){e} / 127.0f, -1.0f, 1.0f)"
     if name.startswith("unorm16"):
         return f"(float){e} / 65535.0f"
     if name.startswith("snorm16"):
-        return f"cw__clampf((float){e} / 32767.0f, -1.0f, 1.0f)"
+        return f"koi__clampf((float){e} / 32767.0f, -1.0f, 1.0f)"
     if name.startswith("float16"):
-        return f"cw_f16_to_f32({e})"
+        return f"koi_f16_to_f32({e})"
     if name.startswith("uint"):
         return f"(unsigned){e}"
     if name.startswith("sint"):
@@ -474,17 +474,17 @@ def conv(name, e):
 
 
 for name, read, store, size, align in VFMT:
-    T = f"cw_vertex_{name}"
+    T = f"koi_vertex_{name}"
     if name == "unorm10_10_10_2":
         w(f"static inline {read} {T}_unpack({T} x) {{ {read} r = {{(float)(x.v & 1023u) / 1023.0f, "
           f"(float)((x.v >> 10) & 1023u) / 1023.0f, (float)((x.v >> 20) & 1023u) / 1023.0f, "
           f"(float)(x.v >> 30) / 3.0f}}; return r; }}")
         continue
     if name == "snorm10_10_10_2":
-        w(f"static inline {read} {T}_unpack({T} x) {{ {read} r = {{cw__clampf((float)((int)(x.v << 22) >> 22) / 511.0f, -1.0f, 1.0f), "
-          f"cw__clampf((float)((int)(x.v << 12) >> 22) / 511.0f, -1.0f, 1.0f), "
-          f"cw__clampf((float)((int)(x.v << 2) >> 22) / 511.0f, -1.0f, 1.0f), "
-          f"cw__clampf((float)((int)x.v >> 30), -1.0f, 1.0f)}}; return r; }}")
+        w(f"static inline {read} {T}_unpack({T} x) {{ {read} r = {{koi__clampf((float)((int)(x.v << 22) >> 22) / 511.0f, -1.0f, 1.0f), "
+          f"koi__clampf((float)((int)(x.v << 12) >> 22) / 511.0f, -1.0f, 1.0f), "
+          f"koi__clampf((float)((int)(x.v << 2) >> 22) / 511.0f, -1.0f, 1.0f), "
+          f"koi__clampf((float)((int)x.v >> 30), -1.0f, 1.0f)}}; return r; }}")
         continue
     if name == "unorm8x4_bgra":
         w(f"static inline {read} {T}_unpack({T} x) {{ {read} r = {{x.v[2] / 255.0f, x.v[1] / 255.0f, "
@@ -497,9 +497,9 @@ for name, read, store, size, align in VFMT:
     comps = ", ".join(conv(name, f"x.v[{i}]") for i in range(n))
     w(f"static inline {read} {T}_unpack({T} x) {{ {read} r = {{{comps}}}; return r; }}")
 w("#endif")
-w("#define cw_vertex_unpack(x) _Generic((x), \\")
+w("#define koi_vertex_unpack(x) _Generic((x), \\")
 for i, (name, read, store, size, align) in enumerate(VFMT):
     sep = ")(x)" if i == len(VFMT) - 1 else ", \\"
-    w(f"    cw_vertex_{name}: cw_vertex_{name}_unpack{sep}")
+    w(f"    koi_vertex_{name}: koi_vertex_{name}_unpack{sep}")
 from region import write_region
 write_region("graphics", "\n".join(out))

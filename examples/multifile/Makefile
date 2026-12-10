@@ -1,6 +1,6 @@
-# A small multi-file CWUA program with a static library of device functions.
-#   make CC=cwuacc && make run
-CC ?= cwuacc
+# A small multi-file Koi program with a static library of device functions.
+#   make CC=koicc && make run
+CC ?= koicc
 CFLAGS ?= -O2 -Wall
 AR ?= ar
 
