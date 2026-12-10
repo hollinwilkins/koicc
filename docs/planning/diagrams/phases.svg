@@ -57,7 +57,10 @@
 <text x="125.0" y="567.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">textures</text>
 <rect x="270" y="510" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
 <text x="365.0" y="541.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M18</text>
-<text x="365.0" y="558.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
+<text x="365.0" y="558.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Thread encoders</text>
+<rect x="510" y="510" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
+<text x="605.0" y="541.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M19</text>
+<text x="605.0" y="558.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
 <path d="M 220 65.0 L 270 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 460 65.0 L 510 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 700 65.0 L 750 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
@@ -75,4 +78,5 @@
 <path d="M 700 425.0 L 750 425.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 845.0 460 L 835 475 L 125 475 L 125.0 510" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 220 545.0 L 270 545.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 460 545.0 L 510 545.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 </svg>

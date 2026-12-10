@@ -1,7 +1,7 @@
 # CWUA Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M17 are planned and built. M18 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M17 are planned and built. M18 is planned, not built. M19 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -30,7 +30,8 @@ This plan describes how C/WebGPU Unified Architecture (CWUA) will be built, mile
   - [M15: SIMD vector math on the host](#m15-simd-vector-math-on-the-host)
   - [M16: Single-header cwua.h](#m16-single-header-cwuah)
   - [M17: Raw WebGPU textures and samplers](#m17-raw-webgpu-textures-and-samplers)
-  - [M18: Release packaging and public documentation](#m18-release-packaging-and-public-documentation)
+  - [M18: Command encoders and render passes on the thread](#m18-command-encoders-and-render-passes-on-the-thread)
+  - [M19: Release packaging and public documentation](#m19-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -170,9 +171,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M18 in order](diagrams/phases.svg)
+![Milestones M1 to M19 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M18 are the former backlog, in the order agreed (User); M14, M15, M16 and M17 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M19 are the former backlog, in the order agreed (User); M14–M18 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -531,7 +532,41 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 
 **Depends on:** M16.
 
-### M18: Release packaging and public documentation
+### M18: Command encoders and render passes on the thread
+
+**Goal:** compute launches, copies and draws can record into one command encoder (CWUA's or the program's) and be submitted together. The current encoder and render pass are thread-local, like the current context, so `cw_launch` and the copy functions keep their signatures (User).
+
+**Scope**
+
+- **High-level encoders** (User): `cw_begin()` makes a CWUA command encoder current on the calling thread. `cw_submit()` finishes it, submits it and releases it. `cw_abort()` releases it without submitting. `cw_begin` while an encoder is current is an error.
+- **Low-level encoders** (User): `cw_set_command_encoder(WGPUCommandEncoder)` makes the program's encoder current (NULL clears it), and `cw_get_command_encoder()` returns the current one of either kind. CWUA records into it and never finishes, submits or releases it, so `cw_submit` and `cw_abort` return an error for it (User).
+- **Without a current encoder** everything works as before: each call records into its own encoder and submits it.
+- **Launches** (User): `cw_launch` records a compute pass into the current encoder. Into the program's encoder, each launch gets its own compute pass, closed before `cw_launch` returns, so the program can record its own commands between CWUA calls. Into a `cw_begin` encoder, consecutive launches may share one compute pass, closed when anything else needs the encoder.
+- **Ordering** (User): while an encoder is current, uploads and device-to-device copies (`cw_memcpy`, `cw_memcpy_async`, `cw_memcpy_to_texture`, `cw_texture_write`, ...) are recorded into it (host data is staged first), so they happen in program order with the launches and draws around them. Calls that need submitted results (reads into host memory, `cw_device_synchronize`, `cw_event_record`, `cw_event_wait`) return an error that says to submit first.
+- **Render passes** (User):
+  - `cw_draw_begin(desc)` and `cw_draw_end()` replace `cw_render_pass_begin` and `cw_render_pass_end`. `cw_draw_begin` begins a render pass on the current encoder (or on its own, submitted by `cw_draw_end`, as before) and makes it the thread's current render pass.
+  - `cw_set_render_pass(WGPURenderPassEncoder, const cw_render_targets *)` makes the program's render pass current (NULL clears it). `cw_render_targets` gives what WebGPU can't report about the pass: the color and depth-stencil formats and the sample count.
+  - `cw_draw(vs, fs, config, (vs args), (fs args))`, `cw_draw_prepare` and `cw_draw_depth_only` lose their pass argument and draw into the current render pass. `cw_draw_prepare` uses its targets (Claude).
+  - `cw_get_render_pass()` returns the current `WGPURenderPassEncoder`, for dynamic state and the program's own commands (Claude). `cw_render_pass_wrap`, the `cw_render_pass` type and the `cw_render_pass_set_*` forwards go (User).
+  - A launch or copy while a render pass is current is an error, since WebGPU allows one open pass per encoder (Claude).
+- **Device memory in WebGPU commands** (User): `cw_get_buffer(ptr, &buffer, &offset)` returns the WebGPU buffer and offset of a device pointer, for the program's own copies, bind groups and pipelines.
+- **Errors** (Claude): calls return argument and pipeline errors at once, as now. Validation errors in a `cw_begin` encoder are collected when `cw_submit` finishes it and reported by the next synchronizing call. Errors in the program's encoder surface when the program finishes and submits it (its error scopes, or the device's uncaptured-error callback). Device `printf` and `assert` output is printed by the next synchronizing call after the submit.
+- **Threads and contexts** (Claude): the current encoder and render pass belong to the calling thread and to the context current when they were set. Making another context current while one is set is an error. Destroying a context aborts the calling thread's `cw_begin` encoder.
+- **CPU contexts** (User: the compute API runs correctly on CPU and GPU): `cw_begin`, `cw_submit`, `cw_abort` and `cw_set_command_encoder` are no-ops for the work itself, since launches and copies run at once, but the same rules apply (Claude): a read into host memory between `cw_begin` and `cw_submit` returns the same error as on a GPU, so code that runs on one runs on the other. The graphics API stays GPU-only (User).
+- **Tests:**
+  - one encoder holding a compute pass that writes a vertex buffer, a render pass that draws from it, and a second compute pass that reads the rendered texture, submitted once, with `cw_begin`/`cw_submit` and with the program's encoder;
+  - several launches with different arguments in one `cw_begin` encoder, and uploads between them landing in order;
+  - `cw_abort`, and `cw_submit`/`cw_abort` on the program's encoder (errors);
+  - the read-back and synchronize errors inside an encoder, and the launch-inside-a-render-pass error;
+  - `cw_get_buffer` used in the program's own copy;
+  - `printf` from a launch recorded into an encoder;
+  - the compute tests with `cw_begin`/`cw_submit` on CPU contexts.
+
+**Done when:** compute and graphics work recorded into one encoder, CWUA's or the program's, gives the same results as before on native, wasm and both browsers, and the compute API behaves the same on CPU contexts.
+
+**Depends on:** M17.
+
+### M19: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
@@ -922,7 +957,7 @@ cw_draw(pass, vs, fs, cw_draw_config(.vertex_count = 3), (vs args), (fs args));
 #### Render passes
 
 Both forms (Claude → User):
-- `cw_render_pass_begin(desc)` begins a pass on texture views (with their formats, which a `cw_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `cw_render_pass_end` submits it without waiting.
+- `cw_render_pass_begin(desc)` (M18: `cw_draw_begin`) begins a pass on texture views (with their formats, which a `cw_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `cw_render_pass_end` submits it without waiting.
 - `cw_render_pass_wrap(encoder, desc)` draws into a render pass the program began itself.
 
 `cw_wait_frame()` lives in `cwua.h` (Claude → User). On the web it waits for the next animation frame, so a render loop can be a plain loop in `main` under JSPI ([Frame loops](#frame-loops)). Natively it returns at once, because presenting already paces frames.

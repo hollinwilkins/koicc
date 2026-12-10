@@ -718,3 +718,20 @@ Tests:
 - New in `graphics.c`: `test_graphics_raw`, which draws with a raw target, texture and sampler, and needs the raw view's format.
 - New in `tests/errors/graphics.c`: the attribute and type-mismatch errors.
 - All 89 CTest tests pass, including both browsers. The generators still reproduce `cwua.h` byte for byte.
+
+## M18 planning: command encoders and render passes on the thread
+
+M18 is planned and the release moves to M19 (User). The full scope is in the [plan](plan.md#m18-command-encoders-and-render-passes-on-the-thread).
+
+### Decisions
+
+1. **The current command encoder is thread-local** (User), like the current context, so `cw_launch` and the copy functions keep their signatures. This replaces the `cw_dispatch(WGPUComputePassEncoder, ...)` that was first proposed.
+2. **Names** (User).
+   - High-level: `cw_begin`, `cw_submit`, which submits and releases the encoder, and `cw_abort`, which releases it without submitting.
+   - Low-level: `cw_set_command_encoder` and `cw_get_command_encoder`.
+   - `cw_submit` and `cw_abort` return an error for the program's own encoder, since CWUA never finishes or releases it (Claude → User).
+3. **Compute passes** (Claude → User). Each launch gets its own compute pass in the program's encoder. Consecutive launches may share one in a `cw_begin` encoder.
+4. **Ordering** (Claude → User). Uploads and device-to-device copies are recorded into the current encoder. Reads into host memory, `cw_device_synchronize` and events return an error until the encoder is submitted.
+5. **Render passes are thread-local too** (Claude → User). `cw_draw_begin` and `cw_draw_end` replace `cw_render_pass_begin` and `cw_render_pass_end` (User: names). `cw_set_render_pass(rpe, &targets)` is the low-level form. `cw_draw` loses its pass argument. `cw_render_pass_wrap` and the `cw_render_pass_set_*` forwards go, and the internal `cw__draw_begin` and `cw__draw_end` get other names.
+6. **`cw_get_buffer`** (Claude → User) maps a device pointer to its WebGPU buffer and offset.
+7. **CPU contexts** (User). The compute API, encoders included, must run correctly on CPU and GPU contexts alike, while graphics stays GPU-only. The encoder calls are no-ops for the work there, but follow the same rules, so a read inside `cw_begin` … `cw_submit` fails on both (Claude).
