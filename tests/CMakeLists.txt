@@ -1,5 +1,6 @@
-# Tests, run with ctest. Runtime tests run twice: on the default adapter
-# (label "gpu") and on the CPU adapter, lavapipe (label "cpu").
+# Tests: `cmake --build` builds the test binaries, ctest runs them. Runtime
+# tests run on the default adapter (label "gpu") and on the CPU adapter,
+# lavapipe (labels "cpu" and "uniform").
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(RUNNER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runner.py)
 set(BIN ${CMAKE_BINARY_DIR}/bin)
@@ -30,119 +31,233 @@ foreach(src ${DIAG_TESTS})
   set_tests_properties(diag.${name} PROPERTIES LABELS diag)
 endforeach()
 
-# Runtime programs: each file in run/ (and samples/basics/) is one program.
-# It is built once per toolchain by a build.* test, a CTest fixture, and the
-# run tests for each adapter reuse that build. Native programs link with lld.
+# Runtime tests: Unity test files in run/ (see include/cwtest.h), and the
+# samples in samples/basics/ as one test each, built by `cmake --build` into
+# a few test binaries per toolchain. A binary's tests share one context, so
+# the device is set up once per process (about 0.2 s on a GPU, serialized by
+# the driver): "runtime" holds most tests and runs as SHARDS ctest entries
+# per adapter, each a slice of the tests; errors and threads make their own
+# contexts. Native binaries link with lld; wasm ones (node-jspi,
+# node-asyncify, web-jspi, web-asyncify) share their objects, since those
+# settings are link-time, and use wasm exceptions for Unity's setjmp: the
+# JS-based longjmp cannot cross a JSPI suspension.
+set(CWUA_UNITY_DIR "${CWUA_DEPS_DIR}/unity-2.7.0" CACHE PATH "Unity test framework (tools/fetch-deps.sh unity)")
+if(NOT EXISTS "${CWUA_UNITY_DIR}/src/unity.c")
+  message(FATAL_ERROR "Unity not found in ${CWUA_UNITY_DIR}: run tools/fetch-deps.sh unity")
+endif()
+set(CWUACC ${BIN}/cwuacc)
+set(CWUA_EMCC ${CWUA_EMSDK_DIR}/upstream/emscripten/emcc)
+set(TOBJ ${CMAKE_CURRENT_BINARY_DIR}/obj)
+set(TBIN ${CMAKE_CURRENT_BINARY_DIR}/bin)
+file(MAKE_DIRECTORY ${TOBJ}/native ${TOBJ}/wasm)
+set(SHARDS 4)
+set(UNITY_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/unity -I${CWUA_UNITY_DIR}/src)
 if(EXISTS "${CWUA_LLVM_DIR}/bin/ld.lld")
-  set(LLD_ARG --lld-dir ${CWUA_LLVM_DIR}/bin)
+  set(NATIVE_LINK -B${CWUA_LLVM_DIR}/bin -fuse-ld=lld)
+endif()
+set(WASM_FLAGS -sSUPPORT_LONGJMP=wasm)
+set(TEST_TOOLCHAINS native)
+if(CWUA_WASM_LIBDIR)
+  list(APPEND TEST_TOOLCHAINS node-jspi node-asyncify)
 endif()
 
-# cw_run_test(<kind> <src> <toolchain> <variant> <labels> <run args...>):
-# test <kind>.<name>.<variant> running the <toolchain> build of <src>.
-function(cw_run_test kind src tc variant labels)
-  get_filename_component(name ${src} NAME_WE)
-  set(bdir ${WORK}/build.${kind}.${name}.${tc})
-  set(fixture bin.${kind}.${name}.${tc})
-  if(NOT TEST build.${kind}.${name}.${tc})
-    if(tc STREQUAL "native")
-      set(targs ${LLD_ARG})
-    else()
-      set(targs --emsdk ${CWUA_EMSDK_DIR})
-    endif()
-    add_test(NAME build.${kind}.${name}.${tc}
-      COMMAND ${RUNNER} build --bin ${BIN} --work ${bdir} --toolchain ${tc} ${targs} ${src})
-    if(tc MATCHES "^web-")
-      set(blabels "build;browser")
-    else()
-      set(blabels build)
-    endif()
-    set_tests_properties(build.${kind}.${name}.${tc} PROPERTIES FIXTURES_SETUP ${fixture} LABELS "${blabels}")
+# cw_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
+# cwuacc for <kind> (native or wasm) into obj/<kind>/<name>.o.
+function(cw_test_obj var kind name src)
+  set(obj ${TOBJ}/${kind}/${name}.o)
+  if(kind STREQUAL "wasm")
+    set(cc ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} ${WASM_FLAGS})
+  else()
+    set(cc ${CWUACC})
   endif()
-  add_test(NAME ${kind}.${name}.${variant}
-    COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/${kind}.${name}.${variant}
-            --prebuilt ${bdir} --toolchain ${tc} ${ARGN} ${src})
-  set_tests_properties(${kind}.${name}.${variant} PROPERTIES FIXTURES_REQUIRED ${fixture} LABELS "${labels}")
+  add_custom_command(OUTPUT ${obj}
+    COMMAND ${cc} -std=c11 -O2 ${UNITY_INCLUDES} ${ARGN} -MD -MF ${obj}.d -c ${src} -o ${obj}
+    DEPENDS ${src} cwuacc cwua-device DEPFILE ${obj}.d
+    COMMENT "cwuacc (${kind}) ${name}" VERBATIM)
+  set(${var} ${obj} PARENT_SCOPE)
 endfunction()
+
+# cw_test_binary(<name> [OWN_CONTEXT] [TOOLCHAINS tc...] [TESTS src...]
+#                [SAMPLES src...]): the test binary <name> for each toolchain,
+# bin/<toolchain>/<name>[.mjs], running the Unity tests in TESTS and the
+# programs in SAMPLES. Its target is tests-<name>.
+function(cw_test_binary name)
+  cmake_parse_arguments(T "OWN_CONTEXT" "" "TOOLCHAINS;TESTS;SAMPLES" ${ARGN})
+  set(gen ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py -o ${TOBJ}/${name}.cases.c)
+  if(T_OWN_CONTEXT)
+    list(APPEND gen --own-context)
+  endif()
+  foreach(src ${T_SAMPLES})
+    get_filename_component(n ${src} NAME_WE)
+    list(APPEND gen --sample ${n}=${src})
+  endforeach()
+  add_custom_command(OUTPUT ${TOBJ}/${name}.cases.c
+    COMMAND ${gen} ${T_TESTS}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py ${T_TESTS} ${T_SAMPLES}
+    COMMENT "test table for ${name}" VERBATIM)
+  set(outputs)
+  set(kinds)
+  foreach(tc ${T_TOOLCHAINS})
+    if(tc STREQUAL "native")
+      list(APPEND kinds native)
+    else()
+      list(APPEND kinds wasm)
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES kinds)
+  foreach(kind ${kinds})
+    set(objs_${kind})
+    foreach(src ${T_TESTS})
+      get_filename_component(n ${src} NAME_WE)
+      cw_test_obj(obj ${kind} ${n} ${src} -Wall -Werror)
+      list(APPEND objs_${kind} ${obj})
+    endforeach()
+    foreach(src ${T_SAMPLES})
+      get_filename_component(n ${src} NAME_WE)
+      cw_test_obj(obj ${kind} sample_${n} ${src} -Wall -Werror -Dmain=cwt_sample_main_${n}
+                  -include ${CMAKE_CURRENT_SOURCE_DIR}/unity/shared_context.h)
+      list(APPEND objs_${kind} ${obj})
+    endforeach()
+    cw_test_obj(obj ${kind} ${name}.cases ${TOBJ}/${name}.cases.c)
+    list(APPEND objs_${kind} ${obj} ${TOBJ}/${kind}/unity.o ${TOBJ}/${kind}/runner.o)
+  endforeach()
+  foreach(tc ${T_TOOLCHAINS})
+    if(tc STREQUAL "native")
+      set(out ${TBIN}/native/${name})
+      set(link ${CWUACC} ${objs_native} ${NATIVE_LINK} -lm -o ${out})
+      set(deps ${objs_native} cwua)
+    else()
+      set(out ${TBIN}/${tc}/${name}.mjs)
+      # node links at -O1: Binaryen's -O2 passes more than double the link
+      # time. Browser builds keep them.
+      set(link ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} ${objs_wasm} ${WASM_FLAGS}
+               -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH)
+      if(tc MATCHES "^web-")
+        list(APPEND link -O2 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=ENV,FS)
+      else()
+        list(APPEND link -O1 -sENVIRONMENT=node -sEXPORTED_RUNTIME_METHODS=ENV)
+      endif()
+      if(tc MATCHES "asyncify$")
+        # Unity's frames under each test outgrow the default 4 KiB of
+        # unwound stack.
+        list(APPEND link -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536)
+      endif()
+      list(APPEND link -o ${out})
+      set(deps ${objs_wasm} cwua-wasm ${CWUA_WASM_LIBDIR}/libcwua.a)
+    endif()
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${TBIN}/${tc}
+      COMMAND ${link}
+      DEPENDS ${deps} cwuacc
+      COMMENT "link ${tc}/${name}" VERBATIM)
+    list(APPEND outputs ${out})
+  endforeach()
+  add_custom_target(tests-${name} ALL DEPENDS ${outputs})
+  add_dependencies(tests-${name} tests-common)
+endfunction()
+
+# Unity and the runner main, in every binary: built by their own target, as
+# Makefiles must not build one custom command output for two targets.
+set(common_objs)
+foreach(kind native wasm)
+  if(kind STREQUAL "native" OR CWUA_WASM_LIBDIR)
+    # Unity prints through putchar; flushing after each test keeps the log
+    # of a test that crashes.
+    cw_test_obj(obj ${kind} unity ${CWUA_UNITY_DIR}/src/unity.c -DUNITY_USE_FLUSH_STDOUT)
+    list(APPEND common_objs ${obj})
+    cw_test_obj(obj ${kind} runner ${CMAKE_CURRENT_SOURCE_DIR}/unity/runner.c -Wall -Werror)
+    list(APPEND common_objs ${obj})
+  endif()
+endforeach()
+add_custom_target(tests-common DEPENDS ${common_objs})
 
 file(GLOB RUN_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/run/*.c)
 file(GLOB BASIC_SAMPLES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/samples/basics/*.c)
-foreach(src ${RUN_TESTS})
-  foreach(adapter ${RUN_ADAPTERS})
-    cw_adapter_arg(aarg ${adapter})
-    cw_run_test(run ${src} native ${adapter} "run;${adapter}" ${aarg})
+list(FILTER RUN_TESTS EXCLUDE REGEX "/(errors|threads)\\.c$")
+set(BROWSER_TOOLCHAINS)
+option(CWUA_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" OFF)
+if(CWUA_BROWSER_TESTS AND CWUA_WASM_LIBDIR)
+  set(BROWSER_TOOLCHAINS web-jspi web-asyncify)
+endif()
+cw_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} TESTS ${RUN_TESTS} SAMPLES ${BASIC_SAMPLES})
+cw_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS}
+               TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
+cw_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
+
+# cw_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
+# test binary through runner.py, which validates the WGSL it generated.
+function(cw_unity_test test tc binary labels)
+  if(tc STREQUAL "native")
+    set(prog ${TBIN}/native/${binary})
+  else()
+    set(prog ${TBIN}/${tc}/${binary}.mjs)
+  endif()
+  add_test(NAME ${test}
+    COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/${test} --program ${prog} --toolchain ${tc} ${ARGN})
+  set_tests_properties(${test} PROPERTIES LABELS "${labels}")
+endfunction()
+
+# cw_unity_suite(<variant> <toolchain> <shards> <labels> <run args...>):
+# run.<i>of<n>.<variant>, the shards of the runtime binary, and
+# run.errors.<variant>.
+function(cw_unity_suite variant tc shards labels)
+  foreach(i RANGE 1 ${shards})
+    cw_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} --args "--shard ${i}/${shards}")
   endforeach()
-endforeach()
-foreach(src ${BASIC_SAMPLES})
-  foreach(adapter ${ADAPTERS})
-    cw_adapter_arg(aarg ${adapter})
-    cw_run_test(sample ${src} native ${adapter} "sample;${adapter}" ${aarg})
-  endforeach()
+  cw_unity_test(run.errors.${variant} ${tc} errors "${labels}" ${ARGN})
+endfunction()
+
+foreach(adapter ${RUN_ADAPTERS})
+  cw_adapter_arg(aarg ${adapter})
+  cw_unity_suite(${adapter} native ${SHARDS} "run;${adapter}" ${aarg})
+  cw_unity_test(run.threads.${adapter} native threads "run;${adapter}" ${aarg})
 endforeach()
 
 # Argument blocks in a storage buffer, as on devices without immediates or
 # uniform_buffer_standard_layout (Firefox).
-foreach(name structs pointers)
-  cw_run_test(run ${CMAKE_CURRENT_SOURCE_DIR}/run/${name}.c native storage-args "run;uniform"
-              --adapter cpu --env CWUA_NO_IMMEDIATES=1 --env CWUA_NO_STD_UNIFORM=1)
-endforeach()
+cw_unity_test(run.storage-args native runtime "run;uniform" --adapter cpu --env CWUA_NO_IMMEDIATES=1
+              --env CWUA_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
 
-# wasm: the runtime tests and samples built with emcc and run in node with
-# Dawn's `webgpu` package. wasm: JSPI on the default adapter; wasm-cpu: JSPI
-# on lavapipe; wasm-asyncify: Asyncify on lavapipe. No threads on wasm.
+# wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
+# on the default adapter; wasm-cpu: JSPI on lavapipe; wasm-asyncify:
+# Asyncify on lavapipe. No threads on wasm.
 set(CWUA_NODE_MODULES "${CWUA_DEPS_DIR}/node-webgpu/node_modules" CACHE PATH "node_modules with the webgpu package")
 if(CWUA_WASM_LIBDIR AND EXISTS "${CWUA_NODE_MODULES}/webgpu")
   set(NODE_ARGS --emsdk ${CWUA_EMSDK_DIR} --node-modules ${CWUA_NODE_MODULES})
-  foreach(src ${RUN_TESTS} ${BASIC_SAMPLES})
-    get_filename_component(name ${src} NAME_WE)
-    if(name STREQUAL "threads")
-      continue()
-    endif()
-    if(src MATCHES "/samples/")
-      set(kind sample)
-    else()
-      set(kind run)
-    endif()
-    cw_run_test(${kind} ${src} node-jspi wasm "${kind};wasm;wasm" ${NODE_ARGS} --wasm jspi)
-    cw_run_test(${kind} ${src} node-jspi wasm-cpu "${kind};wasm;wasm-cpu" ${NODE_ARGS} --wasm jspi --adapter cpu)
-    cw_run_test(${kind} ${src} node-asyncify wasm-asyncify "${kind};wasm;wasm-asyncify" ${NODE_ARGS}
-                --wasm asyncify --adapter cpu)
-  endforeach()
-  # wasm-only tests: tests/wasm/*.c, JSPI only.
+  cw_unity_suite(wasm node-jspi ${SHARDS} "run;wasm;wasm" ${NODE_ARGS})
+  cw_unity_suite(wasm-cpu node-jspi ${SHARDS} "run;wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu)
+  cw_unity_suite(wasm-asyncify node-asyncify ${SHARDS} "run;wasm;wasm-asyncify" ${NODE_ARGS} --adapter cpu)
+  # wasm-only programs: tests/wasm/*.c, JSPI only, each its own program.
   file(GLOB WASM_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wasm/*.c)
   foreach(src ${WASM_TESTS})
     get_filename_component(name ${src} NAME_WE)
-    cw_run_test(wasm ${src} node-jspi cpu "wasm;wasm-cpu" ${NODE_ARGS} --wasm jspi --adapter cpu)
+    set(out ${TBIN}/node-jspi/${name}.mjs)
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${TBIN}/node-jspi
+      COMMAND ${CMAKE_COMMAND} -E env CWUA_HOSTCC=${CWUA_EMCC} ${CWUACC} -std=c11 -O2 -Wall -Werror ${src}
+              -O1 -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH -sENVIRONMENT=node -sEXPORTED_RUNTIME_METHODS=ENV -o ${out}
+      DEPENDS ${src} cwuacc cwua-device cwua-wasm ${CWUA_WASM_LIBDIR}/libcwua.a
+      COMMENT "cwuacc (node-jspi) ${name}" VERBATIM)
+    add_custom_target(tests-wasm-${name} ALL DEPENDS ${out})
+    cw_unity_test(wasm.${name}.cpu node-jspi ${name} "wasm;wasm-cpu" ${NODE_ARGS} --adapter cpu ${src})
     set_tests_properties(wasm.${name}.cpu PROPERTIES TIMEOUT 120)
   endforeach()
 endif()
 
-# browser: the same programs in real browsers on their WebGPU, through
+# browser: the runtime tests in real browsers on their WebGPU, through
 # tests/browser/harness.html: label browser-chrome (JSPI), browser-firefox
 # (JSPI) and browser-chrome-asyncify. Off by default; CI turns them on for
 # pull requests labeled gfx. Browsers come from tools/fetch-deps.sh browsers.
-option(CWUA_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" OFF)
 set(CWUA_CHROME "${CWUA_DEPS_DIR}/chrome-stable/opt/google/chrome/chrome" CACHE FILEPATH "Chrome binary for browser tests")
 set(CWUA_FIREFOX "${CWUA_DEPS_DIR}/firefox-stable/firefox" CACHE FILEPATH "Firefox binary for browser tests")
-if(CWUA_BROWSER_TESTS AND CWUA_WASM_LIBDIR)
-  foreach(src ${RUN_TESTS} ${BASIC_SAMPLES})
-    get_filename_component(name ${src} NAME_WE)
-    if(name STREQUAL "threads")
-      continue()
-    endif()
-    if(src MATCHES "/samples/")
-      set(kind sample)
-    else()
-      set(kind run)
-    endif()
-    cw_run_test(${kind} ${src} web-jspi browser-chrome "${kind};browser;browser-chrome"
-                --wasm jspi --browser chrome --browser-bin ${CWUA_CHROME})
-    cw_run_test(${kind} ${src} web-jspi browser-firefox "${kind};browser;browser-firefox"
-                --wasm jspi --browser firefox --browser-bin ${CWUA_FIREFOX})
-    cw_run_test(${kind} ${src} web-asyncify browser-chrome-asyncify "${kind};browser;browser-chrome-asyncify"
-                --wasm asyncify --browser chrome --browser-bin ${CWUA_CHROME})
-    set_tests_properties(${kind}.${name}.browser-chrome ${kind}.${name}.browser-firefox
-                         ${kind}.${name}.browser-chrome-asyncify PROPERTIES TIMEOUT 300)
-  endforeach()
+if(BROWSER_TOOLCHAINS)
+  set(BROWSER_SHARDS 3)
+  cw_unity_suite(browser-chrome web-jspi ${BROWSER_SHARDS} "run;browser;browser-chrome"
+                 --browser chrome --browser-bin ${CWUA_CHROME})
+  cw_unity_suite(browser-firefox web-jspi ${BROWSER_SHARDS} "run;browser;browser-firefox"
+                 --browser firefox --browser-bin ${CWUA_FIREFOX})
+  cw_unity_suite(browser-chrome-asyncify web-asyncify ${BROWSER_SHARDS} "run;browser;browser-chrome-asyncify"
+                 --browser chrome --browser-bin ${CWUA_CHROME})
 endif()
 
 # Driver compatibility.
@@ -163,10 +278,10 @@ endforeach()
 # The plugin form of cwua-device, loaded into a distribution Clang 21.
 find_program(CWUA_SYSTEM_CLANG21 NAMES clang-21)
 if(CWUA_BUILD_PLUGIN AND CWUA_SYSTEM_CLANG21)
-  add_test(NAME plugin.saxpy
-    COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/plugin.saxpy --adapter cpu
-            --plugin-clang ${CWUA_SYSTEM_CLANG21} ${CMAKE_CURRENT_SOURCE_DIR}/run/saxpy.c)
-  set_tests_properties(plugin.saxpy PROPERTIES LABELS plugin)
+  add_test(NAME plugin.vecadd
+    COMMAND ${RUNNER} run --bin ${BIN} --tint ${TINT} --work ${WORK}/plugin.vecadd --adapter cpu
+            --plugin-clang ${CWUA_SYSTEM_CLANG21} ${PROJECT_SOURCE_DIR}/samples/basics/vecadd.c)
+  set_tests_properties(plugin.vecadd PROPERTIES LABELS plugin)
 endif()
 
 # Default per-test timeout so a hang fails CI instead of blocking it.

@@ -3,7 +3,7 @@
  * wrappers, instancing, indices), depth, stencil, multisampling, blending,
  * multiple render targets with frag_depth, wrapped encoders and indirect
  * draws. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -15,9 +15,10 @@ static int near(int a, int b) { return a - b <= 2 && b - a <= 2; }
 static void expect_px(const unsigned char *img, int x, int y, int r, int g, int b, int a, int line) {
   const unsigned char *p = img + (y * W + x) * 4;
   if (!near(p[0], r) || !near(p[1], g) || !near(p[2], b) || !near(p[3], a)) {
-    fprintf(stderr, "graphics.c:%d: pixel (%d, %d) is (%d, %d, %d, %d), expected (%d, %d, %d, %d)\n", line, x, y, p[0],
-            p[1], p[2], p[3], r, g, b, a);
-    exit(1);
+    char m[160];
+    snprintf(m, sizeof m, "pixel (%d, %d) is (%d, %d, %d, %d), expected (%d, %d, %d, %d)", x, y, p[0], p[1], p[2], p[3],
+             r, g, b, a);
+    UNITY_TEST_FAIL(line, m);
   }
 }
 #define PX(img, x, y, r, g, b, a) expect_px(img, x, y, r, g, b, a, __LINE__)
@@ -110,8 +111,7 @@ static cw_texture make_target(WGPUTextureFormat f, uint32_t samples) {
 }
 static void read_rgba8(cw_texture t, unsigned char *img) { OK(cw_memcpy_from_texture(img, t, NULL, 0, 0)); }
 
-int main(void) {
-  OK(cw_init_default(NULL));
+void test_graphics(void) {
   unsigned char img[W * H * 4];
   cw_render_pass *pass;
 
@@ -395,7 +395,5 @@ int main(void) {
   OK(cw_texture_destroy(chk));
   OK(cw_texture_destroy(rt2));
   OK(cw_texture_destroy(rt));
-  cw_context_destroy(cw_get_context());
   printf("graphics ok\n");
-  return 0;
 }

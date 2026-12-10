@@ -1,7 +1,7 @@
 /* Side effects inside expressions: assignments, ++/--, the comma operator,
  * and ?:, && and || with side-effecting operands. Each function runs in a
  * kernel and on the CPU; the results must match exactly. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 __host__ __device__ static int bump(int v) { return v * 3 + 1; }
 
@@ -63,11 +63,10 @@ void linearize(int *out_i, float *out_f, int *slots, int n) {
   out_f[i] = fields(i);
 }
 
-int main(void) {
+void test_linearize(void) {
   enum { N = 100 };
   static int oi[4 * N], slots[2 * N];
   static float of[N];
-  OK(cw_init_default(NULL));
   int *di, *ds;
   float *df;
   OK(cw_malloc((void **)&di, sizeof oi));
@@ -86,5 +85,4 @@ int main(void) {
     CHECK(slots[2 * i] == bump(i) && slots[2 * i + 1] == 1);
     CHECK(of[i] == fields(i));
   }
-  return 0;
 }

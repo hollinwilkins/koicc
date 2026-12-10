@@ -1,0 +1,91 @@
+/* runner.c - main for the Unity test binaries.
+ *
+ *   tests [--shard I/N] [--filter PREFIX[,PREFIX...]] [--list]
+ *
+ * Runs the generated test table (cases.h), or every Nth test from the Ith
+ * with --shard (1-based), or the tests whose names start with a prefix.
+ * Tests share one context, created when the first test starts and made
+ * current before each one: device setup costs about 0.2 s on a GPU, and the
+ * driver serializes it. After a test, the runner synchronizes, so
+ * asynchronous errors fail the test that caused them. A failed test's
+ * context is destroyed, and the next test gets a fresh one. Exits non-zero
+ * if any test failed. */
+#include "cases.h"
+#include <cwua.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "unity.h"
+
+static cw_context *shared;
+
+cw_result cwt_shared_context(cw_context **out) {
+  if (out) *out = cw_get_context();
+  return cw_get_context() ? CW_SUCCESS : CW_ERROR_NO_CONTEXT;
+}
+
+void setUp(void) {
+  if (cwt_own_context) return;
+  if (!shared) {
+    cw_result r = cw_init_default(&shared);
+    if (r != CW_SUCCESS) {
+      char m[512];
+      snprintf(m, sizeof m, "cw_init_default: %s", cw_get_error_string());
+      shared = NULL;
+      TEST_FAIL_MESSAGE(m);
+    }
+  }
+  cw_set_context(shared);
+}
+
+void tearDown(void) {
+  if (cwt_own_context || !shared) return;
+  cw_result r = cw_device_synchronize();
+  char m[512];
+  snprintf(m, sizeof m, "after the test: %s: %s", cw_result_name(r), cw_get_error_string());
+  if (r != CW_SUCCESS || Unity.CurrentTestFailed) {
+    cw_context_destroy(shared);
+    shared = NULL;
+  }
+  if (r != CW_SUCCESS) TEST_FAIL_MESSAGE(m);
+}
+
+static int selected(const char *name, const char *filter) {
+  if (!filter) return 1;
+  for (const char *p = filter; *p;) {
+    size_t n = strcspn(p, ",");
+    if (n && strncmp(name, p, n) == 0) return 1;
+    p += n + (p[n] == ',');
+  }
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  int shard = 1, shards = 1;
+  const char *filter = NULL;
+  for (int i = 1; i < argc; ++i) {
+    if (!strcmp(argv[i], "--shard") && i + 1 < argc) {
+      if (sscanf(argv[++i], "%d/%d", &shard, &shards) != 2 || shards < 1 || shard < 1 || shard > shards) {
+        fprintf(stderr, "bad --shard %s\n", argv[i]);
+        return 2;
+      }
+    } else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
+      filter = argv[++i];
+    } else if (!strcmp(argv[i], "--list")) {
+      for (int k = 0; k < cwt_ncases; ++k) printf("%s\n", cwt_cases[k].name);
+      return 0;
+    } else {
+      fprintf(stderr, "usage: %s [--shard I/N] [--filter PREFIX[,PREFIX...]] [--list]\n", argv[0]);
+      return 2;
+    }
+  }
+  UNITY_BEGIN();
+  for (int k = 0, n = 0; k < cwt_ncases; ++k) {
+    if (!selected(cwt_cases[k].name, filter)) continue;
+    if (n++ % shards != shard - 1) continue;
+    UnitySetTestFile(cwt_cases[k].file);
+    UnityDefaultTestRun(cwt_cases[k].fn, cwt_cases[k].name, cwt_cases[k].line);
+  }
+  if (shared) cw_context_destroy(shared);
+  return UNITY_END() ? 1 : 0;
+}

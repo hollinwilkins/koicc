@@ -1,5 +1,5 @@
 /* Constant folding, constants and globals usable from device code. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <limits.h>
 
 static const int kTable[8] = {3, 1, 4, 1, 5, 9, 2, 6};
@@ -34,11 +34,10 @@ void k_consts(int *iout, float *fout, int n) {
   fout[i] = consts(i);
 }
 
-int main(void) {
+void test_consts(void) {
   enum { N = 100 };
   static int iout[N];
   static float fout[N];
-  OK(cw_init_default(NULL));
   int *di;
   float *df;
   OK(cw_malloc((void **)&di, sizeof iout));
@@ -51,5 +50,4 @@ int main(void) {
     float e = consts(i);
     CHECK(fout[i] - e <= 1e-6f && e - fout[i] <= 1e-6f);
   }
-  return 0;
 }

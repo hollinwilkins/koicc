@@ -2,7 +2,7 @@
  * and unsigned), whole-word stores through packed types, packed component
  * reads and assignments, pack/unpack, and byte stores through _Atomic
  * unsigned char. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -39,7 +39,7 @@ void k_bytes(const unsigned char *ub, const signed char *sb, const unsigned shor
   out[g * 3 + 1] += (int)(before != 0xeeu && before != (unsigned char)((g ^ 1u) * 17)) * 1000000;
 }
 
-int main(void) {
+void test_bytes(void) {
   enum { N = 16 };
   static unsigned char ub[N + 3], flags[N];
   memset(flags, 0xee, sizeof flags);
@@ -56,7 +56,6 @@ int main(void) {
     sh[i] = (short)(i * -2111 + 77);
     pairs[i] = cw_short2_make(i * 1000 - 9000, -i * 3);
   }
-  OK(cw_init_default(NULL));
   void *d[8];
   size_t sz[8] = {sizeof ub, sizeof sb, sizeof uh, sizeof sh, sizeof packed, sizeof pairs, sizeof out, sizeof flags};
   void *h[8] = {ub, sb, uh, sh, packed, pairs, out, flags};
@@ -79,5 +78,4 @@ int main(void) {
     CHECK(pairs[g].x == (short)(hi * 2) && pairs[g].y == (short)-lo);
     CHECK(flags[g] == (unsigned char)(g * 17));
   }
-  return 0;
 }

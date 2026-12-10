@@ -1,16 +1,18 @@
 /* Copies, memset and the immediate error paths of the M1 runtime. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <string.h>
 
 __compute__ cw_workgroup_size(1, 1, 1)
 void touch(int *p) { p[0] = 1; }
 
-int main(void) {
-  /* No context yet. */
+void test_memory(void) {
+  /* No current context. */
+  cw_context *ctx = cw_get_context();
   void *p;
+  cw_set_context(NULL);
   EXPECT(CW_ERROR_NO_CONTEXT, cw_malloc(&p, 16));
   EXPECT(CW_ERROR_NO_CONTEXT, cw_device_synchronize());
-  OK(cw_init_default(NULL));
+  cw_set_context(ctx);
 
   /* Unaligned byte copies, both directions, and device to device. */
   unsigned char src[37], back[37];
@@ -50,7 +52,4 @@ int main(void) {
   OK(cw_free(d));
   OK(cw_free(e));
   EXPECT(CW_ERROR_INVALID_VALUE, cw_free(d)); /* double free */
-  cw_context_destroy(cw_get_context());
-  CHECK(cw_get_context() == NULL);
-  return 0;
 }

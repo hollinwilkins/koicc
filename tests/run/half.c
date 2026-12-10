@@ -1,7 +1,7 @@
 /* Half precision: cw_half values, arithmetic, conversions, half vectors,
  * half buffers and parameters. Skipped (with a message) on devices without
  * shader-f16. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 __host__ __device__ static cw_half poly(cw_half x, cw_half k) {
   cw_half r = (cw_half)0.25f; /* constant conversions fold to f16 literals */
@@ -32,13 +32,12 @@ static int close(float a, float b) {
   return d <= m && -d <= m;
 }
 
-int main(void) {
+void test_half(void) {
   CHECK(sizeof(cw_half) == 2 && sizeof(cw_half2) == 4 && sizeof(cw_half4) == 8);
   enum { N = 64 };
   static cw_half xs[N], ys[N];
   static float fs[N];
   for (int i = 0; i < N; ++i) xs[i] = cw_half_from_float((float)(i - N / 2) * 0.125f);
-  OK(cw_init_default(NULL));
   cw_half *dx, *dy;
   float *df;
   OK(cw_malloc((void **)&dx, sizeof xs));
@@ -48,8 +47,7 @@ int main(void) {
   cw_half k = cw_half_from_float(0.75f);
   cw_result r = cw_launch(k_half, cw_dim3_make((N + 31) / 32, 1, 1), dx, dy, df, k, N);
   if (r == CW_ERROR_UNSUPPORTED) {
-    printf("skipped: %s\n", cw_get_error_string());
-    return 0;
+    TEST_IGNORE_MESSAGE(cw_get_error_string());
   }
   OK(r);
   OK(cw_memcpy(ys, dy, sizeof ys));
@@ -58,5 +56,4 @@ int main(void) {
     CHECK(close(cw_half_to_float(ys[i]), cw_half_to_float(poly(xs[i], k))));
     CHECK(close(fs[i], vecs(xs[i]) + cw_half_to_float(xs[i]) * 2.0f));
   }
-  return 0;
 }

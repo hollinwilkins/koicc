@@ -1,4 +1,3 @@
-// cwua-test: ldflags -lm
 /* Math accuracy on the GPU and on the CPU, against double-precision libm
  * references, over sampled domains where inputs and results are finite
  * normal floats: the cw_safe_ functions (the same C code on both sides),
@@ -6,7 +5,7 @@
  * and exact functions; libm on the host). Fails if a measured error exceeds
  * the documented bound. Prints the maximum errors in ULP. Also checks the
  * classification macros on special values. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <cwua/math.h>
 #include <float.h>
 #include <math.h>
@@ -235,10 +234,9 @@ static const Info info[F_COUNT] = {
   [F_W_SQRT] = {"sqrtf", 2.5}, [F_W_POW] = {"powf", 0}, [F_M_EXPM1] = {"expm1f", 2}, [F_M_HYPOT] = {"hypotf", 1},
 };
 
-int main(void) {
+void test_math(void) {
   enum { N = 1 << 15 };
   static float x[N], y[N], gpu[N];
-  OK(cw_init_default(NULL));
   float *dx, *dy, *dout;
   OK(cw_malloc((void **)&dx, sizeof x));
   OK(cw_malloc((void **)&dy, sizeof y));
@@ -307,5 +305,5 @@ int main(void) {
       printf("classify(0x%08x): gpu %#x cpu %#x\n", bits[i], cg[i], classify(cx[i]));
       failed = 1;
     }
-  return failed;
+  TEST_ASSERT_FALSE_MESSAGE(failed, "an error exceeds its bound, or a classification differs (see above)");
 }

@@ -218,13 +218,27 @@ bool takesValue(const std::string &a) {
   return false;
 }
 
-// Emscripten settings (-sFOO; the separate "-s FOO" form is not supported)
-// and JS options only matter when linking; emcc warns when they reach a
-// compile step.
+// Emscripten settings that change code generation, so emcc needs them when
+// compiling as well as when linking.
+bool emccCompileSetting(const std::string &a) {
+  static const char *const names[] = {"SUPPORT_LONGJMP", "DISABLE_EXCEPTION_CATCHING", "WASM_LEGACY_EXCEPTIONS",
+                                      "MEMORY64",        "SHARED_MEMORY",              "WASM_WORKERS",
+                                      "USE_PTHREADS",    "RELOCATABLE",                "MAIN_MODULE",
+                                      "SIDE_MODULE",     nullptr};
+  if (!startsWith(a, "-s")) return false;
+  std::string name = a.substr(2, a.find('=') == std::string::npos ? std::string::npos : a.find('=') - 2);
+  for (int i = 0; names[i]; ++i)
+    if (name == names[i]) return true;
+  return false;
+}
+
+// Other Emscripten settings (-sFOO; the separate "-s FOO" form is not
+// supported) and JS options only matter when linking; emcc warns when they
+// reach a compile step.
 bool emccLinkOnly(const std::string &a) {
   static const char *const opts[] = {"--pre-js", "--post-js", "--js-library", "--preload-file", "--embed-file",
                                      "--shell-file", "--extern-pre-js", "--extern-post-js", nullptr};
-  if (a.size() > 2 && a[0] == '-' && a[1] == 's' && isupper((unsigned char)a[2])) return true;
+  if (a.size() > 2 && a[0] == '-' && a[1] == 's' && isupper((unsigned char)a[2])) return !emccCompileSetting(a);
   for (int i = 0; opts[i]; ++i)
     if (a == opts[i]) return true;
   return false;
@@ -470,7 +484,12 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   runOrExit(st);
 
   // 4. merge
-  runOrExit({tc.cc, "-r", "-nostdlib", hostObj, stubObj, "-o", out});
+  Args merge = {tc.cc, "-r", "-nostdlib"};
+  if (tc.emcc)
+    for (const std::string &a : inv.flags)
+      if (emccCompileSetting(a)) merge.push_back(a);
+  merge.insert(merge.end(), {hostObj, stubObj, "-o", out});
+  runOrExit(merge);
 }
 
 } // namespace

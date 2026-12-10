@@ -1,6 +1,6 @@
 /* Pointer arguments into the same allocation share one binding; offsets
  * into an allocation are passed as element offsets. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 __compute__ cw_workgroup_size(64, 1, 1)
 void add(float *dst, const float *a, const float *b, int n) {
@@ -8,11 +8,10 @@ void add(float *dst, const float *a, const float *b, int n) {
   if (i < n) dst[i] = a[i] + b[i];
 }
 
-int main(void) {
+void test_alias(void) {
   enum { N = 256 };
   static float h[3 * N], out[3 * N];
   for (int i = 0; i < 3 * N; ++i) h[i] = (float)i;
-  OK(cw_init_default(NULL));
   float *d, *e;
   OK(cw_malloc((void **)&d, sizeof h));
   OK(cw_malloc((void **)&e, sizeof h));
@@ -36,5 +35,4 @@ int main(void) {
   OK(cw_memcpy(e + 10, d + 2 * N, 16 * sizeof(float)));
   OK(cw_memcpy(out, e + 10, 16 * sizeof(float)));
   for (int i = 0; i < 16; ++i) CHECK(out[i] == (float)i + (float)(N + i));
-  return 0;
 }
