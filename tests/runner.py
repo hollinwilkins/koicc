@@ -16,6 +16,7 @@
       Runs the device pass in Clang's -verify mode: SRC carries
       // expected-error {{...}} comments.
   runner.py driver --bin DIR --work DIR
+  runner.py linkcheck --bin DIR --work DIR [--emsdk DIR]
       Checks cwuacc's cc compatibility (dependency files, -E, -S, response
       files, multiple sources, exit codes).
   runner.py sample --bin DIR --work DIR SAMPLE_DIR
@@ -293,6 +294,80 @@ def cmd_driver(a):
     print("PASS")
 
 
+def cmd_linkcheck(a):
+    """Checks across files at link time (M13), natively or with emcc (--emsdk)."""
+    work = fresh(a.work)
+    cc = os.path.join(a.bin, "cwuacc")
+    env = dict(os.environ)
+    ar = ["ar", "rcs"]
+    ext = ""
+    if a.emsdk:
+        emc = os.path.join(a.emsdk, "upstream", "emscripten")
+        env["CWUA_HOSTCC"] = os.path.join(emc, "emcc")
+        ar = [os.path.join(emc, "emar"), "rcs"]
+        ext = ".js"
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def obj(name):
+        o = os.path.join(work, name.replace(".c", ".o"))
+        sh([cc, "-c", os.path.join(work, name), "-o", o], env=env)
+        return o
+
+    def link_fails(inputs, *expect):
+        out = os.path.join(work, "prog" + ext)
+        r = sh([cc] + inputs + ["-o", out], env=env, check=False, capture=True)
+        assert r.returncode != 0, "the link should fail"
+        for e in expect:
+            assert e in r.stdout, f"missing {e!r} in the link output"
+        assert not os.path.exists(out), "a failed check leaves no program"
+
+    main = "int main(void) { return 0; }\n"
+    # Recursion across files, also through an archive member.
+    write("rec_a.c", "#include <cwua.h>\n__device__ int g(int n);\n"
+          "__device__ int f(int n) { return n <= 0 ? 0 : g(n - 1) + 1; }\n"
+          "__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = f(p[0]); }\n" + main)
+    write("rec_b.c", "#include <cwua.h>\n__device__ int f(int n);\n__device__ int g(int n) { return f(n) * 2; }\n")
+    ra, rb = obj("rec_a.c"), obj("rec_b.c")
+    link_fails([ra, rb], "recursion across files", "rec_a.c:3:", "rec_b.c:3:")
+    lib = os.path.join(work, "librec.a")
+    sh(ar + [lib, rb], env=env)
+    link_fails([ra, lib], "recursion across files", "rec_a.c:3:", "rec_b.c:3:")
+    # An unused archive member is not checked: g is defined, but nothing reaches it.
+    write("ok_a.c", "#include <cwua.h>\n__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 1; }\n" + main)
+    sh([cc, obj("ok_a.c"), lib, "-o", os.path.join(work, "ok" + ext)], env=env)
+
+    # The same (weak) device function defined differently in two files.
+    write("w_a.c", "#include <cwua.h>\n__device__ __attribute__((weak)) int pick(void) { return 1; }\n"
+          "__compute__ cw_workgroup_size(1, 1, 1) void ka(int *p) { p[0] = pick(); }\n" + main)
+    write("w_b.c", "#include <cwua.h>\n__device__ __attribute__((weak)) int pick(void) { return 2; }\n"
+          "__compute__ cw_workgroup_size(1, 1, 1) void kb(int *p) { p[0] = pick(); }\n")
+    link_fails([obj("w_a.c"), obj("w_b.c")], "device function 'pick' is defined differently", "w_a.c:2:", "w_b.c:2:")
+
+    # A device function no object defines.
+    write("m_a.c", "#include <cwua.h>\n__device__ int nowhere(int x);\n"
+          "__compute__ cw_workgroup_size(1, 1, 1) void k(int *p) { p[0] = nowhere(p[0]); }\n" + main)
+    link_fails([obj("m_a.c")], "device function 'nowhere' is called here", "m_a.c:3:", "m_a.c:2:")
+
+    # Shaders from two files drawn together with different varyings.
+    va = "typedef struct { cw_float4 pos __position__; cw_float2 uv; } VA;\n"
+    write("v_vs.c", "#include <cwua.h>\n" + va + "__vertex__ VA vs(void) {\n  VA o;\n"
+          "  o.pos = cw_float4_make(0, 0, 0, 1);\n  o.uv = cw_float2_make(0, 0);\n  return o;\n}\n")
+    # main sees a different VA from the one vs was compiled with: C cannot tell.
+    write("v_main.c", "#include <cwua.h>\n"
+          "typedef struct { cw_float4 pos __position__; cw_float3 color; } VA;\n__vertex__ VA vs(void);\n"
+          "\n__fragment__ cw_float4 fs(VA in) { return cw_float4_make(in.color.x, 0, 0, 1); }\n"
+          "int main(void) {\n  cw_render_pass *p = 0;\n"
+          "  return cw_draw(p, vs, fs, cw_draw_config(.vertex_count = 3), (), ()) == CW_SUCCESS;\n}\n")
+    link_fails([obj("v_vs.c"), obj("v_main.c")], "vertex shader 'vs' and fragment shader 'fs' are drawn together",
+               "v_main.c:8:", "v_vs.c:3:", "v_main.c:5:")
+    print("PASS")
+
+
 def cmd_sample(a):
     work = os.path.join(fresh(a.work), os.path.basename(a.sample.rstrip("/")))
     shutil.copytree(a.sample, work)
@@ -303,7 +378,7 @@ def cmd_sample(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "diag", "driver", "sample"])
+    p.add_argument("mode", choices=["run", "diag", "driver", "linkcheck", "sample"])
     p.add_argument("--bin", required=True)
     p.add_argument("--tint")
     p.add_argument("--include")
@@ -332,6 +407,8 @@ def main():
         cmd_diag(a)
     elif a.mode == "driver":
         cmd_driver(a)
+    elif a.mode == "linkcheck":
+        cmd_linkcheck(a)
     else:
         a.sample = a.src[0]
         cmd_sample(a)

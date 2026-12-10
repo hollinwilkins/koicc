@@ -284,6 +284,14 @@ endif()
 # Driver compatibility.
 add_test(NAME driver.cc_compat COMMAND ${RUNNER} driver --bin ${BIN} --work ${WORK}/driver --adapter cpu)
 set_tests_properties(driver.cc_compat PROPERTIES LABELS driver)
+# Checks across files when cwuacc links (M13), native and wasm.
+add_test(NAME driver.linkcheck COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck)
+set_tests_properties(driver.linkcheck PROPERTIES LABELS driver)
+if(CWUA_WASM_LIBDIR)
+  add_test(NAME driver.linkcheck.wasm COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck.wasm
+           --emsdk ${CWUA_EMSDK_DIR})
+  set_tests_properties(driver.linkcheck.wasm PROPERTIES LABELS driver)
+endif()
 
 # Samples built with `make CC=cwuacc`.
 foreach(sample multifile)

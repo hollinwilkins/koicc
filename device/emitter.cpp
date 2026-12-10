@@ -18,6 +18,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/xxhash.h"
+#include <array>
 #include <functional>
 #include <regex>
 
@@ -338,6 +339,36 @@ public:
     Diags.Report(L, Diags.getCustomDiagID(DiagnosticsEngine::Note, "%0")) << M;
   }
 
+  std::string locStr(SourceLocation L) {
+    PresumedLoc P = SM.getPresumedLoc(SM.getExpansionLoc(L));
+    if (!P.isValid()) return "?";
+    std::string S = std::string(P.getFilename()) + ":" + std::to_string(P.getLine()) + ":" + std::to_string(P.getColumn());
+    for (char &C : S)
+      if (C == '\t' || C == '\n') C = ' ';
+    return S;
+  }
+  // Calls between device functions and where they happen (for the note).
+  std::map<std::pair<const FunctionDecl *, const FunctionDecl *>, SourceLocation> CallLocs;
+
+  // The link-time note (see TuOutput::Note). Draws: (vertex, fragment, loc).
+  void writeNote(const std::vector<std::array<std::string, 3>> &Draws) {
+    auto H = [](const std::string &S) { return hex8(llvm::xxh3_64bits(S)); };
+    for (auto &S : Out.Structs)
+      if (!S.second.Loc.empty()) Out.Note.push_back("I\t" + S.first + "\t" + H(S.second.Wgsl) + "\t" + S.second.Loc);
+    for (auto &I : Out.Items)
+      if (!I.Loc.empty()) Out.Note.push_back("I\t" + I.Name + "\t" + H(I.Wgsl) + "\t" + I.Loc);
+    for (auto &C : CallLocs) {
+      const FunctionDecl *From = C.first.first, *To = C.first.second;
+      std::string FN = isEntry(kindOf(From)) ? "k_" + From->getName().str() : fnName(From);
+      Out.Note.push_back("C\t" + FN + "\t" + fnName(To) + "\t" + locStr(C.second) + "\t" + locStr(To->getLocation()));
+    }
+    for (auto &K : Out.Kernels)
+      if (K.Stage != StageCompute)
+        Out.Note.push_back("S\t" + std::to_string(K.Stage) + "\t" + K.Name + "\t" + K.IoType + "\t" + K.IoSig + "\t" +
+                           locStr(K.Loc));
+    for (auto &D : Draws) Out.Note.push_back("W\t" + D[0] + "\t" + D[1] + "\t" + D[2]);
+  }
+
   std::string fnName(const FunctionDecl *FD) {
     if (FD->getFormalLinkage() == Linkage::External) return "f_" + FD->getName().str();
     return "f_" + FD->getName().str() + "_t" + Out.TuHash;
@@ -603,7 +634,7 @@ public:
     std::string WN = "S_" + (N.empty() ? std::string("anon") : N) + "_" + hex8(llvm::xxh3_64bits(N + "\n" + Body));
     std::string DepStr;
     for (auto &D : Deps) DepStr += (DepStr.empty() ? "" : ",") + D;
-    Out.Structs[WN] = {WN, DepStr, "struct " + WN + " {\n" + Body + "}\n", Flags};
+    Out.Structs[WN] = {WN, DepStr, "struct " + WN + " {\n" + Body + "}\n", Flags, locStr(RD->getLocation())};
     StructName[RD] = WN;
     StructLayout[WN] = SL;
     CurDeps.insert(WN);
@@ -1635,7 +1666,7 @@ public:
       CurDeps.swap(SavedDeps);
       CurFlags = SavedFlags;
       if (!Ok) Name = "";
-      else Out.Items.push_back({Name, DepStr, Text, Flags});
+      else Out.Items.push_back({Name, DepStr, Text, Flags, locStr(VD->getLocation())});
       It = GlobalName.emplace(VD, Name).first;
     }
     if (It->second.empty()) return "0i";
@@ -2477,6 +2508,7 @@ public:
     std::string Args;
     for (size_t i = 0; i < A.size(); ++i) Args += (i ? ", " : "") + A[i];
     CallGraph[CurFn].insert(FD->getCanonicalDecl());
+    CallLocs.emplace(std::make_pair(CurFn, FD->getCanonicalDecl()), L);
     if (FD->getFormalLinkage() != Linkage::External) NeededStatic.insert(FD->getCanonicalDecl());
     std::string N = fnName(FD);
     CurDeps.insert(N);
@@ -2596,6 +2628,7 @@ public:
       std::string Args;
       for (size_t i = 0; i < A.size(); ++i) Args += (i ? ", " : "") + A[i];
       CallGraph[CurFn].insert(Fn->getCanonicalDecl());
+      CallLocs.emplace(std::make_pair(CurFn, Fn->getCanonicalDecl()), C->getExprLoc());
       NeededStatic.insert(Fn->getCanonicalDecl());
       std::string Name = fnName(Fn);
       CurDeps.insert(Name);
@@ -3375,7 +3408,7 @@ public:
     Lines B;
     body(FD->getBody(), 1, B);
     if (!RT.empty() && !endsInReturn(FD->getBody())) B.push_back("  return " + RT + "();");
-    Out.Items.push_back({N, joinDeps(), Head + Prologue + join(B) + "}\n", CurFlags});
+    Out.Items.push_back({N, joinDeps(), Head + Prologue + join(B) + "}\n", CurFlags, locStr(FD->getLocation())});
     if (FD->getFormalLinkage() == Linkage::External) Out.DefinedExtern.insert(FD->getName().str());
     FnBuiltins[CurFn] = CurBuiltins;
   }
@@ -3548,6 +3581,13 @@ public:
     std::string Member, Type, Attr;
     bool Position = false;
   };
+  // The varyings of a vertex output or fragment input type, as text.
+  std::string ioSig(QualType T, bool Float4, SourceLocation L) {
+    if (Float4) return "position";
+    std::string S;
+    for (auto &F : ioFields(T, false, L)) S += (S.empty() ? "" : "; ") + F.Attr + " " + F.Type;
+    return S;
+  }
   std::vector<IoField> ioFields(QualType T, bool FragOut, SourceLocation L) {
     std::vector<IoField> R;
     auto *RT = T->getAs<RecordType>();
@@ -3666,7 +3706,7 @@ public:
           K.IoType = WT;
           K.InputCType = stubType(T, P->getLocation());
           SP.In = T;
-          if (!Float4) ioFields(T, false, P->getLocation());
+          K.IoSig = ioSig(T, Float4, P->getLocation());
           InParam = "p_" + PN + ": " + WT;
           if (AddrTaken.count(P)) Prologue += "  var v_" + PN + " = array<" + WT + ", 1>(p_" + PN + ");\n";
           else Prologue += "  var v_" + PN + " = p_" + PN + ";\n";
@@ -3814,7 +3854,7 @@ public:
         if (!RRT || (vecInfo(RRT->getDecl()) && !Float4))
           err(L, "a vertex shader returns its output: a cw_float4 clip-space position, or a struct with a "
                  "cw_float4 field marked __position__");
-        else if (!Float4) ioFields(RQ, false, L);
+        else K.IoSig = ioSig(RQ, Float4, L);
         K.IoType = RT;
       } else if (!RT.empty()) {
         auto *RRT = RQ->getAs<RecordType>();
@@ -4306,6 +4346,30 @@ public:
   }
 };
 
+// Finds cw_draw expansions (CW__DRAW in cwua.h): a statement expression
+// calling __cw_stub_<vertex> and then __cw_stub_<fragment>(cw_vout_, ...).
+class DrawFinder : public RecursiveASTVisitor<DrawFinder> {
+  Emitter &Em;
+
+public:
+  std::vector<std::array<std::string, 3>> Draws;
+  explicit DrawFinder(Emitter &E) : Em(E) {}
+  bool VisitStmtExpr(StmtExpr *SE) {
+    std::string Vs;
+    for (Stmt *S : SE->getSubStmt()->body()) {
+      auto *C = dyn_cast<CallExpr>(S);
+      auto *FD = C ? C->getDirectCallee() : nullptr;
+      if (!FD || !FD->getName().starts_with("__cw_stub_")) continue;
+      std::string N = FD->getName().drop_front(10).str();
+      auto *A0 = C->getNumArgs() ? dyn_cast<DeclRefExpr>(C->getArg(0)->IgnoreParenImpCasts()) : nullptr;
+      if (A0 && A0->getDecl()->getName() == "cw_vout_" && !Vs.empty())
+        Draws.push_back({Vs, N, Em.locStr(SE->getBeginLoc())});
+      else Vs = N;
+    }
+    return true;
+  }
+};
+
 class Consumer : public ASTConsumer {
   CompilerInstance &CI;
   std::string OutPath;
@@ -4356,6 +4420,9 @@ public:
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     Em.validateKernels();
     if (CI.getDiagnostics().hasErrorOccurred() || OutPath.empty()) return;
+    DrawFinder DF(Em);
+    DF.TraverseDecl(Ctx.getTranslationUnitDecl());
+    Em.writeNote(DF.Draws);
     std::string Err;
     if (!writeStub(T, OutPath, Err)) {
       auto &D = CI.getDiagnostics();

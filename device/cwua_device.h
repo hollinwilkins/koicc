@@ -79,6 +79,7 @@ struct KernelInfo {
   std::string InputCType; // fragment: C type of the input parameter (stub signature only)
   std::string RetCType;   // shaders: C return type in the stub ("" for void)
   unsigned ArgsSize = 0, Flags = 0;
+  std::string IoSig; // shaders: the varyings (locations, types, interpolation), for link-time checks
   clang::SourceLocation Loc;
   const clang::FunctionDecl *FD = nullptr;
 };
@@ -87,6 +88,7 @@ struct KernelInfo {
 struct Item {
   std::string Name, Deps, Wgsl;
   unsigned Flags = 0;
+  std::string Loc; // "file:line:col" of the C definition, for link-time checks
 };
 
 // A device printf format or assert (cw__fmt).
@@ -103,6 +105,12 @@ struct TuOutput {
   std::set<std::string> DefinedExtern, UsedExtern; // C names of external device functions
   std::vector<KernelInfo> Kernels;
   std::vector<FmtInfo> Fmts;
+  // The link-time note (cwuacc checks across files): tab-separated lines,
+  //   I name hash loc                item (struct, function, constant)
+  //   C caller callee loc declloc    call between device functions
+  //   S stage name iotype iosig loc  shader
+  //   W vertex fragment loc          shaders drawn together (cw_draw)
+  std::vector<std::string> Note;
   std::string StubTypes; // C definitions of struct types used by launch stubs
 };
 

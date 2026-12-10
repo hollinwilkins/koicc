@@ -56,8 +56,25 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
      << "__attribute__((constructor)) static void cw__register(void) {\n"
      << "  cw__register_module(&cw__module_data);\n}\n";
 
+  // The link-time note: bytes cwuacc finds in the object file.
+  if (!T.Note.empty()) {
+    std::string N = "\001CWUA-NOTE-1\n";
+    for (auto &L : T.Note) N += L + "\n";
+    N += "\001CWUA-END\n";
+    std::string Lit = "\"";
+    for (char c : N) {
+      if (c == '"' || c == '\\') Lit += '\\', Lit += c;
+      else if (c == '\n') Lit += "\\n\"\n    \"";
+      else if (c == '\001') Lit += "\\001";
+      else Lit += c;
+    }
+    OS << "__attribute__((used)) static const char cw__note[] = " << Lit << "\";\n";
+  }
+
   // Link anchors.
-  for (auto &N : T.DefinedExtern) OS << "const char __cw_devfn_" << N << " = 0;\n";
+  // Weak, so weak device functions defined in several files still link (a
+  // weak definition still pulls its archive member in).
+  for (auto &N : T.DefinedExtern) OS << "__attribute__((weak)) const char __cw_devfn_" << N << " = 0;\n";
   std::vector<std::string> Ext;
   for (auto &N : T.UsedExtern)
     if (!T.DefinedExtern.count(N)) Ext.push_back(N);
