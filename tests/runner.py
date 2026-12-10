@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """CWUA test runner, called by CTest.
 
-  runner.py run    --bin DIR --tint TINT --work DIR [--adapter A] [--plugin-clang C] SRC...
-      Builds SRC with cwuacc into one program, runs it (it checks its own
+  runner.py build  --bin DIR --work DIR --toolchain T [--lld-dir D] [--emsdk E] SRC...
+      Builds SRC with cwuacc into one program in DIR, for `run --prebuilt`.
+      T: native (linked with lld if --lld-dir), node-jspi, node-asyncify,
+      web-jspi, web-asyncify.
+  runner.py run    --bin DIR --tint TINT --work DIR [--prebuilt DIR] [--adapter A] SRC...
+      Runs the program (built first unless --prebuilt; it checks its own
       results and exits non-zero on failure), and validates every WGSL module
-      the runtime generated with tint.
+      the runtime generated with tint. --wasm runs it in node; --browser
+      chrome|firefox --browser-bin B in that browser, headless on its WebGPU,
+      through browser/harness.html.
   runner.py diag   --bin DIR --include DIR --webgpu-include DIR SRC
       Runs the device pass in Clang's -verify mode: SRC carries
       // expected-error {{...}} comments.
@@ -96,9 +102,14 @@ FIREFOX_PREFS = {
 }
 
 
-def run_browser(browser, binary, site, work, timeout):
-    """Serves SITE on 127.0.0.1, opens it in a fresh headless BROWSER profile
-    and returns the JSON the page posts to /result."""
+HARNESS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser", "harness.html")
+
+
+def run_browser(browser, binary, site, env_json, work, timeout):
+    """Serves SITE (the built prog.mjs), the harness as /index.html and
+    ENV_JSON as /env.json on 127.0.0.1, opens it in a fresh headless BROWSER
+    profile and returns the JSON the page posts to /result."""
+    pages = {"/index.html": (open(HARNESS, "rb").read(), "text/html"), "/env.json": (env_json, "application/json")}
     result = {}
     got = threading.Event()
 
@@ -109,6 +120,17 @@ def run_browser(browser, binary, site, work, timeout):
         def end_headers(self):
             self.send_header("Cache-Control", "no-store")
             super().end_headers()
+
+        def do_GET(self):
+            if self.path in pages:
+                body, ctype = pages[self.path]
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                super().do_GET()
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -153,31 +175,71 @@ def run_browser(browser, binary, site, work, timeout):
     return result
 
 
-def cmd_run(a):
-    work = fresh(a.work)
-    dump = fresh(os.path.join(work, "wgsl"))
+def toolchain(a):
+    """native, node-jspi, node-asyncify, web-jspi or web-asyncify."""
+    if a.toolchain:
+        return a.toolchain
+    if a.browser:
+        return "web-" + (a.wasm or "jspi")
+    if a.wasm:
+        return "node-" + a.wasm
+    return "native"
+
+
+def program_path(out, tc):
+    return os.path.join(out, "prog" if tc == "native" else "prog.mjs")
+
+
+def build_program(a, tc, out):
+    """Builds a.src with cwuacc for toolchain TC into OUT: each source
+    compiled at -O2, then linked."""
     env = dict(os.environ)
     if a.plugin_clang:
         env["CWUA_PLUGIN_CLANG"] = a.plugin_clang
-    cc = [os.path.join(a.bin, "cwuacc"), "-std=c11", "-O2", "-Wall", "-Werror"]
-    d = directives(a.src[0])
-    expect_fail = d.get("expect-fail")
-    ldflags = d.get("ldflags", "").split()
-    if a.browser:
+    cwuacc = os.path.join(a.bin, "cwuacc")
+    link = directives(a.src[0]).get("ldflags", "").split()
+    if tc == "native":
+        if a.lld_dir:  # several times faster than GNU ld on Dawn's static library
+            link += ["-B" + a.lld_dir, "-fuse-ld=lld"]
+    else:
         env["CWUA_HOSTCC"] = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
-        site = os.path.join(work, "site")
-        os.makedirs(site)
-        cc += ["-sEXIT_RUNTIME", "-sENVIRONMENT=web", "-sALLOW_MEMORY_GROWTH",
-               "-sEXPORTED_RUNTIME_METHODS=ENV,FS"]
-        if a.wasm == "asyncify":
-            cc.append("-sASYNCIFY")
-        sh(cc + a.src + ldflags + ["-o", os.path.join(site, "prog.mjs")], env=env)
-        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser", "harness.html"),
-                    os.path.join(site, "index.html"))
+        # node builds link at -O1: Binaryen's post-link -O2 passes more than
+        # double the link time. Browser builds keep them.
+        link += ["-O2" if tc.startswith("web-") else "-O1", "-sEXIT_RUNTIME", "-sALLOW_MEMORY_GROWTH"]
+        if tc.startswith("web-"):
+            link += ["-sENVIRONMENT=web", "-sEXPORTED_RUNTIME_METHODS=ENV,FS"]
+        else:
+            link += ["-sENVIRONMENT=node", "-sEXPORTED_RUNTIME_METHODS=ENV"]
+        if tc.endswith("asyncify"):
+            link.append("-sASYNCIFY")
+    objs = []
+    for i, src in enumerate(a.src):
+        obj = os.path.join(out, f"{i}-{os.path.splitext(os.path.basename(src))[0]}.o")
+        sh([cwuacc, "-std=c11", "-O2", "-Wall", "-Werror", "-c", src, "-o", obj], env=env)
+        objs.append(obj)
+    sh([cwuacc] + objs + link + ["-o", program_path(out, tc)], env=env)
+
+
+def cmd_build(a):
+    build_program(a, toolchain(a), fresh(a.work))
+    print("PASS")
+
+
+def cmd_run(a):
+    work = fresh(a.work)
+    dump = fresh(os.path.join(work, "wgsl"))
+    tc = toolchain(a)
+    out = a.prebuilt
+    if not out:
+        out = os.path.join(work, "bin")
+        os.makedirs(out)
+        build_program(a, tc, out)
+    exe = program_path(out, tc)
+    expect_fail = directives(a.src[0]).get("expect-fail")
+    env = dict(os.environ)
+    if a.browser:
         penv = dict(EXTRA_ENV, CWUA_DEBUG="1", CWUA_DUMP_WGSL="/wgsl")
-        with open(os.path.join(site, "env.json"), "w") as f:
-            json.dump(penv, f)
-        res = run_browser(a.browser, a.browser_bin, site, work, a.timeout)
+        res = run_browser(a.browser, a.browser_bin, out, json.dumps(penv).encode(), work, a.timeout)
         print(res["output"])
         status = res["status"]
         if expect_fail:
@@ -189,14 +251,8 @@ def cmd_run(a):
             with open(os.path.join(dump, name), "w") as f:
                 f.write(text)
     elif a.wasm:
-        # Emscripten build run in node with Dawn's `webgpu` package. The
-        # adapter is chosen by node's Vulkan drivers, not CWUA_ADAPTER.
-        env["CWUA_HOSTCC"] = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
-        exe = os.path.join(work, "prog.mjs")
-        cc += ["-sEXIT_RUNTIME", "-sENVIRONMENT=node", "-sALLOW_MEMORY_GROWTH", "-sEXPORTED_RUNTIME_METHODS=ENV"]
-        if a.wasm == "asyncify":
-            cc.append("-sASYNCIFY")
-        sh(cc + a.src + ldflags + ["-o", exe], env=env)
+        # Run in node with Dawn's `webgpu` package. The adapter is chosen by
+        # node's Vulkan drivers, not CWUA_ADAPTER.
         env = adapter_env(env, "")
         if a.adapter == "cpu":
             env["VK_DRIVER_FILES"] = LAVAPIPE_ICD
@@ -206,8 +262,6 @@ def cmd_run(a):
         run_mjs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
         run_program([node, "--experimental-wasm-jspi", run_mjs, exe], env, expect_fail)
     else:
-        exe = os.path.join(work, "prog")
-        sh(cc + a.src + ldflags + ["-o", exe], env=env)
         env = adapter_env(env, a.adapter)
         env["CWUA_DUMP_WGSL"] = dump
         run_program([exe], env, expect_fail)
@@ -290,7 +344,7 @@ def cmd_sample(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "diag", "driver", "sample"])
+    p.add_argument("mode", choices=["build", "run", "diag", "driver", "sample"])
     p.add_argument("--bin", required=True)
     p.add_argument("--tint")
     p.add_argument("--include")
@@ -303,6 +357,9 @@ def main():
     p.add_argument("--node-modules", default="")
     p.add_argument("--browser", choices=["", "chrome", "firefox"], default="")
     p.add_argument("--browser-bin", default="")
+    p.add_argument("--toolchain", default="", choices=["", "native", "node-jspi", "node-asyncify", "web-jspi", "web-asyncify"])
+    p.add_argument("--prebuilt", default="", help="run: the program from `build` in this directory")
+    p.add_argument("--lld-dir", default="", help="directory holding ld.lld, for native links")
     p.add_argument("--timeout", type=int, default=240, help="seconds to wait for a browser result")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the test program")
     p.add_argument("src", nargs="*")
@@ -310,7 +367,9 @@ def main():
     for kv in a.env:
         k, _, v = kv.partition("=")
         EXTRA_ENV[k] = v
-    if a.mode == "run":
+    if a.mode == "build":
+        cmd_build(a)
+    elif a.mode == "run":
         cmd_run(a)
     elif a.mode == "diag":
         a.src = a.src[0]
