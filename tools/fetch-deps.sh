@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads CWUA's pinned build dependencies into a shared cache.
 #   CWUA_DEPS   cache directory (default: ~/.cache/cwua-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [browsers]
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [browsers]
 #   (default: all but browsers). `browsers` fetches the current stable Chrome
 #   and Firefox (not pinned: browser tests run on current stable) into
 #   chrome-<version>/ and firefox-<version>/, with chrome-stable and
@@ -14,11 +14,12 @@ DAWN_SHA=dfc836b2dea35488fd0488302b27cd47f0ffcec1
 EMSDK_VERSION=7.0.4
 ZSTD_VERSION=1.5.7
 LIBXML2_VERSION=2.13.9
+UNITY_VERSION=2.7.0
 
 DEPS="${CWUA_DEPS:-$HOME/.cache/cwua-deps}"
 mkdir -p "$DEPS"
 what=("$@")
-[ ${#what[@]} -eq 0 ] && what=(llvm zstd dawn emsdk node)
+[ ${#what[@]} -eq 0 ] && what=(llvm zstd dawn emsdk node unity)
 
 have() { [ -e "$1/.complete" ]; }
 done_() { touch "$1/.complete"; }
@@ -94,6 +95,16 @@ for w in "${what[@]}"; do
       (cd "$d" && PATH="$npm_bin:$PATH" npm init -y >/dev/null && PATH="$npm_bin:$PATH" npm install --silent webgpu@0.6.2)
     fi
     done_ "$d"; echo "node:  $d" ;;
+  unity)
+    d="$DEPS/unity-$UNITY_VERSION"
+    if ! have "$d"; then
+      echo "fetching Unity $UNITY_VERSION"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/ThrowTheSwitch/Unity/archive/refs/tags/v$UNITY_VERSION.tar.gz" \
+        | tar xz -C "$tmp" --strip-components=1
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "unity: $d" ;;
   browsers)
     v="$(curl -fsSL 'https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions' \
          | sed -n 's/.*"version": "\([0-9.]*\)".*/\1/p' | sed -n 1p)"

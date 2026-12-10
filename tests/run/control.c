@@ -1,5 +1,5 @@
 /* switch, return paths and loops, checked against the CPU. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 enum Color { RED, GREEN = 5, BLUE = -3 };
 
@@ -96,11 +96,10 @@ void control(int *out, unsigned *uout, int n) {
   uout[i] = usw(i == 50 ? 4000000000u : (unsigned)i);
 }
 
-int main(void) {
+void test_control(void) {
   enum { N = 100 };
   static int out[8 * N];
   static unsigned uout[N];
-  OK(cw_init_default(NULL));
   int *d;
   unsigned *du;
   OK(cw_malloc((void **)&d, sizeof out));
@@ -119,5 +118,4 @@ int main(void) {
     CHECK(out[8 * i + 7] == do_once(i));
     CHECK(uout[i] == usw(i == 50 ? 4000000000u : (unsigned)i));
   }
-  return 0;
 }

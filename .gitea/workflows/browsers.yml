@@ -19,7 +19,7 @@ jobs:
           git checkout -q FETCH_HEAD
           git log --oneline -1
       - name: Dependencies (shared cache in ~/.cache/cwua-deps)
-        run: tools/fetch-deps.sh llvm zstd dawn emsdk node browsers
+        run: tools/fetch-deps.sh llvm zstd dawn emsdk node unity browsers
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCWUA_BROWSER_TESTS=ON
       - name: Build

@@ -1,7 +1,7 @@
 /* Atomics (relaxed): fetch-add histogram in a buffer and in workgroup
  * memory, exchange, min/max, compare-exchange loops (weak and strong), and
  * atomics through pointers passed to device functions. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -43,12 +43,11 @@ void k_atomics(const unsigned *in, _Atomic unsigned *hist, _Atomic int *minmax, 
   }
 }
 
-int main(void) {
+void test_atomics(void) {
   enum { G = 4, N = G * WG };
   static unsigned in[N], hist[16], fsum, last, wg_out[G * 5];
   static int minmax[2] = {1 << 30, -(1 << 30)}, strong;
   for (int i = 0; i < N; ++i) in[i] = (unsigned)(i * 7919 % 1000);
-  OK(cw_init_default(NULL));
   void *din, *dh, *dm, *df, *dl, *dw, *ds;
   OK(cw_malloc(&din, sizeof in));
   OK(cw_malloc(&dh, sizeof hist));
@@ -89,5 +88,4 @@ int main(void) {
     for (int i = 0; i < WG; ++i) th[in[w * WG + i] & 3]++;
     for (int i = 0; i < 4; ++i) CHECK(wg_out[w * 5 + 1 + i] == th[i]);
   }
-  return 0;
 }

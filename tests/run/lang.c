@@ -1,7 +1,7 @@
 /* The M1 device language subset, checked against the same functions run on
  * the host: each __host__ __device__ function is evaluated in a kernel and
  * on the CPU, and the results must match exactly. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 typedef struct { int count; float sum; unsigned bits; } Acc;
 
@@ -69,13 +69,12 @@ void ids(unsigned *out, unsigned width) {
   out[y * width + x] = v * 4u + cw_local_id.y * 2u + (cw_local_id.x & 1u);
 }
 
-int main(void) {
+void test_lang(void) {
   enum { N = 300 };
   static int steps[N];
   static unsigned hashes[N];
   static float polys[N];
   static Acc accs[N];
-  OK(cw_init_default(NULL));
   int *ds; unsigned *dh; float *dp; Acc *da;
   OK(cw_malloc((void **)&ds, sizeof steps));
   OK(cw_malloc((void **)&dh, sizeof hashes));
@@ -107,5 +106,4 @@ int main(void) {
       unsigned v = (ly * 4 + lx) + 8 * (wx + (W / 4) * wy);
       CHECK(out[y * W + x] == v * 4 + ly * 2 + (lx & 1));
     }
-  return 0;
 }

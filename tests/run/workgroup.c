@@ -1,7 +1,7 @@
 /* Workgroup memory and barriers: a tree reduction in a function-scope
  * __workgroup__ array, a file-scope __workgroup__ counter, and a struct in
  * workgroup memory. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 #define WG 64
 __workgroup__ int wg_total;
@@ -36,11 +36,10 @@ void k_workgroup(const int *in, int *sums, int *each) {
   cw_storage_barrier();
 }
 
-int main(void) {
+void test_workgroup(void) {
   enum { G = 5, N = G * WG };
   static int in[N], sums[G], each[N];
   for (int i = 0; i < N; ++i) in[i] = (i * 37) % 101 - 50;
-  OK(cw_init_default(NULL));
   int *din, *ds, *de;
   OK(cw_malloc((void **)&din, sizeof in));
   OK(cw_malloc((void **)&ds, sizeof sums));
@@ -55,5 +54,4 @@ int main(void) {
     CHECK(sums[g] == s);
     for (int i = 0; i < WG; ++i) CHECK(each[g * WG + i] == s);
   }
-  return 0;
 }

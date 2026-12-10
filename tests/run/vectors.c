@@ -1,6 +1,6 @@
 /* CWUA vector and matrix types: typed functions, generic macros, component
  * access, vectors in buffers and as by-value kernel parameters. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 __host__ __device__ static cw_float4 fvec(int i, cw_float3 k) {
   cw_float3 a = cw_float3_make((float)i, 1.0f, -2.0f), b = cw_add(a, k);
@@ -50,7 +50,7 @@ void k_vectors(cw_float4 *fo, cw_int4 *io, cw_float4 *mo, cw_float3 *v3, cw_floa
 
 static int near(float a, float b) { float d = a - b; return d <= 1e-4f && -d <= 1e-4f; }
 
-int main(void) {
+void test_vectors(void) {
   CHECK(sizeof(cw_float3) == 16 && _Alignof(cw_float3) == 16 && sizeof(cw_float2) == 8);
   CHECK(sizeof(cw_float3x3) == 48 && sizeof(cw_float2x2) == 16 && sizeof(cw_half3) == 8);
   enum { N = 50 };
@@ -59,7 +59,6 @@ int main(void) {
   static cw_float3 v3[N];
   cw_float3 k = {0.5f, -1.0f, 2.0f};
   for (int i = 0; i < N; ++i) v3[i] = cw_float3_make((float)i, 0.0f, 1.0f);
-  OK(cw_init_default(NULL));
   cw_float4 *dfo, *dmo;
   cw_int4 *dio;
   cw_float3 *dv3;
@@ -81,5 +80,4 @@ int main(void) {
     CHECK(near(mo[i].x, m.x) && near(mo[i].y, m.y) && near(mo[i].z, m.z) && near(mo[i].w, m.w));
     CHECK(v3[i].x == (float)i + 0.5f && v3[i].y == -1.0f && v3[i].z == 3.0f);
   }
-  return 0;
 }

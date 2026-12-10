@@ -2,7 +2,7 @@
  * with explicit levels, integer and depth textures, arrays, views of mip
  * levels and layers, copies with padded rows and through device memory,
  * and the errors for textures that do not fit their parameter. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -10,7 +10,7 @@
 #define N 8
 
 /* Writes a gradient into a storage texture. */
-__compute__ cw_workgroup_size(8, 8, 1) void fill(__texture_format__(rgba8unorm) cw_storage_texture2d out) {
+__compute__ cw_workgroup_size(8, 8, 1) void fill_texture(__texture_format__(rgba8unorm) cw_storage_texture2d out) {
   cw_uint3 g = cw_global_id;
   cw_float4 c = cw_float4_make((float)g.x / 7.0f, (float)g.y / 7.0f, 0.0f, 1.0f);
   cw_storage_texture2d_store(out, cw_int2_make((int)g.x, (int)g.y), c);
@@ -47,8 +47,7 @@ __compute__ cw_workgroup_size(1, 1, 1) void probe_depth(cw_depth_texture2d d, cw
   out[2] = cw_depth_texture2d_sample_compare_level(d, s, cw_float2_make(0.5f, 0.5f), 0.25f);
 }
 
-int main(void) {
-  OK(cw_init_default(NULL));
+void test_textures(void) {
 
   /* Storage write, then readback with padded rows. */
   cw_texture t;
@@ -58,7 +57,7 @@ int main(void) {
   cw_texture level0, level1;
   OK(cw_texture_view(t, &(cw_texture_view_desc){.mip_level_count = 1}, &level0));
   OK(cw_texture_view(t, &(cw_texture_view_desc){.base_mip_level = 1}, &level1));
-  OK(cw_launch(fill, cw_dim3_make(1, 1, 1), level0));
+  OK(cw_launch(fill_texture, cw_dim3_make(1, 1, 1), level0));
   unsigned char img[N * 40];
   memset(img, 0xee, sizeof img);
   OK(cw_memcpy_from_texture(img, t, NULL, 40, 0)); /* rows 40 bytes apart */
@@ -153,7 +152,7 @@ int main(void) {
   EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), u, s, out));   /* uint as float */
   EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), t2, cmp, out)); /* comparison */
   EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe_depth, cw_dim3_make(1, 1, 1), t2, cmp, out));
-  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(fill, cw_dim3_make(1, 1, 1), f)); /* format */
+  EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(fill_texture, cw_dim3_make(1, 1, 1), f)); /* format */
   EXPECT(CW_ERROR_INVALID_VALUE, cw_launch(probe, cw_dim3_make(1, 1, 1), NULL, s, out));
   CHECK(strstr(cw_get_error_string(), "NULL"));
 
@@ -188,7 +187,5 @@ int main(void) {
   OK(cw_texture_destroy(level0));
   OK(cw_texture_destroy(level1));
   OK(cw_texture_destroy(t));
-  cw_context_destroy(cw_get_context());
   printf("textures ok\n");
-  return 0;
 }

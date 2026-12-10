@@ -123,11 +123,16 @@ Requirements: CMake 3.20+, Python 3, a Vulkan driver (a GPU's, or Mesa's
 lavapipe for CPU-only machines), and about 12 GB of disk for LLVM.
 
 ```sh
-tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, emsdk, node webgpu into ~/.cache/cwua-deps
+tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, emsdk, node webgpu, Unity into ~/.cache/cwua-deps
 cmake -S . -B build
-cmake --build build -j
+cmake --build build -j               # also builds the test binaries
 cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as wasm in node
 ```
+
+The runtime tests are [Unity](https://github.com/ThrowTheSwitch/Unity)
+tests (`tests/run/*.c`, plus the samples in `samples/basics/`), built into
+a few binaries that share one GPU context across tests. To run some directly:
+`build/tests/bin/native/runtime --list`, then `--filter test_math`.
 
 `emsdk` and `node` are optional; without them the wasm runtime and tests are
 skipped.

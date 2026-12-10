@@ -1,7 +1,8 @@
 <!doctype html>
-<!-- Runs an Emscripten-built CWUA test program (prog.mjs, -sENVIRONMENT=web)
-     in a real browser, for tests/runner.py --browser. The runner serves this
-     directory and env.json (the program's environment). The page posts
+<!-- Runs an Emscripten-built CWUA test program (-sENVIRONMENT=web) in a real
+     browser, for tests/runner.py --browser. The runner serves the program's
+     directory and config.json: {program, args, env}, the module to import,
+     its arguments and its environment. The page posts
      {status, output, wgsl} to /result when the program exits or fails;
      wgsl holds the modules the runtime dumped to /wgsl in the in-memory
      file system, for the runner to validate with tint. -->
@@ -32,9 +33,10 @@ addEventListener('unhandledrejection', (ev) => fail(ev.reason));
 
 try {
   if (!navigator.gpu) throw new Error('navigator.gpu is not available');
-  const env = await (await fetch('env.json')).json();
-  const { default: factory } = await import('./prog.mjs');
+  const { program, args, env } = await (await fetch('config.json')).json();
+  const { default: factory } = await import('./' + program);
   await factory({
+    arguments: args,
     print: (s) => output.push(s),
     printErr: (s) => output.push(s),
     preRun: [(m) => { mod = m; Object.assign(m.ENV, env); m.FS.mkdir('/wgsl'); }],

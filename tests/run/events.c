@@ -1,5 +1,5 @@
 /* Events and asynchronous copies. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <string.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -9,21 +9,20 @@
 #endif
 
 __compute__ cw_workgroup_size(64, 1, 1)
-void fill(unsigned *p, unsigned v, int n) {
+void fill_value(unsigned *p, unsigned v, int n) {
   int i = cw_global_id.x;
   if (i < n) p[i] = v + (unsigned)i;
 }
 
-int main(void) {
+void test_events(void) {
   enum { N = 1 << 16 };
   static unsigned h[N], h2[N];
-  OK(cw_init_default(NULL));
   unsigned *d, *d2;
   OK(cw_malloc((void **)&d, sizeof h));
   OK(cw_malloc((void **)&d2, sizeof h));
 
   /* An event after a launch. */
-  OK(cw_launch(fill, cw_dim3_make(N / 64, 1, 1), d, 5u, N));
+  OK(cw_launch(fill_value, cw_dim3_make(N / 64, 1, 1), d, 5u, N));
   cw_event *e;
   OK(cw_event_record(&e));
   cw_result q = cw_event_query(e);
@@ -40,7 +39,7 @@ int main(void) {
   cw_event_destroy(e);
 
   /* Polling until done. */
-  OK(cw_launch(fill, cw_dim3_make(N / 64, 1, 1), d, 9u, N));
+  OK(cw_launch(fill_value, cw_dim3_make(N / 64, 1, 1), d, 9u, N));
   OK(cw_memcpy_async(h2 + 1, d + 1, (N - 2) * sizeof(unsigned), &e));
   while ((q = cw_event_query(e)) == CW_NOT_READY) YIELD();
   OK(q);
@@ -66,5 +65,4 @@ int main(void) {
   EXPECT(CW_ERROR_INVALID_VALUE, cw_event_wait(NULL));
   EXPECT(CW_ERROR_INVALID_VALUE, cw_memcpy_async(h, d, sizeof h + 4, &e));
   EXPECT(CW_ERROR_INVALID_VALUE, cw_event_record(NULL));
-  return 0;
 }

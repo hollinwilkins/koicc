@@ -2,7 +2,7 @@
 /* Error paths not covered by memory.c: kernels the runtime cannot build,
  * asynchronous validation errors, limits, device loss, adapter selection.
  * Some kernels here are written by hand against the internal ABI. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <cwua/internal.h>
 #include <webgpu/webgpu.h>
 #include <stdint.h>
@@ -18,7 +18,7 @@ static void launch(const cw__kernel *k, void *const *ptrs) {
   cw__launch(k, ptrs, args, NULL);
 }
 
-int main(void) {
+void test_errors(void) {
   unsetenv("CWUA_DUMP_WGSL"); /* the modules here are invalid on purpose */
   /* Adapter selection errors. */
   setenv("CWUA_ADAPTER", "bogus", 1);
@@ -122,5 +122,4 @@ int main(void) {
   EXPECT(CW_ERROR_DEVICE_LOST, cw__take_launch_result());
   EXPECT(CW_ERROR_DEVICE_LOST, cw_device_synchronize());
   cw_context_destroy(ctx);
-  return 0;
 }

@@ -1,7 +1,7 @@
 /* Struct layout shared between host and device: vec3 fields, nested structs,
  * arrays, _Alignas, and structs passed to kernels by value (arrays force the
  * uniform-buffer path). */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <string.h>
 
 typedef struct {
@@ -43,7 +43,7 @@ void k_structs(Particle *ps, Big *bs, Params q, float dt, int n) {
   bs[i] = b;
 }
 
-int main(void) {
+void test_structs(void) {
   CHECK(sizeof(Particle) == 32 && sizeof(Big) == 80 && sizeof(Params) == 48);
   enum { N = 70 };
   static Particle ps[N], pe[N];
@@ -67,7 +67,6 @@ int main(void) {
     b.hist[i % 3] = 1.0f;
     be[i] = b;
   }
-  OK(cw_init_default(NULL));
   Particle *dp;
   Big *db;
   OK(cw_malloc((void **)&dp, sizeof ps));
@@ -85,5 +84,4 @@ int main(void) {
     CHECK(bs[i].hist[0] == be[i].hist[0] && bs[i].hist[1] == be[i].hist[1] && bs[i].hist[2] == be[i].hist[2]);
     CHECK(memcmp(&bs[i].h, &be[i].h, sizeof(cw_half)) == 0);
   }
-  return 0;
 }

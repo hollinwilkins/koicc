@@ -2,7 +2,7 @@
  * the fragment shader writes what the vertex shader read into a buffer,
  * which must match the host conversions (cw_vertex_unpack and the packed
  * types' _unpack). Matrices and packed types are attributes too. */
-#include "../include/check.h"
+#include "cwtest.h"
 #include <math.h>
 #include <string.h>
 
@@ -43,7 +43,7 @@ typedef struct {
   cw_float4 k;
 } Out10;
 
-__vertex__ Out vs(__vertex__ const Vertex *v) {
+__vertex__ Out vf_vs(__vertex__ const Vertex *v) {
   Out o;
   o.pos = cw_float4_make(v->pos.x, v->pos.y, 0.0f, 1.0f);
   cw_uint2 u8 = cw_vertex_unpack(v->u8);
@@ -81,7 +81,7 @@ __fragment__ void fs10(Out10 in, float *out) {
   out[3] = in.k.w;
 }
 
-__fragment__ void fs(Out in, float *out) {
+__fragment__ void vf_fs(Out in, float *out) {
   cw_float4 all[10] = {in.a, in.b, in.c, in.d, in.e, in.f, in.g, in.h, in.i, in.j};
   for (int k = 0; k < 10; ++k) {
     out[4 * k] = all[k].x;
@@ -91,14 +91,11 @@ __fragment__ void fs(Out in, float *out) {
   }
 }
 
-int main(void) {
-  OK(cw_init_default(NULL));
+void test_vformats(void) {
   WGPULimits lim = WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(cw_context_get_device(cw_get_context()), &lim);
-  if (lim.maxVertexAttributes < 20) { /* WebGPU guarantees 16 */
-    printf("vformats skipped: %u vertex attributes\n", lim.maxVertexAttributes);
-    return 0;
-  }
+  if (lim.maxVertexAttributes < 20) /* WebGPU guarantees 16 */
+    TEST_IGNORE_MESSAGE("fewer than 20 vertex attributes");
   Vertex v;
   memset(&v, 0, sizeof v);
   v.pos = cw_float2_make(0, 0);
@@ -159,7 +156,7 @@ int main(void) {
   OK(cw_texture_create(&(cw_texture_desc){.width = 1, .height = 1, .format = WGPUTextureFormat_R8Unorm}, &t));
   cw_render_pass *pass;
   OK(cw_render_pass_begin(&(cw_render_pass_desc){.color = {{.texture = t}}}, &pass));
-  OK(cw_draw(pass, vs, fs,
+  OK(cw_draw(pass, vf_vs, vf_fs,
                cw_draw_config(.vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}), (dv),
                (out)));
   OK(cw_render_pass_end(pass));
@@ -168,8 +165,9 @@ int main(void) {
   for (int i = 0; i < NOUT; ++i) {
     float tol = 1e-5f * (fabsf(w[i]) > 1 ? fabsf(w[i]) : 1);
     if (!(fabsf(got[i] - w[i]) <= tol)) {
-      fprintf(stderr, "value %d: GPU %.9g, host %.9g\n", i, got[i], w[i]);
-      return 1;
+      char m[96];
+      snprintf(m, sizeof m, "value %d: GPU %.9g, host %.9g", i, got[i], w[i]);
+      TEST_FAIL_MESSAGE(m);
     }
   }
 
@@ -187,17 +185,15 @@ int main(void) {
   OK(cw_render_pass_end(pass));
   if (r10 == CW_ERROR_UNSUPPORTED) {
     CHECK(strstr(cw_get_error_string(), "snorm10_10_10_2"));
-    printf("snorm10_10_10_2 not supported here\n");
+    TEST_IGNORE_MESSAGE("snorm10_10_10_2 is not supported here");
   } else {
     OK(r10);
     OK(cw_memcpy(got, out, 4 * sizeof(float)));
     for (int i = 0; i < 4; ++i)
       if (!(fabsf(got[i] - (&want10.x)[i]) <= 1e-5f)) {
-        fprintf(stderr, "snorm10 value %d: GPU %.9g, host %.9g\n", i, got[i], (&want10.x)[i]);
-        return 1;
+        char m[96];
+        snprintf(m, sizeof m, "snorm10 value %d: GPU %.9g, host %.9g", i, got[i], (&want10.x)[i]);
+        TEST_FAIL_MESSAGE(m);
       }
   }
-  cw_context_destroy(cw_get_context());
-  printf("vformats ok\n");
-  return 0;
 }

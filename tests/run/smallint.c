@@ -1,7 +1,7 @@
 /* char and short locals, parameters and return values in device code: held
  * in 32-bit variables that wrap on every assignment, as in C. The GPU result
  * must match the same __host__ __device__ code on the CPU. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 __host__ __device__ static signed char twice(signed char c) { return c * 2; }
 __host__ __device__ static unsigned short widen(unsigned char a, unsigned char b) { return (a << 8) | b; }
@@ -34,7 +34,7 @@ void k_mix(const int *x, const float *f, int *out, unsigned n) {
   if (i < n) out[i] = mix(x[i], f[i]);
 }
 
-int main(void) {
+void test_smallint(void) {
   enum { N = 4096 };
   static int x[N], out[N];
   static float f[N];
@@ -42,7 +42,6 @@ int main(void) {
     x[i] = (int)(i * 2654435761u) >> (i % 17);
     f[i] = (float)(i % 256) + 0.25f;
   }
-  OK(cw_init_default(NULL));
   int *dx, *dout;
   float *df;
   OK(cw_malloc((void **)&dx, sizeof x));
@@ -55,9 +54,9 @@ int main(void) {
   for (int i = 0; i < N; ++i) {
     int want = mix(x[i], f[i]);
     if (out[i] != want) {
-      printf("x=%d: gpu %d cpu %d\n", x[i], out[i], want);
-      return 1;
+      char m[96];
+      snprintf(m, sizeof m, "x=%d: gpu %d cpu %d", x[i], out[i], want);
+      TEST_FAIL_MESSAGE(m);
     }
   }
-  return 0;
 }

@@ -2,7 +2,7 @@
  * through addresses of locals, and functions taking pointers to buffers,
  * local arrays and workgroup arrays (instantiated per storage), including
  * calls between such functions and offset device pointers at launch. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 #define WG 8
 typedef struct { int key; float val; } Pair;
@@ -80,14 +80,13 @@ void k_sizes(const int *in, Span s, cw_ptrdiff *out) {
   out[1] = d;
 }
 
-int main(void) {
+void test_pointers(void) {
   enum { G = 2, N = G * WG };
   static int in[N + 2], out[N * 4];
   static Pair pairs[N];
   static float fout[N];
   for (int i = 0; i < N + 2; ++i) in[i] = i * i - 5;
   for (int i = 0; i < N; ++i) pairs[i].key = i, pairs[i].val = 0.5f * (float)i;
-  OK(cw_init_default(NULL));
   int *din, *dout;
   Pair *dp;
   float *df;
@@ -136,5 +135,4 @@ int main(void) {
   OK(cw_launch(k_sizes, cw_dim3_make(1, 1, 1), dvals, sp, dsres));
   OK(cw_memcpy(sres, dsres, sizeof sres));
   CHECK(sres[0] == -27 && sres[1] == 16);
-  return 0;
 }

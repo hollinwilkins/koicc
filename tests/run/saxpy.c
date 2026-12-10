@@ -1,5 +1,5 @@
 /* Basic kernel: device function calls, scalar and pointer parameters. */
-#include "../include/check.h"
+#include "cwtest.h"
 
 static __device__ float twice(float x) { return x + x; }
 
@@ -10,11 +10,10 @@ void saxpy(float *y, const float *x, float a, int n) {
   y[i] = a * twice(x[i]) + y[i];
 }
 
-int main(void) {
+void test_saxpy(void) {
   enum { N = 1000 };
   static float hx[N], hy[N];
   for (int i = 0; i < N; ++i) { hx[i] = (float)i; hy[i] = 1.0f; }
-  OK(cw_init_default(NULL));
   float *dx, *dy;
   OK(cw_malloc((void **)&dx, sizeof hx));
   OK(cw_malloc((void **)&dy, sizeof hy));
@@ -25,6 +24,4 @@ int main(void) {
   for (int i = 0; i < N; ++i) CHECK(hy[i] == 6.0f * i + 1.0f);
   OK(cw_free(dx));
   OK(cw_free(dy));
-  cw_context_destroy(cw_get_context());
-  return 0;
 }
