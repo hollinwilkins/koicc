@@ -761,3 +761,24 @@ Before M18 was built, the explicit `cw_begin` / `cw_submit` / `cw_abort` design 
 - `cw_memcpy_async` submits, since its event needs the copy submitted (Claude).
 - WebGPU's default depth clear value (NaN) is set to 0 on every depth attachment: the wasm bindings reject NaN even when the depth is loaded (Claude).
 - Tests: `tests/run/encoders.c` (order, unaligned copies, async copies, limits, the program's encoder, CWUA's encoder, arena), thread hand-off in `tests/run/threads.c` (by `cw_submit`, by thread exit, by the limits), and in `tests/run/graphics.c` one encoder holding compute, render and compute (CWUA's and the program's), implicit passes, and the program's pass. 89/89 ctest pass locally.
+
+## M19 and M20 planning: rename to Koi, device pointer type
+
+Two pre-release milestones are planned, and the release moves to M21 (User). The full scope is in the [plan](plan.md#m19-rename-to-koi).
+
+### Findings
+
+- Clang's `noderef` type attribute (built for Linux's `__user` pointers) reports dereferencing a marked pointer and converting it to an unmarked one, and lets arithmetic, comparisons and conversion *to* a marked pointer through. Tested with the pinned Clang 21.1.8.
+- The host pass is plugin-free and any C compiler can run it, so the launch stubs (declared with `__typeof__(kernel)`) can't take marked parameters there. The device pass reads every file and already checks host code (`HostChecker`), so the checks go there.
+
+### Decisions
+
+1. **The rename comes first** (User), so the device pointer work is written with the new names.
+2. **Names** (User): `cw_`/`cw__` → `koi_`/`koi__`, `CW_` → `KOI_`, `CWUA_*` → `KOI_*`, `__CW_DEVICE__` → `__KOI_DEVICE__`; `cwua.h` → `koi.h`, `cwuacc` → `koicc`, `cwua-device` → `koi-device`, `cwua-plugin.so` → `koi-plugin.so`, `cwua_jspi.js` → `koi_jspi.js`. The device language's keywords keep their names.
+3. **Prose** (User): "Koi", with lowercase `koi` in code and commands.
+4. **Infrastructure** (User): the repository becomes `hollin/koi`, the runner `koi-gitea-runner`, the dependency cache `~/.cache/koi-deps`. The local checkout keeps its path.
+5. **History documents** (User): the execution report and research documents keep the old names, with a note at the top.
+6. **Device pointers are typed** (User): `koi_dptr(T)`, keeping element types and arithmetic.
+7. **Misuse is a compile error** (User): dereferencing, implicit conversion to a host pointer, and passing a host pointer to a kernel or shader through `koi_launch` or `koi_draw`. Explicit casts are allowed (Claude).
+8. **Device code is exempt** (User), including `koi_dptr` struct fields read in kernels on CPU contexts.
+9. **Everything migrates** (User): tests, examples, the README and the API docs.
