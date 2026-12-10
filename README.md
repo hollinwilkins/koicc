@@ -42,7 +42,7 @@ cwuacc -O2 saxpy.c -o saxpy        # or: make CC=cwuacc
 
 Early development; milestones M1 (toolchain), M2 (runtime), M3 (wasm),
 M4 (device language), M5 (pointers, bytes, atomics), M6 (math library),
-M7 (graphics) and M8 (browser validation).
+M7 (graphics), M8 (browser validation), M9 (fixes) and M10 (arenas).
 Linux x86_64 hosts; native and WebAssembly targets.
 What works:
 
@@ -66,6 +66,13 @@ What works:
   local arrays or workgroup arrays. Each pointer must always point into the
   same buffer or array, which the compiler checks; a function taking
   pointers is compiled once for each combination it is called with.
+- Arenas: untyped device memory holding linked structures. A `void *` or
+  `__arena__ T *` kernel parameter is an arena: cast it, store pointers in
+  it (as device addresses, so the host can build and read the structures
+  too), follow them, compare them with `NULL`. `cw_arena_allocator` hands
+  out arena memory from device code (`cw_arena_alloc`). See "arenas" in
+  `cwua.h` and [R7](docs/research/r7-arenas.md): arena access costs the same as
+  typed access on GPUs.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
   writes through the packed types `cw_uchar4`, `cw_char4`,
   `cw_ushort2`, `cw_short2` (GPU memory is written in 32-bit words).
@@ -110,8 +117,9 @@ What works:
 - WebAssembly through Emscripten and emdawnwebgpu: set `CWUA_HOSTCC=emcc`.
 
 Not supported: pointers to struct fields, null pointers, pointer casts,
-pointers stored in memory or returned, orders other than relaxed for
-atomics, and textures or samplers stored in variables. Anything unsupported
+pointers stored in memory or returned, except for arena pointers; atomics in
+arenas; orders other than relaxed for atomics; and textures or samplers
+stored in variables. Anything unsupported
 is a compile error, never silently mistranslated.
 
 Half precision (`cw_half`) needs the GPU's shader-f16 feature, and host

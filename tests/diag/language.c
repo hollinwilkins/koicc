@@ -15,10 +15,10 @@ out:                                                     // expected-error {{got
   return x;
 }
 __device__ int un(union U u) { return u.i; }             // expected-error {{unions are not supported}}
-__device__ int indirect(int (*f)(int)) { return f(1); }  // expected-error {{pointer parameters must point to a complete non-pointer type}} expected-error {{calls through function pointers}}
+__device__ int indirect(int (*f)(int)) { return f(1); }  // expected-error {{pointer parameters must point to a complete type}} expected-error {{calls through function pointers}}
 
 static __compute__ cw_workgroup_size(1, 1, 1) void hidden(int *p) { p[0] = 0; } // expected-error {{kernels must have external linkage}}
 __compute__ void no_size(int *p) { p[0] = 0; }           // expected-error {{needs a cw_workgroup_size}}
 __compute__ cw_workgroup_size(1, 1, 1) int value(int *p) { return 0; } // expected-error {{kernels must return void}}
 __compute__ cw_workgroup_size(0, 1, 1) void zero(int *p) { p[0] = 0; } // expected-error {{positive integer constants}} expected-error {{needs a cw_workgroup_size}}
-__compute__ cw_workgroup_size(1, 1, 1) void vp(void *p) {}            // expected-error {{must point to a complete non-pointer type}}
+__compute__ cw_workgroup_size(1, 1, 1) void vp(void *p) {}            // an arena

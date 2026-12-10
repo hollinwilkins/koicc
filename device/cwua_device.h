@@ -30,7 +30,7 @@ namespace cwua {
 // declarations in cwua.h / cwua/vec.h.
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
-    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[];
+    NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment };
 Kind kindOf(const clang::FunctionDecl *FD);
@@ -46,7 +46,7 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
 
 // Must match enum cw__param_kind and cw__param_flags in cwua/internal.h.
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
-enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16 };
+enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32 };
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2 };
 
 struct AttrInfo {
@@ -64,6 +64,8 @@ struct ParamInfo {
   unsigned Flags = 0, Dim = 0, Sample = 0;
   std::string Format;
   std::vector<AttrInfo> Attrs;
+  std::string PtrExpr; // stub: the pointer passed for this parameter, if not Name (alloc.state)
+  bool NoSig = false;  // stub: not a C parameter of its own (the second half of an allocator)
   bool isPtr() const { return Kind == PBuffer || Kind == PVertex || Kind == PInstance; }
   bool isHandle() const { return Kind == PTexture || Kind == PStorageTexture || Kind == PSampler; }
 };

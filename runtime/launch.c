@@ -152,6 +152,11 @@ cw_result cw__resolve_stage(cw_context *c, const cw__kernel *k, void *const *ptr
     s->binding_of[nbuf] = j;
     uint32_t eoff = (uint32_t)(off / p->size);
     memcpy(args + p->offset, &eoff, 4);
+    if (p->flags & CW__P_ARENA) { /* the allocation's start address, to convert stored pointers */
+      uint64_t base = (uint64_t)a->addr;
+      uint32_t w[2] = {(uint32_t)base, (uint32_t)(base >> 32)};
+      memcpy(args + p->offset + 4, w, 8);
+    }
     ++nbuf;
     ++np;
   }

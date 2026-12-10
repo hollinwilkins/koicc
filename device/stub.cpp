@@ -100,8 +100,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     unsigned NPtr = 0, NHandle = 0;
     if (!K.InputCType.empty()) Sig = K.InputCType + " cw_in_";
     for (auto &Q : K.Params) {
-      Sig += (Sig.empty() ? "" : ", ") + Q.CType + (Q.CType.back() == '*' ? "" : " ") + Q.Name;
-      if (Q.isPtr()) Ptrs += (NPtr++ ? ", " : "") + Q.Name;
+      if (!Q.NoSig) Sig += (Sig.empty() ? "" : ", ") + Q.CType + (Q.CType.back() == '*' ? "" : " ") + Q.Name;
+      if (Q.isPtr()) Ptrs += (NPtr++ ? ", " : "") + (Q.PtrExpr.empty() ? Q.Name : "(void *)" + Q.PtrExpr);
       if (Q.isHandle()) Handles += (NHandle++ ? ", (void *)" : "(void *)") + Q.Name;
     }
     std::string Ret = K.RetCType.empty() ? "void" : K.RetCType;

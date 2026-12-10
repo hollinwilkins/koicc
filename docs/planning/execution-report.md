@@ -433,3 +433,24 @@ The suite without browser tests now takes 3.2 s at `-j16` (from 18 s), and the b
 3. **Test files split into Unity cases** (Claude): `graphics.c` (15 cases), `textures.c` (8), `errors.c` (3: adapter selection, kernels and limits on one context, device loss), `memory.c` (3) and `events.c` (2), each case with its own setup and cleanup. The other files test one scenario each and stay single cases. The runtime binary now holds 49 cases instead of 25.
 4. **`errors.c` restores the environment** (Claude): it unset `CWUA_ADAPTER` and `VK_DRIVER_FILES`, so its `cpu` and `uniform` variants created their later contexts on the GPU. It now restores both, and `runner.py` sets `VK_DRIVER_FILES` to lavapipe for native `cpu` runs, since the runtime picks the driver once per process.
 5. **The thread-teardown driver race did not reproduce** (Finding): on NVIDIA 620.73.04, `tests/stress/teardown_race.c` (one thread creating and destroying contexts while short-lived threads use a shared context and exit) ran about 1,470 context cycles against about 250,000 thread exits without a hang, and the threads test passed 100 runs in a row. The lock stays; the stress program is kept for newer drivers.
+
+## M10: Arenas
+
+### Findings
+
+1. **Arena access costs the same as typed access on GPUs** (I10.1, [R7](../research/r7-arenas.md#cost-i101)). Streaming reads and struct reads through `array<u32>` match typed bindings to within noise on the RTX 2080 and in Chrome. Pointer chasing through arena nodes is as fast as chasing indices through two typed arrays, or faster. lavapipe is about 1.7× slower on chasing. Firefox takes about 2 ms per launch whatever the kernel, so it can't separate them.
+2. **An address-space qualifier doesn't fit C** (Finding): Clang rejects `struct node *p = arena;` when `__arena__` is an address space, because implicit conversions between address spaces are errors in C. That made ordinary code fail to compile.
+
+### Decisions
+
+1. **R7 was written alongside the code** (Claude), not strictly before it: the representation questions were settled by building the generator and trying it, and the cost measurements needed the generator.
+2. **Pointers are byte offsets in code and device addresses in memory** (Claude). The plan had tentatively proposed offsets in memory too. With addresses, the host builds and reads structures with its own pointer values, and struct layouts match the host's. Converting costs one subtraction against the allocation's address, which travels in the argument block (two words after the offset) and sits in `var<private> cw_bJ_base`.
+3. **Arena-ness follows values, not types** (Claude, from finding 2). `__arena__` is a parameter attribute, and a `void *` parameter is an arena. Pointers derived from arena pointers, and pointers read from memory, are arena pointers. A pointer read from outside an arena (a typed buffer of pointers, a local array) points into the function's only arena, and having several arenas is then an error.
+4. **Null is `0xffffffff`** (Claude), and only arena pointers can be null. Comparing a typed pointer with `NULL` is an error with that message.
+5. **An allocator kernel parameter expands into two buffer parameters** (Claude): the arena (`CW__P_ARENA`) and an `atomic<u32>` state buffer. The stub passes `a.arena` and `a.state`, so the runtime needed no new binding concept. Allocation rounds up to 16 bytes with one `atomicAdd`, returns `NULL` when full, and memory is freed only all at once (`cw_arena_allocator_reset`). Allocators are kernel parameters only for now.
+6. **Device functions may return arena pointers** (Claude), into their first arena parameter, checked at each `return`.
+7. **Kernel-only** (Claude): vertex and fragment shaders can't take arenas yet. Nothing prevents it except testing.
+8. **64-bit constant expressions that fit in 32 bits are folded** (Claude), so `sizeof` arithmetic (`bytes + 3 * sizeof(struct rec)`) works in device code. A 64-bit *variable* is still an error.
+9. **ABI 5**: the `CW__P_ARENA` parameter flag and its three-word slot.
+
+Tests: `tests/run/arena.c` covers a host-built list, 300 device-built lists from an allocator (also read back on the host), a 200-node BST built by one invocation and searched by 256 with a `find()` returning an arena pointer, and typed access (casts, byte and vector loads, nested fields and arrays, `&p->field`, arithmetic, comparison, `+=`, `++`, struct copies, `NULL`). `tests/diag/arena.c` covers the errors. All variants pass: native GPU, lavapipe, uniform, node (JSPI, lavapipe, Asyncify), Chrome (JSPI and Asyncify) and Firefox.

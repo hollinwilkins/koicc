@@ -263,6 +263,7 @@ struct Ptr {
   bool Scalar = false; // a module-scope scalar (&workgroup_var): not indexed
   bool Bad = false;    // its value was rejected (already reported)
   bool Attr = false;   // a vertex attribute parameter: the current record
+  bool Arena = false;  // an arena pointer: Store is an array<u32>, offsets are bytes; Store "" is null
 };
 
 // WGSL size and alignment of a type, and whether it can be shared with the
@@ -422,10 +423,7 @@ public:
              "variables or returned)");
       return "i32";
     }
-    if (T->isPointerType()) {
-      err(L, "pointers cannot be stored in arrays, structs or returned in device code");
-      return "i32";
-    }
+    if (T->isPointerType()) return addrType(); // in memory: a device address (see arenas)
     if (auto *AT = T->getAs<AtomicType>()) {
       QualType V = AT->getValueType().getCanonicalType();
       if (V->isSpecificBuiltinType(BuiltinType::Int) || (V->isSpecificBuiltinType(BuiltinType::Long) && Ctx.getTypeSize(V) == 32))
@@ -452,6 +450,10 @@ public:
     QualType T = QT.getCanonicalType().getUnqualifiedType();
     Layout R;
     if (auto *ET = T->getAs<EnumType>()) return layout(ET->getDecl()->getIntegerType(), L);
+    if (T->isPointerType()) {
+      R.Size = R.Align = ptr64() ? 8 : 4;
+      return R;
+    }
     if (auto *BT = T->getAs<BuiltinType>()) {
       if (BT->getKind() == BuiltinType::Float16 || BT->getKind() == BuiltinType::Half) R.Size = R.Align = 2;
       if (BT->getKind() == BuiltinType::Bool) R.Bad = "'_Bool' cannot be stored in GPU buffers (use int)";
@@ -632,8 +634,22 @@ public:
     if (!E->isPRValue() || E->isValueDependent()) return false;
     QualType T = E->getType().getCanonicalType();
     SourceLocation L = E->getExprLoc();
+    if (T->isIntegralOrEnumerationType() && Ctx.getTypeSize(T) > 32) {
+      // 64-bit constants (sizeof arithmetic) that fit in 32 bits
+      Expr::EvalResult ER;
+      if (!E->EvaluateAsInt(ER, Ctx)) return false;
+      const llvm::APSInt &V = ER.Val.getInt();
+      if (T->isUnsignedIntegerOrEnumerationType()) {
+        if (V.getActiveBits() > 32) return false;
+        R = std::to_string(V.getZExtValue()) + "u";
+      } else {
+        if (V.getSignificantBits() > 32) return false;
+        int64_t S = V.getExtValue();
+        R = S == INT32_MIN ? "i32(-2147483648)" : std::to_string(S) + "i";
+      }
+      return true;
+    }
     if (T->isIntegralOrEnumerationType()) {
-      if (Ctx.getTypeSize(T) > 32) return false;
       SmallVector<PartialDiagnosticAt, 4> Notes;
       Expr::EvalResult ER;
       ER.Diag = &Notes;
@@ -714,13 +730,24 @@ public:
     std::string F;
     bool B;
     if (!E->HasSideEffects(Ctx) && E->EvaluateAsBooleanCondition(B, Ctx)) return B ? "true" : "false";
+    if (E->getType()->isPointerType()) { // a pointer as a condition: not null
+      Ptr P;
+      std::string Off;
+      if (!ptrExpr(E, P, Off)) return "false";
+      if (!P.Arena) {
+        err(E->getExprLoc(), "only arena pointers can be null; this pointer is never null in device code");
+        return "true";
+      }
+      return "(" + Off + " != " + ArenaNull + ")";
+    }
     if (isBoolExpr(E)) return boolExpr(E);
     return "(" + expr(E) + " != " + zeroOf(E) + ")";
   }
   std::string boolExpr(const Expr *E) {
     E = skipParens(E);
     if (auto *IC = dyn_cast<ImplicitCastExpr>(E))
-      if (IC->getCastKind() == CK_IntegralToBoolean || IC->getCastKind() == CK_FloatingToBoolean)
+      if (IC->getCastKind() == CK_IntegralToBoolean || IC->getCastKind() == CK_FloatingToBoolean ||
+          IC->getCastKind() == CK_PointerToBoolean)
         return cond(IC->getSubExpr());
     if (auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->isLogicalOp()) return logical(BO);
@@ -761,7 +788,11 @@ public:
     if (Off == "0u" && !Sub) return I;
     return "(" + Off + (Sub ? " - " : " + ") + I + ")";
   }
-  std::string index(const Expr *Idx) { return u32Of(expr(Idx), type(Idx->getType(), Idx->getExprLoc())); }
+  std::string index(const Expr *Idx) {
+    std::string F;
+    if (fold(Idx, F)) return F.back() == 'u' ? F : "u32(" + F + ")";
+    return u32Of(expr(Idx), type(Idx->getType(), Idx->getExprLoc()));
+  }
   static bool isVecType(QualType T) { // vectors (not packed types or matrices)
     if (auto *RT = T.getCanonicalType()->getAs<RecordType>())
       if (const VecInfo *V = vecInfo(RT->getDecl())) return !V->Matrix && !V->PackBits && !isWrapType(T);
@@ -814,14 +845,35 @@ public:
     E = skipParens(E);
     SourceLocation L = E->getExprLoc();
     if (auto *CE = dyn_cast<CastExpr>(E)) {
+      const Expr *Sub = skipParens(CE->getSubExpr());
       switch (CE->getCastKind()) {
-      case CK_LValueToRValue: case CK_NoOp: return ptrExpr(CE->getSubExpr(), P, Off);
+      case CK_LValueToRValue:
+        if (!isa<DeclRefExpr>(Sub) && Sub->getType()->isPointerType()) return loadedPtr(Sub, P, Off);
+        return ptrExpr(Sub, P, Off);
+      case CK_NoOp: return ptrExpr(Sub, P, Off);
+      case CK_BitCast:
+        if (!ptrExpr(Sub, P, Off)) return false;
+        if (!P.Arena) {
+          err(L, "only arena pointers (void * and __arena__ parameters, and pointers derived from them) can be "
+                 "converted in device code");
+          return false;
+        }
+        P.Elem = CE->getType()->getPointeeType();
+        return true;
       case CK_ArrayToPointerDecay:
+        if (isArenaLvalue(Sub)) {
+          if (!arenaAddr(Sub, P, Off)) return false;
+          P.Elem = CE->getType()->getPointeeType();
+          return true;
+        }
         Off = "0u";
-        return arrayBase(CE->getSubExpr(), P);
+        return arrayBase(Sub, P);
       case CK_NullToPointer:
-        err(L, "null pointers are not supported in device code");
-        return false;
+        P = Ptr();
+        P.Arena = true; // only arena pointers can be null; Store is bound by use
+        P.Elem = CE->getType()->getPointeeType();
+        Off = ArenaNull;
+        return true;
       default:
         err(L, "pointer conversions are not supported in device code");
         return false;
@@ -845,12 +897,17 @@ public:
       if (!PE->getType()->isPointerType()) std::swap(PE, IE);
       if (!ptrExpr(PE, P, Off)) return false;
       if (needsPre(IE) && PE->HasSideEffects(Ctx)) Off = letTmp(Off);
-      Off = addOff(Off, index(IE), BO->getOpcode() == BO_Sub);
+      Off = addOff(Off, P.Arena ? scaled(index(IE), sizeOf(P.Elem)) : index(IE), BO->getOpcode() == BO_Sub);
       return true;
     }
     if (auto *UO = dyn_cast<UnaryOperator>(E)) {
       if (UO->getOpcode() == UO_AddrOf) {
         const Expr *S = skipParens(UO->getSubExpr());
+        if (isArenaLvalue(S)) {
+          if (!arenaAddr(S, P, Off)) return false;
+          P.Elem = S->getType();
+          return true;
+        }
         if (auto *AS = dyn_cast<ArraySubscriptExpr>(S)) {
           if (!ptrExpr(AS->getBase(), P, Off)) return false;
           Off = addOff(Off, index(AS->getIdx()));
@@ -884,7 +941,8 @@ public:
           return false;
         }
         std::string Old = UO->isPostfix() ? letTmp(Off) : "";
-        pre(Off + (UO->isIncrementOp() ? " += 1u;" : " -= 1u;"));
+        std::string Step = P.Arena ? std::to_string(sizeOf(P.Elem)) + "u;" : "1u;";
+        pre(Off + (UO->isIncrementOp() ? " += " : " -= ") + Step);
         if (UO->isPostfix()) Off = Old;
         return true;
       }
@@ -895,11 +953,13 @@ public:
       std::string C = cond(CO->getCond());
       Lines TL = capture([&] { ptrExpr(CO->getTrueExpr(), PT, OT); });
       Lines FL = capture([&] { ptrExpr(CO->getFalseExpr(), PF, OF); });
-      if (PT.Store != PF.Store) {
+      if (PT.Bad || PF.Bad) return false;
+      if (PT.Arena && PF.Arena && (PT.Store.empty() || PF.Store.empty())) { // one side is null
+        P = PT.Store.empty() ? PF : PT;
+      } else if (PT.Store != PF.Store || PT.Arena != PF.Arena) {
         err(L, "both pointers of '?:' must point into the same array or buffer in device code");
         return false;
-      }
-      P = PT;
+      } else P = PT;
       if (TL.empty() && FL.empty()) {
         Off = "select(" + OF + ", " + OT + ", " + C + ")";
         return true;
@@ -915,8 +975,27 @@ public:
       pre("}");
       return true;
     }
-    if (isa<CallExpr>(E)) err(L, "functions returning pointers are not supported in device code");
-    else err(L, "this pointer expression is not supported in device code");
+    if (auto *C = dyn_cast<CallExpr>(E)) {
+      const FunctionDecl *FD = C->getDirectCallee();
+      if (FD && FD->getName() == "cw_arena_alloc") return arenaAlloc(C, P, Off);
+      CallRet = Ptr();
+      CallRet.Bad = true;
+      std::string S = call(C);
+      if (CallRet.Bad) {
+        if (FD) err(L, "a device function returning a pointer needs an arena parameter (void * or __arena__): the "
+                       "pointer it returns points into its first one");
+        return false;
+      }
+      P = CallRet;
+      P.Elem = C->getType()->getPointeeType();
+      Off = letTmp(S);
+      return true;
+    }
+    if (auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->getOpcode() == BO_Comma) {
+      effect(BO->getLHS());
+      return ptrExpr(BO->getRHS(), P, Off);
+    }
+    err(L, "this pointer expression is not supported in device code");
     return false;
   }
 
@@ -972,6 +1051,429 @@ public:
     return QualType();
   }
 
+  // ---- arenas (see "arenas" in cwua.h)
+  // An arena pointer is a u32 byte offset into its arena's array<u32>
+  // binding (Ptr.Store); null is ArenaNull. Pointers stored in memory are
+  // device addresses (host pointer values): vec2<u32> when host pointers are
+  // 64-bit, u32 on wasm32. Store + "_base" names the allocation's address
+  // (cw_bJ_base, set by the kernel prologue), which converts between them.
+  bool ptr64() const { return Ctx.getTargetInfo().getPointerWidth(LangAS::Default) == 64; }
+  std::string addrType() { return ptr64() ? "vec2<u32>" : "u32"; }
+  static constexpr const char *ArenaNull = "0xffffffffu";
+  std::vector<Ptr> CurArenas; // the current function's arenas (parameters and allocators)
+  struct AllocInfo {
+    Ptr Arena;
+    std::string State, StateOff; // the state binding and its element offset
+  };
+  std::map<const VarDecl *, AllocInfo> Allocators;
+  Ptr CallRet;        // set by call(): the storage of a returned arena pointer
+  Ptr CurRet;         // the current function's returned arena pointers
+  bool HasCurRet = false;
+
+  static bool isAllocatorType(QualType T) {
+    if (auto *RT = T.getCanonicalType()->getAs<RecordType>()) return RT->getDecl()->getName() == "cw_arena_allocator";
+    return false;
+  }
+  bool isArenaParam(const ParmVarDecl *P) {
+    if (!P->getType()->isPointerType()) return false;
+    if (P->getType()->getPointeeType()->isVoidType()) return true;
+    if (hasOwnAnnotation(P, NArena)) return true;
+    // the attribute may be on another declaration of the function
+    if (auto *FD = dyn_cast<FunctionDecl>(P->getDeclContext()))
+      for (const FunctionDecl *R : FD->redecls())
+        if (P->getFunctionScopeIndex() < R->getNumParams() &&
+            hasOwnAnnotation(R->getParamDecl(P->getFunctionScopeIndex()), NArena))
+          return true;
+    return false;
+  }
+  uint64_t sizeOf(QualType T) {
+    if (T->isVoidType() || T->isIncompleteType()) return 1;
+    return (uint64_t)Ctx.getTypeSizeInChars(T).getQuantity();
+  }
+  static bool simple(const std::string &S) {
+    return S.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") == std::string::npos;
+  }
+  std::string stable(const std::string &S) { return simple(S) ? S : letTmp(S); }
+  static std::string plus(const std::string &A, uint64_t N) {
+    return N ? "(" + A + " + " + std::to_string(N) + "u)" : A;
+  }
+  std::string scaled(const std::string &I, uint64_t Size) {
+    return Size == 1 ? I : "(" + I + " * " + std::to_string(Size) + "u)";
+  }
+  void useArenaHelpers() {
+    std::string Off = "cw__arena_off", Addr = "cw__arena_addr";
+    bool W = ptr64();
+    for (auto &I : Out.Items)
+      if (I.Name == Off) return (void)(CurDeps.insert(Off), CurDeps.insert(Addr));
+    if (W) {
+      Out.Items.push_back({Off, "",
+                           "fn cw__arena_off(a: vec2<u32>, b: vec2<u32>) -> u32 {\n"
+                           "  return select(a.x - b.x, 0xffffffffu, a.x == 0u && a.y == 0u);\n}\n",
+                           0});
+      Out.Items.push_back({Addr, "",
+                           "fn cw__arena_addr(o: u32, b: vec2<u32>) -> vec2<u32> {\n"
+                           "  let lo = b.x + o;\n"
+                           "  return select(vec2<u32>(lo, b.y + select(0u, 1u, lo < b.x)), vec2<u32>(), o == "
+                           "0xffffffffu);\n}\n",
+                           0});
+    } else {
+      Out.Items.push_back({Off, "",
+                           "fn cw__arena_off(a: u32, b: vec2<u32>) -> u32 {\n"
+                           "  return select(a - b.x, 0xffffffffu, a == 0u);\n}\n",
+                           0});
+      Out.Items.push_back({Addr, "",
+                           "fn cw__arena_addr(o: u32, b: vec2<u32>) -> u32 {\n"
+                           "  return select(b.x + o, 0u, o == 0xffffffffu);\n}\n",
+                           0});
+    }
+    CurDeps.insert(Off);
+    CurDeps.insert(Addr);
+  }
+  // The function's only arena, for null pointers and for pointers read from
+  // memory outside arenas.
+  bool soleArena(Ptr &P, SourceLocation L) {
+    if (CurArenas.size() == 1) {
+      QualType E = P.Elem;
+      P = CurArenas[0];
+      P.Elem = E;
+      return true;
+    }
+    err(L, CurArenas.empty()
+               ? "this pointer must point into an arena, but the function has no arena parameter (void * or "
+                 "__arena__)"
+               : "this function has several arenas, and device code cannot tell which one this pointer points into "
+                 "(it is null or was read from memory outside an arena); give it a value from one arena first");
+    P.Bad = true;
+    return false;
+  }
+  // A null arena pointer (Store "") gets the function's only arena.
+  bool bindNull(Ptr &P, SourceLocation L) { return !P.Store.empty() || soleArena(P, L); }
+  // An arena pointer as a device address.
+  std::string addrOf(const Ptr &P, const std::string &Off) {
+    if (P.Store.empty()) return addrType() + "()";
+    useArenaHelpers();
+    return "cw__arena_addr(" + Off + ", " + P.Store + "_base)";
+  }
+
+  // Whether E (a pointer) is an arena pointer, without translating it.
+  bool isArenaPtrExpr(const Expr *E) {
+    E = skipParens(E);
+    if (auto *CE = dyn_cast<CastExpr>(E)) {
+      const Expr *S = skipParens(CE->getSubExpr());
+      switch (CE->getCastKind()) {
+      case CK_LValueToRValue:
+        if (!isa<DeclRefExpr>(S)) return true; // read from memory: pointers in memory are arena pointers
+        return isArenaPtrExpr(S);
+      case CK_NoOp: case CK_BitCast: return isArenaPtrExpr(S);
+      case CK_NullToPointer: return true;
+      case CK_ArrayToPointerDecay: return isArenaLvalue(S);
+      default: return false;
+      }
+    }
+    if (auto *DR = dyn_cast<DeclRefExpr>(E)) {
+      auto *VD = dyn_cast<VarDecl>(DR->getDecl());
+      if (!VD) return false;
+      auto It = PtrVars.find(VD);
+      if (It != PtrVars.end()) return It->second.Arena;
+      if (auto *P = dyn_cast<ParmVarDecl>(VD)) return isArenaParam(P);
+      return false;
+    }
+    if (auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->getOpcode() == BO_Comma) return isArenaPtrExpr(BO->getRHS());
+      return isArenaPtrExpr(BO->getLHS()->getType()->isPointerType() ? BO->getLHS() : BO->getRHS());
+    }
+    if (auto *UO = dyn_cast<UnaryOperator>(E)) {
+      if (UO->getOpcode() == UO_AddrOf) return isArenaLvalue(UO->getSubExpr());
+      return isArenaPtrExpr(UO->getSubExpr());
+    }
+    if (auto *CO = dyn_cast<ConditionalOperator>(E))
+      return isArenaPtrExpr(CO->getTrueExpr()) || isArenaPtrExpr(CO->getFalseExpr());
+    if (auto *C = dyn_cast<CallExpr>(E)) return C->getType()->isPointerType();
+    return false;
+  }
+  // Whether E is an object in arena memory.
+  bool isArenaLvalue(const Expr *E) {
+    E = skipParens(E);
+    if (auto *IC = dyn_cast<ImplicitCastExpr>(E); IC && IC->getCastKind() == CK_NoOp) return isArenaLvalue(IC->getSubExpr());
+    if (auto *AS = dyn_cast<ArraySubscriptExpr>(E)) {
+      const Expr *B = AS->getBase()->getType()->isPointerType() ? AS->getBase() : AS->getIdx();
+      auto *CE = dyn_cast<ImplicitCastExpr>(B->IgnoreParens());
+      if (CE && CE->getCastKind() == CK_ArrayToPointerDecay) return isArenaLvalue(CE->getSubExpr());
+      return isArenaPtrExpr(B);
+    }
+    if (auto *UO = dyn_cast<UnaryOperator>(E); UO && UO->getOpcode() == UO_Deref) return isArenaPtrExpr(UO->getSubExpr());
+    if (auto *ME = dyn_cast<MemberExpr>(E)) return ME->isArrow() ? isArenaPtrExpr(ME->getBase()) : isArenaLvalue(ME->getBase());
+    return false;
+  }
+  uint64_t fieldOffset(const MemberExpr *ME) {
+    if (auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl())) return Ctx.getFieldOffset(FD) / 8;
+    return 0;
+  }
+  // The arena and byte address of an object in arena memory.
+  bool arenaAddr(const Expr *E, Ptr &P, std::string &A) {
+    E = skipParens(E);
+    SourceLocation L = E->getExprLoc();
+    if (auto *IC = dyn_cast<ImplicitCastExpr>(E); IC && IC->getCastKind() == CK_NoOp) return arenaAddr(IC->getSubExpr(), P, A);
+    if (auto *AS = dyn_cast<ArraySubscriptExpr>(E)) {
+      const Expr *B = AS->getBase(), *I = AS->getIdx();
+      if (!B->getType()->isPointerType()) std::swap(B, I);
+      uint64_t Size = sizeOf(E->getType());
+      auto *CE = dyn_cast<ImplicitCastExpr>(B->IgnoreParens());
+      bool Ok = CE && CE->getCastKind() == CK_ArrayToPointerDecay ? arenaAddr(CE->getSubExpr(), P, A) : ptrExpr(B, P, A);
+      if (!Ok) return false;
+      if (needsPre(I) && B->HasSideEffects(Ctx)) A = letTmp(A);
+      A = addOff(A, scaled(index(I), Size));
+    } else if (auto *UO = dyn_cast<UnaryOperator>(E); UO && UO->getOpcode() == UO_Deref) {
+      if (!ptrExpr(UO->getSubExpr(), P, A)) return false;
+    } else if (auto *ME = dyn_cast<MemberExpr>(E)) {
+      if (!(ME->isArrow() ? ptrExpr(ME->getBase(), P, A) : arenaAddr(ME->getBase(), P, A))) return false;
+      A = plus(A, fieldOffset(ME));
+    } else {
+      err(L, "this arena access is not supported in device code");
+      return false;
+    }
+    if (!P.Arena) {
+      err(L, "internal: arena access through a non-arena pointer");
+      return false;
+    }
+    if (!bindNull(P, L)) return false;
+    return true;
+  }
+
+  // One 32-bit word of arena S at byte address A (+ Add).
+  static std::string word(const std::string &S, const std::string &A, uint64_t Add = 0) {
+    return S + "[" + plus(A, Add) + " >> 2u]";
+  }
+  // The value of type T at byte address A (a simple expression) of arena S.
+  std::string arenaLoad(QualType QT, const std::string &S, const std::string &A, SourceLocation L) {
+    QualType T = QT.getCanonicalType().getUnqualifiedType();
+    if (auto *ET = T->getAs<EnumType>()) return arenaLoad(ET->getDecl()->getIntegerType(), S, A, L);
+    if (T->isPointerType()) return ptr64() ? "vec2<u32>(" + word(S, A) + ", " + word(S, A, 4) + ")" : word(S, A);
+    if (T->isAtomicType()) {
+      err(L, "atomics are not supported in arenas (use a typed buffer of _Atomic values)");
+      return "0i";
+    }
+    if (isSmall(T)) {
+      unsigned Bits = Ctx.getTypeSize(T);
+      std::string W = word(S, A);
+      if (T->isSignedIntegerType()) W = "bitcast<i32>(" + W + ")";
+      return "extractBits(" + W + ", (" + A + (Bits == 8 ? " & 3u" : " & 2u") + ") * 8u, " + std::to_string(Bits) + "u)";
+    }
+    std::string WT = type(T, L);
+    if (WT == "u32") return word(S, A);
+    if (WT == "i32" || WT == "f32") return "bitcast<" + WT + ">(" + word(S, A) + ")";
+    if (WT == "f16") return "f16(unpack2x16float(" + word(S, A) + ")[(" + A + " >> 1u) & 1u])";
+    if (WT == "bool") {
+      err(L, "'_Bool' cannot be stored in GPU memory (use int)");
+      return "false";
+    }
+    if (auto *RT = T->getAs<RecordType>()) {
+      RecordDecl *RD = RT->getDecl();
+      if (const VecInfo *V = vecInfo(RD)) {
+        if (V->Matrix) {
+          err(L, "matrices cannot be read from arenas (read the columns)");
+          return WT + "()";
+        }
+        // vecN<E>: components at E's size apart
+        unsigned N = WT[3] - '0';
+        std::string E = WT.substr(5, WT.size() - 6);
+        uint64_t CS = E == "f16" ? 2 : 4;
+        std::string R = WT + "(";
+        for (unsigned i = 0; i < N; ++i) {
+          std::string Ai = plus(A, i * CS);
+          R += (i ? ", " : "") + (E == "u32"   ? word(S, Ai)
+                                  : E == "f16" ? "f16(unpack2x16float(" + word(S, Ai) + ")[(" + Ai + " >> 1u) & 1u])"
+                                               : "bitcast<" + E + ">(" + word(S, Ai) + ")");
+        }
+        return R + ")";
+      }
+      std::string R = WT + "(";
+      bool First = true;
+      for (FieldDecl *F : RD->fields()) {
+        R += (First ? "" : ", ") + arenaLoad(F->getType(), S, plus(A, Ctx.getFieldOffset(F) / 8), F->getLocation());
+        First = false;
+      }
+      return R + ")";
+    }
+    if (auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr())) {
+      uint64_t N = AT->getSize().getZExtValue(), ES = sizeOf(AT->getElementType());
+      if (N > 64) {
+        err(L, "arrays of more than 64 elements cannot be copied out of an arena at once (index them)");
+        return WT + "()";
+      }
+      std::string R = WT + "(";
+      for (uint64_t i = 0; i < N; ++i) R += (i ? ", " : "") + arenaLoad(AT->getElementType(), S, plus(A, i * ES), L);
+      return R + ")";
+    }
+    err(L, "type '" + QT.getAsString() + "' cannot be read from an arena");
+    return WT + "()";
+  }
+  // Stores V (a simple expression of T's WGSL type) at byte address A.
+  void arenaStore(QualType QT, const std::string &S, const std::string &A, const std::string &V, SourceLocation L) {
+    QualType T = QT.getCanonicalType().getUnqualifiedType();
+    if (auto *ET = T->getAs<EnumType>()) return arenaStore(ET->getDecl()->getIntegerType(), S, A, V, L);
+    if (T->isPointerType()) {
+      if (ptr64()) {
+        pre(word(S, A) + " = " + V + ".x;");
+        pre(word(S, A, 4) + " = " + V + ".y;");
+      } else pre(word(S, A) + " = " + V + ";");
+      return;
+    }
+    if (T->isAtomicType()) {
+      err(L, "atomics are not supported in arenas (use a typed buffer of _Atomic values)");
+      return;
+    }
+    if (isSmall(T)) {
+      err(L, SmallStoreMsg());
+      return;
+    }
+    std::string WT = type(T, L);
+    if (WT == "u32") return pre(word(S, A) + " = " + V + ";");
+    if (WT == "i32" || WT == "f32") return pre(word(S, A) + " = bitcast<u32>(" + V + ");");
+    if (WT == "f16") return err(L, "storing a single cw_half in an arena is not supported (store a cw_half2)");
+    if (WT == "bool") return err(L, "'_Bool' cannot be stored in GPU memory (use int)");
+    if (auto *RT = T->getAs<RecordType>()) {
+      RecordDecl *RD = RT->getDecl();
+      if (const VecInfo *V2 = vecInfo(RD)) {
+        if (V2->Matrix) return err(L, "matrices cannot be stored in arenas (store the columns)");
+        unsigned N = WT[3] - '0';
+        std::string E = WT.substr(5, WT.size() - 6);
+        static const char *C = "xyzw";
+        if (E == "f16") {
+          if (N == 3) return err(L, "cw_half3 cannot be stored in an arena (it is not whole 32-bit words)");
+          for (unsigned i = 0; i < N; i += 2)
+            pre(word(S, A, i * 2) + " = pack2x16float(vec2<f32>(" + V + "." + C[i] + C[i + 1] + "));");
+          return;
+        }
+        for (unsigned i = 0; i < N; ++i)
+          pre(word(S, A, i * 4) + " = " + (E == "u32" ? V + "." + C[i] : "bitcast<u32>(" + V + "." + C[i] + ")") + ";");
+        return;
+      }
+      for (FieldDecl *F : RD->fields())
+        arenaStore(F->getType(), S, plus(A, Ctx.getFieldOffset(F) / 8), V + ".m_" + F->getName().str(), L);
+      return;
+    }
+    if (auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr())) {
+      uint64_t N = AT->getSize().getZExtValue(), ES = sizeOf(AT->getElementType());
+      for (uint64_t i = 0; i < N; ++i)
+        arenaStore(AT->getElementType(), S, plus(A, i * ES), V + "[" + std::to_string(i) + "]", L);
+      return;
+    }
+    err(L, "type '" + QT.getAsString() + "' cannot be stored in an arena");
+  }
+  // The value of an object in arena memory (char/short: in its carrier).
+  std::string arenaRValue(const Expr *LV) {
+    Ptr P;
+    std::string A;
+    if (!arenaAddr(LV, P, A)) return zeroOf(LV);
+    return arenaLoad(LV->getType(), P.Store, stable(A), LV->getExprLoc());
+  }
+  // A pointer read from memory (an arena, a typed buffer, a local array or struct).
+  bool loadedPtr(const Expr *LV, Ptr &P, std::string &Off) {
+    SourceLocation L = LV->getExprLoc();
+    std::string Addr;
+    QualType E = LV->getType()->getPointeeType();
+    if (isArenaLvalue(LV)) {
+      std::string A;
+      if (!arenaAddr(LV, P, A)) return false;
+      Addr = arenaLoad(LV->getType(), P.Store, stable(A), L);
+    } else {
+      Addr = expr(LV);
+      if (!soleArena(P, L)) return false;
+    }
+    P.Elem = E;
+    P.Arena = true;
+    P.Scalar = false;
+    useArenaHelpers();
+    Off = letTmp("cw__arena_off(" + Addr + ", " + P.Store + "_base)");
+    return true;
+  }
+  // cw_arena_alloc(allocator, size).
+  bool arenaAlloc(const CallExpr *C, Ptr &P, std::string &Off) {
+    SourceLocation L = C->getExprLoc();
+    auto *DR = C->getNumArgs() == 2 ? dyn_cast<DeclRefExpr>(skipParens(C->getArg(0)->IgnoreImpCasts())) : nullptr;
+    auto It = DR ? Allocators.find(dyn_cast<VarDecl>(DR->getDecl())) : Allocators.end();
+    if (It == Allocators.end()) {
+      err(L, "cw_arena_alloc takes a cw_arena_allocator parameter of the kernel");
+      return false;
+    }
+    const AllocInfo &AI = It->second;
+    std::string N = u32Of(expr(C->getArg(1)), type(C->getArg(1)->getType(), L));
+    std::string Sz = letTmp("(" + N + " + 15u) & ~15u");
+    std::string O = letTmp("atomicAdd(&" + AI.State + "[" + AI.StateOff + "], " + Sz + ")");
+    std::string End = letTmp("atomicLoad(&" + AI.State + "[" + AI.StateOff + " + 1u])");
+    P = AI.Arena;
+    P.Elem = Ctx.VoidTy;
+    Off = letTmp("select(" + std::string(ArenaNull) + ", " + O + ", " + O + " <= " + End + " && " + Sz + " <= " + End +
+                 " - " + O + ")");
+    return true;
+  }
+  // Assignment to an object in arena memory.
+  std::string arenaAssign(const BinaryOperator *BO, bool WantValue) {
+    SourceLocation L = BO->getExprLoc();
+    const Expr *LHS = BO->getLHS(), *RHS = BO->getRHS();
+    auto *CA = dyn_cast<CompoundAssignOperator>(BO);
+    QualType T = LHS->getType();
+    Ptr C;
+    std::string A;
+    if (!arenaAddr(LHS, C, A)) return "0i";
+    A = stable(A);
+    if (T->isPointerType()) {
+      if (CA || WantValue) {
+        err(L, "this pointer operation is not supported in device code");
+        return "0i";
+      }
+      Ptr P;
+      std::string Off;
+      if (!ptrExpr(RHS, P, Off)) return "0i";
+      if (!P.Arena) {
+        err(L, "only arena pointers can be stored in memory in device code");
+        return "0i";
+      }
+      if (!P.Store.empty() && P.Store != C.Store) {
+        err(L, "a pointer stored in an arena must point into the same arena in device code");
+        return "0i";
+      }
+      arenaStore(T, C.Store, A, stable(addrOf(C, Off)), L);
+      return "0i";
+    }
+    if (isSmall(T)) {
+      err(L, SmallStoreMsg());
+      return "0i";
+    }
+    std::string V;
+    if (CA) {
+      std::string LT = type(T, L), CT = type(CA->getComputationLHSType(), L), R = expr(RHS);
+      if (BO->isShiftAssignOp()) R = "u32(" + R + ")";
+      std::string Op = BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(CA->getOpcode())).str();
+      std::string Cur = arenaLoad(T, C.Store, A, L);
+      V = LT != CT ? LT + "(" + CT + "(" + Cur + ") " + Op + " " + R + ")" : "(" + Cur + " " + Op + " " + R + ")";
+    } else {
+      V = expr(RHS);
+    }
+    V = stable(V);
+    arenaStore(T, C.Store, A, V, L);
+    return V;
+  }
+  std::string arenaIncDec(const UnaryOperator *UO, bool WantValue) {
+    SourceLocation L = UO->getExprLoc();
+    QualType T = UO->getSubExpr()->getType();
+    if (T->isPointerType() || isSmall(T)) {
+      err(L, T->isPointerType() ? "this pointer operation is not supported in device code" : SmallStoreMsg());
+      return "0i";
+    }
+    Ptr C;
+    std::string A;
+    if (!arenaAddr(UO->getSubExpr(), C, A)) return "0i";
+    A = stable(A);
+    std::string WT = type(T, L);
+    if (WT == "bool") err(L, "'++' and '--' on _Bool are not supported in device code");
+    std::string Old = letTmp(arenaLoad(T, C.Store, A, L));
+    std::string New = letTmp(Old + (UO->isIncrementOp() ? " + " : " - ") + one(WT));
+    arenaStore(T, C.Store, A, New, L);
+    return UO->isPostfix() ? Old : New;
+  }
+
   // Byte and 16-bit loads: extracted from the containing 32-bit word.
   std::string smallLoad(const Ptr &P, std::string Off, QualType T, bool Atomic) {
     unsigned Bits = Ctx.getTypeSize(T);
@@ -1023,6 +1525,7 @@ public:
       const Expr *S = CE->getSubExpr();
       if (CE->getCastKind() == CK_LValueToRValue || CE->getCastKind() == CK_NoOp) {
         const Expr *LV = skipParens(S);
+        if (LV->isGLValue() && isArenaLvalue(LV)) return arenaRValue(LV);
         if (auto *ME = dyn_cast<MemberExpr>(LV))
           if (const VecInfo *V = packedInfo(ME->isArrow() ? ME->getBase()->getType()->getPointeeType()
                                                           : ME->getBase()->getType())) {
@@ -1138,6 +1641,10 @@ public:
     }
     if (auto *VD = dyn_cast<VarDecl>(D)) {
       if (VD->hasGlobalStorage()) return globalVar(VD, L);
+      if (isAllocatorType(VD->getType()) && Allocators.count(VD)) {
+        err(L, "a cw_arena_allocator parameter can only be used with cw_arena_alloc in device code");
+        return "0i";
+      }
       if (isHandleType(VD->getType())) {
         auto It = HandleNames.find(VD);
         if (It != HandleNames.end()) return It->second;
@@ -1236,6 +1743,10 @@ public:
   void bindPtr(const VarDecl *VD, const Ptr &P, SourceLocation L) {
     auto It = PtrVars.find(VD);
     if (It == PtrVars.end() || It->second.Bad) PtrVars[VD] = P;
+    else if (It->second.Arena && P.Arena && P.Store.empty()) return; // null keeps the arena
+    else if (It->second.Arena && P.Arena && It->second.Store.empty()) It->second = P;
+    else if (It->second.Arena != P.Arena)
+      err(L, "pointer '" + VD->getName().str() + "' is given both arena and non-arena pointers in device code");
     else if (It->second.Store != P.Store)
       err(L, "pointer '" + VD->getName().str() +
                  "' is given pointers into different arrays or buffers; in device code each pointer variable "
@@ -1265,6 +1776,23 @@ public:
       err(L, "textures and samplers cannot be assigned in device code");
       return "0i";
     }
+    if (isArenaLvalue(LHS)) return arenaAssign(BO, WantValue);
+    if (LQ->isPointerType() && !isa<DeclRefExpr>(skipParens(LHS))) { // a pointer stored in memory: its address
+      if (CA || WantValue) {
+        err(L, "this pointer operation is not supported in device code");
+        return "0i";
+      }
+      std::string Ref = needsPre(RHS) ? stableLvalue(LHS) : lvalue(LHS);
+      Ptr P;
+      std::string Off;
+      if (!ptrExpr(RHS, P, Off)) return "0i";
+      if (!P.Arena) {
+        err(L, "only arena pointers can be stored in memory in device code");
+        return "0i";
+      }
+      pre(Ref + " = " + addrOf(P, Off) + ";");
+      return "0i";
+    }
     if (LQ->isPointerType()) { // pointer variable: only its offset changes
       if (WantValue) err(L, "pointer assignments cannot be used as values in device code");
       const VarDecl *VD = ptrVarOf(LHS);
@@ -1273,7 +1801,10 @@ public:
       if (CA) {
         if (CA->getOpcode() != BO_AddAssign && CA->getOpcode() != BO_SubAssign)
           err(L, "this pointer operation is not supported in device code");
-        pre(V + (CA->getOpcode() == BO_SubAssign ? " -= " : " += ") + index(RHS) + ";");
+        auto PIt = PtrVars.find(VD);
+        std::string I = index(RHS);
+        if (PIt != PtrVars.end() && PIt->second.Arena) I = scaled(I, sizeOf(PIt->second.Elem));
+        pre(V + (CA->getOpcode() == BO_SubAssign ? " -= " : " += ") + I + ";");
         return "";
       }
       Ptr P;
@@ -1360,6 +1891,7 @@ public:
              "memory_order_relaxed) in device code");
       return "0i";
     }
+    if (isArenaLvalue(UO->getSubExpr())) return arenaIncDec(UO, WantValue);
     if (isSmall(Q) && isSmallLocal(UO->getSubExpr())) {
       std::string Ref = lvalue(UO->getSubExpr()), C = carrier(Q);
       std::string Old = UO->isPostfix() && WantValue ? letTmp(Ref) : "";
@@ -1373,8 +1905,11 @@ public:
     }
     if (Q->isPointerType()) {
       if (WantValue) err(L, "this pointer expression is not supported in device code");
-      if (const VarDecl *VD = ptrVarOf(UO->getSubExpr()))
-        pre("v_" + VD->getName().str() + (UO->isIncrementOp() ? " += 1u;" : " -= 1u;"));
+      if (const VarDecl *VD = ptrVarOf(UO->getSubExpr())) {
+        auto PIt = PtrVars.find(VD);
+        std::string Step = PIt != PtrVars.end() && PIt->second.Arena ? std::to_string(sizeOf(PIt->second.Elem)) + "u;" : "1u;";
+        pre("v_" + VD->getName().str() + (UO->isIncrementOp() ? " += " : " -= ") + Step);
+      }
       return "";
     }
     std::string T = type(Q, L);
@@ -1403,6 +1938,10 @@ public:
     Ptr P;
     std::string Off;
     if (!ptrExpr(A->getPtr(), P, Off)) return "0i";
+    if (P.Arena) {
+      err(L, "atomics are not supported in arenas (use a typed buffer of _Atomic values)");
+      return "0i";
+    }
     QualType VT = atomicValue(P.Elem);
     if (VT.isNull()) {
       err(L, "atomic operations need a pointer to an _Atomic type in device code");
@@ -1493,9 +2032,20 @@ public:
     if (!ptrExpr(BO->getLHS(), PA, OA)) return "false";
     if (needsPre(BO->getRHS()) && BO->getLHS()->HasSideEffects(Ctx)) OA = letTmp(OA);
     if (!ptrExpr(BO->getRHS(), PB, OB)) return "false";
-    if (PA.Store != PB.Store) {
+    if ((PA.Arena && PA.Store.empty() && !PB.Arena) || (PB.Arena && PB.Store.empty() && !PA.Arena)) {
+      err(L, "only arena pointers (void * and __arena__ parameters, and pointers derived from them) can be null in "
+             "device code");
+      return "false";
+    }
+    bool Null = PA.Arena && PB.Arena && (PA.Store.empty() || PB.Store.empty());
+    if (!Null && (PA.Store != PB.Store || PA.Arena != PB.Arena)) {
       err(L, "pointers compared or subtracted in device code must point into the same array or buffer");
       return "false";
+    }
+    if (Op == BO_Sub && PA.Arena) {
+      uint64_t Sz = sizeOf(PA.Elem);
+      std::string D = "(i32(" + OA + ") - i32(" + OB + "))";
+      return Sz == 1 ? D : "(" + D + " / " + std::to_string(Sz) + "i)";
     }
     if (Op == BO_Sub) return "(i32(" + OA + ") - i32(" + OB + "))";
     return "(" + OA + " " + BinaryOperator::getOpcodeStr(Op).str() + " " + OB + ")";
@@ -1513,6 +2063,14 @@ public:
     if (auto *MT = dyn_cast<MaterializeTemporaryExpr>(E)) return expr(MT->getSubExpr()); // f().x
     if (auto *CL = dyn_cast<CompoundLiteralExpr>(E)) return expr(CL->getInitializer());
     if (auto *A = dyn_cast<AtomicExpr>(E)) return atomic(A);
+    if (E->isPRValue() && E->getType()->isPointerType() && isArenaPtrExpr(E)) { // a pointer as a value: its address
+      Ptr P;
+      std::string Off;
+      if (!ptrExpr(E, P, Off)) return addrType() + "()";
+      if (!bindNull(P, L)) return addrType() + "()";
+      return addrOf(P, Off);
+    }
+    if (E->isGLValue() && isArenaLvalue(E)) return arenaRValue(E);
     if (auto *BO = dyn_cast<BinaryOperator>(E);
         BO && !BO->isAssignmentOp() && BO->getOpcode() != BO_Comma &&
         (BO->getLHS()->getType()->isPointerType() || BO->getRHS()->getType()->isPointerType())) {
@@ -1704,6 +2262,7 @@ public:
              "atomic_store_explicit with memory_order_relaxed in device code");
       return "0i";
     }
+    if (CK == CK_PointerToBoolean) return cond(S);
     if (CE->getType()->isPointerType() && CK != CK_LValueToRValue && CK != CK_NoOp &&
         CK != CK_ArrayToPointerDecay && CK != CK_FunctionToPointerDecay && CK != CK_BuiltinFnToFnPtr) {
       err(L, "pointer conversions are not supported in device code");
@@ -1716,7 +2275,7 @@ public:
     case CK_ToVoid:
       effect(S);
       return "";
-    case CK_IntegralToBoolean: case CK_FloatingToBoolean:
+    case CK_IntegralToBoolean: case CK_FloatingToBoolean: case CK_PointerToBoolean:
       return cond(S);
     case CK_IntegralCast: case CK_IntegralToFloating: case CK_FloatingToIntegral:
     case CK_BooleanToSignedIntegral: {
@@ -1765,6 +2324,12 @@ public:
       err(L, "shaders cannot be called; draw them with cw_draw");
       return "0i";
     }
+    if (FD->getName() == "cw_arena_alloc") { // used as a value or statement, not as a pointer
+      Ptr P;
+      std::string Off;
+      if (arenaAlloc(C, P, Off)) return addrOf(P, Off);
+      return addrType() + "()";
+    }
     std::string Intr;
     bool IsIntr = hasAnnotation(FD, NIntrinsic, &Intr);
     if (IsIntr && FD->getName().starts_with("cw_vertex_") && FD->getName().ends_with("_unpack") &&
@@ -1796,6 +2361,8 @@ public:
       return "0i";
     }
     std::vector<std::string> A, PtrArgs;
+    Ptr RetArg;
+    bool HasRetArg = false;
     unsigned LastPre = 0;
     for (unsigned i = 0; i < C->getNumArgs(); ++i)
       if (needsPre(C->getArg(i))) LastPre = i;
@@ -1828,6 +2395,21 @@ public:
         Ptr P;
         std::string Off;
         if (!ptrExpr(Arg, P, Off)) return "0i";
+        const ParmVarDecl *PD = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
+        bool PArena = PD && !IsIntr && isArenaParam(PD);
+        if (P.Arena || PArena) {
+          if (P.Arena != PArena) {
+            err(Arg->getExprLoc(), P.Arena ? "an arena pointer can only be passed to a void * or __arena__ parameter"
+                                           : "this parameter is an arena (void * or __arena__); pass an arena pointer");
+            return "0i";
+          }
+          if (!bindNull(P, Arg->getExprLoc())) return "0i";
+          if (!HasRetArg) RetArg = P, HasRetArg = true; // a returned pointer points into the first arena
+          PtrArgs.push_back(P.Arg);
+          if (i < LastPre && Arg->HasSideEffects(Ctx)) Off = letTmp(Off);
+          A.push_back(Off);
+          continue;
+        }
         if (P.Scalar) {
           err(Arg->getExprLoc(), "pointers to scalar global variables cannot be passed to functions in device code "
                                  "(use an array)");
@@ -1867,6 +2449,8 @@ public:
       }
       return R;
     }
+    CallRet = RetArg;
+    CallRet.Bad = !HasRetArg || !FD->getReturnType()->isPointerType();
     std::string Args;
     for (size_t i = 0; i < A.size(); ++i) Args += (i ? ", " : "") + A[i];
     CallGraph[CurFn].insert(FD->getCanonicalDecl());
@@ -2229,8 +2813,20 @@ public:
         effect(V);
         V = nullptr;
       }
-      if (V && V->getType()->isPointerType()) { // reported at the function
-        line(O, D, "return i32();");
+      if (V && V->getType()->isPointerType()) { // an arena pointer: into the first arena parameter
+        Ptr P;
+        std::string Off;
+        if (!HasCurRet) { // reported at the function
+          line(O, D, "return 0u;");
+          return;
+        }
+        if (ptrExpr(V, P, Off)) {
+          if (!P.Arena || (!P.Store.empty() && P.Store != CurRet.Store))
+            err(V->getExprLoc(), "a device function returning a pointer must return a pointer into its first arena "
+                                 "parameter (or null)");
+        } else Off = "0u";
+        flush(O, D);
+        line(O, D, "return " + Off + ";");
         return;
       }
       std::string VS = V ? expr(V) : "";
@@ -2408,6 +3004,9 @@ public:
     CurFlags = 0;
     PtrVars.clear();
     AddrTaken.clear();
+    CurArenas.clear();
+    Allocators.clear();
+    HasCurRet = false;
     collectAddrTaken(FD->getBody());
     Pre.clear();
     TmpN = 0;
@@ -2465,14 +3064,24 @@ public:
         HandleNames[P] = "p_" + PN;
         continue;
       }
+      if (isAllocatorType(P->getType())) {
+        err(P->getLocation(), "cw_arena_allocator can only be a kernel parameter");
+        continue;
+      }
       if (P->getType()->isPointerType()) { // template parameter: storage at instantiation, offset here
         QualType E = P->getType()->getPointeeType();
-        if (E->isVoidType() || E->isIncompleteType() || E->isPointerType() || E->isFunctionType()) {
-          err(P->getLocation(), "pointer parameters must point to a complete non-pointer type in device code");
+        bool Arena = isArenaParam(P);
+        if ((!Arena && (E->isVoidType() || E->isIncompleteType())) || E->isFunctionType()) {
+          err(P->getLocation(), "pointer parameters must point to a complete type in device code (void * and "
+                                "__arena__ parameters are arenas)");
           continue;
         }
         std::string K = std::to_string(NPtr++);
         PtrVars[P] = {"$p" + K + "$", "$a" + K + "$", E};
+        if (Arena) {
+          PtrVars[P].Arena = true;
+          CurArenas.push_back(PtrVars[P]);
+        }
         Params += (Params.empty() ? "" : ", ") + ("p_" + PN) + ": u32";
         Prologue += "  var v_" + PN + " = p_" + PN + ";\n";
         continue;
@@ -2498,7 +3107,14 @@ public:
         Prologue += "  var v_" + PN + " = p_" + PN + ";\n"; // C parameters are mutable
     }
     QualType RQ = FD->getReturnType();
-    std::string RT = isSmall(RQ) ? carrier(RQ) : type(RQ, FD->getLocation()); // char/short: wrapped carrier
+    std::string RT;
+    if (RQ->isPointerType()) { // an arena pointer into the first arena parameter
+      RT = "u32";
+      if (CurArenas.empty())
+        err(FD->getLocation(), "a device function returning a pointer needs an arena parameter (void * or __arena__): "
+                               "the pointer it returns points into its first one");
+      else CurRet = CurArenas[0], HasCurRet = true;
+    } else RT = isSmall(RQ) ? carrier(RQ) : type(RQ, FD->getLocation()); // char/short: wrapped carrier
     mark(FD->getLocation());
     if (NPtr) CurFlags |= FlagTemplate;
     std::string Head = (NPtr ? "fn $fn{" + std::string(Params.empty() ? "0" : "1") + "}$" : "fn " + N + "(") + Params +
@@ -2527,6 +3143,7 @@ public:
       default: return "int";
       }
     }
+    if (T->isPointerType()) return "void *";
     auto *RT = T->getAs<RecordType>();
     if (!RT) return "int";
     RecordDecl *RD = RT->getDecl();
@@ -2836,10 +3453,55 @@ public:
         K.HandlesDecl += "@group(" + std::to_string(HGroup) + ") @binding(" + std::to_string(PI.Offset) + ") var " +
                          N + ": " + PI.WgslType + ";\n";
         HandleNames[P] = N;
+      } else if (isAllocatorType(T) || (T->isPointerType() && isArenaParam(P))) {
+        // An arena: array<u32>, its byte offset and the allocation's address
+        // (low, high) in the argument block. An allocator adds its state.
+        bool Alloc = isAllocatorType(T);
+        if (Stage != StageCompute) {
+          err(PL, "arenas and arena allocators are supported in kernels only");
+          continue;
+        }
+        QualType E = Alloc ? Ctx.VoidTy : T->getPointeeType();
+        PI.Kind = PBuffer;
+        PI.Flags = PFArena | (E.isConstQualified() ? PFConst : 0);
+        PI.WgslType = "u32";
+        PI.CType = Alloc ? "cw_arena_allocator" : "void *";
+        PI.Size = PI.Align = 1;
+        PI.Offset = (unsigned)roundUp(4, End);
+        End = PI.Offset + 12;
+        if (Alloc) PI.PtrExpr = PI.Name + ".arena";
+        std::string Kn = std::to_string(NBuf++);
+        Fields += "  o" + Kn + ": u32,\n  l" + Kn + ": u32,\n  h" + Kn + ": u32,\n";
+        Ptr AP{"$b" + Kn + "$", "$b" + Kn + "$", E};
+        AP.Arena = true;
+        CurArenas.push_back(AP);
+        Prologue += "  $b" + Kn + "$_base = vec2<u32>(cw_args.l" + Kn + ", cw_args.h" + Kn + ");\n";
+        K.Params.push_back(PI);
+        if (!Alloc) {
+          PtrVars[P] = AP;
+          Prologue += "  var v_" + PI.Name + ": u32 = cw_args.o" + Kn + ";\n";
+          continue;
+        }
+        ParamInfo SI;
+        SI.Name = PI.Name + ".state";
+        SI.Kind = PBuffer;
+        SI.WgslType = "atomic<u32>";
+        SI.CType = "unsigned *";
+        SI.Size = SI.Align = 4;
+        SI.Offset = (unsigned)roundUp(4, End);
+        End = SI.Offset + 4;
+        SI.PtrExpr = PI.Name + ".state";
+        SI.NoSig = true;
+        std::string Ks = std::to_string(NBuf++);
+        Fields += "  o" + Ks + ": u32,\n";
+        Allocators[P] = {AP, "$b" + Ks + "$", "cw_args.o" + Ks};
+        K.Params.push_back(SI);
+        continue;
       } else if (T->isPointerType()) {
         QualType E = T->getPointeeType();
-        if (E->isVoidType() || E->isIncompleteType() || E->isPointerType() || E->isFunctionType()) {
-          err(PL, What.substr(0, What.size() - 1) + " pointer parameters must point to a complete non-pointer type");
+        if (E->isVoidType() || E->isIncompleteType() || E->isFunctionType()) {
+          err(PL, What.substr(0, What.size() - 1) + " pointer parameters must point to a complete type (void * and "
+                  "__arena__ parameters are arenas)");
           continue;
         }
         if (Stage == StageVertex && !E.isConstQualified())
@@ -3082,7 +3744,8 @@ public:
       if (P.Kind == PBuffer)
         M += "@group(" + G + ") @binding(" + std::to_string(NB) + ") var<storage, " +
              (K.Stage == StageVertex ? "read" : "read_write") + "> cw_b" + std::to_string(NB) + ": array<" +
-             P.WgslType + ">;\n",
+             P.WgslType + ">;\n" +
+                 ((P.Flags & PFArena) ? "var<private> cw_b" + std::to_string(NB) + "_base: vec2<u32>;\n" : ""),
             ++NB;
     if (!K.ArgsDecl.empty())
       M += K.ArgsDecl + "@group(" + G + ") @binding(" + std::to_string(NB) + ") var<uniform> cw_args: CwArgs;\n";

@@ -21,6 +21,10 @@
  *                          device function. No initializer; it starts as zero.
  *   static const T name = ...;  a constant usable from device code
  *
+ * Parameters:
+ *   void *p, __arena__ T *p  an arena: untyped device memory holding linked
+ *                            structures (see "arenas")
+ *
  * Runtime calls that can fail return a cw_result. The message for the most
  * recent failure on the calling thread is available from
  * cw_get_error_string().
@@ -58,6 +62,7 @@ extern "C" {
 #  define __frag_depth__ __attribute__((cw_frag_depth))
 #  define __sample_mask__ __attribute__((cw_sample_mask))
 #  define __texture_format__(fmt) __attribute__((cw_texture_format(#fmt)))
+#  define __arena__    __attribute__((cw_arena))
 #else
 /* Host pass: device-only bodies compile as ordinary (dead) host code. All
  * host/device misuse is diagnosed by the device pass, which sees the whole
@@ -80,6 +85,7 @@ extern "C" {
 #  define __frag_depth__
 #  define __sample_mask__
 #  define __texture_format__(fmt)
+#  define __arena__
 #endif
 
 /* ------------------------------------------------------------- sizes */
@@ -214,6 +220,56 @@ cw_result cw_free(void *dptr);
  * the data has arrived; host-to-device copies return once src has been read. */
 cw_result cw_memcpy(void *dst, const void *src, size_t n);
 cw_result cw_memset(void *dptr, int value, size_t n);
+
+/* ------------------------------------------------------------- arenas */
+/* An arena is an ordinary device allocation (cw_malloc) that device code
+ * reads and writes as untyped memory, so it can hold structs that point to
+ * each other: linked lists, trees, graphs. A kernel or device function
+ * parameter is an arena if it is a void pointer or is marked __arena__:
+ *
+ *   struct node { int value; struct node *next; };
+ *   __compute__ cw_workgroup_size(64, 1, 1)
+ *   void walk(__arena__ struct node *head, int *out) { ... head->next ... }
+ *
+ * Pointers derived from an arena pointer (casts, arithmetic, &p->field) and
+ * pointers stored in arena memory are arena pointers too. A pointer read
+ * from arena memory points into that arena; a pointer read from anywhere
+ * else (a typed buffer such as struct node **heads, a local array or
+ * struct) points into the function's only arena, and is an error if the
+ * function has several. Pointers stored in memory are device addresses, the
+ * same values the host sees, so the host can build structures by writing
+ * device pointers into them, and read them back. A pointer never moves
+ * from one arena to another, and null is allowed.
+ *
+ * Each arena is its own binding of array<u32>: every access is one or more
+ * 32-bit words, so stores of single bytes, 16-bit values, a lone cw_half
+ * and matrices are errors, as are atomics (use cw_arena_allocator or a
+ * typed buffer). A kernel can take any number of arenas.
+ *
+ * cw_arena_allocator hands out memory inside an arena from device code. As
+ * a kernel parameter it takes two bindings: the arena and its allocation
+ * state (two atomic counters). cw_arena_alloc(a, size) returns size bytes
+ * rounded up to 16, 16-byte aligned, or NULL when the arena is full. Memory
+ * is released all at once with cw_arena_allocator_reset. Allocators are
+ * kernel parameters only. */
+typedef struct cw_arena_allocator {
+  void *arena;     /* device pointer: the start of the arena */
+  unsigned *state; /* device pointer: next and end offsets, owned by the allocator */
+} cw_arena_allocator;
+/* Makes an allocator for the `size` bytes at `arena` (inside one cw_malloc
+ * allocation, 16-byte aligned from its start). Allocates the state. */
+cw_result cw_arena_allocator_create(void *arena, size_t size, cw_arena_allocator *out);
+/* Frees everything allocated so far (ordered after earlier launches). */
+cw_result cw_arena_allocator_reset(const cw_arena_allocator *a);
+/* Bytes handed out so far; waits for earlier launches. */
+cw_result cw_arena_allocator_used(const cw_arena_allocator *a, size_t *used);
+/* Frees the state (not the arena). */
+cw_result cw_arena_allocator_destroy(cw_arena_allocator *a);
+#ifdef __CW_DEVICE__
+__attribute__((cw_device)) void *cw_arena_alloc(cw_arena_allocator a, unsigned size);
+#else
+void *cw_arena_alloc(cw_arena_allocator a, unsigned size);
+#endif
 
 /* ------------------------------------------------------------- sync */
 /* Blocks until all submitted GPU work has finished. Also reports errors from
