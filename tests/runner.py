@@ -416,9 +416,11 @@ def cmd_sample(a):
 SIMD_VARIANTS = {  # name -> (expected CW_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
-    "avx2": ("sse4.1", "clang", ["-march=x86-64-v3"]),
+    "avx2": ("sse4.1+f16c", "clang", ["-march=x86-64-v3"]),
     "gcc": ("sse2", "gcc", []),
-    "neon": ("neon", "aarch64", []),
+    "gcc-v3": ("sse4.1+f16c", "gcc", ["-march=x86-64-v3"]),
+    "neon": ("neon+neon", "aarch64", []),
+    "neon-fp16": ("neon+neon-fp16", "aarch64", ["-march=armv8.2-a+fp16"]),
     "wasm": ("simd128", "emcc", ["-msimd128"]),
 }
 

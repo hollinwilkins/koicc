@@ -58,7 +58,7 @@ void k_bound(const float *in, cw_binding(2, 0) float *out, cw_binding(2, 1) floa
   if (i >= n) return;
   out[i] = in[i] * scale + pp[1].a;
 #ifdef __CW_DEVICE__
-  cw_wgsl("$out[$i] += f32($pp[1].m_b); // struct fields are m_<name>");
+  cw_wgsl("$out[$i] += f32($pp[1].b); // C field names");
 #else
   out[i] += (float)pp[1].b;
 #endif

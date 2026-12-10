@@ -2889,7 +2889,7 @@ public:
     if (E->containsErrors()) return;
     E = skipParens(E);
     if (deviceAssert(E)) return;
-    if (auto *C = dyn_cast<CallExpr>(E))
+    if (auto *C = dyn_cast<CallExpr>(E)) {
       if (auto *FD = C->getDirectCallee(); FD && FD->getName() == "printf") {
         devicePrintf(C);
         return;
@@ -2897,6 +2897,7 @@ public:
         inlineWgsl(C);
         return;
       }
+    }
     if (auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->isAssignmentOp()) {
         assignment(BO, false);
@@ -3007,6 +3008,83 @@ public:
     return "0i";
   }
 
+  // The C type of what $N names: a variable's type, or (Call set) the type
+  // a call $N(...) gives for a type or function; null for anything else.
+  QualType dollarType(const std::string &N, bool &Call) {
+    Call = false;
+    if (auto It = CurLocals.find(N); It != CurLocals.end()) return It->second->getType();
+    for (auto &B : builtinVars())
+      if (builtinCName(B.second) == N) return {};
+    for (NamedDecl *D : Ctx.getTranslationUnitDecl()->lookup(&Ctx.Idents.get(N))) {
+      if (auto *VD = dyn_cast<VarDecl>(D); VD && VD->hasGlobalStorage()) return VD->getType();
+      Call = true;
+      if (auto *TD = dyn_cast<TypedefNameDecl>(D)) return Ctx.getTypedefType(TD);
+      if (auto *RD = dyn_cast<RecordDecl>(D); RD && RD->getDefinition())
+        return Ctx.getRecordType(RD->getDefinition());
+      if (auto *FD = dyn_cast<FunctionDecl>(D)) return FD->getReturnType();
+      Call = false;
+    }
+    return {};
+  }
+
+  // Struct members, indexing and a call's arguments after $name, as C
+  // spells them: .count becomes .m_count (struct fields are m_<name> in
+  // WGSL), m.c[i] of a matrix becomes m[i], and [...] and (...) are
+  // substituted in turn, following the C type. Vector swizzles and anything
+  // else are left as written. Appends to R and returns the offset after what
+  // it consumed.
+  size_t dollarAccess(const std::string &T, size_t K, QualType Ty, bool Call, std::string &R,
+                      const std::function<SourceLocation(size_t)> &At) {
+    // [...] or (...) starting at K, substituted: the offset after it, or npos
+    auto group = [&](char Open, char Close) {
+      int Depth = 0;
+      size_t E = K;
+      for (; E < T.size(); ++E)
+        if (T[E] == Open) ++Depth;
+        else if (T[E] == Close && --Depth == 0) break;
+      if (E == T.size()) return std::string::npos; // unbalanced: checkBrackets reports it
+      R += Open + substWgsl(T.substr(K + 1, E - K - 1), [&](size_t Off) { return At(K + 1 + Off); }) + Close;
+      return E + 1;
+    };
+    if (Call) {
+      if (K >= T.size() || T[K] != '(' || Ty.isNull()) return K;
+      size_t E = group('(', ')');
+      if (E == std::string::npos) return K;
+      K = E;
+    }
+    while (!Ty.isNull() && K < T.size()) {
+      QualType C = Ty.getCanonicalType();
+      if (T[K] == '[' && (C->isPointerType() || C->isArrayType())) {
+        size_t E = group('[', ']');
+        if (E == std::string::npos) break;
+        Ty = C->isPointerType() ? C->getPointeeType() : QualType(C->getArrayElementTypeNoTypeQual(), 0);
+        K = E;
+        continue;
+      }
+      if (T[K] != '.') break;
+      size_t E = K + 1;
+      while (E < T.size() && (isalnum((unsigned char)T[E]) || T[E] == '_')) ++E;
+      auto *RT = C->getAs<RecordType>();
+      if (E == K + 1 || !RT || isVecType(C) || isWrapType(C) || isHandleType(C)) break;
+      const RecordDecl *RD = RT->getDecl()->getDefinition();
+      if (const VecInfo *V = vecInfo(RD); !RD || (V && !V->Matrix)) break; // packed types are a u32
+      std::string F = T.substr(K + 1, E - K - 1);
+      const FieldDecl *FD = nullptr;
+      for (const FieldDecl *X : RD->fields())
+        if (X->getName() == F) FD = X;
+      if (!FD) {
+        err(At(K + 1), "'" + F + "' is not a field of '" + Ty.getUnqualifiedType().getAsString() + "'");
+        R += T.substr(K, E - K);
+        K = E;
+        break;
+      }
+      if (!isMatType(C)) R += ".m_" + F; // m.c[i] is m[i]
+      Ty = FD->getType();
+      K = E;
+    }
+    return K;
+  }
+
   // Replaces $name and $$ in user WGSL. At(i) is the location of offset i.
   std::string substWgsl(const std::string &T, const std::function<SourceLocation(size_t)> &At) {
     std::string R;
@@ -3027,8 +3105,11 @@ public:
         R += "0i";
         continue;
       }
-      R += dollarName(T.substr(i + 1, j - i - 1), At(i));
-      i = j - 1;
+      std::string N = T.substr(i + 1, j - i - 1);
+      R += dollarName(N, At(i));
+      bool Call;
+      QualType Ty = dollarType(N, Call);
+      i = dollarAccess(T, j, Ty, Call, R, At) - 1;
     }
     if (T.find("f16") != std::string::npos) CurFlags |= FlagF16;
     return R;
