@@ -28,9 +28,9 @@ __host__ __device__ static int mix(int x, float f) {
   return r + sc + uc + s + us + c + post + fu + t + w;
 }
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void k_mix(const int *x, const float *f, int *out, unsigned n) {
-  unsigned i = cwua_global_id.x;
+  unsigned i = cw_global_id.x;
   if (i < n) out[i] = mix(x[i], f[i]);
 }
 
@@ -42,16 +42,16 @@ int main(void) {
     x[i] = (int)(i * 2654435761u) >> (i % 17);
     f[i] = (float)(i % 256) + 0.25f;
   }
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   int *dx, *dout;
   float *df;
-  OK(cwua_malloc((void **)&dx, sizeof x));
-  OK(cwua_malloc((void **)&df, sizeof f));
-  OK(cwua_malloc((void **)&dout, sizeof out));
-  OK(cwua_memcpy(dx, x, sizeof x));
-  OK(cwua_memcpy(df, f, sizeof f));
-  OK(cwua_launch(k_mix, cwua_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));
-  OK(cwua_memcpy(out, dout, sizeof out));
+  OK(cw_malloc((void **)&dx, sizeof x));
+  OK(cw_malloc((void **)&df, sizeof f));
+  OK(cw_malloc((void **)&dout, sizeof out));
+  OK(cw_memcpy(dx, x, sizeof x));
+  OK(cw_memcpy(df, f, sizeof f));
+  OK(cw_launch(k_mix, cw_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));
+  OK(cw_memcpy(out, dout, sizeof out));
   for (int i = 0; i < N; ++i) {
     int want = mix(x[i], f[i]);
     if (out[i] != want) {

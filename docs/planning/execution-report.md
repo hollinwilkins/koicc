@@ -26,7 +26,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 
 7. **Configuration file** `cwuacc.cfg` next to the binary, with paths relative to it, so the build tree and an install both work (Claude). The install layout is `bin/{cwuacc,cwua-device,cwuacc.cfg}`, `lib/{libcwua.a,libwebgpu_dawn.a}`, `lib/cwua/clang/21/include`, `include/`.
 8. **The standalone `cwua-device` is the default device pass**. `CWUA_PLUGIN_CLANG=/path/to/clang-21` switches to the plugin (Claude).
-9. **`cwua-device` adds `-fsyntax-only` and `-D__CWUA_DEVICE__` itself** and finds Clang's resource headers next to its binary or in the LLVM tree it was built from (Claude).
+9. **`cwua-device` adds `-fsyntax-only` and `-D__CW_DEVICE__` itself** and finds Clang's resource headers next to its binary or in the LLVM tree it was built from (Claude).
 10. **Flag routing** (Claude):
     - The device pass gets preprocessor and language flags only: `-I -D -U -include -isystem … -std= -m32/-m64 -target --sysroot -funsigned-char …`.
     - The stub compile gets the code-generation flags (`-O`, `-g`, `-fPIC`, `-m*`) plus `-w`. No warnings, so `-Werror` builds can't fail on generated code.
@@ -44,24 +44,24 @@ current stable, on pull requests labeled `gfx`) was the user's.
 16. **Launch stubs use `void *` for pointer parameters**, which is ABI-compatible with the kernel's real pointer types (Claude). By-value structs (M4) will need a matching type in the stub.
 17. **Double diagnostics are reported once** (Claude): a double operation caused by an unsuffixed constant is reported at the constant ("add an 'f' suffix"), not again for each implied conversion.
 18. **`int += float`** is lowered as `lhs = i32(f32(lhs) + rhs)`. This evaluates `lhs` twice; side effects inside `lhs` will be handled by M4's linearization (Claude).
-19. **Built-ins added**: `cwua_num_workgroups` (`cwua_uint3`) and `cwua_local_index` (`unsigned`), as listed in the plan's design. `cwua_uint3` is 16-byte aligned on the host to match WGSL `vec3<u32>` (Claude).
+19. **Built-ins added**: `cw_num_workgroups` (`cw_uint3`) and `cw_local_index` (`unsigned`), as listed in the plan's design. `cw_uint3` is 16-byte aligned on the host to match WGSL `vec3<u32>` (Claude).
 
 ### Runtime
 
-20. **`cwua_result` codes**: `SUCCESS, NOT_READY, ERROR_INVALID_VALUE, ERROR_OUT_OF_MEMORY, ERROR_NO_CONTEXT, ERROR_NO_DEVICE, ERROR_LIMIT_EXCEEDED, ERROR_UNSUPPORTED, ERROR_INVALID_KERNEL, ERROR_VALIDATION, ERROR_DEVICE_LOST, ERROR_INTERNAL`, plus `cwua_result_name()` (Claude).
-21. **`cwua_get_error_string()` is not cleared by successful calls.** It always describes the most recent failure on the thread (Claude).
+20. **`cw_result` codes**: `SUCCESS, NOT_READY, ERROR_INVALID_VALUE, ERROR_OUT_OF_MEMORY, ERROR_NO_CONTEXT, ERROR_NO_DEVICE, ERROR_LIMIT_EXCEEDED, ERROR_UNSUPPORTED, ERROR_INVALID_KERNEL, ERROR_VALIDATION, ERROR_DEVICE_LOST, ERROR_INTERNAL`, plus `cw_result_name()` (Claude).
+21. **`cw_get_error_string()` is not cleared by successful calls.** It always describes the most recent failure on the thread (Claude).
 22. **`CWUA_ADAPTER=cpu`** (Finding → Claude): the prebuilt Dawn has no SwiftShader, so `forceFallbackAdapter` finds no adapter. Instead, if the user hasn't set `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`, the runtime points the Vulkan loader at Mesa's lavapipe ICD (`VK_DRIVER_FILES`, process-wide) and requests a normal adapter. Only if no lavapipe is found does it fall back to `forceFallbackAdapter`. Verified: selects "llvmpipe".
-23. **`cwua_init_default` requests all of the adapter's limits**, not just the buffer limits (Claude). It's simpler, and a superset of the plan.
+23. **`cw_init_default` requests all of the adapter's limits**, not just the buffer limits (Claude). It's simpler, and a superset of the plan.
 24. **Device pointers** (Claude): each context reserves 1 TiB of `PROT_NONE` address space. Allocations are handed out in increasing order, 256-byte aligned, with a 4 KiB gap so a one-past-the-end pointer never lands in the next allocation. Addresses are not reused in M1; M2 can add reuse.
 25. **Unaligned copies** (Claude). WebGPU copies need 4-byte alignment.
     - Device→host stages the surrounding aligned range.
     - Host→device with unaligned edges reads the two edge words (blocking) and merges them.
     - Device→device that isn't 4-aligned goes through the host.
-26. **`cwua_memset`** uses `clearBuffer` for zero on aligned ranges; otherwise it writes a host-filled block (Claude).
-27. **Asynchronous errors** (Claude). Every asynchronous operation runs inside an out-of-memory error scope and a validation error scope. The scope futures are waited for at the next synchronizing call (device→host copy, `cwua_device_synchronize`, the first launch of a kernel), which reports the first error. A device-lost callback is installed only on devices CWUA creates itself.
+26. **`cw_memset`** uses `clearBuffer` for zero on aligned ranges; otherwise it writes a host-filled block (Claude).
+27. **Asynchronous errors** (Claude). Every asynchronous operation runs inside an out-of-memory error scope and a validation error scope. The scope futures are waited for at the next synchronizing call (device→host copy, `cw_device_synchronize`, the first launch of a kernel), which reports the first error. A device-lost callback is installed only on devices CWUA creates itself.
 28. **One mutex per context** guards all use of its device (Claude). I2.1 in M2 decides whether that's needed.
 29. **Explicit bind group layouts**: every buffer binding and the argument block are declared even if the kernel doesn't use them (Claude). Auto layouts drop unused bindings, which made bind groups invalid.
-30. **Launch checks done immediately**: grid larger than `maxComputeWorkgroupsPerDimension` → `CWUA_ERROR_LIMIT_EXCEEDED`. An empty grid (any dimension 0) succeeds without dispatching (Claude).
+30. **Launch checks done immediately**: grid larger than `maxComputeWorkgroupsPerDimension` → `CW_ERROR_LIMIT_EXCEEDED`. An empty grid (any dimension 0) succeeds without dispatching (Claude).
 31. **Noise on stderr** (Finding): Dawn prints "maxDynamic…BuffersPerPipelineLayout artificially reduced" and Mesa prints driver-probe warnings (`/dev/dri/renderD128: Permission denied`). Not addressed yet; candidate for M2.
 
 ### Tests and CI
@@ -86,7 +86,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 
 1. **I2.1** (Finding): native multithreading works. Threads with their own contexts, and threads sharing one context, both pass on the RTX 2080 and lavapipe (`tests/run/threads.c`). Sharing relies on the per-context mutex from M1 #28. Concurrent work on one context is serialized.
 2. **I2.2** (Finding): a new staging buffer per device→host copy dominated small copies, because of creation and Dawn's lazy zero-initialization. Reusing staging buffers cut a 4 KiB copy-in + launch + copy-out round trip from **367 µs to 55 µs**. A queued launch costs about 13 µs and was left alone; bind group caching would save at most a few µs. The benchmark is `tests/bench/roundtrip.c`.
-3. **Dawn's Null backend** (Finding): when no real adapter exists, Dawn returns its Null backend, which accepts all work and computes nothing. `cwua_init_default` rejects it with `CWUA_ERROR_NO_DEVICE` (Claude).
+3. **Dawn's Null backend** (Finding): when no real adapter exists, Dawn returns its Null backend, which accepts all work and computes nothing. `cw_init_default` rejects it with `CW_ERROR_NO_DEVICE` (Claude).
 4. **Noise on stderr** (Finding, follow-up to M1 #31): Dawn's "artificially reduced" warning is printed during adapter creation, before any device exists. Dawn's logging callback is per device, so CWUA can't silence it. Left as is.
 
 ### Decisions
@@ -94,16 +94,16 @@ current stable, on pull requests labeled `gfx`) was the user's.
 5. **Immediates are the default argument block** when the device supports the `immediate_address_space` WGSL feature and the block fits `maxImmediateSize` (64 B on both test adapters). Otherwise a uniform buffer is used. `CWUA_NO_IMMEDIATES=1` forces the uniform path, and the test suite runs every runtime test that way too (label `uniform`). Pipelines are cached per mode (Claude).
 6. **Staging pool**: per context, up to 8 buffers in power-of-two sizes from 256 B up to 16 MiB. Larger copies use one-off buffers (Claude).
 7. **Events** (Claude):
-   - `cwua_event_record(&e)` (not in the plan's sketch) marks a point after all submitted work, so a program can wait for kernels without `cwua_device_synchronize`;
-   - `cwua_memcpy_async` is truly asynchronous only for device→host copies; other directions are already asynchronous on the GPU side, or plain host copies, and return an event;
-   - `cwua_event_wait` and `cwua_event_query` report errors from earlier asynchronous work;
-   - `cwua_event_destroy` on an incomplete event waits for it first, so host memory is never written after destroy.
-8. **`cwua_context_get_device()`** (not in the plan's sketch) returns the context's `WGPUDevice` for interoperation. `cwuacc` now puts Dawn's `webgpu.h` on the include path with `-idirafter`, so a user's own copy wins. Installs put it in `include/cwua/webgpu/` (Claude).
-9. **Device loss**: a device destroyed under CWUA (`wgpuDeviceDestroy`) now counts as lost, except during `cwua_context_destroy`. After loss, every call that touches the device returns `CWUA_ERROR_DEVICE_LOST`. For devices supplied by the user, loss is only noticed when a copy or map fails, because the lost callback can only be set at device creation (Claude).
+   - `cw_event_record(&e)` (not in the plan's sketch) marks a point after all submitted work, so a program can wait for kernels without `cw_device_synchronize`;
+   - `cw_memcpy_async` is truly asynchronous only for device→host copies; other directions are already asynchronous on the GPU side, or plain host copies, and return an event;
+   - `cw_event_wait` and `cw_event_query` report errors from earlier asynchronous work;
+   - `cw_event_destroy` on an incomplete event waits for it first, so host memory is never written after destroy.
+8. **`cw_context_get_device()`** (not in the plan's sketch) returns the context's `WGPUDevice` for interoperation. `cwuacc` now puts Dawn's `webgpu.h` on the include path with `-idirafter`, so a user's own copy wins. Installs put it in `include/cwua/webgpu/` (Claude).
+9. **Device loss**: a device destroyed under CWUA (`wgpuDeviceDestroy`) now counts as lost, except during `cw_context_destroy`. After loss, every call that touches the device returns `CW_ERROR_DEVICE_LOST`. For devices supplied by the user, loss is only noticed when a copy or map fails, because the lost callback can only be set at device creation (Claude).
 10. **`CWUA_ADAPTER=cpu` is decided once per process** (`pthread_once`). This fixes a race when several threads create contexts at once. If the user has set `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`, `cpu` takes the normal adapter from those drivers instead of forcing a fallback (Claude).
 11. **Pointer-parameter templates moved from M2 to M5** (Claude). The plan put the runtime half of device-function templates in M2. Without the device-pass half there's nothing to produce or test them, and the item format is best designed together with the M5 pointer model. M2 ships everything else in its scope.
 12. **Samples**: `samples/basics/` has vector add, reduction (repeated pairwise passes, because workgroup memory came in M4; rewritten to use it in M4), matrix multiply and in-place aliased updates. They run as tests. Comparisons use exact values where the arithmetic is exact, and a tolerance where GPU division or fused multiply-add may differ (Claude).
-13. **Error-path tests** (`tests/run/errors.c`, `memory.c`) build some kernels by hand against `cwua/internal.h`, to reach failures the compiler never produces: invalid WGSL, unregistered dependencies, an argument block smaller than the shader expects (asynchronous validation error), too many buffers, aliased arguments with different element types, and a binding that is too large (lavapipe only: 128 MiB limit). They also cover device loss, no adapter and bad `CWUA_ADAPTER` values. `CWUA_ERROR_UNSUPPORTED` and `CWUA_ERROR_INTERNAL` have no trigger yet (Claude).
+13. **Error-path tests** (`tests/run/errors.c`, `memory.c`) build some kernels by hand against `cwua/internal.h`, to reach failures the compiler never produces: invalid WGSL, unregistered dependencies, an argument block smaller than the shader expects (asynchronous validation error), too many buffers, aliased arguments with different element types, and a binding that is too large (lavapipe only: 128 MiB limit). They also cover device loss, no adapter and bad `CWUA_ADAPTER` values. `CW_ERROR_UNSUPPORTED` and `CW_ERROR_INTERNAL` have no trigger yet (Claude).
 
 ## M3: wasm parity
 
@@ -112,14 +112,14 @@ current stable, on pull requests labeled `gfx`) was the user's.
 1. **I3.1** (Finding): node 24 + `webgpu` 0.6.2 runs the wasm tests on lavapipe when node's `VK_DRIVER_FILES` points at it, and on the RTX 2080 otherwise.
 2. **I3.2** (Finding): Asyncify is fast enough. On the round-trip benchmark (RTX 2080, node) JSPI takes 64 µs per queued launch and 194 µs per copy-in, launch and copy-out; Asyncify takes 65 µs and 219 µs. The `.wasm` grows from 71 KB to 107 KB. `-sASYNCIFY_ONLY` tuning isn't worth it.
 3. **wasm costs** (Finding): a queued launch costs about 64 µs in node versus 13 µs natively, mostly in Dawn's node bindings. This needs re-measuring in a browser in M8.
-4. **Polling on wasm** (Finding): an event only completes after control returns to the JS event loop, so a loop that only calls `cwua_event_query` never ends. Documented in `cwua.h`; the test yields with `emscripten_sleep(0)`.
+4. **Polling on wasm** (Finding): an event only completes after control returns to the JS event loop, so a loop that only calls `cw_event_query` never ends. Documented in `cwua.h`; the test yields with `emscripten_sleep(0)`.
 
 ### Decisions
 
 5. **The wasm runtime is built by the main CMake build** when emsdk is in the dependency cache: `build/lib/wasm32/libcwua.a`, installed to `lib/wasm32/`. There is no separate `emcmake` build (Claude).
 6. **Device pointers on wasm32** start above the largest size linear memory can grow to (`emscripten_get_heap_max()`, rounded to 64 KiB) and end at `0xFFFF0000`. Any access traps. Builds with `-sMAXIMUM_MEMORY` above about 4 GB minus 64 MiB get a clear error from context creation (Claude).
 7. **Blocking outside a promising frame under JSPI** (Claude). `cwuacc` links `cwua_jspi.js` (`--post-js`), which wraps Emscripten's promising exports to count active calls. Before blocking, the runtime checks the count. If it is zero, the runtime prints a message naming the problem and the fixes (block below `main`, or `-sASYNCIFY`), then aborts. Abort rather than return an error, because continuing would hit the bare trap. Caveat: while `main` itself is suspended, a main-loop callback still sees a count above zero, so that case still traps.
-8. **`cwua_context_create` on wasm** creates its own instance for waiting, because emdawnwebgpu has no `wgpuDeviceGetAdapter`/`wgpuAdapterGetInstance` (Claude).
+8. **`cw_context_create` on wasm** creates its own instance for waiting, because emdawnwebgpu has no `wgpuDeviceGetAdapter`/`wgpuAdapterGetInstance` (Claude).
 9. **`CWUA_ADAPTER=cpu` on wasm** means `forceFallbackAdapter`. The lavapipe redirection is native-only (Claude).
 10. **`cwuacc` with emcc** (Claude):
     - the host pass and the device pass use emdawnwebgpu's headers (`--use-port=emdawnwebgpu`) instead of native Dawn's;
@@ -188,20 +188,20 @@ current stable, on pull requests labeled `gfx`) was the user's.
     - the argument block is laid out by WGSL rules;
     - the launch stub is compiled without the user's headers, so it reproduces user struct types field by field with `_Alignas`;
     - arrays in the block force the uniform-buffer path;
-    - user structs mark the kernel as needing uniform_buffer_standard_layout. A device without it gets `CWUA_ERROR_UNSUPPORTED` at launch unless immediates are used;
+    - user structs mark the kernel as needing uniform_buffer_standard_layout. A device without it gets `CW_ERROR_UNSUPPORTED` at launch unless immediates are used;
     - `_Bool` parameters are rejected.
-18. **Kernel ABI 2** (Claude): items and kernels carry flags (`CWUA__F16`, `CWUA__NO_IMMEDIATES`, `CWUA__UNIFORM_STD`). Objects built for ABI 1 are refused with a message to rebuild.
-19. **Vector and matrix API naming** *(superseded by R5)* (Claude → User): functions are named `cwua_<op>_<type>` (`cwua_add_float4`, `cwua_dot_int3`, `cwua_mul_float4x4_float4`) rather than the plan's `cwua_add4`/`cwua_dot3`, because float, int, uint and half vectors share each arity. The type-generic macros are `cwua_<op>` (`cwua_add`, `cwua_mul` for vectors, m·v and m·m).
+18. **Kernel ABI 2** (Claude): items and kernels carry flags (`CW__F16`, `CW__NO_IMMEDIATES`, `CW__UNIFORM_STD`). Objects built for ABI 1 are refused with a message to rebuild.
+19. **Vector and matrix API naming** *(superseded by R5)* (Claude → User): functions are named `cw_<op>_<type>` (`cw_add_float4`, `cw_dot_int3`, `cw_mul_float4x4_float4`) rather than the plan's `cw_add4`/`cw_dot3`, because float, int, uint and half vectors share each arity. The type-generic macros are `cw_<op>` (`cw_add`, `cw_mul` for vectors, m·v and m·m).
     - Vector operations: make, splat, add, sub, mul, div, scale, neg, abs, min, max, clamp and dot. Float and half vectors also have length, normalize, lerp and cross.
     - Matrices are float 2x2, 3x3 and 4x4 only (no half or non-square). They have make, identity, mul and transpose.
     - Components are `.x .y .z .w`. Matrix columns are `m.c[i]`, initialized as `{{c0, c1, …}}`.
     - `include/cwua/vec.h` is generated by `tools/gen-vec.py`.
-20. **Intrinsics** (Claude): in the device pass, header functions are declarations annotated `cwua_intrinsic:<WGSL template>`. Calls emit WGSL operators and built-ins directly. In the host pass the same functions are `static inline` C. The device pass maps vector and matrix types by their struct tag name.
+20. **Intrinsics** (Claude): in the device pass, header functions are declarations annotated `cw_intrinsic:<WGSL template>`. Calls emit WGSL operators and built-ins directly. In the host pass the same functions are `static inline` C. The device pass maps vector and matrix types by their struct tag name.
 21. **f16** (Claude):
-    - `cwua_half` is `_Float16` where the compiler has it;
-    - in the device pass and under emcc it is native `__fp16`. `cwuacc` adds the flags and `-D__CWUA_NATIVE_FP16__` to emcc's host and stub compiles, so wasm hosts get full half arithmetic;
-    - other hosts without `_Float16` get 16-bit storage with `cwua_half_from_float`/`cwua_half_to_float`. Device code that does half arithmetic doesn't compile there;
-    - device code uses `h` literals. The runtime adds `enable f16;` when any item needs it, requests shader-f16 whenever the adapter offers it, and fails launches of f16 kernels without it (`CWUA_ERROR_UNSUPPORTED`).
+    - `cw_half` is `_Float16` where the compiler has it;
+    - in the device pass and under emcc it is native `__fp16`. `cwuacc` adds the flags and `-D__CW_NATIVE_FP16__` to emcc's host and stub compiles, so wasm hosts get full half arithmetic;
+    - other hosts without `_Float16` get 16-bit storage with `cw_half_from_float`/`cw_half_to_float`. Device code that does half arithmetic doesn't compile there;
+    - device code uses `h` literals. The runtime adds `enable f16;` when any item needs it, requests shader-f16 whenever the adapter offers it, and fails launches of f16 kernels without it (`CW_ERROR_UNSUPPORTED`).
 22. **Barriers are device-only** (Claude → User): the plan said host no-ops in libcwua. Instead, calling them from host code or a `__host__ __device__` function is an error, because they mean nothing on the CPU. They are `static inline` no-ops in the host pass only so that device-only bodies compile.
 23. **`__workgroup__`** (Claude):
     - it expands to `static` plus an attribute, at file or function scope;
@@ -222,7 +222,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 ### Decisions
 
 1. **Pointer representation** (Claude): a pointer is a storage known at compile time plus a `u32` element offset held in a WGSL variable. Kernel pointer parameters start from their argument-block offset; local arrays, workgroup arrays and constant arrays have offset 0. A pointer variable can be declared without a value. Its first assignment fixes its storage, and assigning a pointer into different storage later is an error, as is a `?:` whose two pointers point into different storage.
-2. **Templates and kernel ABI 3** (Claude): a device function with pointer parameters is emitted as a template item (`CWUA__TEMPLATE`). Its head is `fn $fn{H}$…`, its storages are `$pK$`, and calls of it are `$call{NAME|H|ARGS}$…)`. The format is documented in `cwua/internal.h`.
+2. **Templates and kernel ABI 3** (Claude): a device function with pointer parameters is emitted as a template item (`CW__TEMPLATE`). Its head is `fn $fn{H}$…`, its storages are `$pK$`, and calls of it are `$call{NAME|H|ARGS}$…)`. The format is documented in `cwua/internal.h`.
     - The runtime instantiates templates at device link, once per combination of argument storages, named `NAME_<FNV-1a hash>`. The device pass does the same for build-time validation.
     - A buffer or workgroup array is used directly by name inside the instance. A local array is passed as an extra `ptr<function, T>` parameter, so a function that writes through a pointer works on locals too.
     - Objects built for ABI 2 are refused with a message to rebuild.
@@ -231,15 +231,15 @@ current stable, on pull requests labeled `gfx`) was the user's.
 5. **Rejected pointer forms** (Claude), each with its own message: null pointers and null checks, pointer casts (including `void *`), pointers to struct fields (`&s->a`), pointers into arrays inside structs and into nested arrays, functions returning pointers, pointers stored in arrays or structs, global pointer variables, string literals. A pointer whose initializer was rejected is marked bad, so later uses report nothing more.
 6. **Bytes and 16-bit buffers** (Claude): `char` and `short` buffers are `array<u32>` (or `array<atomic<u32>>`), and their offsets count bytes or halfwords. Loads are `extractBits` on the containing word, sign-extending for signed types. A byte view and a word view of one allocation share a binding, so mixing them works.
 7. **`char` and `short` are still not value types** *(superseded by R6)* (Claude → User): locals, parameters and return values of these types are errors ("use int or unsigned"). Byte values exist only inside expressions, held in an `i32`/`u32`, and conversions to `char`/`short` wrap as in C. So `unsigned char c = p[i];` must be written `unsigned c = p[i];`. This keeps the rule simple; allowing such locals as 32-bit variables that wrap on assignment would be easy if wanted.
-8. **Packed types** (Claude): `cwua_uchar4`, `cwua_char4`, `cwua_ushort2` and `cwua_short2` in `<cwua/vec.h>` are one `u32` on the device. Their components are read with `extractBits` and assigned with `insertBits`. A component assignment is a read-modify-write of the word, which is not atomic; the header says so.
-    - Functions: `cwua_make_<t>` (from components), `cwua_pack_<t>` (from `cwua_uint4`/`int4`/`uint2`/`int2`) and `cwua_unpack_<t>`. All keep the low bits of each value.
+8. **Packed types** (Claude): `cw_uchar4`, `cw_char4`, `cw_ushort2` and `cw_short2` in `<cwua/vec.h>` are one `u32` on the device. Their components are read with `extractBits` and assigned with `insertBits`. A component assignment is a read-modify-write of the word, which is not atomic; the header says so.
+    - Functions: `cw_make_<t>` (from components), `cw_pack_<t>` (from `cw_uint4`/`int4`/`uint2`/`int2`) and `cw_unpack_<t>`. All keep the low bits of each value.
     - The arithmetic is plain shifts and masks, not `pack4xU8`, which would need a WGSL language feature.
     - There are no type-generic macros for packed types.
-9. **Bit casts** (Claude): `cwua_float_as_uint`, `cwua_uint_as_float`, `cwua_float_as_int` and `cwua_int_as_float` were added to `<cwua/vec.h>`, as WGSL `bitcast`. Atomic float accumulation (compare-exchange on the bits) needs them, and M6 builds on them.
+9. **Bit casts** (Claude): `cw_float_as_uint`, `cw_uint_as_float`, `cw_float_as_int` and `cw_int_as_float` were added to `<cwua/vec.h>`, as WGSL `bitcast`. Atomic float accumulation (compare-exchange on the bits) needs them, and M6 builds on them.
 10. **Atomics** (Claude):
     - `atomic_*_explicit` with `memory_order_relaxed` only, as planned. Plain reads, assignment, `++` and non-explicit operations on `_Atomic` objects are errors that explain the seq_cst problem.
     - Compare-exchange updates `expected` on failure, as C requires. The strong form loops until it succeeds or sees a different value.
-    - `cwua_atomic_fetch_min_explicit` and `cwua_atomic_fetch_max_explicit` (in `cwua.h`) give WGSL's `atomicMin`/`atomicMax`, which C11 lacks. They map to Clang's `__c11_atomic_fetch_min/max`; host code compiled by GCC gets a compare-exchange loop.
+    - `cw_atomic_fetch_min_explicit` and `cw_atomic_fetch_max_explicit` (in `cwua.h`) give WGSL's `atomicMin`/`atomicMax`, which C11 lacks. They map to Clang's `__c11_atomic_fetch_min/max`; host code compiled by GCC gets a compare-exchange loop.
     - `_Atomic unsigned char`/`short` support load and store only.
 11. **Sub-word atomic stores use a compare-exchange loop** (Claude → User): the plan said `atomicAnd` + `atomicOr` on the containing word. That lets a concurrent reader see the byte as 0, a value nobody stored. A compare-exchange loop on the word is a true atomic store.
 12. **Tests** (Claude):
@@ -267,7 +267,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
     - The algorithms use only exact operations (`ldexp`, `frexp`, `floor`, `rint`, bit operations), correctly rounded `+ - *`, and float-float arithmetic with bit-mask splits, so FMA contraction can't break them. `/` appears only where its error is corrected.
     - Host builds need no libm.
     - The generator needs only Python's `Decimal`. It computes 2/π in 24-bit pieces, Taylor tables for erfc from the ODE g' = 2xg − 2/√π, and Chebyshev fits for Γ and lgamma.
-4. **`cwua__opaque`** (Claude → User): in device code, values whose rounding errors matter pass through `bitcast<f32>(bitcast<u32>(v) | (cw_num_workgroups.x >> 31u))`. This is always v, because WebGPU limits a dispatch to 65535 workgroups, but the compiler can't prove it, so it can't cancel across it.
+4. **`cw__opaque`** (Claude → User): in device code, values whose rounding errors matter pass through `bitcast<f32>(bitcast<u32>(v) | (cw_num_workgroups.x >> 31u))`. This is always v, because WebGPU limits a dispatch to 65535 workgroups, but the compiler can't prove it, so it can't cancel across it.
     - The cost is an integer OR and shift per protected operation.
     - It reads the compute built-in `num_workgroups`, so M7's vertex and fragment shaders will need another source for the opaque zero, such as a uniform.
     - On the host it is the identity: C compilers keep the order unless `-ffast-math` is used. With `-ffast-math` the bounds are void, as the header says.
@@ -275,8 +275,8 @@ current stable, on pull requests labeled `gfx`) was the user's.
 6. **Bounds per function** (Claude): ≤ 1 ULP for `sqrtf`, `divf` and `hypotf`; ≤ 2 ULP for exp/exp2/expm1/log/log2/log10/log1p/pow and sin/cos/tan/sincos; ≤ 4 ULP for the rest. Inverse trig and hyperbolic functions count as "the rest", as the plan's wording allowed.
     - `lgammaf` is bounded only for x > 0: near its negative roots no fixed relative bound is achievable without special handling. It is still computed accurately in absolute terms there.
     - `roundf`, `fmodf`, `remainderf`, `nextafterf` and `fdimf` are exact.
-7. **`cwua_fast_*`** *(superseded by R1–R3)* (Claude): device code uses WGSL built-ins (sqrt, rsqrt, div, trig, inverse trig, exp/exp2/log/log2/pow, hyperbolic). On the host these call the accurate functions, which satisfy WGSL's bounds, rather than libm, so the host never needs `-lm`.
-8. **`<math.h>` in device code** *(superseded by R1)* (Claude): `fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf ldexpf frexpf modff copysignf` and integer `abs` translate directly; `copysignf` uses bit operations. The double versions (`floor`) are errors that suggest the `f` version. Other math functions are errors naming `cwua_<name>f` (and `cwua_fast_<name>f`). `isnan` and friends point to `cwua_isnanf`, and `fma` is an error because WebGPU has no guaranteed fused multiply-add.
+7. **`cw_fast_*`** *(superseded by R1–R3)* (Claude): device code uses WGSL built-ins (sqrt, rsqrt, div, trig, inverse trig, exp/exp2/log/log2/pow, hyperbolic). On the host these call the accurate functions, which satisfy WGSL's bounds, rather than libm, so the host never needs `-lm`.
+8. **`<math.h>` in device code** *(superseded by R1)* (Claude): `fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf ldexpf frexpf modff copysignf` and integer `abs` translate directly; `copysignf` uses bit operations. The double versions (`floor`) are errors that suggest the `f` version. Other math functions are errors naming `cw_<name>f` (and `cw_fast_<name>f`). `isnan` and friends point to `cw_isnanf`, and `fma` is an error because WebGPU has no guaranteed fused multiply-add.
 9. **Unused `static` device functions are not compiled** (Claude): a `static` device function is translated only if emitted code calls it. Otherwise every file including `<cwua/math.h>` would translate and ship all of it. Errors in an unused static device function therefore go unreported, much like an uninstantiated C++ template.
 10. **Fixes found along the way** (Claude):
     - The recursion check could blame a function that wasn't recursive.
@@ -284,7 +284,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 11. **Tests** (Claude): `run/math.c` (the measurement above; the runner gained a `// cwua-test: ldflags -lm` directive for the reference functions) and `diag/math.c` (the `<math.h>` rules).
 12. **Serialized context teardown and test timeouts** (Claude): `run.threads.gpu` hung CI on PR #6. It hung in about 40% of runs on the RTX 2080 and never on lavapipe.
     - Stack traces showed a deadlock inside the NVIDIA 620.x driver. One thread's `vkDestroyDevice` joins a driver thread that is waiting on a worker thread that is exiting (thread-local destructors in libEGL_nvidia) while other threads block on the Vulkan loader lock.
-    - `cwua_context_destroy` now holds a process-wide lock around Vulkan instance and device teardown. That gave 0 hangs in 120 runs.
+    - `cw_context_destroy` now holds a process-wide lock around Vulkan instance and device teardown. That gave 0 hangs in 120 runs.
     - The lock doesn't stop a user's own threads from exiting during teardown, so a narrower variant of this driver race may remain. Worth revisiting on a newer driver.
     - Every ctest test now defaults to a 300 s timeout, so a hang fails CI instead of blocking it.
 
@@ -294,25 +294,25 @@ Changes from reviewing this report. Entries marked superseded above point here.
 
 R1. **`<math.h>` in device code is fast by default** (User). The float functions compile to WGSL built-ins with WebGPU's accuracy (`sqrtf sinf cosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf expf exp2f logf log2f powf`), and the host uses libm as usual.
    - Functions without a WGSL built-in call the `<cwua/math.h>` implementation: `expm1f log10f log1pf cbrtf hypotf erff erfcf tgammaf lgammaf`, and the exact `roundf fmodf remainderf nextafterf fdimf` (Claude). Formulas such as `exp(x) - 1` would lose all accuracy near 0, so these functions have no fast form.
-   - `<cwua.h>` includes `<cwua/math.h>` for host and device code alike (User), so these functions and `cwua_safe_*` need no extra include, and both compiles see the same declarations.
+   - `<cwua.h>` includes `<cwua/math.h>` for host and device code alike (User), so these functions and `cw_safe_*` need no extra include, and both compiles see the same declarations.
    - `isnan isinf isfinite isnormal signbit` are bit tests (Claude). In device code `<cwua/math.h>` redefines them as Clang built-ins, because musl (Emscripten) defines them with double arithmetic. `sincosf` works too.
    - Double versions and `fmaf` are still errors. Unsuffixed double constants also stay errors (User).
    - Measured default accuracy (32768 samples): on the RTX 2080, `expf` 59 ULP (WebGPU allows 3 + 2|x|), `powf` 41, `logf` 2.5, `sqrtf` 0.9, `sinf` 3.3e-7 absolute on [−π, π]. lavapipe: `expf` 61, `powf` 36, `logf` 1.6, `sqrtf` 0.5.
-R2. **No range reduction for `sinf`/`cosf`/`tanf`** (User): they are WGSL's `sin`/`cos`/`tan`. WebGPU bounds them only on [−π, π]; programs needing more reduce the argument themselves or use `cwua_safe_sinf`.
-R3. **`cwua_fast_*` removed; the accurate functions are `cwua_safe_<name>f`** (User): `cwua_safe_sqrtf divf hypotf cbrtf expf exp2f expm1f logf log2f log10f log1pf powf sinf cosf sincosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf`.
-   - The exact functions and the classification functions no longer have `cwua_` names; use the `<math.h>` names (Claude).
-   - The opaque barrier (M6 #4) is now paid only by `cwua_safe_*` calls.
+R2. **No range reduction for `sinf`/`cosf`/`tanf`** (User): they are WGSL's `sin`/`cos`/`tan`. WebGPU bounds them only on [−π, π]; programs needing more reduce the argument themselves or use `cw_safe_sinf`.
+R3. **`cw_fast_*` removed; the accurate functions are `cw_safe_<name>f`** (User): `cw_safe_sqrtf divf hypotf cbrtf expf exp2f expm1f logf log2f log10f log1pf powf sinf cosf sincosf tanf asinf acosf atanf atan2f sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf`.
+   - The exact functions and the classification functions no longer have `cw_` names; use the `<math.h>` names (Claude).
+   - The opaque barrier (M6 #4) is now paid only by `cw_safe_*` calls.
    - There is no fast reciprocal square root (WGSL `inverseSqrt`) any more; programs can write their own if needed (User).
 R4. **Confirmed unchanged** (User): M4 #12 (signed overflow in constants is an error), M4 #22 (barriers are device-only) and M6 #9 (unused static device functions are not compiled).
-R5. **Vector API naming `cwua_<type>_<op>`** (User): `cwua_float4_add`, `cwua_float3_cross`, `cwua_float4x4_identity`, `cwua_float4x4_mul` (m·m), `cwua_float4x4_mul_float4` (m·v), `cwua_uchar4_make/pack/unpack`. The generic macros stay `cwua_<op>`.
-   - Names that already follow the pattern are unchanged: `cwua_dim3_make`, `cwua_half_from_float`/`cwua_half_to_float`, `cwua_float_as_uint` and the other bit casts (Claude).
-   - Atomics keep C11's names (`cwua_atomic_fetch_min_explicit`), and math functions keep `<math.h>`'s (Claude).
+R5. **Vector API naming `cw_<type>_<op>`** (User): `cw_float4_add`, `cw_float3_cross`, `cw_float4x4_identity`, `cw_float4x4_mul` (m·m), `cw_float4x4_mul_float4` (m·v), `cw_uchar4_make/pack/unpack`. The generic macros stay `cw_<op>`.
+   - Names that already follow the pattern are unchanged: `cw_dim3_make`, `cw_half_from_float`/`cw_half_to_float`, `cw_float_as_uint` and the other bit casts (Claude).
+   - Atomics keep C11's names (`cw_atomic_fetch_min_explicit`), and math functions keep `<math.h>`'s (Claude).
 R6. **`char` and `short` locals** (User): they are held in an `i32`/`u32` that wraps on every assignment, `+=`, `++` and initialization, as in C.
    - Parameters and return values work the same way (Claude).
    - Still errors: taking their address, arrays of them, struct fields, kernel parameters, workgroup variables.
    - Byte and 16-bit buffers are unchanged: plain stores are errors (User); `_Atomic` stores use the compare-exchange loop (M5 #11, kept after discussion).
    - Test: `run/smallint.c`.
-R7. **`cwua_size` and `cwua_ptrdiff`** (User): `unsigned` and `int` typedefs in `<cwua.h>`, 32-bit on host and device, so they work in shared structs, buffers and kernel parameters. A pointer difference converts to `cwua_ptrdiff`.
+R7. **`cw_size` and `cw_ptrdiff`** (User): `unsigned` and `int` typedefs in `<cwua.h>`, 32-bit on host and device, so they work in shared structs, buffers and kernel parameters. A pointer difference converts to `cw_ptrdiff`.
    - Where `size_t`, `ptrdiff_t`, `ssize_t`, `intptr_t` or `uintptr_t` is 64-bit, device code using it gets an error naming the replacement (Claude). On wasm32 they are 32-bit and work.
    - Inside a function, comparing or subtracting two pointer parameters stays an error (M5 rule, confirmed by User), even if every caller passes the same buffer, because each parameter is its own storage.
 R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxml2 2.13.9 (no Python, iconv, zlib or ICU) into the LLVM release's `lib/`, where the prebuilt `ld.lld` finds it through its `$ORIGIN/../lib` runpath. The wrapper and the system-library symlink are gone.
@@ -322,46 +322,46 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
 
 ### Findings
 
-1. **The host pass compiles shader bodies** (Finding). The planned `cwua_vertex_field(unorm8x4)`, read as a `cwua_float4` in the device pass and stored as 4 bytes on the host, broke as soon as a shader used the field: `v->color.x` is not valid C for the host's storage type. A field cannot have two types. Decision 1 replaces it.
+1. **The host pass compiles shader bodies** (Finding). The planned `cw_vertex_field(unorm8x4)`, read as a `cw_float4` in the device pass and stored as 4 bytes on the host, broke as soon as a shader used the field: `v->color.x` is not valid C for the host's storage type. A field cannot have two types. Decision 1 replaces it.
 2. **WebGPU enum values are the same in Dawn and emdawnwebgpu** (Finding), except Dawn's native-only multi-planar formats. The runtime's format table therefore covers formats 0x01–0x65 for both, and both define all 42 vertex formats (including `snorm10_10_10_2`, which the design's count of 41 had missed).
-3. **Clang wraps `f().x` on a struct in a `MaterializeTemporaryExpr`**, even in C (Finding). The device pass rejected it. It mattered as soon as texture loads returned vectors (`cwua_texture2d_load(t, p, 0).x`). Fixed in all device code.
+3. **Clang wraps `f().x` on a struct in a `MaterializeTemporaryExpr`**, even in C (Finding). The device pass rejected it. It mattered as soon as texture loads returned vectors (`cw_texture2d_load(t, p, 0).x`). Fixed in all device code.
 4. **Node's Dawn runs the graphics tests** (Finding): the three wasm configurations pass the same render and texture tests as native, read-write storage textures included.
 
 ### Decisions
 
-1. **`cwua_vertex_unpack`** (Claude, refines the plan's "type macro + unpack"). A `cwua_vertex_field(fmt)` member has the format's storage type (`cwua_vertex_unorm8x4`, a struct holding `unsigned char v[4]`) in both passes. Shaders read it with `cwua_vertex_unpack(v->color)`, a `_Generic` over 42 per-format `cwua_vertex_<fmt>_unpack` functions.
+1. **`cw_vertex_unpack`** (Claude, refines the plan's "type macro + unpack"). A `cw_vertex_field(fmt)` member has the format's storage type (`cw_vertex_unorm8x4`, a struct holding `unsigned char v[4]`) in both passes. Shaders read it with `cw_vertex_unpack(v->color)`, a `_Generic` over 42 per-format `cw_vertex_<fmt>_unpack` functions.
    - In a shader it is the attribute the GPU already converted.
    - On the host it is the same conversion in C, so host code can use it too.
-   - Using the member any other way in device code is an error that names `cwua_vertex_unpack`. All 42 storage types are distinct structs, scalar formats included, so `_Generic` can tell them apart.
+   - Using the member any other way in device code is an error that names `cw_vertex_unpack`. All 42 storage types are distinct structs, scalar formats included, so `_Generic` can tell them apart.
    - The device pass no longer replays a host layout: both passes see the same struct. (`include/cwua/graphics.h`, `tools/gen-graphics.py`, `device/emitter.cpp`)
-2. **Draw errors** (Claude): `cwua_draw` reports argument errors and render pipelines WebGPU rejects at once. Validation errors in a pass's commands are reported at the next synchronizing call, as for launches. `cwua_render_pass_end` submits without waiting, so a frame loop never blocks on error scopes.
-3. **Zero means default in `cwua_draw_config`** (Claude):
+2. **Draw errors** (Claude): `cw_draw` reports argument errors and render pipelines WebGPU rejects at once. Validation errors in a pass's commands are reported at the next synchronizing call, as for launches. `cw_render_pass_end` submits without waiting, so a frame loop never blocks on error scopes.
+3. **Zero means default in `cw_draw_config`** (Claude):
    - Stencil read and write masks of 0 mean all bits; to keep the stencil, use the Keep operations.
    - A multisample mask of 0 means all samples, and an undefined depth compare means "always".
-   - A write mask of 0 means all channels; `CWUA_COLOR_WRITE_NONE` writes none.
+   - A write mask of 0 means all channels; `CW_COLOR_WRITE_NONE` writes none.
    - The config-wide `blend` applies only to targets whose format can blend.
    - Targets the fragment shader has no output for get write mask none, so one shader can draw into a pass with more targets.
 4. **Pipeline cache key** (Claude): a zeroed struct holding both stages' module pointers, the attachment formats and sample count, and the state structs (chain pointers cleared), compared bytewise. Modules live as long as the context, so their pointers identify shader plus binding key.
 5. **Bind groups** (Claude, as proposed in the design): groups 0–1 for the vertex shader, 2–3 for the fragment shader, with an empty group where a stage has nothing; kernels use 0–1. Shaders always take their argument block in a uniform buffer. A buffer binding is read-only when all parameters bound to it point to const. Shaders reuse the kernel module cache, keyed per stage.
-6. **Fragment-only operations** (Claude): `cwua_discard`, derivatives and implicit-derivative sampling (`_sample`, `_sample_bias`, `_sample_compare`) used outside a fragment shader are compile errors, checked through the call graph like the stage built-ins.
+6. **Fragment-only operations** (Claude): `cw_discard`, derivatives and implicit-derivative sampling (`_sample`, `_sample_bias`, `_sample_compare`) used outside a fragment shader are compile errors, checked through the call graph like the stage built-ins.
 7. **Storage texture access is inferred** from `_load` and `_store` uses (Claude): write-only, read-only or read-write. Storage textures therefore cannot be passed to device functions defined in other files, which is a compile error.
 8. **Textures** (Claude):
    - **Default usage** is TextureBinding, CopySrc and CopyDst. Formats that allow it also get RenderAttachment and StorageBinding (BGRA8 storage only with its feature). Multisampled textures get TextureBinding and RenderAttachment.
-   - **`cwua_texture_view` makes a child `cwua_texture`** sharing the WebGPU texture. A texture with views cannot be destroyed (`CWUA_ERROR_INVALID_VALUE`).
+   - **`cw_texture_view` makes a child `cw_texture`** sharing the WebGPU texture. A texture with views cannot be destroyed (`CW_ERROR_INVALID_VALUE`).
    - **WebGPU views are cached** per texture by dimension, aspect and mip range.
    - **Depth textures bind their depth aspect, stencil-only bindings their stencil aspect.** 32-bit float textures bind as unfilterable unless the device has float32-filterable.
-   - **Unknown formats** (outside the table) can be created and bound, but not copied (`CWUA_ERROR_UNSUPPORTED`).
+   - **Unknown formats** (outside the table) can be created and bound, but not copied (`CW_ERROR_UNSUPPORTED`).
 9. **Texture copies** (Claude): host sources go through `wgpuQueueWriteTexture`. Host destinations go through a pooled staging buffer with rows padded to 256 bytes, then are copied row by row to the caller's layout. Device memory needs `bytes_per_row` to be a multiple of 256, as WebGPU requires, and is copied directly. Depth/stencil copies take the aspect from the region; single-aspect formats default to theirs.
 10. **Samplers** (Claude): a NULL descriptor is nearest filtering with clamp to edge. A zero `lodMaxClamp` (with zero `lodMinClamp`) means 32, and a zero `maxAnisotropy` means 1. The binding type follows the descriptor: comparison if it has a compare function, filtering if any filter is linear.
-11. **Device features** (Claude): `cwua_init_default` requests every texture-format and draw-state feature the adapter offers (compressed formats, depth32float-stencil8, texture-formats tiers, float32 filterable and blendable, RG11B10 renderable, BGRA8 storage, depth clip control, indirect first instance, dual-source blending, clip distances).
-12. **Buffers** from `cwua_malloc` also have Vertex, Index and Indirect usage (Claude).
-13. **Misuse at run time** (Claude): `cwua_launch` of a shader and `cwua_draw` of a kernel return `CWUA_ERROR_INVALID_VALUE`. The device pass already rejects calling a shader directly.
-14. **`cwua_wait_frame`** (Claude, implementing the design): on wasm it awaits `requestAnimationFrame` (`setTimeout` under node) through `EM_ASYNC_JS`, with the same "outside main" check as other blocking calls. Natively it processes WebGPU events and returns.
+11. **Device features** (Claude): `cw_init_default` requests every texture-format and draw-state feature the adapter offers (compressed formats, depth32float-stencil8, texture-formats tiers, float32 filterable and blendable, RG11B10 renderable, BGRA8 storage, depth clip control, indirect first instance, dual-source blending, clip distances).
+12. **Buffers** from `cw_malloc` also have Vertex, Index and Indirect usage (Claude).
+13. **Misuse at run time** (Claude): `cw_launch` of a shader and `cw_draw` of a kernel return `CW_ERROR_INVALID_VALUE`. The device pass already rejects calling a shader directly.
+14. **`cw_wait_frame`** (Claude, implementing the design): on wasm it awaits `requestAnimationFrame` (`setTimeout` under node) through `EM_ASYNC_JS`, with the same "outside main" check as other blocking calls. Natively it processes WebGPU events and returns.
 15. **The device pass reports each error once** (Claude). Types are checked at every use, so a bad varyings struct used by two shaders was reported twice.
-16. **Build changes** (Claude): `cwua.h` includes `<webgpu/webgpu.h>`, so the stub compile and the `-verify` diagnostic tests now get the WebGPU include path. The runtime gained `texture.c` and `render.c`, and `launch.c` was reorganized around shared per-stage argument resolution (`rt_resolve_stage`) and a module cache used by kernels and shaders.
-17. **The opaque zero in shaders** (Claude, the follow-up M6 #4 asked for): shader entry points set the private `cw_num_workgroups` from a value that is always zero but that the compiler cannot prove: `vertex_index >> 31` in vertex shaders, `frag_coord.x < 0` in fragment shaders. `cwua_safe_*` functions therefore keep their bounds in shaders, and `cwua_num_workgroups` itself stays a kernel-only built-in.
+16. **Build changes** (Claude): `cwua.h` includes `<webgpu/webgpu.h>`, so the stub compile and the `-verify` diagnostic tests now get the WebGPU include path. The runtime gained `texture.c` and `render.c`, and `launch.c` was reorganized around shared per-stage argument resolution (`cw__resolve_stage`) and a module cache used by kernels and shaders.
+17. **The opaque zero in shaders** (Claude, the follow-up M6 #4 asked for): shader entry points set the private `cw_num_workgroups` from a value that is always zero but that the compiler cannot prove: `vertex_index >> 31` in vertex shaders, `frag_coord.x < 0` in fragment shaders. `cw_safe_*` functions therefore keep their bounds in shaders, and `cw_num_workgroups` itself stays a kernel-only built-in.
 18. **Tests** (Claude):
-    - `run/graphics.c` covers clears and load ops, vertex pulling, attributes with instancing and 16-bit indices, integer targets with flat varyings, depth, stencil with scissor, 4× multisampling with resolve, blending and blend constants, two targets with `__frag_depth__`, a fragment shader writing a buffer, sampling with nearest and linear samplers, culling with `cwua_front_facing` and `cwua_frag_coord`, indirect draws, depth-only draws, `cwua_draw_prepare`, a wrapped encoder, and `cwua_wait_frame`.
+    - `run/graphics.c` covers clears and load ops, vertex pulling, attributes with instancing and 16-bit indices, integer targets with flat varyings, depth, stencil with scissor, 4× multisampling with resolve, blending and blend constants, two targets with `__frag_depth__`, a fragment shader writing a buffer, sampling with nearest and linear samplers, culling with `cw_front_facing` and `cw_frag_coord`, indirect draws, depth-only draws, `cw_draw_prepare`, a wrapped encoder, and `cw_wait_frame`.
     - `run/textures.c` covers storage writes and read-write storage, padded and device-memory copies, mip-level and layer views, integer, array and depth textures with a comparison sampler, mismatch errors, compressed formats and wrapped textures.
     - `run/vformats.c` checks one vertex with 20 attributes in every format family against the host conversions.
     - `diag/graphics.c` covers the compile errors.
@@ -373,20 +373,20 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
 ### Findings
 
 1. **Both browsers run CWUA headless on the RTX 2080** (Finding): Chrome 159 (Dawn on Vulkan) and Firefox 162 (wgpu on Vulkan) both expose WebGPU and JSPI. All 26 runtime tests and samples pass in Chrome with JSPI, Chrome with Asyncify, and Firefox with JSPI: 78 tests, about 50 s with `-j6`.
-2. **Firefox lacks immediates and `uniform_buffer_standard_layout`** (Finding). Kernels taking structs or arrays by value failed with `CWUA_ERROR_UNSUPPORTED`. Decision 2 removes the failure.
+2. **Firefox lacks immediates and `uniform_buffer_standard_layout`** (Finding). Kernels taking structs or arrays by value failed with `CW_ERROR_UNSUPPORTED`. Decision 2 removes the failure.
 3. **Naga rejects a function ending in an infinite loop** (Finding). WGSL's behavior analysis accepts `fn f() -> i32 { loop { ... return x; ... } }`, as Tint does. Naga (Firefox) requires a final `return`. Firefox's validation error says only "Concrete error is available via `get_compilation_info`".
 4. **Firefox 162 lacks the `snorm10-10-10-2` vertex format** (Finding). `createRenderPipeline` throws a `TypeError`, which aborted the program.
-5. **A wasm32 size bug in `cwua_malloc`** (Finding): its `ROUND_UP` masked with a 32-bit `uintptr_t`, so on wasm the 64-bit size check wrapped to 0. Chrome's `maxBufferSize` of 4 GiB − 4 exposed it: `cwua_malloc(maxBufferSize + 1)` succeeded. Fixed.
+5. **A wasm32 size bug in `cw_malloc`** (Finding): its `ROUND_UP` masked with a 32-bit `uintptr_t`, so on wasm the 64-bit size check wrapped to 0. Chrome's `maxBufferSize` of 4 GiB − 4 exposed it: `cw_malloc(maxBufferSize + 1)` succeeded. Fixed.
 6. **Math bounds hold on both browsers' GPU stacks** (Finding, I6.1): every function's maximum error in Chrome and Firefox matches native Dawn on the same GPU, except `expm1f` (1.38 ULP, compared with 1.24 natively; the bound is 2). Firefox compiles WGSL through Naga to SPIR-V, a different path from Tint, so this is a second compiler stack on NVIDIA. Other vendors remain unmeasured; the CI machine has one GPU.
 7. **Chrome adapter information is empty** (Finding): `CWUA_DEBUG` prints an empty vendor and architecture in both browsers. Firefox hides it on purpose; emdawnwebgpu does not fill it in without the `adapter.info` request either. Cosmetic.
 
 ### Decisions
 
 1. **Browser tests** (Claude): `tests/runner.py run --browser chrome|firefox` builds the test for the web (`-sENVIRONMENT=web`) and serves it with `tests/browser/harness.html` from a local HTTP server. It then starts the browser headless with a fresh profile. The page posts the exit status, the output and the WGSL modules dumped to the in-memory file system. The runner validates those modules with tint, as for the other tests. No automation library (WebDriver, Puppeteer) is needed. The variants are `browser-chrome`, `browser-firefox` and `browser-chrome-asyncify`, enabled by `-DCWUA_BROWSER_TESTS=ON`.
-2. **Argument blocks in a read-only storage buffer** (Claude): without immediates and without `uniform_buffer_standard_layout`, a kernel or shader whose arguments include structs or arrays gets them in a `var<storage, read>` buffer. Storage layout equals the host layout. This replaces `CWUA_ERROR_UNSUPPORTED`, at the cost of one more storage buffer binding. `CWUA_NO_STD_UNIFORM=1` forces it for testing (`run.structs.storage-args`, `run.pointers.storage-args`).
+2. **Argument blocks in a read-only storage buffer** (Claude): without immediates and without `uniform_buffer_standard_layout`, a kernel or shader whose arguments include structs or arrays gets them in a `var<storage, read>` buffer. Storage layout equals the host layout. This replaces `CW_ERROR_UNSUPPORTED`, at the cost of one more storage buffer binding. `CWUA_NO_STD_UNIFORM=1` forces it for testing (`run.structs.storage-args`, `run.pointers.storage-args`).
 3. **A trailing zero `return` in non-void functions** (Claude) unless every path ends in a `return` statement, which is Naga's rule. After an infinite loop Tint calls that return unreachable, but only as a warning in the tint CLI. Dawn does not report it.
 4. **Compiler messages in "module rejected" errors** (Claude): when a module is rejected, the runtime appends the error messages from `wgpuShaderModuleGetCompilationInfo` that the validation error lacks. This is how Firefox's errors become readable.
-5. **Vertex formats the browser lacks** (Claude): under Emscripten, each vertex format is probed once with a throwaway pipeline in an error scope. `cwua_draw` returns `CWUA_ERROR_UNSUPPORTED` naming the format instead of aborting. `run/vformats.c` draws `snorm10_10_10_2` separately and accepts that result.
+5. **Vertex formats the browser lacks** (Claude): under Emscripten, each vertex format is probed once with a throwaway pipeline in an error scope. `cw_draw` returns `CW_ERROR_UNSUPPORTED` naming the format instead of aborting. `run/vformats.c` draws `snorm10_10_10_2` separately and accepts that result.
 6. **Chrome runs without its sandbox** (Claude → User): the SUID helper needs a root-owned binary, and Ubuntu's AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`) blocks the namespace sandbox. `fetch-deps.sh` deletes `chrome-sandbox`, and the tests pass `--no-sandbox` with `--host-resolver-rules` making every host but 127.0.0.1 unresolvable. Chrome only ever loads the local test page. The alternatives need root on the CI machine: install `chrome-sandbox` root-owned and setuid, or add an AppArmor profile allowing user namespaces for the unpacked Chrome.
 7. **Chrome flags** (Claude), each found by measurement:
     - `--enable-features=Vulkan --use-angle=vulkan`: WebGPU on the NVIDIA GPU.
@@ -398,3 +398,4 @@ R8. **libxml2 is built for lld** (User): `tools/fetch-deps.sh llvm` builds libxm
 11. **`errors.c` skips the "no Vulkan drivers" case on wasm** (Claude): a browser chooses its own drivers, and Chrome offers a CPU fallback adapter (SwiftShader), so `CWUA_ADAPTER=cpu` succeeds there.
 12. **Safari is untested** (User): there is no macOS runner.
 
+13. **Identifier prefixes are `cw_` and `cw__`** (User): the public API uses `cw_`/`CW_` (formerly `cwua_`/`CWUA_`). Everything private uses `cw__`/`CW__`: the ABI shared with generated code, and runtime internals (formerly `rt_`, `RT_` and bare names such as `ROUND_UP`, `sbuf` or `g_lock`), statics and macros included. Every symbol `libcwua.a` defines now starts with `cw_` or `cw__`. Environment and CMake variables keep `CWUA_` (`CWUA_ADAPTER`, `CWUA_BROWSER_TESTS`), as do the project, tool and file names (`cwuacc`, `<cwua.h>`, `libcwua`). Three runtime internals were renamed to avoid clashing with ABI names: `cw__launch_kernel`, `cw__compiled` and `cw__bound_stage`.

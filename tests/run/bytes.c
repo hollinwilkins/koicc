@@ -12,10 +12,10 @@ __device__ static unsigned sum_bytes(const unsigned char *p, int n) {
   return s;
 }
 
-__compute__ cwua_workgroup_size(16, 1, 1)
+__compute__ cw_workgroup_size(16, 1, 1)
 void k_bytes(const unsigned char *ub, const signed char *sb, const unsigned short *uh, const short *sh,
-             cwua_uchar4 *packed, cwua_short2 *pairs, int *out, _Atomic unsigned char *flags) {
-  unsigned g = cwua_global_id.x;
+             cw_uchar4 *packed, cw_short2 *pairs, int *out, _Atomic unsigned char *flags) {
+  unsigned g = cw_global_id.x;
   int a = ub[g] + sb[g] * 1000;      /* sign extension */
   int b = uh[g] - sh[g];
   unsigned c = sum_bytes(ub + g, 4); /* template over a byte buffer */
@@ -23,15 +23,15 @@ void k_bytes(const unsigned char *ub, const signed char *sb, const unsigned shor
   out[g * 3 + 1] = b;
   out[g * 3 + 2] = (int)c + (unsigned char)(ub[g] + 250) + (signed char)sb[g];
 
-  cwua_uchar4 v = cwua_uchar4_make(g, g + 1, 300, ub[g]); /* 300 wraps to 44 */
+  cw_uchar4 v = cw_uchar4_make(g, g + 1, 300, ub[g]); /* 300 wraps to 44 */
   v.z = (unsigned char)(v.z + 1);
-  cwua_uint4 w = cwua_uchar4_unpack(v);
-  packed[g] = cwua_uchar4_pack(cwua_uint4_make(w.w, w.z, w.y, w.x)); /* reversed */
+  cw_uint4 w = cw_uchar4_unpack(v);
+  packed[g] = cw_uchar4_pack(cw_uint4_make(w.w, w.z, w.y, w.x)); /* reversed */
   packed[g].y += 2;
 
-  cwua_short2 s = pairs[g];
+  cw_short2 s = pairs[g];
   int lo = s.x, hi = s.y;
-  pairs[g] = cwua_short2_make(hi, -lo);
+  pairs[g] = cw_short2_make(hi, -lo);
   pairs[g].x = (short)(pairs[g].x * 2);
 
   unsigned before = atomic_load_explicit(&flags[g ^ 1u], memory_order_relaxed); /* 0xee or g^1 * 17 */
@@ -46,26 +46,26 @@ int main(void) {
   static signed char sb[N];
   static unsigned short uh[N];
   static short sh[N];
-  static cwua_uchar4 packed[N];
-  static cwua_short2 pairs[N];
+  static cw_uchar4 packed[N];
+  static cw_short2 pairs[N];
   static int out[N * 3];
   for (int i = 0; i < N + 3; ++i) ub[i] = (unsigned char)(i * 29 + 7);
   for (int i = 0; i < N; ++i) {
     sb[i] = (signed char)(i * 23 - 128);
     uh[i] = (unsigned short)(i * 4099 + 1);
     sh[i] = (short)(i * -2111 + 77);
-    pairs[i] = cwua_short2_make(i * 1000 - 9000, -i * 3);
+    pairs[i] = cw_short2_make(i * 1000 - 9000, -i * 3);
   }
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   void *d[8];
   size_t sz[8] = {sizeof ub, sizeof sb, sizeof uh, sizeof sh, sizeof packed, sizeof pairs, sizeof out, sizeof flags};
   void *h[8] = {ub, sb, uh, sh, packed, pairs, out, flags};
   for (int i = 0; i < 8; ++i) {
-    OK(cwua_malloc(&d[i], sz[i]));
-    OK(cwua_memcpy(d[i], h[i], sz[i]));
+    OK(cw_malloc(&d[i], sz[i]));
+    OK(cw_memcpy(d[i], h[i], sz[i]));
   }
-  OK(cwua_launch(k_bytes, cwua_dim3_make(1, 1, 1), d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]));
-  for (int i = 4; i < 8; ++i) OK(cwua_memcpy(h[i], d[i], sz[i]));
+  OK(cw_launch(k_bytes, cw_dim3_make(1, 1, 1), d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]));
+  for (int i = 4; i < 8; ++i) OK(cw_memcpy(h[i], d[i], sz[i]));
   for (int g = 0; g < N; ++g) {
     unsigned char ub0[N + 3];
     for (int i = 0; i < N + 3; ++i) ub0[i] = (unsigned char)(i * 29 + 7);

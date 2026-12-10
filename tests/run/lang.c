@@ -51,9 +51,9 @@ __host__ __device__ static Acc accumulate(int i) {
   return a;
 }
 
-__compute__ cwua_workgroup_size(32, 1, 1)
+__compute__ cw_workgroup_size(32, 1, 1)
 void lang(int *steps, unsigned *hashes, float *polys, Acc *accs, int n) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i >= n) return;
   steps[i] = collatz_steps(i + 1);
   hashes[i] = mix((unsigned)i);
@@ -62,11 +62,11 @@ void lang(int *steps, unsigned *hashes, float *polys, Acc *accs, int n) {
 }
 
 /* Built-ins and multi-dimensional grids. */
-__compute__ cwua_workgroup_size(4, 2, 1)
+__compute__ cw_workgroup_size(4, 2, 1)
 void ids(unsigned *out, unsigned width) {
-  unsigned x = cwua_global_id.x, y = cwua_global_id.y;
-  unsigned v = cwua_local_index + 8u * (cwua_workgroup_id.x + cwua_num_workgroups.x * cwua_workgroup_id.y);
-  out[y * width + x] = v * 4u + cwua_local_id.y * 2u + (cwua_local_id.x & 1u);
+  unsigned x = cw_global_id.x, y = cw_global_id.y;
+  unsigned v = cw_local_index + 8u * (cw_workgroup_id.x + cw_num_workgroups.x * cw_workgroup_id.y);
+  out[y * width + x] = v * 4u + cw_local_id.y * 2u + (cw_local_id.x & 1u);
 }
 
 int main(void) {
@@ -75,17 +75,17 @@ int main(void) {
   static unsigned hashes[N];
   static float polys[N];
   static Acc accs[N];
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   int *ds; unsigned *dh; float *dp; Acc *da;
-  OK(cwua_malloc((void **)&ds, sizeof steps));
-  OK(cwua_malloc((void **)&dh, sizeof hashes));
-  OK(cwua_malloc((void **)&dp, sizeof polys));
-  OK(cwua_malloc((void **)&da, sizeof accs));
-  OK(cwua_launch(lang, cwua_dim3_make((N + 31) / 32, 1, 1), ds, dh, dp, da, N));
-  OK(cwua_memcpy(steps, ds, sizeof steps));
-  OK(cwua_memcpy(hashes, dh, sizeof hashes));
-  OK(cwua_memcpy(polys, dp, sizeof polys));
-  OK(cwua_memcpy(accs, da, sizeof accs));
+  OK(cw_malloc((void **)&ds, sizeof steps));
+  OK(cw_malloc((void **)&dh, sizeof hashes));
+  OK(cw_malloc((void **)&dp, sizeof polys));
+  OK(cw_malloc((void **)&da, sizeof accs));
+  OK(cw_launch(lang, cw_dim3_make((N + 31) / 32, 1, 1), ds, dh, dp, da, N));
+  OK(cw_memcpy(steps, ds, sizeof steps));
+  OK(cw_memcpy(hashes, dh, sizeof hashes));
+  OK(cw_memcpy(polys, dp, sizeof polys));
+  OK(cw_memcpy(accs, da, sizeof accs));
   for (int i = 0; i < N; ++i) {
     CHECK(steps[i] == collatz_steps(i + 1));
     CHECK(hashes[i] == mix((unsigned)i));
@@ -98,9 +98,9 @@ int main(void) {
   enum { W = 16, H = 6 };
   static unsigned out[W * H];
   unsigned *dout;
-  OK(cwua_malloc((void **)&dout, sizeof out));
-  OK(cwua_launch(ids, cwua_dim3_make(W / 4, H / 2, 1), dout, W));
-  OK(cwua_memcpy(out, dout, sizeof out));
+  OK(cw_malloc((void **)&dout, sizeof out));
+  OK(cw_launch(ids, cw_dim3_make(W / 4, H / 2, 1), dout, W));
+  OK(cw_memcpy(out, dout, sizeof out));
   for (unsigned y = 0; y < H; ++y)
     for (unsigned x = 0; x < W; ++x) {
       unsigned lx = x % 4, ly = y % 2, wx = x / 4, wy = y / 2;

@@ -1,10 +1,10 @@
 // attrs.cpp - registers the CWUA attributes with Clang.
 //
 // cwua.h maps the CWUA keywords (__device__, __compute__, __vertex__,
-// __position__, cwua_workgroup_size(...), ...) to these GNU attributes when
-// __CWUA_DEVICE__ is defined. Each is recorded on the declaration as an
-// AnnotateAttr ("cwua_device", "cwua_workgroup_size:64,1,1",
-// "cwua_texture_format:rgba8unorm"), which the emitter reads back.
+// __position__, cw_workgroup_size(...), ...) to these GNU attributes when
+// __CW_DEVICE__ is defined. Each is recorded on the declaration as an
+// AnnotateAttr ("cw_device", "cw_workgroup_size:64,1,1",
+// "cw_texture_format:rgba8unorm"), which the emitter reads back.
 #include "cwua_device.h"
 #include "clang/AST/Attr.h"
 #include "clang/Basic/ParsedAttrInfo.h"
@@ -14,14 +14,14 @@
 using namespace clang;
 
 namespace cwua {
-const char NDevice[] = "cwua_device", NHost[] = "cwua_host", NCompute[] = "cwua_compute",
-           NWorkgroupSize[] = "cwua_workgroup_size", NWorkgroup[] = "cwua_workgroup",
-           NIntrinsic[] = "cwua_intrinsic", NVertex[] = "cwua_vertex", NFragment[] = "cwua_fragment",
-           NInstance[] = "cwua_instance", NPosition[] = "cwua_position", NFlat[] = "cwua_flat",
-           NLinear[] = "cwua_linear", NPerspective[] = "cwua_perspective", NCentroid[] = "cwua_centroid",
-           NSample[] = "cwua_sample", NInvariant[] = "cwua_invariant", NFragDepth[] = "cwua_frag_depth",
-           NSampleMask[] = "cwua_sample_mask", NTextureFormat[] = "cwua_texture_format",
-           NVertexFormat[] = "cwua_vertex_format";
+const char NDevice[] = "cw_device", NHost[] = "cw_host", NCompute[] = "cw_compute",
+           NWorkgroupSize[] = "cw_workgroup_size", NWorkgroup[] = "cw_workgroup",
+           NIntrinsic[] = "cw_intrinsic", NVertex[] = "cw_vertex", NFragment[] = "cw_fragment",
+           NInstance[] = "cw_instance", NPosition[] = "cw_position", NFlat[] = "cw_flat",
+           NLinear[] = "cw_linear", NPerspective[] = "cw_perspective", NCentroid[] = "cw_centroid",
+           NSample[] = "cw_sample", NInvariant[] = "cw_invariant", NFragDepth[] = "cw_frag_depth",
+           NSampleMask[] = "cw_sample_mask", NTextureFormat[] = "cw_texture_format",
+           NVertexFormat[] = "cw_vertex_format";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -87,7 +87,7 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct CwuaA
         if (!V || *V < 1) {
           Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(
                                   DiagnosticsEngine::Error,
-                                  "cwua_workgroup_size arguments must be positive integer constants"));
+                                  "cw_workgroup_size arguments must be positive integer constants"));
           return AttributeNotApplied;
         }
         Ann += (i ? "," : "") + std::to_string(V->getExtValue());

@@ -6,20 +6,20 @@
  * type has in GPU buffers, so structs containing them can be copied between
  * host and device unchanged:
  *
- *   cwua_float2/3/4, cwua_int2/3/4, cwua_uint2/3/4   vec2/3/4 of f32, i32, u32
- *   cwua_half2/3/4                                   vec2/3/4<f16>
- *   cwua_float2x2, cwua_float3x3, cwua_float4x4      mat2x2/3x3/4x4<f32>,
+ *   cw_float2/3/4, cw_int2/3/4, cw_uint2/3/4   vec2/3/4 of f32, i32, u32
+ *   cw_half2/3/4                                   vec2/3/4<f16>
+ *   cw_float2x2, cw_float3x3, cw_float4x4      mat2x2/3x3/4x4<f32>,
  *                                                    stored as columns c[i]
- *   cwua_half                                        f16
- *   cwua_uchar4, cwua_char4, cwua_ushort2, cwua_short2  4 bytes or 2 16-bit
+ *   cw_half                                        f16
+ *   cw_uchar4, cw_char4, cw_ushort2, cw_short2  4 bytes or 2 16-bit
  *                                                    values packed in a u32
  *
  * Note that a 3-component vector is 16-byte aligned (8 for half) and that
  * sizeof includes the padding after its last component.
  *
  * Components are .x .y .z .w; matrix columns are m.c[i]. Operations come as
- * typed functions, cwua_<type>_<op> (cwua_float4_add; matrix times vector is
- * cwua_float4x4_mul_float4), and as type-generic macros, cwua_<op>:
+ * typed functions, cw_<type>_<op> (cw_float4_add; matrix times vector is
+ * cw_float4x4_mul_float4), and as type-generic macros, cw_<op>:
  *
  *   make, splat           construct from components / one value
  *   add sub mul div       component-wise
@@ -29,69 +29,69 @@
  *   length normalize lerp(a, b, t) cross     float and half only
  *   mul(m, v) mul(m, m) transpose identity   matrices
  *
- * cwua_float_as_uint, cwua_uint_as_float, cwua_float_as_int and
- * cwua_int_as_float reinterpret the bits of a 32-bit value.
+ * cw_float_as_uint, cw_uint_as_float, cw_float_as_int and
+ * cw_int_as_float reinterpret the bits of a 32-bit value.
  *
  * Packed types are how device code stores bytes and 16-bit values: GPU memory
- * is written in 32-bit words, so a kernel writes a whole cwua_uchar4 (or
+ * is written in 32-bit words, so a kernel writes a whole cw_uchar4 (or
  * reads single bytes through an unsigned char pointer). Their components are
  * readable and assignable like any struct member; device code assigns a
  * component as a read-modify-write of the word, which is not atomic.
- *   cwua_uchar4_make(x, y, z, w)  from four values (low 8 bits of each)
- *   cwua_uchar4_pack(v)           from a cwua_uint4 (low 8 bits of each)
- *   cwua_uchar4_unpack(p)         to a cwua_uint4
+ *   cw_uchar4_make(x, y, z, w)  from four values (low 8 bits of each)
+ *   cw_uchar4_pack(v)           from a cw_uint4 (low 8 bits of each)
+ *   cw_uchar4_unpack(p)         to a cw_uint4
  * and likewise for char4 (int4), ushort2 (uint2) and short2 (int2).
  *
  * On the device these are WGSL operators and built-ins. length, normalize and
  * lerp may differ from the host in the last bits; cwua/math.h documents the
- * bounds. Half-precision arithmetic on the host (CWUA_HAVE_FLOAT16) needs a
+ * bounds. Half-precision arithmetic on the host (CW_HAVE_FLOAT16) needs a
  * compiler with _Float16 (gcc 12+ and Clang on x86_64 and arm64) or
- * Emscripten (native __fp16, set up by cwuacc). Elsewhere cwua_half is 16-bit
- * storage with cwua_half_from_float and cwua_half_to_float, and device code
+ * Emscripten (native __fp16, set up by cwuacc). Elsewhere cw_half is 16-bit
+ * storage with cw_half_from_float and cw_half_to_float, and device code
  * that does half arithmetic does not compile.
  */
-#ifndef CWUA_VEC_H
-#define CWUA_VEC_H
+#ifndef CW_VEC_H
+#define CW_VEC_H
 
-#ifndef __CWUA_DEVICE__
+#ifndef __CW_DEVICE__
 #include <math.h>
 #endif
 
-#ifdef __CWUA_DEVICE__
-#  define CWUA__INTRINSIC(wgsl) __attribute__((cwua_host, cwua_device, annotate("cwua_intrinsic:" wgsl)))
+#ifdef __CW_DEVICE__
+#  define CW__INTRINSIC(wgsl) __attribute__((cw_host, cw_device, annotate("cw_intrinsic:" wgsl)))
 #endif
 
 /* Launch grid: number of workgroups in x, y, z. Host-side only. */
-typedef struct cwua_dim3 { unsigned x, y, z; } cwua_dim3;
-static inline cwua_dim3 cwua_dim3_make(unsigned x, unsigned y, unsigned z) {
-  cwua_dim3 d = {x, y, z};
+typedef struct cw_dim3 { unsigned x, y, z; } cw_dim3;
+static inline cw_dim3 cw_dim3_make(unsigned x, unsigned y, unsigned z) {
+  cw_dim3 d = {x, y, z};
   return d;
 }
 
 /* ------------------------------------------------------------- half */
 #if defined(__FLT16_MAX__)
-#  define CWUA_HAVE_FLOAT16 1
-__extension__ typedef _Float16 cwua_half;
-#elif defined(__CWUA_DEVICE__) || defined(__CWUA_NATIVE_FP16__)
+#  define CW_HAVE_FLOAT16 1
+__extension__ typedef _Float16 cw_half;
+#elif defined(__CW_DEVICE__) || defined(__CW_NATIVE_FP16__)
 /* wasm32 has no _Float16; cwuacc makes __fp16 a native arithmetic type */
-#  define CWUA_HAVE_FLOAT16 1
-typedef __fp16 cwua_half;
+#  define CW_HAVE_FLOAT16 1
+typedef __fp16 cw_half;
 #else
-typedef struct cwua_half { unsigned short bits; } cwua_half;
+typedef struct cw_half { unsigned short bits; } cw_half;
 #endif
 
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("f16($0)") cwua_half cwua_half_from_float(float f);
-CWUA__INTRINSIC("f32($0)") float cwua_half_to_float(cwua_half h);
-#elif defined(CWUA_HAVE_FLOAT16)
-static inline cwua_half cwua_half_from_float(float f) { return (cwua_half)f; }
-static inline float cwua_half_to_float(cwua_half h) { return (float)h; }
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("f16($0)") cw_half cw_half_from_float(float f);
+CW__INTRINSIC("f32($0)") float cw_half_to_float(cw_half h);
+#elif defined(CW_HAVE_FLOAT16)
+static inline cw_half cw_half_from_float(float f) { return (cw_half)f; }
+static inline float cw_half_to_float(cw_half h) { return (float)h; }
 #else
 /* Round to nearest even, as a float -> _Float16 conversion would. */
-static inline cwua_half cwua_half_from_float(float f) {
+static inline cw_half cw_half_from_float(float f) {
   union { float f; unsigned u; } v = {f};
   unsigned u = v.u, sign = (u >> 16) & 0x8000u, e = (u >> 23) & 0xffu, m = u & 0x7fffffu;
-  cwua_half h;
+  cw_half h;
   if (e == 0xffu) { h.bits = (unsigned short)(sign | 0x7c00u | (m ? 0x200u : 0u)); return h; }
   int ex = (int)e - 127 + 15;
   if (ex >= 31) { h.bits = (unsigned short)(sign | 0x7c00u); return h; }
@@ -108,7 +108,7 @@ static inline cwua_half cwua_half_from_float(float f) {
   h.bits = (unsigned short)(sign | r);
   return h;
 }
-static inline float cwua_half_to_float(cwua_half h) {
+static inline float cw_half_to_float(cw_half h) {
   unsigned sign = (unsigned)(h.bits & 0x8000u) << 16, e = (h.bits >> 10) & 0x1fu, m = h.bits & 0x3ffu, u;
   if (e == 0x1fu) u = sign | 0x7f800000u | (m << 13);
   else if (e) u = sign | ((e - 15u + 127u) << 23) | (m << 13);
@@ -124,527 +124,527 @@ static inline float cwua_half_to_float(cwua_half h) {
 #endif
 
 /* ------------------------------------------------------------- bit casts */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("bitcast<u32>($0)") unsigned cwua_float_as_uint(float v);
-CWUA__INTRINSIC("bitcast<i32>($0)") int cwua_float_as_int(float v);
-CWUA__INTRINSIC("bitcast<f32>($0)") float cwua_uint_as_float(unsigned v);
-CWUA__INTRINSIC("bitcast<f32>($0)") float cwua_int_as_float(int v);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("bitcast<u32>($0)") unsigned cw_float_as_uint(float v);
+CW__INTRINSIC("bitcast<i32>($0)") int cw_float_as_int(float v);
+CW__INTRINSIC("bitcast<f32>($0)") float cw_uint_as_float(unsigned v);
+CW__INTRINSIC("bitcast<f32>($0)") float cw_int_as_float(int v);
 #else
-static inline unsigned cwua_float_as_uint(float v) { union { float a; unsigned b; } u; u.a = v; return u.b; }
-static inline int cwua_float_as_int(float v) { union { float a; int b; } u; u.a = v; return u.b; }
-static inline float cwua_uint_as_float(unsigned v) { union { unsigned a; float b; } u; u.a = v; return u.b; }
-static inline float cwua_int_as_float(int v) { union { int a; float b; } u; u.a = v; return u.b; }
+static inline unsigned cw_float_as_uint(float v) { union { float a; unsigned b; } u; u.a = v; return u.b; }
+static inline int cw_float_as_int(float v) { union { float a; int b; } u; u.a = v; return u.b; }
+static inline float cw_uint_as_float(unsigned v) { union { unsigned a; float b; } u; u.a = v; return u.b; }
+static inline float cw_int_as_float(int v) { union { int a; float b; } u; u.a = v; return u.b; }
 #endif
 
 /* ------------------------------------------------------------- types */
-typedef struct cwua_float2 { _Alignas(8) float x; float y; } cwua_float2;
-typedef struct cwua_float3 { _Alignas(16) float x; float y, z; } cwua_float3;
-typedef struct cwua_float4 { _Alignas(16) float x; float y, z, w; } cwua_float4;
-typedef struct cwua_int2 { _Alignas(8) int x; int y; } cwua_int2;
-typedef struct cwua_int3 { _Alignas(16) int x; int y, z; } cwua_int3;
-typedef struct cwua_int4 { _Alignas(16) int x; int y, z, w; } cwua_int4;
-typedef struct cwua_uint2 { _Alignas(8) unsigned x; unsigned y; } cwua_uint2;
-typedef struct cwua_uint3 { _Alignas(16) unsigned x; unsigned y, z; } cwua_uint3;
-typedef struct cwua_uint4 { _Alignas(16) unsigned x; unsigned y, z, w; } cwua_uint4;
-typedef struct cwua_half2 { _Alignas(4) cwua_half x; cwua_half y; } cwua_half2;
-typedef struct cwua_half3 { _Alignas(8) cwua_half x; cwua_half y, z; } cwua_half3;
-typedef struct cwua_half4 { _Alignas(8) cwua_half x; cwua_half y, z, w; } cwua_half4;
-typedef struct cwua_float2x2 { cwua_float2 c[2]; } cwua_float2x2;
-typedef struct cwua_float3x3 { cwua_float3 c[3]; } cwua_float3x3;
-typedef struct cwua_float4x4 { cwua_float4 c[4]; } cwua_float4x4;
-typedef struct cwua_uchar4 { _Alignas(4) unsigned char x; unsigned char y, z, w; } cwua_uchar4;
-typedef struct cwua_char4 { _Alignas(4) signed char x; signed char y, z, w; } cwua_char4;
-typedef struct cwua_ushort2 { _Alignas(4) unsigned short x; unsigned short y; } cwua_ushort2;
-typedef struct cwua_short2 { _Alignas(4) short x; short y; } cwua_short2;
+typedef struct cw_float2 { _Alignas(8) float x; float y; } cw_float2;
+typedef struct cw_float3 { _Alignas(16) float x; float y, z; } cw_float3;
+typedef struct cw_float4 { _Alignas(16) float x; float y, z, w; } cw_float4;
+typedef struct cw_int2 { _Alignas(8) int x; int y; } cw_int2;
+typedef struct cw_int3 { _Alignas(16) int x; int y, z; } cw_int3;
+typedef struct cw_int4 { _Alignas(16) int x; int y, z, w; } cw_int4;
+typedef struct cw_uint2 { _Alignas(8) unsigned x; unsigned y; } cw_uint2;
+typedef struct cw_uint3 { _Alignas(16) unsigned x; unsigned y, z; } cw_uint3;
+typedef struct cw_uint4 { _Alignas(16) unsigned x; unsigned y, z, w; } cw_uint4;
+typedef struct cw_half2 { _Alignas(4) cw_half x; cw_half y; } cw_half2;
+typedef struct cw_half3 { _Alignas(8) cw_half x; cw_half y, z; } cw_half3;
+typedef struct cw_half4 { _Alignas(8) cw_half x; cw_half y, z, w; } cw_half4;
+typedef struct cw_float2x2 { cw_float2 c[2]; } cw_float2x2;
+typedef struct cw_float3x3 { cw_float3 c[3]; } cw_float3x3;
+typedef struct cw_float4x4 { cw_float4 c[4]; } cw_float4x4;
+typedef struct cw_uchar4 { _Alignas(4) unsigned char x; unsigned char y, z, w; } cw_uchar4;
+typedef struct cw_char4 { _Alignas(4) signed char x; signed char y, z, w; } cw_char4;
+typedef struct cw_ushort2 { _Alignas(4) unsigned short x; unsigned short y; } cw_ushort2;
+typedef struct cw_short2 { _Alignas(4) short x; short y; } cw_short2;
 
 /* ------------------------------------------------------------- float vectors */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec2<f32>($0, $1)") cwua_float2 cwua_float2_make(float x, float y);
-CWUA__INTRINSIC("vec2<f32>($0)") cwua_float2 cwua_float2_splat(float v);
-CWUA__INTRINSIC("($0 + $1)") cwua_float2 cwua_float2_add(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_float2 cwua_float2_sub(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_float2 cwua_float2_mul(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_float2 cwua_float2_div(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_float2 cwua_float2_scale(cwua_float2 a, float k);
-CWUA__INTRINSIC("(-$0)") cwua_float2 cwua_float2_neg(cwua_float2 a);
-CWUA__INTRINSIC("dot($0, $1)") float cwua_float2_dot(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_float2 cwua_float2_min(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_float2 cwua_float2_max(cwua_float2 a, cwua_float2 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_float2 cwua_float2_clamp(cwua_float2 v, cwua_float2 lo, cwua_float2 hi);
-CWUA__INTRINSIC("abs($0)") cwua_float2 cwua_float2_abs(cwua_float2 a);
-CWUA__INTRINSIC("length($0)") float cwua_float2_length(cwua_float2 a);
-CWUA__INTRINSIC("normalize($0)") cwua_float2 cwua_float2_normalize(cwua_float2 a);
-CWUA__INTRINSIC("mix($0, $1, $2)") cwua_float2 cwua_float2_lerp(cwua_float2 a, cwua_float2 b, float t);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec2<f32>($0, $1)") cw_float2 cw_float2_make(float x, float y);
+CW__INTRINSIC("vec2<f32>($0)") cw_float2 cw_float2_splat(float v);
+CW__INTRINSIC("($0 + $1)") cw_float2 cw_float2_add(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("($0 - $1)") cw_float2 cw_float2_sub(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("($0 * $1)") cw_float2 cw_float2_mul(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("($0 / $1)") cw_float2 cw_float2_div(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("($0 * $1)") cw_float2 cw_float2_scale(cw_float2 a, float k);
+CW__INTRINSIC("(-$0)") cw_float2 cw_float2_neg(cw_float2 a);
+CW__INTRINSIC("dot($0, $1)") float cw_float2_dot(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("min($0, $1)") cw_float2 cw_float2_min(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("max($0, $1)") cw_float2 cw_float2_max(cw_float2 a, cw_float2 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_float2 cw_float2_clamp(cw_float2 v, cw_float2 lo, cw_float2 hi);
+CW__INTRINSIC("abs($0)") cw_float2 cw_float2_abs(cw_float2 a);
+CW__INTRINSIC("length($0)") float cw_float2_length(cw_float2 a);
+CW__INTRINSIC("normalize($0)") cw_float2 cw_float2_normalize(cw_float2 a);
+CW__INTRINSIC("mix($0, $1, $2)") cw_float2 cw_float2_lerp(cw_float2 a, cw_float2 b, float t);
 #else
-static inline cwua_float2 cwua_float2_make(float x, float y) { cwua_float2 r = {x, y}; return r; }
-static inline cwua_float2 cwua_float2_splat(float v) { cwua_float2 r = {v, v}; return r; }
-static inline cwua_float2 cwua_float2_add(cwua_float2 a, cwua_float2 b) { cwua_float2 r = {a.x + b.x, a.y + b.y}; return r; }
-static inline cwua_float2 cwua_float2_sub(cwua_float2 a, cwua_float2 b) { cwua_float2 r = {a.x - b.x, a.y - b.y}; return r; }
-static inline cwua_float2 cwua_float2_mul(cwua_float2 a, cwua_float2 b) { cwua_float2 r = {a.x * b.x, a.y * b.y}; return r; }
-static inline cwua_float2 cwua_float2_div(cwua_float2 a, cwua_float2 b) { cwua_float2 r = {a.x / b.x, a.y / b.y}; return r; }
-static inline cwua_float2 cwua_float2_scale(cwua_float2 a, float k) { cwua_float2 r = {a.x * k, a.y * k}; return r; }
-static inline cwua_float2 cwua_float2_neg(cwua_float2 a) { cwua_float2 r = {-a.x, -a.y}; return r; }
-static inline float cwua_float2_dot(cwua_float2 a, cwua_float2 b) { return a.x * b.x + a.y * b.y; }
-static inline cwua_float2 cwua_float2_min(cwua_float2 a, cwua_float2 b) { cwua_float2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
-static inline cwua_float2 cwua_float2_max(cwua_float2 a, cwua_float2 b) { cwua_float2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
-static inline cwua_float2 cwua_float2_clamp(cwua_float2 v, cwua_float2 lo, cwua_float2 hi) { cwua_float2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
-static inline cwua_float2 cwua_float2_abs(cwua_float2 a) { cwua_float2 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y}; return r; }
-static inline float cwua_float2_length(cwua_float2 a) { return sqrtf((float)(a.x * a.x + a.y * a.y)); }
-static inline cwua_float2 cwua_float2_normalize(cwua_float2 a) { float l = cwua_float2_length(a); cwua_float2 r = {a.x / l, a.y / l}; return r; }
-static inline cwua_float2 cwua_float2_lerp(cwua_float2 a, cwua_float2 b, float t) { cwua_float2 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t}; return r; }
+static inline cw_float2 cw_float2_make(float x, float y) { cw_float2 r = {x, y}; return r; }
+static inline cw_float2 cw_float2_splat(float v) { cw_float2 r = {v, v}; return r; }
+static inline cw_float2 cw_float2_add(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x + b.x, a.y + b.y}; return r; }
+static inline cw_float2 cw_float2_sub(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x - b.x, a.y - b.y}; return r; }
+static inline cw_float2 cw_float2_mul(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x * b.x, a.y * b.y}; return r; }
+static inline cw_float2 cw_float2_div(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x / b.x, a.y / b.y}; return r; }
+static inline cw_float2 cw_float2_scale(cw_float2 a, float k) { cw_float2 r = {a.x * k, a.y * k}; return r; }
+static inline cw_float2 cw_float2_neg(cw_float2 a) { cw_float2 r = {-a.x, -a.y}; return r; }
+static inline float cw_float2_dot(cw_float2 a, cw_float2 b) { return a.x * b.x + a.y * b.y; }
+static inline cw_float2 cw_float2_min(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
+static inline cw_float2 cw_float2_max(cw_float2 a, cw_float2 b) { cw_float2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
+static inline cw_float2 cw_float2_clamp(cw_float2 v, cw_float2 lo, cw_float2 hi) { cw_float2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
+static inline cw_float2 cw_float2_abs(cw_float2 a) { cw_float2 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y}; return r; }
+static inline float cw_float2_length(cw_float2 a) { return sqrtf((float)(a.x * a.x + a.y * a.y)); }
+static inline cw_float2 cw_float2_normalize(cw_float2 a) { float l = cw_float2_length(a); cw_float2 r = {a.x / l, a.y / l}; return r; }
+static inline cw_float2 cw_float2_lerp(cw_float2 a, cw_float2 b, float t) { cw_float2 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec3<f32>($0, $1, $2)") cwua_float3 cwua_float3_make(float x, float y, float z);
-CWUA__INTRINSIC("vec3<f32>($0)") cwua_float3 cwua_float3_splat(float v);
-CWUA__INTRINSIC("($0 + $1)") cwua_float3 cwua_float3_add(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_float3 cwua_float3_sub(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_float3 cwua_float3_mul(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_float3 cwua_float3_div(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_float3 cwua_float3_scale(cwua_float3 a, float k);
-CWUA__INTRINSIC("(-$0)") cwua_float3 cwua_float3_neg(cwua_float3 a);
-CWUA__INTRINSIC("dot($0, $1)") float cwua_float3_dot(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_float3 cwua_float3_min(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_float3 cwua_float3_max(cwua_float3 a, cwua_float3 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_float3 cwua_float3_clamp(cwua_float3 v, cwua_float3 lo, cwua_float3 hi);
-CWUA__INTRINSIC("abs($0)") cwua_float3 cwua_float3_abs(cwua_float3 a);
-CWUA__INTRINSIC("length($0)") float cwua_float3_length(cwua_float3 a);
-CWUA__INTRINSIC("normalize($0)") cwua_float3 cwua_float3_normalize(cwua_float3 a);
-CWUA__INTRINSIC("mix($0, $1, $2)") cwua_float3 cwua_float3_lerp(cwua_float3 a, cwua_float3 b, float t);
-CWUA__INTRINSIC("cross($0, $1)") cwua_float3 cwua_float3_cross(cwua_float3 a, cwua_float3 b);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec3<f32>($0, $1, $2)") cw_float3 cw_float3_make(float x, float y, float z);
+CW__INTRINSIC("vec3<f32>($0)") cw_float3 cw_float3_splat(float v);
+CW__INTRINSIC("($0 + $1)") cw_float3 cw_float3_add(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("($0 - $1)") cw_float3 cw_float3_sub(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("($0 * $1)") cw_float3 cw_float3_mul(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("($0 / $1)") cw_float3 cw_float3_div(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("($0 * $1)") cw_float3 cw_float3_scale(cw_float3 a, float k);
+CW__INTRINSIC("(-$0)") cw_float3 cw_float3_neg(cw_float3 a);
+CW__INTRINSIC("dot($0, $1)") float cw_float3_dot(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("min($0, $1)") cw_float3 cw_float3_min(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("max($0, $1)") cw_float3 cw_float3_max(cw_float3 a, cw_float3 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_float3 cw_float3_clamp(cw_float3 v, cw_float3 lo, cw_float3 hi);
+CW__INTRINSIC("abs($0)") cw_float3 cw_float3_abs(cw_float3 a);
+CW__INTRINSIC("length($0)") float cw_float3_length(cw_float3 a);
+CW__INTRINSIC("normalize($0)") cw_float3 cw_float3_normalize(cw_float3 a);
+CW__INTRINSIC("mix($0, $1, $2)") cw_float3 cw_float3_lerp(cw_float3 a, cw_float3 b, float t);
+CW__INTRINSIC("cross($0, $1)") cw_float3 cw_float3_cross(cw_float3 a, cw_float3 b);
 #else
-static inline cwua_float3 cwua_float3_make(float x, float y, float z) { cwua_float3 r = {x, y, z}; return r; }
-static inline cwua_float3 cwua_float3_splat(float v) { cwua_float3 r = {v, v, v}; return r; }
-static inline cwua_float3 cwua_float3_add(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
-static inline cwua_float3 cwua_float3_sub(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
-static inline cwua_float3 cwua_float3_mul(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
-static inline cwua_float3 cwua_float3_div(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
-static inline cwua_float3 cwua_float3_scale(cwua_float3 a, float k) { cwua_float3 r = {a.x * k, a.y * k, a.z * k}; return r; }
-static inline cwua_float3 cwua_float3_neg(cwua_float3 a) { cwua_float3 r = {-a.x, -a.y, -a.z}; return r; }
-static inline float cwua_float3_dot(cwua_float3 a, cwua_float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static inline cwua_float3 cwua_float3_min(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
-static inline cwua_float3 cwua_float3_max(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
-static inline cwua_float3 cwua_float3_clamp(cwua_float3 v, cwua_float3 lo, cwua_float3 hi) { cwua_float3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
-static inline cwua_float3 cwua_float3_abs(cwua_float3 a) { cwua_float3 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z}; return r; }
-static inline float cwua_float3_length(cwua_float3 a) { return sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z)); }
-static inline cwua_float3 cwua_float3_normalize(cwua_float3 a) { float l = cwua_float3_length(a); cwua_float3 r = {a.x / l, a.y / l, a.z / l}; return r; }
-static inline cwua_float3 cwua_float3_lerp(cwua_float3 a, cwua_float3 b, float t) { cwua_float3 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t}; return r; }
-static inline cwua_float3 cwua_float3_cross(cwua_float3 a, cwua_float3 b) { cwua_float3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
+static inline cw_float3 cw_float3_make(float x, float y, float z) { cw_float3 r = {x, y, z}; return r; }
+static inline cw_float3 cw_float3_splat(float v) { cw_float3 r = {v, v, v}; return r; }
+static inline cw_float3 cw_float3_add(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
+static inline cw_float3 cw_float3_sub(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
+static inline cw_float3 cw_float3_mul(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
+static inline cw_float3 cw_float3_div(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
+static inline cw_float3 cw_float3_scale(cw_float3 a, float k) { cw_float3 r = {a.x * k, a.y * k, a.z * k}; return r; }
+static inline cw_float3 cw_float3_neg(cw_float3 a) { cw_float3 r = {-a.x, -a.y, -a.z}; return r; }
+static inline float cw_float3_dot(cw_float3 a, cw_float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline cw_float3 cw_float3_min(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
+static inline cw_float3 cw_float3_max(cw_float3 a, cw_float3 b) { cw_float3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
+static inline cw_float3 cw_float3_clamp(cw_float3 v, cw_float3 lo, cw_float3 hi) { cw_float3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
+static inline cw_float3 cw_float3_abs(cw_float3 a) { cw_float3 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z}; return r; }
+static inline float cw_float3_length(cw_float3 a) { return sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z)); }
+static inline cw_float3 cw_float3_normalize(cw_float3 a) { float l = cw_float3_length(a); cw_float3 r = {a.x / l, a.y / l, a.z / l}; return r; }
+static inline cw_float3 cw_float3_lerp(cw_float3 a, cw_float3 b, float t) { cw_float3 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t}; return r; }
+static inline cw_float3 cw_float3_cross(cw_float3 a, cw_float3 b) { cw_float3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec4<f32>($0, $1, $2, $3)") cwua_float4 cwua_float4_make(float x, float y, float z, float w);
-CWUA__INTRINSIC("vec4<f32>($0)") cwua_float4 cwua_float4_splat(float v);
-CWUA__INTRINSIC("($0 + $1)") cwua_float4 cwua_float4_add(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_float4 cwua_float4_sub(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_float4 cwua_float4_mul(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_float4 cwua_float4_div(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_float4 cwua_float4_scale(cwua_float4 a, float k);
-CWUA__INTRINSIC("(-$0)") cwua_float4 cwua_float4_neg(cwua_float4 a);
-CWUA__INTRINSIC("dot($0, $1)") float cwua_float4_dot(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_float4 cwua_float4_min(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_float4 cwua_float4_max(cwua_float4 a, cwua_float4 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_float4 cwua_float4_clamp(cwua_float4 v, cwua_float4 lo, cwua_float4 hi);
-CWUA__INTRINSIC("abs($0)") cwua_float4 cwua_float4_abs(cwua_float4 a);
-CWUA__INTRINSIC("length($0)") float cwua_float4_length(cwua_float4 a);
-CWUA__INTRINSIC("normalize($0)") cwua_float4 cwua_float4_normalize(cwua_float4 a);
-CWUA__INTRINSIC("mix($0, $1, $2)") cwua_float4 cwua_float4_lerp(cwua_float4 a, cwua_float4 b, float t);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec4<f32>($0, $1, $2, $3)") cw_float4 cw_float4_make(float x, float y, float z, float w);
+CW__INTRINSIC("vec4<f32>($0)") cw_float4 cw_float4_splat(float v);
+CW__INTRINSIC("($0 + $1)") cw_float4 cw_float4_add(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("($0 - $1)") cw_float4 cw_float4_sub(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("($0 * $1)") cw_float4 cw_float4_mul(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("($0 / $1)") cw_float4 cw_float4_div(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("($0 * $1)") cw_float4 cw_float4_scale(cw_float4 a, float k);
+CW__INTRINSIC("(-$0)") cw_float4 cw_float4_neg(cw_float4 a);
+CW__INTRINSIC("dot($0, $1)") float cw_float4_dot(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("min($0, $1)") cw_float4 cw_float4_min(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("max($0, $1)") cw_float4 cw_float4_max(cw_float4 a, cw_float4 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_float4 cw_float4_clamp(cw_float4 v, cw_float4 lo, cw_float4 hi);
+CW__INTRINSIC("abs($0)") cw_float4 cw_float4_abs(cw_float4 a);
+CW__INTRINSIC("length($0)") float cw_float4_length(cw_float4 a);
+CW__INTRINSIC("normalize($0)") cw_float4 cw_float4_normalize(cw_float4 a);
+CW__INTRINSIC("mix($0, $1, $2)") cw_float4 cw_float4_lerp(cw_float4 a, cw_float4 b, float t);
 #else
-static inline cwua_float4 cwua_float4_make(float x, float y, float z, float w) { cwua_float4 r = {x, y, z, w}; return r; }
-static inline cwua_float4 cwua_float4_splat(float v) { cwua_float4 r = {v, v, v, v}; return r; }
-static inline cwua_float4 cwua_float4_add(cwua_float4 a, cwua_float4 b) { cwua_float4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
-static inline cwua_float4 cwua_float4_sub(cwua_float4 a, cwua_float4 b) { cwua_float4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
-static inline cwua_float4 cwua_float4_mul(cwua_float4 a, cwua_float4 b) { cwua_float4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
-static inline cwua_float4 cwua_float4_div(cwua_float4 a, cwua_float4 b) { cwua_float4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
-static inline cwua_float4 cwua_float4_scale(cwua_float4 a, float k) { cwua_float4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
-static inline cwua_float4 cwua_float4_neg(cwua_float4 a) { cwua_float4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
-static inline float cwua_float4_dot(cwua_float4 a, cwua_float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-static inline cwua_float4 cwua_float4_min(cwua_float4 a, cwua_float4 b) { cwua_float4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
-static inline cwua_float4 cwua_float4_max(cwua_float4 a, cwua_float4 b) { cwua_float4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
-static inline cwua_float4 cwua_float4_clamp(cwua_float4 v, cwua_float4 lo, cwua_float4 hi) { cwua_float4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
-static inline cwua_float4 cwua_float4_abs(cwua_float4 a) { cwua_float4 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z, a.w < 0 ? -a.w : a.w}; return r; }
-static inline float cwua_float4_length(cwua_float4 a) { return sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)); }
-static inline cwua_float4 cwua_float4_normalize(cwua_float4 a) { float l = cwua_float4_length(a); cwua_float4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
-static inline cwua_float4 cwua_float4_lerp(cwua_float4 a, cwua_float4 b, float t) { cwua_float4 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t, a.w * (1.0f - t) + b.w * t}; return r; }
+static inline cw_float4 cw_float4_make(float x, float y, float z, float w) { cw_float4 r = {x, y, z, w}; return r; }
+static inline cw_float4 cw_float4_splat(float v) { cw_float4 r = {v, v, v, v}; return r; }
+static inline cw_float4 cw_float4_add(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
+static inline cw_float4 cw_float4_sub(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
+static inline cw_float4 cw_float4_mul(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
+static inline cw_float4 cw_float4_div(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
+static inline cw_float4 cw_float4_scale(cw_float4 a, float k) { cw_float4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
+static inline cw_float4 cw_float4_neg(cw_float4 a) { cw_float4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
+static inline float cw_float4_dot(cw_float4 a, cw_float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+static inline cw_float4 cw_float4_min(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
+static inline cw_float4 cw_float4_max(cw_float4 a, cw_float4 b) { cw_float4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
+static inline cw_float4 cw_float4_clamp(cw_float4 v, cw_float4 lo, cw_float4 hi) { cw_float4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
+static inline cw_float4 cw_float4_abs(cw_float4 a) { cw_float4 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z, a.w < 0 ? -a.w : a.w}; return r; }
+static inline float cw_float4_length(cw_float4 a) { return sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)); }
+static inline cw_float4 cw_float4_normalize(cw_float4 a) { float l = cw_float4_length(a); cw_float4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
+static inline cw_float4 cw_float4_lerp(cw_float4 a, cw_float4 b, float t) { cw_float4 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t, a.w * (1.0f - t) + b.w * t}; return r; }
 #endif
 
 /* ------------------------------------------------------------- int vectors */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec2<i32>($0, $1)") cwua_int2 cwua_int2_make(int x, int y);
-CWUA__INTRINSIC("vec2<i32>($0)") cwua_int2 cwua_int2_splat(int v);
-CWUA__INTRINSIC("($0 + $1)") cwua_int2 cwua_int2_add(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_int2 cwua_int2_sub(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_int2 cwua_int2_mul(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_int2 cwua_int2_div(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_int2 cwua_int2_scale(cwua_int2 a, int k);
-CWUA__INTRINSIC("(-$0)") cwua_int2 cwua_int2_neg(cwua_int2 a);
-CWUA__INTRINSIC("dot($0, $1)") int cwua_int2_dot(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_int2 cwua_int2_min(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_int2 cwua_int2_max(cwua_int2 a, cwua_int2 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_int2 cwua_int2_clamp(cwua_int2 v, cwua_int2 lo, cwua_int2 hi);
-CWUA__INTRINSIC("abs($0)") cwua_int2 cwua_int2_abs(cwua_int2 a);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec2<i32>($0, $1)") cw_int2 cw_int2_make(int x, int y);
+CW__INTRINSIC("vec2<i32>($0)") cw_int2 cw_int2_splat(int v);
+CW__INTRINSIC("($0 + $1)") cw_int2 cw_int2_add(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("($0 - $1)") cw_int2 cw_int2_sub(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("($0 * $1)") cw_int2 cw_int2_mul(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("($0 / $1)") cw_int2 cw_int2_div(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("($0 * $1)") cw_int2 cw_int2_scale(cw_int2 a, int k);
+CW__INTRINSIC("(-$0)") cw_int2 cw_int2_neg(cw_int2 a);
+CW__INTRINSIC("dot($0, $1)") int cw_int2_dot(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("min($0, $1)") cw_int2 cw_int2_min(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("max($0, $1)") cw_int2 cw_int2_max(cw_int2 a, cw_int2 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_int2 cw_int2_clamp(cw_int2 v, cw_int2 lo, cw_int2 hi);
+CW__INTRINSIC("abs($0)") cw_int2 cw_int2_abs(cw_int2 a);
 #else
-static inline cwua_int2 cwua_int2_make(int x, int y) { cwua_int2 r = {x, y}; return r; }
-static inline cwua_int2 cwua_int2_splat(int v) { cwua_int2 r = {v, v}; return r; }
-static inline cwua_int2 cwua_int2_add(cwua_int2 a, cwua_int2 b) { cwua_int2 r = {a.x + b.x, a.y + b.y}; return r; }
-static inline cwua_int2 cwua_int2_sub(cwua_int2 a, cwua_int2 b) { cwua_int2 r = {a.x - b.x, a.y - b.y}; return r; }
-static inline cwua_int2 cwua_int2_mul(cwua_int2 a, cwua_int2 b) { cwua_int2 r = {a.x * b.x, a.y * b.y}; return r; }
-static inline cwua_int2 cwua_int2_div(cwua_int2 a, cwua_int2 b) { cwua_int2 r = {a.x / b.x, a.y / b.y}; return r; }
-static inline cwua_int2 cwua_int2_scale(cwua_int2 a, int k) { cwua_int2 r = {a.x * k, a.y * k}; return r; }
-static inline cwua_int2 cwua_int2_neg(cwua_int2 a) { cwua_int2 r = {-a.x, -a.y}; return r; }
-static inline int cwua_int2_dot(cwua_int2 a, cwua_int2 b) { return a.x * b.x + a.y * b.y; }
-static inline cwua_int2 cwua_int2_min(cwua_int2 a, cwua_int2 b) { cwua_int2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
-static inline cwua_int2 cwua_int2_max(cwua_int2 a, cwua_int2 b) { cwua_int2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
-static inline cwua_int2 cwua_int2_clamp(cwua_int2 v, cwua_int2 lo, cwua_int2 hi) { cwua_int2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
-static inline cwua_int2 cwua_int2_abs(cwua_int2 a) { cwua_int2 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y)}; return r; }
+static inline cw_int2 cw_int2_make(int x, int y) { cw_int2 r = {x, y}; return r; }
+static inline cw_int2 cw_int2_splat(int v) { cw_int2 r = {v, v}; return r; }
+static inline cw_int2 cw_int2_add(cw_int2 a, cw_int2 b) { cw_int2 r = {a.x + b.x, a.y + b.y}; return r; }
+static inline cw_int2 cw_int2_sub(cw_int2 a, cw_int2 b) { cw_int2 r = {a.x - b.x, a.y - b.y}; return r; }
+static inline cw_int2 cw_int2_mul(cw_int2 a, cw_int2 b) { cw_int2 r = {a.x * b.x, a.y * b.y}; return r; }
+static inline cw_int2 cw_int2_div(cw_int2 a, cw_int2 b) { cw_int2 r = {a.x / b.x, a.y / b.y}; return r; }
+static inline cw_int2 cw_int2_scale(cw_int2 a, int k) { cw_int2 r = {a.x * k, a.y * k}; return r; }
+static inline cw_int2 cw_int2_neg(cw_int2 a) { cw_int2 r = {-a.x, -a.y}; return r; }
+static inline int cw_int2_dot(cw_int2 a, cw_int2 b) { return a.x * b.x + a.y * b.y; }
+static inline cw_int2 cw_int2_min(cw_int2 a, cw_int2 b) { cw_int2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
+static inline cw_int2 cw_int2_max(cw_int2 a, cw_int2 b) { cw_int2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
+static inline cw_int2 cw_int2_clamp(cw_int2 v, cw_int2 lo, cw_int2 hi) { cw_int2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
+static inline cw_int2 cw_int2_abs(cw_int2 a) { cw_int2 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y)}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec3<i32>($0, $1, $2)") cwua_int3 cwua_int3_make(int x, int y, int z);
-CWUA__INTRINSIC("vec3<i32>($0)") cwua_int3 cwua_int3_splat(int v);
-CWUA__INTRINSIC("($0 + $1)") cwua_int3 cwua_int3_add(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_int3 cwua_int3_sub(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_int3 cwua_int3_mul(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_int3 cwua_int3_div(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_int3 cwua_int3_scale(cwua_int3 a, int k);
-CWUA__INTRINSIC("(-$0)") cwua_int3 cwua_int3_neg(cwua_int3 a);
-CWUA__INTRINSIC("dot($0, $1)") int cwua_int3_dot(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_int3 cwua_int3_min(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_int3 cwua_int3_max(cwua_int3 a, cwua_int3 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_int3 cwua_int3_clamp(cwua_int3 v, cwua_int3 lo, cwua_int3 hi);
-CWUA__INTRINSIC("abs($0)") cwua_int3 cwua_int3_abs(cwua_int3 a);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec3<i32>($0, $1, $2)") cw_int3 cw_int3_make(int x, int y, int z);
+CW__INTRINSIC("vec3<i32>($0)") cw_int3 cw_int3_splat(int v);
+CW__INTRINSIC("($0 + $1)") cw_int3 cw_int3_add(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("($0 - $1)") cw_int3 cw_int3_sub(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("($0 * $1)") cw_int3 cw_int3_mul(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("($0 / $1)") cw_int3 cw_int3_div(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("($0 * $1)") cw_int3 cw_int3_scale(cw_int3 a, int k);
+CW__INTRINSIC("(-$0)") cw_int3 cw_int3_neg(cw_int3 a);
+CW__INTRINSIC("dot($0, $1)") int cw_int3_dot(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("min($0, $1)") cw_int3 cw_int3_min(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("max($0, $1)") cw_int3 cw_int3_max(cw_int3 a, cw_int3 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_int3 cw_int3_clamp(cw_int3 v, cw_int3 lo, cw_int3 hi);
+CW__INTRINSIC("abs($0)") cw_int3 cw_int3_abs(cw_int3 a);
 #else
-static inline cwua_int3 cwua_int3_make(int x, int y, int z) { cwua_int3 r = {x, y, z}; return r; }
-static inline cwua_int3 cwua_int3_splat(int v) { cwua_int3 r = {v, v, v}; return r; }
-static inline cwua_int3 cwua_int3_add(cwua_int3 a, cwua_int3 b) { cwua_int3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
-static inline cwua_int3 cwua_int3_sub(cwua_int3 a, cwua_int3 b) { cwua_int3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
-static inline cwua_int3 cwua_int3_mul(cwua_int3 a, cwua_int3 b) { cwua_int3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
-static inline cwua_int3 cwua_int3_div(cwua_int3 a, cwua_int3 b) { cwua_int3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
-static inline cwua_int3 cwua_int3_scale(cwua_int3 a, int k) { cwua_int3 r = {a.x * k, a.y * k, a.z * k}; return r; }
-static inline cwua_int3 cwua_int3_neg(cwua_int3 a) { cwua_int3 r = {-a.x, -a.y, -a.z}; return r; }
-static inline int cwua_int3_dot(cwua_int3 a, cwua_int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static inline cwua_int3 cwua_int3_min(cwua_int3 a, cwua_int3 b) { cwua_int3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
-static inline cwua_int3 cwua_int3_max(cwua_int3 a, cwua_int3 b) { cwua_int3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
-static inline cwua_int3 cwua_int3_clamp(cwua_int3 v, cwua_int3 lo, cwua_int3 hi) { cwua_int3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
-static inline cwua_int3 cwua_int3_abs(cwua_int3 a) { cwua_int3 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y), (int)(a.z < 0 ? 0u - (unsigned)a.z : (unsigned)a.z)}; return r; }
+static inline cw_int3 cw_int3_make(int x, int y, int z) { cw_int3 r = {x, y, z}; return r; }
+static inline cw_int3 cw_int3_splat(int v) { cw_int3 r = {v, v, v}; return r; }
+static inline cw_int3 cw_int3_add(cw_int3 a, cw_int3 b) { cw_int3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
+static inline cw_int3 cw_int3_sub(cw_int3 a, cw_int3 b) { cw_int3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
+static inline cw_int3 cw_int3_mul(cw_int3 a, cw_int3 b) { cw_int3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
+static inline cw_int3 cw_int3_div(cw_int3 a, cw_int3 b) { cw_int3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
+static inline cw_int3 cw_int3_scale(cw_int3 a, int k) { cw_int3 r = {a.x * k, a.y * k, a.z * k}; return r; }
+static inline cw_int3 cw_int3_neg(cw_int3 a) { cw_int3 r = {-a.x, -a.y, -a.z}; return r; }
+static inline int cw_int3_dot(cw_int3 a, cw_int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline cw_int3 cw_int3_min(cw_int3 a, cw_int3 b) { cw_int3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
+static inline cw_int3 cw_int3_max(cw_int3 a, cw_int3 b) { cw_int3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
+static inline cw_int3 cw_int3_clamp(cw_int3 v, cw_int3 lo, cw_int3 hi) { cw_int3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
+static inline cw_int3 cw_int3_abs(cw_int3 a) { cw_int3 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y), (int)(a.z < 0 ? 0u - (unsigned)a.z : (unsigned)a.z)}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec4<i32>($0, $1, $2, $3)") cwua_int4 cwua_int4_make(int x, int y, int z, int w);
-CWUA__INTRINSIC("vec4<i32>($0)") cwua_int4 cwua_int4_splat(int v);
-CWUA__INTRINSIC("($0 + $1)") cwua_int4 cwua_int4_add(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_int4 cwua_int4_sub(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_int4 cwua_int4_mul(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_int4 cwua_int4_div(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_int4 cwua_int4_scale(cwua_int4 a, int k);
-CWUA__INTRINSIC("(-$0)") cwua_int4 cwua_int4_neg(cwua_int4 a);
-CWUA__INTRINSIC("dot($0, $1)") int cwua_int4_dot(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_int4 cwua_int4_min(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_int4 cwua_int4_max(cwua_int4 a, cwua_int4 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_int4 cwua_int4_clamp(cwua_int4 v, cwua_int4 lo, cwua_int4 hi);
-CWUA__INTRINSIC("abs($0)") cwua_int4 cwua_int4_abs(cwua_int4 a);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec4<i32>($0, $1, $2, $3)") cw_int4 cw_int4_make(int x, int y, int z, int w);
+CW__INTRINSIC("vec4<i32>($0)") cw_int4 cw_int4_splat(int v);
+CW__INTRINSIC("($0 + $1)") cw_int4 cw_int4_add(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("($0 - $1)") cw_int4 cw_int4_sub(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("($0 * $1)") cw_int4 cw_int4_mul(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("($0 / $1)") cw_int4 cw_int4_div(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("($0 * $1)") cw_int4 cw_int4_scale(cw_int4 a, int k);
+CW__INTRINSIC("(-$0)") cw_int4 cw_int4_neg(cw_int4 a);
+CW__INTRINSIC("dot($0, $1)") int cw_int4_dot(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("min($0, $1)") cw_int4 cw_int4_min(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("max($0, $1)") cw_int4 cw_int4_max(cw_int4 a, cw_int4 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_int4 cw_int4_clamp(cw_int4 v, cw_int4 lo, cw_int4 hi);
+CW__INTRINSIC("abs($0)") cw_int4 cw_int4_abs(cw_int4 a);
 #else
-static inline cwua_int4 cwua_int4_make(int x, int y, int z, int w) { cwua_int4 r = {x, y, z, w}; return r; }
-static inline cwua_int4 cwua_int4_splat(int v) { cwua_int4 r = {v, v, v, v}; return r; }
-static inline cwua_int4 cwua_int4_add(cwua_int4 a, cwua_int4 b) { cwua_int4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
-static inline cwua_int4 cwua_int4_sub(cwua_int4 a, cwua_int4 b) { cwua_int4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
-static inline cwua_int4 cwua_int4_mul(cwua_int4 a, cwua_int4 b) { cwua_int4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
-static inline cwua_int4 cwua_int4_div(cwua_int4 a, cwua_int4 b) { cwua_int4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
-static inline cwua_int4 cwua_int4_scale(cwua_int4 a, int k) { cwua_int4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
-static inline cwua_int4 cwua_int4_neg(cwua_int4 a) { cwua_int4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
-static inline int cwua_int4_dot(cwua_int4 a, cwua_int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-static inline cwua_int4 cwua_int4_min(cwua_int4 a, cwua_int4 b) { cwua_int4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
-static inline cwua_int4 cwua_int4_max(cwua_int4 a, cwua_int4 b) { cwua_int4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
-static inline cwua_int4 cwua_int4_clamp(cwua_int4 v, cwua_int4 lo, cwua_int4 hi) { cwua_int4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
-static inline cwua_int4 cwua_int4_abs(cwua_int4 a) { cwua_int4 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y), (int)(a.z < 0 ? 0u - (unsigned)a.z : (unsigned)a.z), (int)(a.w < 0 ? 0u - (unsigned)a.w : (unsigned)a.w)}; return r; }
+static inline cw_int4 cw_int4_make(int x, int y, int z, int w) { cw_int4 r = {x, y, z, w}; return r; }
+static inline cw_int4 cw_int4_splat(int v) { cw_int4 r = {v, v, v, v}; return r; }
+static inline cw_int4 cw_int4_add(cw_int4 a, cw_int4 b) { cw_int4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
+static inline cw_int4 cw_int4_sub(cw_int4 a, cw_int4 b) { cw_int4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
+static inline cw_int4 cw_int4_mul(cw_int4 a, cw_int4 b) { cw_int4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
+static inline cw_int4 cw_int4_div(cw_int4 a, cw_int4 b) { cw_int4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
+static inline cw_int4 cw_int4_scale(cw_int4 a, int k) { cw_int4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
+static inline cw_int4 cw_int4_neg(cw_int4 a) { cw_int4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
+static inline int cw_int4_dot(cw_int4 a, cw_int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+static inline cw_int4 cw_int4_min(cw_int4 a, cw_int4 b) { cw_int4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
+static inline cw_int4 cw_int4_max(cw_int4 a, cw_int4 b) { cw_int4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
+static inline cw_int4 cw_int4_clamp(cw_int4 v, cw_int4 lo, cw_int4 hi) { cw_int4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
+static inline cw_int4 cw_int4_abs(cw_int4 a) { cw_int4 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y), (int)(a.z < 0 ? 0u - (unsigned)a.z : (unsigned)a.z), (int)(a.w < 0 ? 0u - (unsigned)a.w : (unsigned)a.w)}; return r; }
 #endif
 
 /* ------------------------------------------------------------- uint vectors */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec2<u32>($0, $1)") cwua_uint2 cwua_uint2_make(unsigned x, unsigned y);
-CWUA__INTRINSIC("vec2<u32>($0)") cwua_uint2 cwua_uint2_splat(unsigned v);
-CWUA__INTRINSIC("($0 + $1)") cwua_uint2 cwua_uint2_add(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_uint2 cwua_uint2_sub(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_uint2 cwua_uint2_mul(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_uint2 cwua_uint2_div(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_uint2 cwua_uint2_scale(cwua_uint2 a, unsigned k);
-CWUA__INTRINSIC("dot($0, $1)") unsigned cwua_uint2_dot(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_uint2 cwua_uint2_min(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_uint2 cwua_uint2_max(cwua_uint2 a, cwua_uint2 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_uint2 cwua_uint2_clamp(cwua_uint2 v, cwua_uint2 lo, cwua_uint2 hi);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec2<u32>($0, $1)") cw_uint2 cw_uint2_make(unsigned x, unsigned y);
+CW__INTRINSIC("vec2<u32>($0)") cw_uint2 cw_uint2_splat(unsigned v);
+CW__INTRINSIC("($0 + $1)") cw_uint2 cw_uint2_add(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("($0 - $1)") cw_uint2 cw_uint2_sub(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("($0 * $1)") cw_uint2 cw_uint2_mul(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("($0 / $1)") cw_uint2 cw_uint2_div(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("($0 * $1)") cw_uint2 cw_uint2_scale(cw_uint2 a, unsigned k);
+CW__INTRINSIC("dot($0, $1)") unsigned cw_uint2_dot(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("min($0, $1)") cw_uint2 cw_uint2_min(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("max($0, $1)") cw_uint2 cw_uint2_max(cw_uint2 a, cw_uint2 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_uint2 cw_uint2_clamp(cw_uint2 v, cw_uint2 lo, cw_uint2 hi);
 #else
-static inline cwua_uint2 cwua_uint2_make(unsigned x, unsigned y) { cwua_uint2 r = {x, y}; return r; }
-static inline cwua_uint2 cwua_uint2_splat(unsigned v) { cwua_uint2 r = {v, v}; return r; }
-static inline cwua_uint2 cwua_uint2_add(cwua_uint2 a, cwua_uint2 b) { cwua_uint2 r = {a.x + b.x, a.y + b.y}; return r; }
-static inline cwua_uint2 cwua_uint2_sub(cwua_uint2 a, cwua_uint2 b) { cwua_uint2 r = {a.x - b.x, a.y - b.y}; return r; }
-static inline cwua_uint2 cwua_uint2_mul(cwua_uint2 a, cwua_uint2 b) { cwua_uint2 r = {a.x * b.x, a.y * b.y}; return r; }
-static inline cwua_uint2 cwua_uint2_div(cwua_uint2 a, cwua_uint2 b) { cwua_uint2 r = {a.x / b.x, a.y / b.y}; return r; }
-static inline cwua_uint2 cwua_uint2_scale(cwua_uint2 a, unsigned k) { cwua_uint2 r = {a.x * k, a.y * k}; return r; }
-static inline unsigned cwua_uint2_dot(cwua_uint2 a, cwua_uint2 b) { return a.x * b.x + a.y * b.y; }
-static inline cwua_uint2 cwua_uint2_min(cwua_uint2 a, cwua_uint2 b) { cwua_uint2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
-static inline cwua_uint2 cwua_uint2_max(cwua_uint2 a, cwua_uint2 b) { cwua_uint2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
-static inline cwua_uint2 cwua_uint2_clamp(cwua_uint2 v, cwua_uint2 lo, cwua_uint2 hi) { cwua_uint2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
+static inline cw_uint2 cw_uint2_make(unsigned x, unsigned y) { cw_uint2 r = {x, y}; return r; }
+static inline cw_uint2 cw_uint2_splat(unsigned v) { cw_uint2 r = {v, v}; return r; }
+static inline cw_uint2 cw_uint2_add(cw_uint2 a, cw_uint2 b) { cw_uint2 r = {a.x + b.x, a.y + b.y}; return r; }
+static inline cw_uint2 cw_uint2_sub(cw_uint2 a, cw_uint2 b) { cw_uint2 r = {a.x - b.x, a.y - b.y}; return r; }
+static inline cw_uint2 cw_uint2_mul(cw_uint2 a, cw_uint2 b) { cw_uint2 r = {a.x * b.x, a.y * b.y}; return r; }
+static inline cw_uint2 cw_uint2_div(cw_uint2 a, cw_uint2 b) { cw_uint2 r = {a.x / b.x, a.y / b.y}; return r; }
+static inline cw_uint2 cw_uint2_scale(cw_uint2 a, unsigned k) { cw_uint2 r = {a.x * k, a.y * k}; return r; }
+static inline unsigned cw_uint2_dot(cw_uint2 a, cw_uint2 b) { return a.x * b.x + a.y * b.y; }
+static inline cw_uint2 cw_uint2_min(cw_uint2 a, cw_uint2 b) { cw_uint2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
+static inline cw_uint2 cw_uint2_max(cw_uint2 a, cw_uint2 b) { cw_uint2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
+static inline cw_uint2 cw_uint2_clamp(cw_uint2 v, cw_uint2 lo, cw_uint2 hi) { cw_uint2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec3<u32>($0, $1, $2)") cwua_uint3 cwua_uint3_make(unsigned x, unsigned y, unsigned z);
-CWUA__INTRINSIC("vec3<u32>($0)") cwua_uint3 cwua_uint3_splat(unsigned v);
-CWUA__INTRINSIC("($0 + $1)") cwua_uint3 cwua_uint3_add(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_uint3 cwua_uint3_sub(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_uint3 cwua_uint3_mul(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_uint3 cwua_uint3_div(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_uint3 cwua_uint3_scale(cwua_uint3 a, unsigned k);
-CWUA__INTRINSIC("dot($0, $1)") unsigned cwua_uint3_dot(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_uint3 cwua_uint3_min(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_uint3 cwua_uint3_max(cwua_uint3 a, cwua_uint3 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_uint3 cwua_uint3_clamp(cwua_uint3 v, cwua_uint3 lo, cwua_uint3 hi);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec3<u32>($0, $1, $2)") cw_uint3 cw_uint3_make(unsigned x, unsigned y, unsigned z);
+CW__INTRINSIC("vec3<u32>($0)") cw_uint3 cw_uint3_splat(unsigned v);
+CW__INTRINSIC("($0 + $1)") cw_uint3 cw_uint3_add(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("($0 - $1)") cw_uint3 cw_uint3_sub(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("($0 * $1)") cw_uint3 cw_uint3_mul(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("($0 / $1)") cw_uint3 cw_uint3_div(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("($0 * $1)") cw_uint3 cw_uint3_scale(cw_uint3 a, unsigned k);
+CW__INTRINSIC("dot($0, $1)") unsigned cw_uint3_dot(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("min($0, $1)") cw_uint3 cw_uint3_min(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("max($0, $1)") cw_uint3 cw_uint3_max(cw_uint3 a, cw_uint3 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_uint3 cw_uint3_clamp(cw_uint3 v, cw_uint3 lo, cw_uint3 hi);
 #else
-static inline cwua_uint3 cwua_uint3_make(unsigned x, unsigned y, unsigned z) { cwua_uint3 r = {x, y, z}; return r; }
-static inline cwua_uint3 cwua_uint3_splat(unsigned v) { cwua_uint3 r = {v, v, v}; return r; }
-static inline cwua_uint3 cwua_uint3_add(cwua_uint3 a, cwua_uint3 b) { cwua_uint3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
-static inline cwua_uint3 cwua_uint3_sub(cwua_uint3 a, cwua_uint3 b) { cwua_uint3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
-static inline cwua_uint3 cwua_uint3_mul(cwua_uint3 a, cwua_uint3 b) { cwua_uint3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
-static inline cwua_uint3 cwua_uint3_div(cwua_uint3 a, cwua_uint3 b) { cwua_uint3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
-static inline cwua_uint3 cwua_uint3_scale(cwua_uint3 a, unsigned k) { cwua_uint3 r = {a.x * k, a.y * k, a.z * k}; return r; }
-static inline unsigned cwua_uint3_dot(cwua_uint3 a, cwua_uint3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static inline cwua_uint3 cwua_uint3_min(cwua_uint3 a, cwua_uint3 b) { cwua_uint3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
-static inline cwua_uint3 cwua_uint3_max(cwua_uint3 a, cwua_uint3 b) { cwua_uint3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
-static inline cwua_uint3 cwua_uint3_clamp(cwua_uint3 v, cwua_uint3 lo, cwua_uint3 hi) { cwua_uint3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
+static inline cw_uint3 cw_uint3_make(unsigned x, unsigned y, unsigned z) { cw_uint3 r = {x, y, z}; return r; }
+static inline cw_uint3 cw_uint3_splat(unsigned v) { cw_uint3 r = {v, v, v}; return r; }
+static inline cw_uint3 cw_uint3_add(cw_uint3 a, cw_uint3 b) { cw_uint3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
+static inline cw_uint3 cw_uint3_sub(cw_uint3 a, cw_uint3 b) { cw_uint3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
+static inline cw_uint3 cw_uint3_mul(cw_uint3 a, cw_uint3 b) { cw_uint3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
+static inline cw_uint3 cw_uint3_div(cw_uint3 a, cw_uint3 b) { cw_uint3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
+static inline cw_uint3 cw_uint3_scale(cw_uint3 a, unsigned k) { cw_uint3 r = {a.x * k, a.y * k, a.z * k}; return r; }
+static inline unsigned cw_uint3_dot(cw_uint3 a, cw_uint3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline cw_uint3 cw_uint3_min(cw_uint3 a, cw_uint3 b) { cw_uint3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
+static inline cw_uint3 cw_uint3_max(cw_uint3 a, cw_uint3 b) { cw_uint3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
+static inline cw_uint3 cw_uint3_clamp(cw_uint3 v, cw_uint3 lo, cw_uint3 hi) { cw_uint3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec4<u32>($0, $1, $2, $3)") cwua_uint4 cwua_uint4_make(unsigned x, unsigned y, unsigned z, unsigned w);
-CWUA__INTRINSIC("vec4<u32>($0)") cwua_uint4 cwua_uint4_splat(unsigned v);
-CWUA__INTRINSIC("($0 + $1)") cwua_uint4 cwua_uint4_add(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_uint4 cwua_uint4_sub(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_uint4 cwua_uint4_mul(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_uint4 cwua_uint4_div(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_uint4 cwua_uint4_scale(cwua_uint4 a, unsigned k);
-CWUA__INTRINSIC("dot($0, $1)") unsigned cwua_uint4_dot(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_uint4 cwua_uint4_min(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_uint4 cwua_uint4_max(cwua_uint4 a, cwua_uint4 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_uint4 cwua_uint4_clamp(cwua_uint4 v, cwua_uint4 lo, cwua_uint4 hi);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec4<u32>($0, $1, $2, $3)") cw_uint4 cw_uint4_make(unsigned x, unsigned y, unsigned z, unsigned w);
+CW__INTRINSIC("vec4<u32>($0)") cw_uint4 cw_uint4_splat(unsigned v);
+CW__INTRINSIC("($0 + $1)") cw_uint4 cw_uint4_add(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("($0 - $1)") cw_uint4 cw_uint4_sub(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("($0 * $1)") cw_uint4 cw_uint4_mul(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("($0 / $1)") cw_uint4 cw_uint4_div(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("($0 * $1)") cw_uint4 cw_uint4_scale(cw_uint4 a, unsigned k);
+CW__INTRINSIC("dot($0, $1)") unsigned cw_uint4_dot(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("min($0, $1)") cw_uint4 cw_uint4_min(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("max($0, $1)") cw_uint4 cw_uint4_max(cw_uint4 a, cw_uint4 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_uint4 cw_uint4_clamp(cw_uint4 v, cw_uint4 lo, cw_uint4 hi);
 #else
-static inline cwua_uint4 cwua_uint4_make(unsigned x, unsigned y, unsigned z, unsigned w) { cwua_uint4 r = {x, y, z, w}; return r; }
-static inline cwua_uint4 cwua_uint4_splat(unsigned v) { cwua_uint4 r = {v, v, v, v}; return r; }
-static inline cwua_uint4 cwua_uint4_add(cwua_uint4 a, cwua_uint4 b) { cwua_uint4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
-static inline cwua_uint4 cwua_uint4_sub(cwua_uint4 a, cwua_uint4 b) { cwua_uint4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
-static inline cwua_uint4 cwua_uint4_mul(cwua_uint4 a, cwua_uint4 b) { cwua_uint4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
-static inline cwua_uint4 cwua_uint4_div(cwua_uint4 a, cwua_uint4 b) { cwua_uint4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
-static inline cwua_uint4 cwua_uint4_scale(cwua_uint4 a, unsigned k) { cwua_uint4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
-static inline unsigned cwua_uint4_dot(cwua_uint4 a, cwua_uint4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-static inline cwua_uint4 cwua_uint4_min(cwua_uint4 a, cwua_uint4 b) { cwua_uint4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
-static inline cwua_uint4 cwua_uint4_max(cwua_uint4 a, cwua_uint4 b) { cwua_uint4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
-static inline cwua_uint4 cwua_uint4_clamp(cwua_uint4 v, cwua_uint4 lo, cwua_uint4 hi) { cwua_uint4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
+static inline cw_uint4 cw_uint4_make(unsigned x, unsigned y, unsigned z, unsigned w) { cw_uint4 r = {x, y, z, w}; return r; }
+static inline cw_uint4 cw_uint4_splat(unsigned v) { cw_uint4 r = {v, v, v, v}; return r; }
+static inline cw_uint4 cw_uint4_add(cw_uint4 a, cw_uint4 b) { cw_uint4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
+static inline cw_uint4 cw_uint4_sub(cw_uint4 a, cw_uint4 b) { cw_uint4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
+static inline cw_uint4 cw_uint4_mul(cw_uint4 a, cw_uint4 b) { cw_uint4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
+static inline cw_uint4 cw_uint4_div(cw_uint4 a, cw_uint4 b) { cw_uint4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
+static inline cw_uint4 cw_uint4_scale(cw_uint4 a, unsigned k) { cw_uint4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
+static inline unsigned cw_uint4_dot(cw_uint4 a, cw_uint4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+static inline cw_uint4 cw_uint4_min(cw_uint4 a, cw_uint4 b) { cw_uint4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
+static inline cw_uint4 cw_uint4_max(cw_uint4 a, cw_uint4 b) { cw_uint4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
+static inline cw_uint4 cw_uint4_clamp(cw_uint4 v, cw_uint4 lo, cw_uint4 hi) { cw_uint4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
 #endif
 
 /* ------------------------------------------------------------- half vectors */
-#if defined(CWUA_HAVE_FLOAT16)
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec2<f16>($0, $1)") cwua_half2 cwua_half2_make(cwua_half x, cwua_half y);
-CWUA__INTRINSIC("vec2<f16>($0)") cwua_half2 cwua_half2_splat(cwua_half v);
-CWUA__INTRINSIC("($0 + $1)") cwua_half2 cwua_half2_add(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_half2 cwua_half2_sub(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_half2 cwua_half2_mul(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_half2 cwua_half2_div(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_half2 cwua_half2_scale(cwua_half2 a, cwua_half k);
-CWUA__INTRINSIC("(-$0)") cwua_half2 cwua_half2_neg(cwua_half2 a);
-CWUA__INTRINSIC("dot($0, $1)") cwua_half cwua_half2_dot(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_half2 cwua_half2_min(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_half2 cwua_half2_max(cwua_half2 a, cwua_half2 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_half2 cwua_half2_clamp(cwua_half2 v, cwua_half2 lo, cwua_half2 hi);
-CWUA__INTRINSIC("abs($0)") cwua_half2 cwua_half2_abs(cwua_half2 a);
-CWUA__INTRINSIC("length($0)") cwua_half cwua_half2_length(cwua_half2 a);
-CWUA__INTRINSIC("normalize($0)") cwua_half2 cwua_half2_normalize(cwua_half2 a);
-CWUA__INTRINSIC("mix($0, $1, $2)") cwua_half2 cwua_half2_lerp(cwua_half2 a, cwua_half2 b, cwua_half t);
+#if defined(CW_HAVE_FLOAT16)
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec2<f16>($0, $1)") cw_half2 cw_half2_make(cw_half x, cw_half y);
+CW__INTRINSIC("vec2<f16>($0)") cw_half2 cw_half2_splat(cw_half v);
+CW__INTRINSIC("($0 + $1)") cw_half2 cw_half2_add(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("($0 - $1)") cw_half2 cw_half2_sub(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("($0 * $1)") cw_half2 cw_half2_mul(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("($0 / $1)") cw_half2 cw_half2_div(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("($0 * $1)") cw_half2 cw_half2_scale(cw_half2 a, cw_half k);
+CW__INTRINSIC("(-$0)") cw_half2 cw_half2_neg(cw_half2 a);
+CW__INTRINSIC("dot($0, $1)") cw_half cw_half2_dot(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("min($0, $1)") cw_half2 cw_half2_min(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("max($0, $1)") cw_half2 cw_half2_max(cw_half2 a, cw_half2 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_half2 cw_half2_clamp(cw_half2 v, cw_half2 lo, cw_half2 hi);
+CW__INTRINSIC("abs($0)") cw_half2 cw_half2_abs(cw_half2 a);
+CW__INTRINSIC("length($0)") cw_half cw_half2_length(cw_half2 a);
+CW__INTRINSIC("normalize($0)") cw_half2 cw_half2_normalize(cw_half2 a);
+CW__INTRINSIC("mix($0, $1, $2)") cw_half2 cw_half2_lerp(cw_half2 a, cw_half2 b, cw_half t);
 #else
-static inline cwua_half2 cwua_half2_make(cwua_half x, cwua_half y) { cwua_half2 r = {x, y}; return r; }
-static inline cwua_half2 cwua_half2_splat(cwua_half v) { cwua_half2 r = {v, v}; return r; }
-static inline cwua_half2 cwua_half2_add(cwua_half2 a, cwua_half2 b) { cwua_half2 r = {a.x + b.x, a.y + b.y}; return r; }
-static inline cwua_half2 cwua_half2_sub(cwua_half2 a, cwua_half2 b) { cwua_half2 r = {a.x - b.x, a.y - b.y}; return r; }
-static inline cwua_half2 cwua_half2_mul(cwua_half2 a, cwua_half2 b) { cwua_half2 r = {a.x * b.x, a.y * b.y}; return r; }
-static inline cwua_half2 cwua_half2_div(cwua_half2 a, cwua_half2 b) { cwua_half2 r = {a.x / b.x, a.y / b.y}; return r; }
-static inline cwua_half2 cwua_half2_scale(cwua_half2 a, cwua_half k) { cwua_half2 r = {a.x * k, a.y * k}; return r; }
-static inline cwua_half2 cwua_half2_neg(cwua_half2 a) { cwua_half2 r = {-a.x, -a.y}; return r; }
-static inline cwua_half cwua_half2_dot(cwua_half2 a, cwua_half2 b) { return a.x * b.x + a.y * b.y; }
-static inline cwua_half2 cwua_half2_min(cwua_half2 a, cwua_half2 b) { cwua_half2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
-static inline cwua_half2 cwua_half2_max(cwua_half2 a, cwua_half2 b) { cwua_half2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
-static inline cwua_half2 cwua_half2_clamp(cwua_half2 v, cwua_half2 lo, cwua_half2 hi) { cwua_half2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
-static inline cwua_half2 cwua_half2_abs(cwua_half2 a) { cwua_half2 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y}; return r; }
-static inline cwua_half cwua_half2_length(cwua_half2 a) { return (cwua_half)sqrtf((float)(a.x * a.x + a.y * a.y)); }
-static inline cwua_half2 cwua_half2_normalize(cwua_half2 a) { cwua_half l = cwua_half2_length(a); cwua_half2 r = {a.x / l, a.y / l}; return r; }
-static inline cwua_half2 cwua_half2_lerp(cwua_half2 a, cwua_half2 b, cwua_half t) { cwua_half2 r = {a.x * ((cwua_half)1.0f - t) + b.x * t, a.y * ((cwua_half)1.0f - t) + b.y * t}; return r; }
+static inline cw_half2 cw_half2_make(cw_half x, cw_half y) { cw_half2 r = {x, y}; return r; }
+static inline cw_half2 cw_half2_splat(cw_half v) { cw_half2 r = {v, v}; return r; }
+static inline cw_half2 cw_half2_add(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x + b.x, a.y + b.y}; return r; }
+static inline cw_half2 cw_half2_sub(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x - b.x, a.y - b.y}; return r; }
+static inline cw_half2 cw_half2_mul(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x * b.x, a.y * b.y}; return r; }
+static inline cw_half2 cw_half2_div(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x / b.x, a.y / b.y}; return r; }
+static inline cw_half2 cw_half2_scale(cw_half2 a, cw_half k) { cw_half2 r = {a.x * k, a.y * k}; return r; }
+static inline cw_half2 cw_half2_neg(cw_half2 a) { cw_half2 r = {-a.x, -a.y}; return r; }
+static inline cw_half cw_half2_dot(cw_half2 a, cw_half2 b) { return a.x * b.x + a.y * b.y; }
+static inline cw_half2 cw_half2_min(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
+static inline cw_half2 cw_half2_max(cw_half2 a, cw_half2 b) { cw_half2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
+static inline cw_half2 cw_half2_clamp(cw_half2 v, cw_half2 lo, cw_half2 hi) { cw_half2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
+static inline cw_half2 cw_half2_abs(cw_half2 a) { cw_half2 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y}; return r; }
+static inline cw_half cw_half2_length(cw_half2 a) { return (cw_half)sqrtf((float)(a.x * a.x + a.y * a.y)); }
+static inline cw_half2 cw_half2_normalize(cw_half2 a) { cw_half l = cw_half2_length(a); cw_half2 r = {a.x / l, a.y / l}; return r; }
+static inline cw_half2 cw_half2_lerp(cw_half2 a, cw_half2 b, cw_half t) { cw_half2 r = {a.x * ((cw_half)1.0f - t) + b.x * t, a.y * ((cw_half)1.0f - t) + b.y * t}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec3<f16>($0, $1, $2)") cwua_half3 cwua_half3_make(cwua_half x, cwua_half y, cwua_half z);
-CWUA__INTRINSIC("vec3<f16>($0)") cwua_half3 cwua_half3_splat(cwua_half v);
-CWUA__INTRINSIC("($0 + $1)") cwua_half3 cwua_half3_add(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_half3 cwua_half3_sub(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_half3 cwua_half3_mul(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_half3 cwua_half3_div(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_half3 cwua_half3_scale(cwua_half3 a, cwua_half k);
-CWUA__INTRINSIC("(-$0)") cwua_half3 cwua_half3_neg(cwua_half3 a);
-CWUA__INTRINSIC("dot($0, $1)") cwua_half cwua_half3_dot(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_half3 cwua_half3_min(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_half3 cwua_half3_max(cwua_half3 a, cwua_half3 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_half3 cwua_half3_clamp(cwua_half3 v, cwua_half3 lo, cwua_half3 hi);
-CWUA__INTRINSIC("abs($0)") cwua_half3 cwua_half3_abs(cwua_half3 a);
-CWUA__INTRINSIC("length($0)") cwua_half cwua_half3_length(cwua_half3 a);
-CWUA__INTRINSIC("normalize($0)") cwua_half3 cwua_half3_normalize(cwua_half3 a);
-CWUA__INTRINSIC("mix($0, $1, $2)") cwua_half3 cwua_half3_lerp(cwua_half3 a, cwua_half3 b, cwua_half t);
-CWUA__INTRINSIC("cross($0, $1)") cwua_half3 cwua_half3_cross(cwua_half3 a, cwua_half3 b);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec3<f16>($0, $1, $2)") cw_half3 cw_half3_make(cw_half x, cw_half y, cw_half z);
+CW__INTRINSIC("vec3<f16>($0)") cw_half3 cw_half3_splat(cw_half v);
+CW__INTRINSIC("($0 + $1)") cw_half3 cw_half3_add(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("($0 - $1)") cw_half3 cw_half3_sub(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("($0 * $1)") cw_half3 cw_half3_mul(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("($0 / $1)") cw_half3 cw_half3_div(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("($0 * $1)") cw_half3 cw_half3_scale(cw_half3 a, cw_half k);
+CW__INTRINSIC("(-$0)") cw_half3 cw_half3_neg(cw_half3 a);
+CW__INTRINSIC("dot($0, $1)") cw_half cw_half3_dot(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("min($0, $1)") cw_half3 cw_half3_min(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("max($0, $1)") cw_half3 cw_half3_max(cw_half3 a, cw_half3 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_half3 cw_half3_clamp(cw_half3 v, cw_half3 lo, cw_half3 hi);
+CW__INTRINSIC("abs($0)") cw_half3 cw_half3_abs(cw_half3 a);
+CW__INTRINSIC("length($0)") cw_half cw_half3_length(cw_half3 a);
+CW__INTRINSIC("normalize($0)") cw_half3 cw_half3_normalize(cw_half3 a);
+CW__INTRINSIC("mix($0, $1, $2)") cw_half3 cw_half3_lerp(cw_half3 a, cw_half3 b, cw_half t);
+CW__INTRINSIC("cross($0, $1)") cw_half3 cw_half3_cross(cw_half3 a, cw_half3 b);
 #else
-static inline cwua_half3 cwua_half3_make(cwua_half x, cwua_half y, cwua_half z) { cwua_half3 r = {x, y, z}; return r; }
-static inline cwua_half3 cwua_half3_splat(cwua_half v) { cwua_half3 r = {v, v, v}; return r; }
-static inline cwua_half3 cwua_half3_add(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
-static inline cwua_half3 cwua_half3_sub(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
-static inline cwua_half3 cwua_half3_mul(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
-static inline cwua_half3 cwua_half3_div(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
-static inline cwua_half3 cwua_half3_scale(cwua_half3 a, cwua_half k) { cwua_half3 r = {a.x * k, a.y * k, a.z * k}; return r; }
-static inline cwua_half3 cwua_half3_neg(cwua_half3 a) { cwua_half3 r = {-a.x, -a.y, -a.z}; return r; }
-static inline cwua_half cwua_half3_dot(cwua_half3 a, cwua_half3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static inline cwua_half3 cwua_half3_min(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
-static inline cwua_half3 cwua_half3_max(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
-static inline cwua_half3 cwua_half3_clamp(cwua_half3 v, cwua_half3 lo, cwua_half3 hi) { cwua_half3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
-static inline cwua_half3 cwua_half3_abs(cwua_half3 a) { cwua_half3 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z}; return r; }
-static inline cwua_half cwua_half3_length(cwua_half3 a) { return (cwua_half)sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z)); }
-static inline cwua_half3 cwua_half3_normalize(cwua_half3 a) { cwua_half l = cwua_half3_length(a); cwua_half3 r = {a.x / l, a.y / l, a.z / l}; return r; }
-static inline cwua_half3 cwua_half3_lerp(cwua_half3 a, cwua_half3 b, cwua_half t) { cwua_half3 r = {a.x * ((cwua_half)1.0f - t) + b.x * t, a.y * ((cwua_half)1.0f - t) + b.y * t, a.z * ((cwua_half)1.0f - t) + b.z * t}; return r; }
-static inline cwua_half3 cwua_half3_cross(cwua_half3 a, cwua_half3 b) { cwua_half3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
+static inline cw_half3 cw_half3_make(cw_half x, cw_half y, cw_half z) { cw_half3 r = {x, y, z}; return r; }
+static inline cw_half3 cw_half3_splat(cw_half v) { cw_half3 r = {v, v, v}; return r; }
+static inline cw_half3 cw_half3_add(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x + b.x, a.y + b.y, a.z + b.z}; return r; }
+static inline cw_half3 cw_half3_sub(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x - b.x, a.y - b.y, a.z - b.z}; return r; }
+static inline cw_half3 cw_half3_mul(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x * b.x, a.y * b.y, a.z * b.z}; return r; }
+static inline cw_half3 cw_half3_div(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x / b.x, a.y / b.y, a.z / b.z}; return r; }
+static inline cw_half3 cw_half3_scale(cw_half3 a, cw_half k) { cw_half3 r = {a.x * k, a.y * k, a.z * k}; return r; }
+static inline cw_half3 cw_half3_neg(cw_half3 a) { cw_half3 r = {-a.x, -a.y, -a.z}; return r; }
+static inline cw_half cw_half3_dot(cw_half3 a, cw_half3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline cw_half3 cw_half3_min(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
+static inline cw_half3 cw_half3_max(cw_half3 a, cw_half3 b) { cw_half3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
+static inline cw_half3 cw_half3_clamp(cw_half3 v, cw_half3 lo, cw_half3 hi) { cw_half3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
+static inline cw_half3 cw_half3_abs(cw_half3 a) { cw_half3 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z}; return r; }
+static inline cw_half cw_half3_length(cw_half3 a) { return (cw_half)sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z)); }
+static inline cw_half3 cw_half3_normalize(cw_half3 a) { cw_half l = cw_half3_length(a); cw_half3 r = {a.x / l, a.y / l, a.z / l}; return r; }
+static inline cw_half3 cw_half3_lerp(cw_half3 a, cw_half3 b, cw_half t) { cw_half3 r = {a.x * ((cw_half)1.0f - t) + b.x * t, a.y * ((cw_half)1.0f - t) + b.y * t, a.z * ((cw_half)1.0f - t) + b.z * t}; return r; }
+static inline cw_half3 cw_half3_cross(cw_half3 a, cw_half3 b) { cw_half3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("vec4<f16>($0, $1, $2, $3)") cwua_half4 cwua_half4_make(cwua_half x, cwua_half y, cwua_half z, cwua_half w);
-CWUA__INTRINSIC("vec4<f16>($0)") cwua_half4 cwua_half4_splat(cwua_half v);
-CWUA__INTRINSIC("($0 + $1)") cwua_half4 cwua_half4_add(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("($0 - $1)") cwua_half4 cwua_half4_sub(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_half4 cwua_half4_mul(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("($0 / $1)") cwua_half4 cwua_half4_div(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("($0 * $1)") cwua_half4 cwua_half4_scale(cwua_half4 a, cwua_half k);
-CWUA__INTRINSIC("(-$0)") cwua_half4 cwua_half4_neg(cwua_half4 a);
-CWUA__INTRINSIC("dot($0, $1)") cwua_half cwua_half4_dot(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("min($0, $1)") cwua_half4 cwua_half4_min(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("max($0, $1)") cwua_half4 cwua_half4_max(cwua_half4 a, cwua_half4 b);
-CWUA__INTRINSIC("clamp($0, $1, $2)") cwua_half4 cwua_half4_clamp(cwua_half4 v, cwua_half4 lo, cwua_half4 hi);
-CWUA__INTRINSIC("abs($0)") cwua_half4 cwua_half4_abs(cwua_half4 a);
-CWUA__INTRINSIC("length($0)") cwua_half cwua_half4_length(cwua_half4 a);
-CWUA__INTRINSIC("normalize($0)") cwua_half4 cwua_half4_normalize(cwua_half4 a);
-CWUA__INTRINSIC("mix($0, $1, $2)") cwua_half4 cwua_half4_lerp(cwua_half4 a, cwua_half4 b, cwua_half t);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("vec4<f16>($0, $1, $2, $3)") cw_half4 cw_half4_make(cw_half x, cw_half y, cw_half z, cw_half w);
+CW__INTRINSIC("vec4<f16>($0)") cw_half4 cw_half4_splat(cw_half v);
+CW__INTRINSIC("($0 + $1)") cw_half4 cw_half4_add(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("($0 - $1)") cw_half4 cw_half4_sub(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("($0 * $1)") cw_half4 cw_half4_mul(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("($0 / $1)") cw_half4 cw_half4_div(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("($0 * $1)") cw_half4 cw_half4_scale(cw_half4 a, cw_half k);
+CW__INTRINSIC("(-$0)") cw_half4 cw_half4_neg(cw_half4 a);
+CW__INTRINSIC("dot($0, $1)") cw_half cw_half4_dot(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("min($0, $1)") cw_half4 cw_half4_min(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("max($0, $1)") cw_half4 cw_half4_max(cw_half4 a, cw_half4 b);
+CW__INTRINSIC("clamp($0, $1, $2)") cw_half4 cw_half4_clamp(cw_half4 v, cw_half4 lo, cw_half4 hi);
+CW__INTRINSIC("abs($0)") cw_half4 cw_half4_abs(cw_half4 a);
+CW__INTRINSIC("length($0)") cw_half cw_half4_length(cw_half4 a);
+CW__INTRINSIC("normalize($0)") cw_half4 cw_half4_normalize(cw_half4 a);
+CW__INTRINSIC("mix($0, $1, $2)") cw_half4 cw_half4_lerp(cw_half4 a, cw_half4 b, cw_half t);
 #else
-static inline cwua_half4 cwua_half4_make(cwua_half x, cwua_half y, cwua_half z, cwua_half w) { cwua_half4 r = {x, y, z, w}; return r; }
-static inline cwua_half4 cwua_half4_splat(cwua_half v) { cwua_half4 r = {v, v, v, v}; return r; }
-static inline cwua_half4 cwua_half4_add(cwua_half4 a, cwua_half4 b) { cwua_half4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
-static inline cwua_half4 cwua_half4_sub(cwua_half4 a, cwua_half4 b) { cwua_half4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
-static inline cwua_half4 cwua_half4_mul(cwua_half4 a, cwua_half4 b) { cwua_half4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
-static inline cwua_half4 cwua_half4_div(cwua_half4 a, cwua_half4 b) { cwua_half4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
-static inline cwua_half4 cwua_half4_scale(cwua_half4 a, cwua_half k) { cwua_half4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
-static inline cwua_half4 cwua_half4_neg(cwua_half4 a) { cwua_half4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
-static inline cwua_half cwua_half4_dot(cwua_half4 a, cwua_half4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-static inline cwua_half4 cwua_half4_min(cwua_half4 a, cwua_half4 b) { cwua_half4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
-static inline cwua_half4 cwua_half4_max(cwua_half4 a, cwua_half4 b) { cwua_half4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
-static inline cwua_half4 cwua_half4_clamp(cwua_half4 v, cwua_half4 lo, cwua_half4 hi) { cwua_half4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
-static inline cwua_half4 cwua_half4_abs(cwua_half4 a) { cwua_half4 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z, a.w < 0 ? -a.w : a.w}; return r; }
-static inline cwua_half cwua_half4_length(cwua_half4 a) { return (cwua_half)sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)); }
-static inline cwua_half4 cwua_half4_normalize(cwua_half4 a) { cwua_half l = cwua_half4_length(a); cwua_half4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
-static inline cwua_half4 cwua_half4_lerp(cwua_half4 a, cwua_half4 b, cwua_half t) { cwua_half4 r = {a.x * ((cwua_half)1.0f - t) + b.x * t, a.y * ((cwua_half)1.0f - t) + b.y * t, a.z * ((cwua_half)1.0f - t) + b.z * t, a.w * ((cwua_half)1.0f - t) + b.w * t}; return r; }
+static inline cw_half4 cw_half4_make(cw_half x, cw_half y, cw_half z, cw_half w) { cw_half4 r = {x, y, z, w}; return r; }
+static inline cw_half4 cw_half4_splat(cw_half v) { cw_half4 r = {v, v, v, v}; return r; }
+static inline cw_half4 cw_half4_add(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; return r; }
+static inline cw_half4 cw_half4_sub(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; return r; }
+static inline cw_half4 cw_half4_mul(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w}; return r; }
+static inline cw_half4 cw_half4_div(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w}; return r; }
+static inline cw_half4 cw_half4_scale(cw_half4 a, cw_half k) { cw_half4 r = {a.x * k, a.y * k, a.z * k, a.w * k}; return r; }
+static inline cw_half4 cw_half4_neg(cw_half4 a) { cw_half4 r = {-a.x, -a.y, -a.z, -a.w}; return r; }
+static inline cw_half cw_half4_dot(cw_half4 a, cw_half4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+static inline cw_half4 cw_half4_min(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
+static inline cw_half4 cw_half4_max(cw_half4 a, cw_half4 b) { cw_half4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
+static inline cw_half4 cw_half4_clamp(cw_half4 v, cw_half4 lo, cw_half4 hi) { cw_half4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
+static inline cw_half4 cw_half4_abs(cw_half4 a) { cw_half4 r = {a.x < 0 ? -a.x : a.x, a.y < 0 ? -a.y : a.y, a.z < 0 ? -a.z : a.z, a.w < 0 ? -a.w : a.w}; return r; }
+static inline cw_half cw_half4_length(cw_half4 a) { return (cw_half)sqrtf((float)(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w)); }
+static inline cw_half4 cw_half4_normalize(cw_half4 a) { cw_half l = cw_half4_length(a); cw_half4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
+static inline cw_half4 cw_half4_lerp(cw_half4 a, cw_half4 b, cw_half t) { cw_half4 r = {a.x * ((cw_half)1.0f - t) + b.x * t, a.y * ((cw_half)1.0f - t) + b.y * t, a.z * ((cw_half)1.0f - t) + b.z * t, a.w * ((cw_half)1.0f - t) + b.w * t}; return r; }
 #endif
 #endif
 
 /* ------------------------------------------------------------- packed types */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("((($0 & 0xffu) << 0u) | (($1 & 0xffu) << 8u) | (($2 & 0xffu) << 16u) | (($3 & 0xffu) << 24u))") cwua_uchar4 cwua_uchar4_make(unsigned x, unsigned y, unsigned z, unsigned w);
-CWUA__INTRINSIC("((($0.x & 0xffu) << 0u) | (($0.y & 0xffu) << 8u) | (($0.z & 0xffu) << 16u) | (($0.w & 0xffu) << 24u))") cwua_uchar4 cwua_uchar4_pack(cwua_uint4 v);
-CWUA__INTRINSIC("vec4<u32>(extractBits($0, 0u, 8u), extractBits($0, 8u, 8u), extractBits($0, 16u, 8u), extractBits($0, 24u, 8u))") cwua_uint4 cwua_uchar4_unpack(cwua_uchar4 p);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("((($0 & 0xffu) << 0u) | (($1 & 0xffu) << 8u) | (($2 & 0xffu) << 16u) | (($3 & 0xffu) << 24u))") cw_uchar4 cw_uchar4_make(unsigned x, unsigned y, unsigned z, unsigned w);
+CW__INTRINSIC("((($0.x & 0xffu) << 0u) | (($0.y & 0xffu) << 8u) | (($0.z & 0xffu) << 16u) | (($0.w & 0xffu) << 24u))") cw_uchar4 cw_uchar4_pack(cw_uint4 v);
+CW__INTRINSIC("vec4<u32>(extractBits($0, 0u, 8u), extractBits($0, 8u, 8u), extractBits($0, 16u, 8u), extractBits($0, 24u, 8u))") cw_uint4 cw_uchar4_unpack(cw_uchar4 p);
 #else
-static inline cwua_uchar4 cwua_uchar4_make(unsigned x, unsigned y, unsigned z, unsigned w) { cwua_uchar4 r = {(unsigned char)x, (unsigned char)y, (unsigned char)z, (unsigned char)w}; return r; }
-static inline cwua_uchar4 cwua_uchar4_pack(cwua_uint4 v) { cwua_uchar4 r = {(unsigned char)v.x, (unsigned char)v.y, (unsigned char)v.z, (unsigned char)v.w}; return r; }
-static inline cwua_uint4 cwua_uchar4_unpack(cwua_uchar4 p) { cwua_uint4 r = {p.x, p.y, p.z, p.w}; return r; }
+static inline cw_uchar4 cw_uchar4_make(unsigned x, unsigned y, unsigned z, unsigned w) { cw_uchar4 r = {(unsigned char)x, (unsigned char)y, (unsigned char)z, (unsigned char)w}; return r; }
+static inline cw_uchar4 cw_uchar4_pack(cw_uint4 v) { cw_uchar4 r = {(unsigned char)v.x, (unsigned char)v.y, (unsigned char)v.z, (unsigned char)v.w}; return r; }
+static inline cw_uint4 cw_uchar4_unpack(cw_uchar4 p) { cw_uint4 r = {p.x, p.y, p.z, p.w}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("(((bitcast<u32>($0) & 0xffu) << 0u) | ((bitcast<u32>($1) & 0xffu) << 8u) | ((bitcast<u32>($2) & 0xffu) << 16u) | ((bitcast<u32>($3) & 0xffu) << 24u))") cwua_char4 cwua_char4_make(int x, int y, int z, int w);
-CWUA__INTRINSIC("(((bitcast<u32>($0.x) & 0xffu) << 0u) | ((bitcast<u32>($0.y) & 0xffu) << 8u) | ((bitcast<u32>($0.z) & 0xffu) << 16u) | ((bitcast<u32>($0.w) & 0xffu) << 24u))") cwua_char4 cwua_char4_pack(cwua_int4 v);
-CWUA__INTRINSIC("vec4<i32>(extractBits(bitcast<i32>($0), 0u, 8u), extractBits(bitcast<i32>($0), 8u, 8u), extractBits(bitcast<i32>($0), 16u, 8u), extractBits(bitcast<i32>($0), 24u, 8u))") cwua_int4 cwua_char4_unpack(cwua_char4 p);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("(((bitcast<u32>($0) & 0xffu) << 0u) | ((bitcast<u32>($1) & 0xffu) << 8u) | ((bitcast<u32>($2) & 0xffu) << 16u) | ((bitcast<u32>($3) & 0xffu) << 24u))") cw_char4 cw_char4_make(int x, int y, int z, int w);
+CW__INTRINSIC("(((bitcast<u32>($0.x) & 0xffu) << 0u) | ((bitcast<u32>($0.y) & 0xffu) << 8u) | ((bitcast<u32>($0.z) & 0xffu) << 16u) | ((bitcast<u32>($0.w) & 0xffu) << 24u))") cw_char4 cw_char4_pack(cw_int4 v);
+CW__INTRINSIC("vec4<i32>(extractBits(bitcast<i32>($0), 0u, 8u), extractBits(bitcast<i32>($0), 8u, 8u), extractBits(bitcast<i32>($0), 16u, 8u), extractBits(bitcast<i32>($0), 24u, 8u))") cw_int4 cw_char4_unpack(cw_char4 p);
 #else
-static inline cwua_char4 cwua_char4_make(int x, int y, int z, int w) { cwua_char4 r = {(signed char)x, (signed char)y, (signed char)z, (signed char)w}; return r; }
-static inline cwua_char4 cwua_char4_pack(cwua_int4 v) { cwua_char4 r = {(signed char)v.x, (signed char)v.y, (signed char)v.z, (signed char)v.w}; return r; }
-static inline cwua_int4 cwua_char4_unpack(cwua_char4 p) { cwua_int4 r = {p.x, p.y, p.z, p.w}; return r; }
+static inline cw_char4 cw_char4_make(int x, int y, int z, int w) { cw_char4 r = {(signed char)x, (signed char)y, (signed char)z, (signed char)w}; return r; }
+static inline cw_char4 cw_char4_pack(cw_int4 v) { cw_char4 r = {(signed char)v.x, (signed char)v.y, (signed char)v.z, (signed char)v.w}; return r; }
+static inline cw_int4 cw_char4_unpack(cw_char4 p) { cw_int4 r = {p.x, p.y, p.z, p.w}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("((($0 & 0xffffu) << 0u) | (($1 & 0xffffu) << 16u))") cwua_ushort2 cwua_ushort2_make(unsigned x, unsigned y);
-CWUA__INTRINSIC("((($0.x & 0xffffu) << 0u) | (($0.y & 0xffffu) << 16u))") cwua_ushort2 cwua_ushort2_pack(cwua_uint2 v);
-CWUA__INTRINSIC("vec2<u32>(extractBits($0, 0u, 16u), extractBits($0, 16u, 16u))") cwua_uint2 cwua_ushort2_unpack(cwua_ushort2 p);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("((($0 & 0xffffu) << 0u) | (($1 & 0xffffu) << 16u))") cw_ushort2 cw_ushort2_make(unsigned x, unsigned y);
+CW__INTRINSIC("((($0.x & 0xffffu) << 0u) | (($0.y & 0xffffu) << 16u))") cw_ushort2 cw_ushort2_pack(cw_uint2 v);
+CW__INTRINSIC("vec2<u32>(extractBits($0, 0u, 16u), extractBits($0, 16u, 16u))") cw_uint2 cw_ushort2_unpack(cw_ushort2 p);
 #else
-static inline cwua_ushort2 cwua_ushort2_make(unsigned x, unsigned y) { cwua_ushort2 r = {(unsigned short)x, (unsigned short)y}; return r; }
-static inline cwua_ushort2 cwua_ushort2_pack(cwua_uint2 v) { cwua_ushort2 r = {(unsigned short)v.x, (unsigned short)v.y}; return r; }
-static inline cwua_uint2 cwua_ushort2_unpack(cwua_ushort2 p) { cwua_uint2 r = {p.x, p.y}; return r; }
+static inline cw_ushort2 cw_ushort2_make(unsigned x, unsigned y) { cw_ushort2 r = {(unsigned short)x, (unsigned short)y}; return r; }
+static inline cw_ushort2 cw_ushort2_pack(cw_uint2 v) { cw_ushort2 r = {(unsigned short)v.x, (unsigned short)v.y}; return r; }
+static inline cw_uint2 cw_ushort2_unpack(cw_ushort2 p) { cw_uint2 r = {p.x, p.y}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("(((bitcast<u32>($0) & 0xffffu) << 0u) | ((bitcast<u32>($1) & 0xffffu) << 16u))") cwua_short2 cwua_short2_make(int x, int y);
-CWUA__INTRINSIC("(((bitcast<u32>($0.x) & 0xffffu) << 0u) | ((bitcast<u32>($0.y) & 0xffffu) << 16u))") cwua_short2 cwua_short2_pack(cwua_int2 v);
-CWUA__INTRINSIC("vec2<i32>(extractBits(bitcast<i32>($0), 0u, 16u), extractBits(bitcast<i32>($0), 16u, 16u))") cwua_int2 cwua_short2_unpack(cwua_short2 p);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("(((bitcast<u32>($0) & 0xffffu) << 0u) | ((bitcast<u32>($1) & 0xffffu) << 16u))") cw_short2 cw_short2_make(int x, int y);
+CW__INTRINSIC("(((bitcast<u32>($0.x) & 0xffffu) << 0u) | ((bitcast<u32>($0.y) & 0xffffu) << 16u))") cw_short2 cw_short2_pack(cw_int2 v);
+CW__INTRINSIC("vec2<i32>(extractBits(bitcast<i32>($0), 0u, 16u), extractBits(bitcast<i32>($0), 16u, 16u))") cw_int2 cw_short2_unpack(cw_short2 p);
 #else
-static inline cwua_short2 cwua_short2_make(int x, int y) { cwua_short2 r = {(short)x, (short)y}; return r; }
-static inline cwua_short2 cwua_short2_pack(cwua_int2 v) { cwua_short2 r = {(short)v.x, (short)v.y}; return r; }
-static inline cwua_int2 cwua_short2_unpack(cwua_short2 p) { cwua_int2 r = {p.x, p.y}; return r; }
+static inline cw_short2 cw_short2_make(int x, int y) { cw_short2 r = {(short)x, (short)y}; return r; }
+static inline cw_short2 cw_short2_pack(cw_int2 v) { cw_short2 r = {(short)v.x, (short)v.y}; return r; }
+static inline cw_int2 cw_short2_unpack(cw_short2 p) { cw_int2 r = {p.x, p.y}; return r; }
 #endif
 
 /* ------------------------------------------------------------- matrices */
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("mat2x2<f32>($0, $1)") cwua_float2x2 cwua_float2x2_make(cwua_float2 c0, cwua_float2 c1);
-CWUA__INTRINSIC("mat2x2<f32>(1.0f, 0.0f, 0.0f, 1.0f)") cwua_float2x2 cwua_float2x2_identity(void);
-CWUA__INTRINSIC("($0 * $1)") cwua_float2 cwua_float2x2_mul_float2(cwua_float2x2 m, cwua_float2 v);
-CWUA__INTRINSIC("($0 * $1)") cwua_float2x2 cwua_float2x2_mul(cwua_float2x2 a, cwua_float2x2 b);
-CWUA__INTRINSIC("transpose($0)") cwua_float2x2 cwua_float2x2_transpose(cwua_float2x2 m);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("mat2x2<f32>($0, $1)") cw_float2x2 cw_float2x2_make(cw_float2 c0, cw_float2 c1);
+CW__INTRINSIC("mat2x2<f32>(1.0f, 0.0f, 0.0f, 1.0f)") cw_float2x2 cw_float2x2_identity(void);
+CW__INTRINSIC("($0 * $1)") cw_float2 cw_float2x2_mul_float2(cw_float2x2 m, cw_float2 v);
+CW__INTRINSIC("($0 * $1)") cw_float2x2 cw_float2x2_mul(cw_float2x2 a, cw_float2x2 b);
+CW__INTRINSIC("transpose($0)") cw_float2x2 cw_float2x2_transpose(cw_float2x2 m);
 #else
-static inline cwua_float2x2 cwua_float2x2_make(cwua_float2 c0, cwua_float2 c1) { cwua_float2x2 m = {{c0, c1}}; return m; }
-static inline cwua_float2x2 cwua_float2x2_identity(void) { cwua_float2x2 m = {{{1.0f, 0.0f}, {0.0f, 1.0f}}}; return m; }
-static inline cwua_float2 cwua_float2x2_mul_float2(cwua_float2x2 m, cwua_float2 v) { cwua_float2 r = {m.c[0].x * v.x + m.c[1].x * v.y, m.c[0].y * v.x + m.c[1].y * v.y}; return r; }
-static inline cwua_float2x2 cwua_float2x2_mul(cwua_float2x2 a, cwua_float2x2 b) { cwua_float2x2 r; r.c[0] = cwua_float2x2_mul_float2(a, b.c[0]); r.c[1] = cwua_float2x2_mul_float2(a, b.c[1]); return r; }
-static inline cwua_float2x2 cwua_float2x2_transpose(cwua_float2x2 m) { cwua_float2x2 r = {{{m.c[0].x, m.c[1].x}, {m.c[0].y, m.c[1].y}}}; return r; }
+static inline cw_float2x2 cw_float2x2_make(cw_float2 c0, cw_float2 c1) { cw_float2x2 m = {{c0, c1}}; return m; }
+static inline cw_float2x2 cw_float2x2_identity(void) { cw_float2x2 m = {{{1.0f, 0.0f}, {0.0f, 1.0f}}}; return m; }
+static inline cw_float2 cw_float2x2_mul_float2(cw_float2x2 m, cw_float2 v) { cw_float2 r = {m.c[0].x * v.x + m.c[1].x * v.y, m.c[0].y * v.x + m.c[1].y * v.y}; return r; }
+static inline cw_float2x2 cw_float2x2_mul(cw_float2x2 a, cw_float2x2 b) { cw_float2x2 r; r.c[0] = cw_float2x2_mul_float2(a, b.c[0]); r.c[1] = cw_float2x2_mul_float2(a, b.c[1]); return r; }
+static inline cw_float2x2 cw_float2x2_transpose(cw_float2x2 m) { cw_float2x2 r = {{{m.c[0].x, m.c[1].x}, {m.c[0].y, m.c[1].y}}}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("mat3x3<f32>($0, $1, $2)") cwua_float3x3 cwua_float3x3_make(cwua_float3 c0, cwua_float3 c1, cwua_float3 c2);
-CWUA__INTRINSIC("mat3x3<f32>(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f)") cwua_float3x3 cwua_float3x3_identity(void);
-CWUA__INTRINSIC("($0 * $1)") cwua_float3 cwua_float3x3_mul_float3(cwua_float3x3 m, cwua_float3 v);
-CWUA__INTRINSIC("($0 * $1)") cwua_float3x3 cwua_float3x3_mul(cwua_float3x3 a, cwua_float3x3 b);
-CWUA__INTRINSIC("transpose($0)") cwua_float3x3 cwua_float3x3_transpose(cwua_float3x3 m);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("mat3x3<f32>($0, $1, $2)") cw_float3x3 cw_float3x3_make(cw_float3 c0, cw_float3 c1, cw_float3 c2);
+CW__INTRINSIC("mat3x3<f32>(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f)") cw_float3x3 cw_float3x3_identity(void);
+CW__INTRINSIC("($0 * $1)") cw_float3 cw_float3x3_mul_float3(cw_float3x3 m, cw_float3 v);
+CW__INTRINSIC("($0 * $1)") cw_float3x3 cw_float3x3_mul(cw_float3x3 a, cw_float3x3 b);
+CW__INTRINSIC("transpose($0)") cw_float3x3 cw_float3x3_transpose(cw_float3x3 m);
 #else
-static inline cwua_float3x3 cwua_float3x3_make(cwua_float3 c0, cwua_float3 c1, cwua_float3 c2) { cwua_float3x3 m = {{c0, c1, c2}}; return m; }
-static inline cwua_float3x3 cwua_float3x3_identity(void) { cwua_float3x3 m = {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}}; return m; }
-static inline cwua_float3 cwua_float3x3_mul_float3(cwua_float3x3 m, cwua_float3 v) { cwua_float3 r = {m.c[0].x * v.x + m.c[1].x * v.y + m.c[2].x * v.z, m.c[0].y * v.x + m.c[1].y * v.y + m.c[2].y * v.z, m.c[0].z * v.x + m.c[1].z * v.y + m.c[2].z * v.z}; return r; }
-static inline cwua_float3x3 cwua_float3x3_mul(cwua_float3x3 a, cwua_float3x3 b) { cwua_float3x3 r; r.c[0] = cwua_float3x3_mul_float3(a, b.c[0]); r.c[1] = cwua_float3x3_mul_float3(a, b.c[1]); r.c[2] = cwua_float3x3_mul_float3(a, b.c[2]); return r; }
-static inline cwua_float3x3 cwua_float3x3_transpose(cwua_float3x3 m) { cwua_float3x3 r = {{{m.c[0].x, m.c[1].x, m.c[2].x}, {m.c[0].y, m.c[1].y, m.c[2].y}, {m.c[0].z, m.c[1].z, m.c[2].z}}}; return r; }
+static inline cw_float3x3 cw_float3x3_make(cw_float3 c0, cw_float3 c1, cw_float3 c2) { cw_float3x3 m = {{c0, c1, c2}}; return m; }
+static inline cw_float3x3 cw_float3x3_identity(void) { cw_float3x3 m = {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}}; return m; }
+static inline cw_float3 cw_float3x3_mul_float3(cw_float3x3 m, cw_float3 v) { cw_float3 r = {m.c[0].x * v.x + m.c[1].x * v.y + m.c[2].x * v.z, m.c[0].y * v.x + m.c[1].y * v.y + m.c[2].y * v.z, m.c[0].z * v.x + m.c[1].z * v.y + m.c[2].z * v.z}; return r; }
+static inline cw_float3x3 cw_float3x3_mul(cw_float3x3 a, cw_float3x3 b) { cw_float3x3 r; r.c[0] = cw_float3x3_mul_float3(a, b.c[0]); r.c[1] = cw_float3x3_mul_float3(a, b.c[1]); r.c[2] = cw_float3x3_mul_float3(a, b.c[2]); return r; }
+static inline cw_float3x3 cw_float3x3_transpose(cw_float3x3 m) { cw_float3x3 r = {{{m.c[0].x, m.c[1].x, m.c[2].x}, {m.c[0].y, m.c[1].y, m.c[2].y}, {m.c[0].z, m.c[1].z, m.c[2].z}}}; return r; }
 #endif
-#ifdef __CWUA_DEVICE__
-CWUA__INTRINSIC("mat4x4<f32>($0, $1, $2, $3)") cwua_float4x4 cwua_float4x4_make(cwua_float4 c0, cwua_float4 c1, cwua_float4 c2, cwua_float4 c3);
-CWUA__INTRINSIC("mat4x4<f32>(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f)") cwua_float4x4 cwua_float4x4_identity(void);
-CWUA__INTRINSIC("($0 * $1)") cwua_float4 cwua_float4x4_mul_float4(cwua_float4x4 m, cwua_float4 v);
-CWUA__INTRINSIC("($0 * $1)") cwua_float4x4 cwua_float4x4_mul(cwua_float4x4 a, cwua_float4x4 b);
-CWUA__INTRINSIC("transpose($0)") cwua_float4x4 cwua_float4x4_transpose(cwua_float4x4 m);
+#ifdef __CW_DEVICE__
+CW__INTRINSIC("mat4x4<f32>($0, $1, $2, $3)") cw_float4x4 cw_float4x4_make(cw_float4 c0, cw_float4 c1, cw_float4 c2, cw_float4 c3);
+CW__INTRINSIC("mat4x4<f32>(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f)") cw_float4x4 cw_float4x4_identity(void);
+CW__INTRINSIC("($0 * $1)") cw_float4 cw_float4x4_mul_float4(cw_float4x4 m, cw_float4 v);
+CW__INTRINSIC("($0 * $1)") cw_float4x4 cw_float4x4_mul(cw_float4x4 a, cw_float4x4 b);
+CW__INTRINSIC("transpose($0)") cw_float4x4 cw_float4x4_transpose(cw_float4x4 m);
 #else
-static inline cwua_float4x4 cwua_float4x4_make(cwua_float4 c0, cwua_float4 c1, cwua_float4 c2, cwua_float4 c3) { cwua_float4x4 m = {{c0, c1, c2, c3}}; return m; }
-static inline cwua_float4x4 cwua_float4x4_identity(void) { cwua_float4x4 m = {{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}}}; return m; }
-static inline cwua_float4 cwua_float4x4_mul_float4(cwua_float4x4 m, cwua_float4 v) { cwua_float4 r = {m.c[0].x * v.x + m.c[1].x * v.y + m.c[2].x * v.z + m.c[3].x * v.w, m.c[0].y * v.x + m.c[1].y * v.y + m.c[2].y * v.z + m.c[3].y * v.w, m.c[0].z * v.x + m.c[1].z * v.y + m.c[2].z * v.z + m.c[3].z * v.w, m.c[0].w * v.x + m.c[1].w * v.y + m.c[2].w * v.z + m.c[3].w * v.w}; return r; }
-static inline cwua_float4x4 cwua_float4x4_mul(cwua_float4x4 a, cwua_float4x4 b) { cwua_float4x4 r; r.c[0] = cwua_float4x4_mul_float4(a, b.c[0]); r.c[1] = cwua_float4x4_mul_float4(a, b.c[1]); r.c[2] = cwua_float4x4_mul_float4(a, b.c[2]); r.c[3] = cwua_float4x4_mul_float4(a, b.c[3]); return r; }
-static inline cwua_float4x4 cwua_float4x4_transpose(cwua_float4x4 m) { cwua_float4x4 r = {{{m.c[0].x, m.c[1].x, m.c[2].x, m.c[3].x}, {m.c[0].y, m.c[1].y, m.c[2].y, m.c[3].y}, {m.c[0].z, m.c[1].z, m.c[2].z, m.c[3].z}, {m.c[0].w, m.c[1].w, m.c[2].w, m.c[3].w}}}; return r; }
+static inline cw_float4x4 cw_float4x4_make(cw_float4 c0, cw_float4 c1, cw_float4 c2, cw_float4 c3) { cw_float4x4 m = {{c0, c1, c2, c3}}; return m; }
+static inline cw_float4x4 cw_float4x4_identity(void) { cw_float4x4 m = {{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}}}; return m; }
+static inline cw_float4 cw_float4x4_mul_float4(cw_float4x4 m, cw_float4 v) { cw_float4 r = {m.c[0].x * v.x + m.c[1].x * v.y + m.c[2].x * v.z + m.c[3].x * v.w, m.c[0].y * v.x + m.c[1].y * v.y + m.c[2].y * v.z + m.c[3].y * v.w, m.c[0].z * v.x + m.c[1].z * v.y + m.c[2].z * v.z + m.c[3].z * v.w, m.c[0].w * v.x + m.c[1].w * v.y + m.c[2].w * v.z + m.c[3].w * v.w}; return r; }
+static inline cw_float4x4 cw_float4x4_mul(cw_float4x4 a, cw_float4x4 b) { cw_float4x4 r; r.c[0] = cw_float4x4_mul_float4(a, b.c[0]); r.c[1] = cw_float4x4_mul_float4(a, b.c[1]); r.c[2] = cw_float4x4_mul_float4(a, b.c[2]); r.c[3] = cw_float4x4_mul_float4(a, b.c[3]); return r; }
+static inline cw_float4x4 cw_float4x4_transpose(cw_float4x4 m) { cw_float4x4 r = {{{m.c[0].x, m.c[1].x, m.c[2].x, m.c[3].x}, {m.c[0].y, m.c[1].y, m.c[2].y, m.c[3].y}, {m.c[0].z, m.c[1].z, m.c[2].z, m.c[3].z}, {m.c[0].w, m.c[1].w, m.c[2].w, m.c[3].w}}}; return r; }
 #endif
 
 /* ------------------------------------------------------------- generic forms */
-#if defined(CWUA_HAVE_FLOAT16)
-#  define CWUA__GH(op, n) , cwua_half##n: cwua_half##n##_##op
+#if defined(CW_HAVE_FLOAT16)
+#  define CW__GH(op, n) , cw_half##n: cw_half##n##_##op
 #else
-#  define CWUA__GH(op, n)
+#  define CW__GH(op, n)
 #endif
-#define cwua_add(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_add, cwua_float3: cwua_float3_add, cwua_float4: cwua_float4_add, cwua_int2: cwua_int2_add, cwua_int3: cwua_int3_add, cwua_int4: cwua_int4_add, cwua_uint2: cwua_uint2_add, cwua_uint3: cwua_uint3_add, cwua_uint4: cwua_uint4_add CWUA__GH(add, 2) CWUA__GH(add, 3) CWUA__GH(add, 4))(__VA_ARGS__)
-#define cwua_sub(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_sub, cwua_float3: cwua_float3_sub, cwua_float4: cwua_float4_sub, cwua_int2: cwua_int2_sub, cwua_int3: cwua_int3_sub, cwua_int4: cwua_int4_sub, cwua_uint2: cwua_uint2_sub, cwua_uint3: cwua_uint3_sub, cwua_uint4: cwua_uint4_sub CWUA__GH(sub, 2) CWUA__GH(sub, 3) CWUA__GH(sub, 4))(__VA_ARGS__)
-#define cwua_div(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_div, cwua_float3: cwua_float3_div, cwua_float4: cwua_float4_div, cwua_int2: cwua_int2_div, cwua_int3: cwua_int3_div, cwua_int4: cwua_int4_div, cwua_uint2: cwua_uint2_div, cwua_uint3: cwua_uint3_div, cwua_uint4: cwua_uint4_div CWUA__GH(div, 2) CWUA__GH(div, 3) CWUA__GH(div, 4))(__VA_ARGS__)
-#define cwua_scale(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_scale, cwua_float3: cwua_float3_scale, cwua_float4: cwua_float4_scale, cwua_int2: cwua_int2_scale, cwua_int3: cwua_int3_scale, cwua_int4: cwua_int4_scale, cwua_uint2: cwua_uint2_scale, cwua_uint3: cwua_uint3_scale, cwua_uint4: cwua_uint4_scale CWUA__GH(scale, 2) CWUA__GH(scale, 3) CWUA__GH(scale, 4))(__VA_ARGS__)
-#define cwua_dot(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_dot, cwua_float3: cwua_float3_dot, cwua_float4: cwua_float4_dot, cwua_int2: cwua_int2_dot, cwua_int3: cwua_int3_dot, cwua_int4: cwua_int4_dot, cwua_uint2: cwua_uint2_dot, cwua_uint3: cwua_uint3_dot, cwua_uint4: cwua_uint4_dot CWUA__GH(dot, 2) CWUA__GH(dot, 3) CWUA__GH(dot, 4))(__VA_ARGS__)
-#define cwua_min(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_min, cwua_float3: cwua_float3_min, cwua_float4: cwua_float4_min, cwua_int2: cwua_int2_min, cwua_int3: cwua_int3_min, cwua_int4: cwua_int4_min, cwua_uint2: cwua_uint2_min, cwua_uint3: cwua_uint3_min, cwua_uint4: cwua_uint4_min CWUA__GH(min, 2) CWUA__GH(min, 3) CWUA__GH(min, 4))(__VA_ARGS__)
-#define cwua_max(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_max, cwua_float3: cwua_float3_max, cwua_float4: cwua_float4_max, cwua_int2: cwua_int2_max, cwua_int3: cwua_int3_max, cwua_int4: cwua_int4_max, cwua_uint2: cwua_uint2_max, cwua_uint3: cwua_uint3_max, cwua_uint4: cwua_uint4_max CWUA__GH(max, 2) CWUA__GH(max, 3) CWUA__GH(max, 4))(__VA_ARGS__)
-#define cwua_clamp(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_clamp, cwua_float3: cwua_float3_clamp, cwua_float4: cwua_float4_clamp, cwua_int2: cwua_int2_clamp, cwua_int3: cwua_int3_clamp, cwua_int4: cwua_int4_clamp, cwua_uint2: cwua_uint2_clamp, cwua_uint3: cwua_uint3_clamp, cwua_uint4: cwua_uint4_clamp CWUA__GH(clamp, 2) CWUA__GH(clamp, 3) CWUA__GH(clamp, 4))(__VA_ARGS__)
-#define cwua_neg(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_neg, cwua_float3: cwua_float3_neg, cwua_float4: cwua_float4_neg, cwua_int2: cwua_int2_neg, cwua_int3: cwua_int3_neg, cwua_int4: cwua_int4_neg CWUA__GH(neg, 2) CWUA__GH(neg, 3) CWUA__GH(neg, 4))(__VA_ARGS__)
-#define cwua_abs(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_abs, cwua_float3: cwua_float3_abs, cwua_float4: cwua_float4_abs, cwua_int2: cwua_int2_abs, cwua_int3: cwua_int3_abs, cwua_int4: cwua_int4_abs CWUA__GH(abs, 2) CWUA__GH(abs, 3) CWUA__GH(abs, 4))(__VA_ARGS__)
-#define cwua_length(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_length, cwua_float3: cwua_float3_length, cwua_float4: cwua_float4_length CWUA__GH(length, 2) CWUA__GH(length, 3) CWUA__GH(length, 4))(__VA_ARGS__)
-#define cwua_normalize(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_normalize, cwua_float3: cwua_float3_normalize, cwua_float4: cwua_float4_normalize CWUA__GH(normalize, 2) CWUA__GH(normalize, 3) CWUA__GH(normalize, 4))(__VA_ARGS__)
-#define cwua_lerp(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_lerp, cwua_float3: cwua_float3_lerp, cwua_float4: cwua_float4_lerp CWUA__GH(lerp, 2) CWUA__GH(lerp, 3) CWUA__GH(lerp, 4))(__VA_ARGS__)
-#define cwua_cross(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float3: cwua_float3_cross CWUA__GH(cross, 3))(__VA_ARGS__)
-#define cwua_mul(...) _Generic(CWUA__FIRST(__VA_ARGS__, 0), cwua_float2: cwua_float2_mul, cwua_float3: cwua_float3_mul, cwua_float4: cwua_float4_mul, cwua_int2: cwua_int2_mul, cwua_int3: cwua_int3_mul, cwua_int4: cwua_int4_mul, cwua_uint2: cwua_uint2_mul, cwua_uint3: cwua_uint3_mul, cwua_uint4: cwua_uint4_mul CWUA__GH(mul, 2) CWUA__GH(mul, 3) CWUA__GH(mul, 4), cwua_float2x2: _Generic(CWUA__SECOND(__VA_ARGS__, 0, 0), cwua_float2: cwua_float2x2_mul_float2, default: cwua_float2x2_mul), cwua_float3x3: _Generic(CWUA__SECOND(__VA_ARGS__, 0, 0), cwua_float3: cwua_float3x3_mul_float3, default: cwua_float3x3_mul), cwua_float4x4: _Generic(CWUA__SECOND(__VA_ARGS__, 0, 0), cwua_float4: cwua_float4x4_mul_float4, default: cwua_float4x4_mul))(__VA_ARGS__)
-#define cwua_transpose(m) _Generic((m), cwua_float2x2: cwua_float2x2_transpose, cwua_float3x3: cwua_float3x3_transpose, cwua_float4x4: cwua_float4x4_transpose)(m)
-#define CWUA__FIRST(a, ...) (a)
-#define CWUA__SECOND(a, b, ...) (b)
+#define cw_add(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_add, cw_float3: cw_float3_add, cw_float4: cw_float4_add, cw_int2: cw_int2_add, cw_int3: cw_int3_add, cw_int4: cw_int4_add, cw_uint2: cw_uint2_add, cw_uint3: cw_uint3_add, cw_uint4: cw_uint4_add CW__GH(add, 2) CW__GH(add, 3) CW__GH(add, 4))(__VA_ARGS__)
+#define cw_sub(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_sub, cw_float3: cw_float3_sub, cw_float4: cw_float4_sub, cw_int2: cw_int2_sub, cw_int3: cw_int3_sub, cw_int4: cw_int4_sub, cw_uint2: cw_uint2_sub, cw_uint3: cw_uint3_sub, cw_uint4: cw_uint4_sub CW__GH(sub, 2) CW__GH(sub, 3) CW__GH(sub, 4))(__VA_ARGS__)
+#define cw_div(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_div, cw_float3: cw_float3_div, cw_float4: cw_float4_div, cw_int2: cw_int2_div, cw_int3: cw_int3_div, cw_int4: cw_int4_div, cw_uint2: cw_uint2_div, cw_uint3: cw_uint3_div, cw_uint4: cw_uint4_div CW__GH(div, 2) CW__GH(div, 3) CW__GH(div, 4))(__VA_ARGS__)
+#define cw_scale(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_scale, cw_float3: cw_float3_scale, cw_float4: cw_float4_scale, cw_int2: cw_int2_scale, cw_int3: cw_int3_scale, cw_int4: cw_int4_scale, cw_uint2: cw_uint2_scale, cw_uint3: cw_uint3_scale, cw_uint4: cw_uint4_scale CW__GH(scale, 2) CW__GH(scale, 3) CW__GH(scale, 4))(__VA_ARGS__)
+#define cw_dot(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_dot, cw_float3: cw_float3_dot, cw_float4: cw_float4_dot, cw_int2: cw_int2_dot, cw_int3: cw_int3_dot, cw_int4: cw_int4_dot, cw_uint2: cw_uint2_dot, cw_uint3: cw_uint3_dot, cw_uint4: cw_uint4_dot CW__GH(dot, 2) CW__GH(dot, 3) CW__GH(dot, 4))(__VA_ARGS__)
+#define cw_min(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_min, cw_float3: cw_float3_min, cw_float4: cw_float4_min, cw_int2: cw_int2_min, cw_int3: cw_int3_min, cw_int4: cw_int4_min, cw_uint2: cw_uint2_min, cw_uint3: cw_uint3_min, cw_uint4: cw_uint4_min CW__GH(min, 2) CW__GH(min, 3) CW__GH(min, 4))(__VA_ARGS__)
+#define cw_max(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_max, cw_float3: cw_float3_max, cw_float4: cw_float4_max, cw_int2: cw_int2_max, cw_int3: cw_int3_max, cw_int4: cw_int4_max, cw_uint2: cw_uint2_max, cw_uint3: cw_uint3_max, cw_uint4: cw_uint4_max CW__GH(max, 2) CW__GH(max, 3) CW__GH(max, 4))(__VA_ARGS__)
+#define cw_clamp(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_clamp, cw_float3: cw_float3_clamp, cw_float4: cw_float4_clamp, cw_int2: cw_int2_clamp, cw_int3: cw_int3_clamp, cw_int4: cw_int4_clamp, cw_uint2: cw_uint2_clamp, cw_uint3: cw_uint3_clamp, cw_uint4: cw_uint4_clamp CW__GH(clamp, 2) CW__GH(clamp, 3) CW__GH(clamp, 4))(__VA_ARGS__)
+#define cw_neg(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_neg, cw_float3: cw_float3_neg, cw_float4: cw_float4_neg, cw_int2: cw_int2_neg, cw_int3: cw_int3_neg, cw_int4: cw_int4_neg CW__GH(neg, 2) CW__GH(neg, 3) CW__GH(neg, 4))(__VA_ARGS__)
+#define cw_abs(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_abs, cw_float3: cw_float3_abs, cw_float4: cw_float4_abs, cw_int2: cw_int2_abs, cw_int3: cw_int3_abs, cw_int4: cw_int4_abs CW__GH(abs, 2) CW__GH(abs, 3) CW__GH(abs, 4))(__VA_ARGS__)
+#define cw_length(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_length, cw_float3: cw_float3_length, cw_float4: cw_float4_length CW__GH(length, 2) CW__GH(length, 3) CW__GH(length, 4))(__VA_ARGS__)
+#define cw_normalize(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_normalize, cw_float3: cw_float3_normalize, cw_float4: cw_float4_normalize CW__GH(normalize, 2) CW__GH(normalize, 3) CW__GH(normalize, 4))(__VA_ARGS__)
+#define cw_lerp(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_lerp, cw_float3: cw_float3_lerp, cw_float4: cw_float4_lerp CW__GH(lerp, 2) CW__GH(lerp, 3) CW__GH(lerp, 4))(__VA_ARGS__)
+#define cw_cross(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float3: cw_float3_cross CW__GH(cross, 3))(__VA_ARGS__)
+#define cw_mul(...) _Generic(CW__FIRST(__VA_ARGS__, 0), cw_float2: cw_float2_mul, cw_float3: cw_float3_mul, cw_float4: cw_float4_mul, cw_int2: cw_int2_mul, cw_int3: cw_int3_mul, cw_int4: cw_int4_mul, cw_uint2: cw_uint2_mul, cw_uint3: cw_uint3_mul, cw_uint4: cw_uint4_mul CW__GH(mul, 2) CW__GH(mul, 3) CW__GH(mul, 4), cw_float2x2: _Generic(CW__SECOND(__VA_ARGS__, 0, 0), cw_float2: cw_float2x2_mul_float2, default: cw_float2x2_mul), cw_float3x3: _Generic(CW__SECOND(__VA_ARGS__, 0, 0), cw_float3: cw_float3x3_mul_float3, default: cw_float3x3_mul), cw_float4x4: _Generic(CW__SECOND(__VA_ARGS__, 0, 0), cw_float4: cw_float4x4_mul_float4, default: cw_float4x4_mul))(__VA_ARGS__)
+#define cw_transpose(m) _Generic((m), cw_float2x2: cw_float2x2_transpose, cw_float3x3: cw_float3x3_transpose, cw_float4x4: cw_float4x4_transpose)(m)
+#define CW__FIRST(a, ...) (a)
+#define CW__SECOND(a, b, ...) (b)
 
-#endif /* CWUA_VEC_H */
+#endif /* CW_VEC_H */

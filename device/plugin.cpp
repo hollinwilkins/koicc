@@ -1,6 +1,6 @@
 // plugin.cpp - cwua-device as a Clang plugin (development form).
 //
-//   clang-21 -fsyntax-only -D__CWUA_DEVICE__ -fplugin=cwua-plugin.so
+//   clang-21 -fsyntax-only -D__CW_DEVICE__ -fplugin=cwua-plugin.so
 //     -Xclang -plugin-arg-cwua -Xclang out=foo.stub.c foo.c
 #include "cwua_device.h"
 #include "clang/Frontend/FrontendAction.h"

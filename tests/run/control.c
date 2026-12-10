@@ -81,9 +81,9 @@ __host__ __device__ static int do_once(int x) {
   return x;
 }
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void control(int *out, unsigned *uout, int n) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i >= n) return;
   out[8 * i + 0] = sw(i);
   out[8 * i + 1] = sw(-i);
@@ -100,14 +100,14 @@ int main(void) {
   enum { N = 100 };
   static int out[8 * N];
   static unsigned uout[N];
-  OK(cwua_init_default(NULL));
+  OK(cw_init_default(NULL));
   int *d;
   unsigned *du;
-  OK(cwua_malloc((void **)&d, sizeof out));
-  OK(cwua_malloc((void **)&du, sizeof uout));
-  OK(cwua_launch(control, cwua_dim3_make((N + 63) / 64, 1, 1), d, du, N));
-  OK(cwua_memcpy(out, d, sizeof out));
-  OK(cwua_memcpy(uout, du, sizeof uout));
+  OK(cw_malloc((void **)&d, sizeof out));
+  OK(cw_malloc((void **)&du, sizeof uout));
+  OK(cw_launch(control, cw_dim3_make((N + 63) / 64, 1, 1), d, du, N));
+  OK(cw_memcpy(out, d, sizeof out));
+  OK(cw_memcpy(uout, du, sizeof uout));
   for (int i = 0; i < N; ++i) {
     CHECK(out[8 * i + 0] == sw(i));
     CHECK(out[8 * i + 1] == sw(-i));

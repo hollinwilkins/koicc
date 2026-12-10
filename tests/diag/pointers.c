@@ -8,7 +8,7 @@ __workgroup__ float wg_floats[8];
 __device__ static int takes(const int *p) { return *p; }
 __device__ int *ret_ptr(int *p) { return p; }                   // expected-error {{pointers cannot be stored in arrays, structs or returned}}
 
-__compute__ cwua_workgroup_size(1, 1, 1)
+__compute__ cw_workgroup_size(1, 1, 1)
 void k_bad(int *buf, float *fb, S *sb, unsigned char *bytes, short *halfs, _Atomic int *at,
            _Atomic unsigned char *abytes, int *other) {
   int local[4] = {0};
@@ -32,9 +32,9 @@ void k_bad(int *buf, float *fb, S *sb, unsigned char *bytes, short *halfs, _Atom
   int d = (int)(buf < other);                                    // expected-error {{must point into the same array or buffer}}
   int e = (int)(p == 0);                                         // expected-error {{null pointers are not supported}}
   int *g = x ? buf : other;                                      // expected-error {{both pointers of '?:' must point into the same array}}
-  ptrdiff_t pd = q - p;                                          // expected-error {{'ptrdiff_t' is 64-bit on this host, which device code does not support; use 'cwua_ptrdiff'}}
-  size_t sz = 4;                                                 // expected-error 2 {{use 'cwua_size'}}
-  cwua_ptrdiff ok_pd = q - p;
+  ptrdiff_t pd = q - p;                                          // expected-error {{'ptrdiff_t' is 64-bit on this host, which device code does not support; use 'cw_ptrdiff'}}
+  size_t sz = 4;                                                 // expected-error 2 {{use 'cw_size'}}
+  cw_ptrdiff ok_pd = q - p;
   buf[0] = c + x + d + e + (int)(q - p) + (int)*f + *field + (int)arr[0] + *g + ok_pd;
   (void)pd;
   (void)sz;

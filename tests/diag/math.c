@@ -15,7 +15,7 @@ __device__ float ok(float x, float y) {
          coshf(x) + tanhf(x) + asinhf(x) + acoshf(x) + atanhf(x) + expf(x) + exp2f(x) + logf(x) + log2f(x) +
          powf(x, y) + expm1f(x) + log10f(x) + log1pf(x) + cbrtf(x) + hypotf(x, y) + erff(x) + erfcf(x) +
          tgammaf(x) + lgammaf(x) + roundf(x) + fmodf(x, y) + remainderf(x, y) + nextafterf(x, y) + fdimf(x, y) +
-         s + c + cwua_safe_sinf(x) + cwua_safe_divf(x, y);
+         s + c + cw_safe_sinf(x) + cw_safe_divf(x, y);
 }
 __device__ int classify(float x) {
   return isnan(x) + isinf(x) + isfinite(x) + isnormal(x) + (signbit(x) != 0);

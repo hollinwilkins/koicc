@@ -1,9 +1,9 @@
 #include "blur.h"
 #include "mathlib.h"
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void blur(float *out, const float *in, int n, int r, float amount) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i >= n) return;
   out[i] = lerp(in[i], window_sum(in, n, i, r) / (float)(2 * r + 1), amount);
 }

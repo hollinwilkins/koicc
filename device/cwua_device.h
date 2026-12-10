@@ -1,7 +1,7 @@
 // cwua_device.h - shared declarations for the CWUA device compiler.
 //
 // The device compiler runs as a Clang frontend action over a whole C
-// translation unit (with __CWUA_DEVICE__ defined). It
+// translation unit (with __CW_DEVICE__ defined). It
 //   - checks the host/device rules,
 //   - translates device functions and kernels to WGSL,
 //   - validates each kernel whose call graph is complete in the file with
@@ -41,10 +41,10 @@ inline bool onDevice(Kind K) { return K != KHost; }
 inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFragment; }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
-// Must match enum cwua__flags in include/cwua/internal.h.
+// Must match enum cw__flags in include/cwua/internal.h.
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8 };
 
-// Must match enum cwua__param_kind and cwua__param_flags in cwua/internal.h.
+// Must match enum cw__param_kind and cw__param_flags in cwua/internal.h.
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16 };
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2 };
@@ -54,7 +54,7 @@ struct AttrInfo {
   unsigned Offset = 0, Location = 0;
 };
 
-// One kernel parameter as described to the runtime (cwua__param).
+// One kernel parameter as described to the runtime (cw__param).
 struct ParamInfo {
   std::string Name;
   unsigned Kind = PScalar;
@@ -80,7 +80,7 @@ struct KernelInfo {
   const clang::FunctionDecl *FD = nullptr;
 };
 
-// A named piece of module-scope WGSL (cwua__item).
+// A named piece of module-scope WGSL (cw__item).
 struct Item {
   std::string Name, Deps, Wgsl;
   unsigned Flags = 0;

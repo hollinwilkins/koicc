@@ -4,9 +4,9 @@
 #include <stdio.h>
 #include <time.h>
 
-__compute__ cwua_workgroup_size(64, 1, 1)
+__compute__ cw_workgroup_size(64, 1, 1)
 void inc(float *p, int n) {
-  int i = cwua_global_id.x;
+  int i = cw_global_id.x;
   if (i < n) p[i] = p[i] + 1.0f;
 }
 
@@ -20,20 +20,20 @@ int main(void) {
   enum { N = 1024, ITERS = 2000 };
   static float h[N];
   float *d;
-  if (cwua_init_default(NULL) || cwua_malloc((void **)&d, sizeof h)) return 1;
-  cwua_memcpy(d, h, sizeof h);
-  cwua_launch(inc, cwua_dim3_make(N / 64, 1, 1), d, N); /* warm up: pipeline */
-  cwua_device_synchronize();
+  if (cw_init_default(NULL) || cw_malloc((void **)&d, sizeof h)) return 1;
+  cw_memcpy(d, h, sizeof h);
+  cw_launch(inc, cw_dim3_make(N / 64, 1, 1), d, N); /* warm up: pipeline */
+  cw_device_synchronize();
 
   double t0 = now_us();
-  for (int i = 0; i < ITERS; ++i) cwua_launch(inc, cwua_dim3_make(N / 64, 1, 1), d, N);
+  for (int i = 0; i < ITERS; ++i) cw_launch(inc, cw_dim3_make(N / 64, 1, 1), d, N);
   double t1 = now_us();
-  cwua_device_synchronize();
+  cw_device_synchronize();
   double t2 = now_us();
   for (int i = 0; i < ITERS / 4; ++i) {
-    cwua_memcpy(d, h, sizeof h);
-    cwua_launch(inc, cwua_dim3_make(N / 64, 1, 1), d, N);
-    cwua_memcpy(h, d, sizeof h);
+    cw_memcpy(d, h, sizeof h);
+    cw_launch(inc, cw_dim3_make(N / 64, 1, 1), d, N);
+    cw_memcpy(h, d, sizeof h);
   }
   double t3 = now_us();
   printf("launch (queued):           %6.1f us\n", (t1 - t0) / ITERS);
