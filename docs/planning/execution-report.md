@@ -1028,3 +1028,31 @@ The second of feature set 2's three pull requests.
 - `__koiv_task__`, `__koiv_mesh__`, `__koiv_payload__`, `koiv_mesh_output`, `koiv_set_mesh_outputs`, `koiv_emit_mesh_tasks`, `koiv_draw_mesh` and `koiv_draw_mesh_tasks`.
 - Tests: `test_vkgraphics_mesh` (two mesh workgroups, then two task workgroups with payloads) on the RTX 2080 and lavapipe; compile errors in `tests/errors/backendapis_vulkan.c`.
 
+## M23: Cooperative matrices
+
+The last of feature set 2's three pull requests, which completes M23's features.
+
+### Decisions
+
+- **One C type per element, shape and use** (Claude): `koiv_coopmat_<elem>_<rows>x<cols>_<use>` for f16, f32, i8, u8, i32 and u32, 8, 16 and 32 rows and columns, and uses a, b and acc, as opaque structs that are GLSL's `coopmat<...>` in device code. The device pass checks that a multiply's shapes and uses fit.
+- **Built-ins name the matrix written first** (Claude): `koiv_coopmat_fill(m, x)`, `koiv_coopmat_load(m, p, stride, layout)`, `koiv_coopmat_store(m, p, stride, layout)` and `koiv_coopmat_mul_add(d, a, b, c)`, since C can't return a value whose type depends on the arguments without a 162-way `_Generic`. Pointers are device memory (as `buffer_reference` arrays, 16-byte aligned) or `__workgroup__` arrays; the layout is a constant.
+- **The shape check at launch** (Claude): each multiply leaves a `// koi-coopmat: M,N,K,A,B,C,R` line in the GLSL, and the runtime checks the assembled module against the device's subgroup-scope shapes before compiling it, so device functions are covered and the kernel ABI is unchanged.
+- **No shape both test devices share** (found): the RTX 2080 has 16x16x16, 16x8x16 and 16x8x8 for f16 (with f16 or f32 accumulators) and 16x16x32 and 16x8x32 for 8-bit integers; lavapipe has 8x8x8 for f16 and 8-bit integers. The tests pick the device's shape from `koiv_coopmat_shapes` and check that the other fails.
+- `KOI_NO_COOPMAT=1` leaves the extension off, as `KOI_NO_SUBGROUPS` does subgroups.
+
+### Built
+
+- The `koiv_coopmat_` types and built-ins, `KOIV_COOPMAT_ROW_MAJOR` and `_COL_MAJOR`, `koiv_coopmat_shape` and `koiv_coopmat_shapes`; `VK_KHR_cooperative_matrix` on Koi's own devices.
+- Tests: `tests/run/coopmat.c` (a tile multiply from device and workgroup memory, stored row- and column-major, the unsupported shape, a fill) on the RTX 2080 and lavapipe; compile errors in `tests/errors/backendapis_vulkan.c`.
+
+## M23: Done
+
+Checked against the plan's "done when":
+
+- **The runtime and graphics suites pass on Vulkan on both Linux devices:** the runtime suite runs on Vulkan on the RTX 2080 and lavapipe in CI (`run.*.vulkan-gpu`, `run.*.vulkan-cpu`). The generic graphics tests (`test_graphics`, `test_textures`, `test_example_triangle`, `test_vformats`) draw with `koiw_draw` and WebGPU's types, so they stay WebGPU's; Vulkan's graphics suite is `tests/run/vkgraphics.c` (15 tests) with `tests/run/coopmat.c`, which runs in the same jobs. Generic graphics on every backend is M26's (Claude).
+- **`koiw_` and `koiv_` each have their raw and high-level layers, with namespaced code compiled per backend:** yes (#43, #44).
+- **A program compiled for WebGPU and Vulkan runs on either:** the runtime binary is, and runs under `KOI_BACKEND=webgpu` and `vulkan`.
+- **A host-built linked list is walked by a Vulkan kernel without arena declarations:** `test_backends_pointers`.
+- **The emitter produces WGSL unchanged:** the WebGPU, wasm and browser suites pass.
+- Feature set 2 is built (#46, #47 and this pull request); ray queries wait for after the release, as planned.
+

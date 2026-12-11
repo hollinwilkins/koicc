@@ -195,6 +195,18 @@ public:
       // koi_vertex_<format>: only in vertex attribute records, where the
       // field holds the attribute as the GPU converts it.
       StringRef RN = RT->getDecl()->getName();
+      if (RN.starts_with("koiv_coopmat_")) {
+        Coopmat C;
+        if (!coopmat(RN, C)) {
+          err(L, "'" + RN.str() + "' is not a cooperative matrix type");
+          return "int";
+        }
+        CurFlags |= FlagCoopmat;
+        if (C.Elem == "f16") CurFlags |= FlagF16;
+        return "coopmat<" + C.Glsl + ", gl_ScopeSubgroup, " + std::to_string(C.Rows) + ", " + std::to_string(C.Cols) +
+               ", " + (C.Use == "a" ? "gl_MatrixUseA" : C.Use == "b" ? "gl_MatrixUseB" : "gl_MatrixUseAccumulator") +
+               ">";
+      }
       if (RN.starts_with("koi_vertex_")) {
         std::string R = vertexFormatRead(RN.substr(11).str());
         if (!R.empty()) return translateTemplate("", R);
@@ -389,6 +401,7 @@ public:
   std::string zero(QualType QT, SourceLocation L) {
     QualType T = QT.getCanonicalType().getUnqualifiedType();
     std::string TY = type(T, L);
+    if (TY.compare(0, 8, "coopmat<") == 0) return TY + "(0)";
     if (auto *CA = dyn_cast<ConstantArrayType>(T.getTypePtr())) {
       std::string Z = zero(CA->getElementType(), L), R = TY + "(";
       for (uint64_t i = 0, n = CA->getSize().getZExtValue(); i < n; ++i) R += (i ? ", " : "") + Z;
@@ -907,6 +920,95 @@ public:
     CurDeps.insert(N);
     return N;
   }
+  // ---- cooperative matrices: koiv_coopmat_<elem>_<rows>x<cols>_<use>
+  struct Coopmat {
+    std::string Elem, Glsl, Use; // "f16", "float16_t", "a" / "b" / "acc"
+    unsigned Rows = 0, Cols = 0;
+  };
+  static bool coopmat(StringRef N, Coopmat &C) {
+    static const std::map<std::string, std::string> E = {{"f16", "float16_t"}, {"f32", "float"}, {"i8", "int8_t"},
+                                                         {"u8", "uint8_t"},    {"i32", "int"},   {"u32", "uint"}};
+    char El[8], Use[8];
+    if (sscanf(N.str().c_str(), "koiv_coopmat_%7[a-z0-9]_%ux%u_%7s", El, &C.Rows, &C.Cols, Use) != 4) return false;
+    auto It = E.find(El);
+    if (It == E.end()) return false;
+    C.Elem = El, C.Glsl = It->second, C.Use = Use;
+    return C.Use == "a" || C.Use == "b" || C.Use == "acc";
+  }
+  bool coopmatOf(QualType T, Coopmat &C) {
+    auto *RT = T.getCanonicalType()->getAs<RecordType>();
+    return RT && coopmat(RT->getDecl()->getName(), C);
+  }
+  // A buffer_reference block over an array of T, for coopMatLoad and
+  // coopMatStore at a device address.
+  std::string arrBlock(const std::string &T) {
+    std::string Name = "KoiArr_" + T;
+    if (KpDone.insert(Name).second)
+      Out.GlslItems.push_back({Name, "", "layout(buffer_reference, std430, buffer_reference_align = 16) buffer " +
+                                             Name + " { " + T + " v[]; };\n", 0, ""});
+    CurDeps.insert(Name);
+    return Name;
+  }
+  // koiv_coopmat_fill(m, x), _load(m, p, stride, layout), _store(m, p,
+  // stride, layout), _mul_add(d, a, b, c): the destination (or the matrix
+  // stored) first. Calls are __koiv_coopmat_<op>(0, ...).
+  std::string coopmatCall(const CallExpr *Call, const std::string &Op, SourceLocation L) {
+    auto arg = [&](unsigned i) { return Call->getArg(i + 1)->IgnoreImpCasts(); };
+    unsigned NA = Call->getNumArgs() - 1;
+    Coopmat M;
+    if (NA < 2 || !coopmatOf(arg(0)->getType(), M)) {
+      err(L, "koiv_coopmat_" + Op + "'s first argument is a cooperative matrix (koiv_coopmat_f16_16x16_a, ...)");
+      return "0";
+    }
+    CurFlags |= FlagCoopmat;
+    std::string MT = type(arg(0)->getType(), L);
+    if (Op == "fill" && NA == 2) return lvalue(arg(0)) + " = " + MT + "(" + expr(arg(1)) + ")";
+    if ((Op == "load" || Op == "store") && NA == 4) {
+      const Expr *P = Call->getArg(2); // (arrays decayed: no IgnoreImpCasts)
+      if (!P->getType()->isPointerType()) {
+        err(L, "koiv_coopmat_" + Op + " takes a pointer to the matrix's elements");
+        return "0";
+      }
+      std::string ET = type(P->getType()->getPointeeType(), L);
+      if (ET != M.Glsl) {
+        err(L, "koiv_coopmat_" + Op + ": the pointer's elements are " + P->getType()->getPointeeType().getAsString() +
+                   " but the matrix's are " + M.Elem);
+        return "0";
+      }
+      auto Lay = arg(3)->getIntegerConstantExpr(Ctx);
+      if (!Lay || (*Lay != 0 && *Lay != 1)) {
+        err(L, "koiv_coopmat_" + Op + "'s layout is KOIV_COOPMAT_ROW_MAJOR or KOIV_COOPMAT_COL_MAJOR");
+        return "0";
+      }
+      GPtr G = ptr(P);
+      if (G.Bad) return "0";
+      std::string Arr, Off;
+      if (G.S == GPtr::Global) Arr = arrBlock(ET) + "(koi_addr(" + G.Off + ")).v", Off = "0u";
+      else Arr = G.Base, Off = "uint(" + G.Off + ")";
+      std::string Layout = *Lay != 0 ? "gl_CooperativeMatrixLayoutColumnMajor" : "gl_CooperativeMatrixLayoutRowMajor";
+      std::string Rest = Arr + ", " + Off + ", uint(" + expr(arg(2)) + "), " + Layout + ")";
+      return Op == "load" ? "coopMatLoad(" + lvalue(arg(0)) + ", " + Rest : "coopMatStore(" + expr(arg(0)) + ", " + Rest;
+    }
+    if (Op == "mul_add" && NA == 4) {
+      Coopmat A, B, C;
+      if (!coopmatOf(arg(1)->getType(), A) || !coopmatOf(arg(2)->getType(), B) || !coopmatOf(arg(3)->getType(), C) ||
+          A.Use != "a" || B.Use != "b" || C.Use != "acc" || M.Use != "acc") {
+        err(L, "koiv_coopmat_mul_add(d, a, b, c) takes accumulators d and c and matrices a and b (uses a and b)");
+        return "0";
+      }
+      if (A.Cols != B.Rows || A.Rows != C.Rows || B.Cols != C.Cols || M.Rows != C.Rows || M.Cols != C.Cols) {
+        err(L, "koiv_coopmat_mul_add: shapes don't match (a is MxK, b KxN, c and d MxN)");
+        return "0";
+      }
+      // The runtime checks each multiply's shape and types against the device's.
+      Pre.push_back("// koi-coopmat: " + std::to_string(A.Rows) + "," + std::to_string(B.Cols) + "," +
+                    std::to_string(A.Cols) + "," + A.Elem + "," + B.Elem + "," + C.Elem + "," + M.Elem);
+      return lvalue(arg(0)) + " = coopMatMulAdd(" + expr(arg(1)) + ", " + expr(arg(2)) + ", " + expr(arg(3)) + ")";
+    }
+    err(L, "koiv_coopmat_" + Op + ": wrong arguments");
+    return "0";
+  }
+
   std::string builtin(const std::string &N) {
     // Vulkan's: tessellation and geometry
     if (N == "__koi_builtin_invocation_id") return "uint(gl_InvocationID)";
@@ -1652,6 +1754,7 @@ public:
       err(L, "koiv_glsl is a statement");
       return "0";
     }
+    if (N.compare(0, 15, "__koiv_coopmat_") == 0) return coopmatCall(C, N.substr(15), L);
     if (N == "__koiv_emit_vertex") {
       if (CurStage != StageGeometry || CurFn != CurEntry || C->getNumArgs() != 2) {
         err(L, "koiv_emit_vertex is for the body of a __koiv_geometry__ shader");

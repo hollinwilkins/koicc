@@ -48,3 +48,15 @@ __koiv_mesh__ koi_workgroup_size(1, 1, 1) void m_no_output(GtV *v, koi_u32_3 *t)
 __koiv_mesh__ koi_workgroup_size(1, 1, 1) koiv_mesh_output(3, 1) void m_bad_idx(GtV *v, float *t) {} // expected-error {{a mesh shader's indices are unsigned (points), koi_u32_2 (lines) or koi_u32_3 (triangles) (Vulkan)}}
 __koiv_mesh__ koi_workgroup_size(1, 1, 1) koiv_mesh_output(3, 1) void m_no_arrays(int x) {} // expected-error {{a mesh shader's parameters start with its outputs: a pointer to its vertex type and one to its indices (unsigned, koi_u32_2 or koi_u32_3), after the payload if any (Vulkan)}} expected-error {{a mesh shader's parameters start with its outputs: a pointer to its vertex type and one to its indices (unsigned, koi_u32_2 or koi_u32_3), after the payload if any (Vulkan)}}
 __koiv_task__ koi_workgroup_size(1, 1, 1) void t_no_payload(int x) { koiv_emit_mesh_tasks(1u, 1u, 1u); } // expected-error {{a task shader's first parameter is its payload, a pointer to a struct the mesh shaders read (__koiv_payload__ const Payload *) (Vulkan)}}
+
+// Cooperative matrices.
+__koiv_compute__ koi_workgroup_size(32, 1, 1) void cm_bad(const float *p, const koi_f16 *h, float *o, int lay) {
+  koiv_coopmat_f16_16x16_a a;
+  koiv_coopmat_f16_16x8_b b;
+  koiv_coopmat_f32_16x16_acc c;
+  koiv_coopmat_load(a, p, 16u, KOIV_COOPMAT_ROW_MAJOR); // expected-error {{koiv_coopmat_load: the pointer's elements are const float but the matrix's are f16 (Vulkan)}}
+  koiv_coopmat_load(a, h, 16u, lay); // expected-error {{koiv_coopmat_load's layout is KOIV_COOPMAT_ROW_MAJOR or KOIV_COOPMAT_COL_MAJOR (Vulkan)}}
+  koiv_coopmat_mul_add(c, a, b, c); // expected-error {{koiv_coopmat_mul_add: shapes don't match (a is MxK, b KxN, c and d MxN) (Vulkan)}}
+  koiv_coopmat_mul_add(c, a, a, c); // expected-error {{koiv_coopmat_mul_add(d, a, b, c) takes accumulators d and c and matrices a and b (uses a and b) (Vulkan)}}
+  koiv_coopmat_fill(o, 1.0f); // expected-error {{koiv_coopmat_fill's first argument is a cooperative matrix (koiv_coopmat_f16_16x16_a, ...) (Vulkan)}}
+}

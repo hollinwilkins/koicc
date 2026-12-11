@@ -2317,6 +2317,53 @@ KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
  *
  * Drawing needs the device's meshShader (and taskShader) features, else
  * KOI_ERROR_UNSUPPORTED. */
+/* Cooperative matrices (Vulkan, VK_KHR_cooperative_matrix): a subgroup's
+ * invocations hold one matrix together and multiply them on the GPU's
+ * matrix units. koiv_coopmat_<elem>_<rows>x<cols>_<use> is one, for
+ * elements f16, f32, i8, u8, i32 or u32, 8, 16 or 32 rows and columns, and
+ * use a (the left operand, MxK), b (the right, KxN) or acc (MxN):
+ *
+ *   koiv_coopmat_f16_16x16_a a;  koiv_coopmat_f32_16x16_acc c;
+ *   koiv_coopmat_fill(c, 0.0f);
+ *   koiv_coopmat_load(a, p, stride, KOIV_COOPMAT_ROW_MAJOR);  (p: koi_f16 *)
+ *   koiv_coopmat_mul_add(c, a, b, c);                          (c = a * b + c)
+ *   koiv_coopmat_store(c, q, stride, KOIV_COOPMAT_ROW_MAJOR);
+ *
+ * The first argument is the matrix written (stored, for _store). Pointers
+ * are device memory (16-byte aligned) or __workgroup__ arrays, with stride
+ * elements between rows (columns, column-major). Every invocation of the
+ * subgroup must make the same calls. Devices support a few shapes and type
+ * combinations (koiv_coopmat_shapes); launching a kernel that multiplies
+ * others returns KOI_ERROR_UNSUPPORTED. */
+#define KOI__CM_USES(el, d) \
+  typedef struct koiv_coopmat_##el##_##d##_a { int koi__opaque_; } koiv_coopmat_##el##_##d##_a; \
+  typedef struct koiv_coopmat_##el##_##d##_b { int koi__opaque_; } koiv_coopmat_##el##_##d##_b; \
+  typedef struct koiv_coopmat_##el##_##d##_acc { int koi__opaque_; } koiv_coopmat_##el##_##d##_acc;
+#define KOI__CM_DIMS(el) \
+  KOI__CM_USES(el, 8x8) KOI__CM_USES(el, 8x16) KOI__CM_USES(el, 8x32) KOI__CM_USES(el, 16x8) \
+  KOI__CM_USES(el, 16x16) KOI__CM_USES(el, 16x32) KOI__CM_USES(el, 32x8) KOI__CM_USES(el, 32x16) \
+  KOI__CM_USES(el, 32x32)
+KOI__CM_DIMS(f16) KOI__CM_DIMS(f32) KOI__CM_DIMS(i8) KOI__CM_DIMS(u8) KOI__CM_DIMS(i32) KOI__CM_DIMS(u32)
+#undef KOI__CM_DIMS
+#undef KOI__CM_USES
+#define KOIV_COOPMAT_ROW_MAJOR 0
+#define KOIV_COOPMAT_COL_MAJOR 1
+#ifdef __KOI_DEVICE__
+__attribute__((koi_device, koi_host)) void __koiv_coopmat_fill(int, ...);
+__attribute__((koi_device, koi_host)) void __koiv_coopmat_load(int, ...);
+__attribute__((koi_device, koi_host)) void __koiv_coopmat_store(int, ...);
+__attribute__((koi_device, koi_host)) void __koiv_coopmat_mul_add(int, ...);
+#  define koiv_coopmat_fill(m, x) __koiv_coopmat_fill(0, m, x)
+#  define koiv_coopmat_load(m, p, stride, layout) __koiv_coopmat_load(0, m, p, stride, layout)
+#  define koiv_coopmat_store(m, p, stride, layout) __koiv_coopmat_store(0, m, p, stride, layout)
+#  define koiv_coopmat_mul_add(d, a, b, c) __koiv_coopmat_mul_add(0, d, a, b, c)
+#else
+#  define koiv_coopmat_fill(m, x) ((void)&(m), (void)(x))
+#  define koiv_coopmat_load(m, p, stride, layout) ((void)&(m), (void)(p), (void)(stride), (void)(layout))
+#  define koiv_coopmat_store(m, p, stride, layout) ((void)&(m), (void)(p), (void)(stride), (void)(layout))
+#  define koiv_coopmat_mul_add(d, a, b, c) ((void)&(d), (void)&(a), (void)&(b), (void)&(c))
+#endif
+
 KOI__BUILTIN unsigned __koi_builtin_invocation_id;
 KOI__BUILTIN unsigned __koi_builtin_primitive_id;
 KOI__BUILTIN koi_f32_3 __koi_builtin_tess_coord;
@@ -2705,6 +2752,17 @@ koi_result koiv_context_get_queue(koi_context *c, VkQueue *queue, uint32_t *fami
  * contexts from koiv_init share their device's queue, so the program must
  * submit to it this way. */
 koi_result koiv_queue_submit(uint32_t count, const VkSubmitInfo *submits, VkFence fence);
+/* A cooperative-matrix multiply the device runs (subgroup scope): a (MxK)
+ * times b (KxN) plus c (MxN), giving result (MxN), with those element
+ * types. */
+typedef struct koiv_coopmat_shape {
+  uint32_t m, n, k;
+  VkComponentTypeKHR a, b, c, result;
+} koiv_coopmat_shape;
+/* The current context's shapes: *count of them into shapes (up to the
+ * *count given; shapes may be NULL to just count). Zero where the device
+ * lacks the cooperativeMatrix feature. */
+koi_result koiv_coopmat_shapes(koiv_coopmat_shape *shapes, uint32_t *count);
 #endif
 
 /* Memory tiers. How device memory reaches the host is chosen per context,
@@ -3546,6 +3604,7 @@ enum koi__flags {
   KOI__WGSL_BODY = 64,       /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
   KOI__SUBGROUPS = 128,      /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
   KOI__MEMORY_MODEL = 256,   /* GLSL: acquire/release atomics: the Vulkan memory model */
+  KOI__COOPMAT = 512,        /* GLSL: cooperative matrices; "// koi-coopmat: M,N,K,A,B,C,R" lines name the multiplies */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
 
@@ -11755,7 +11814,10 @@ struct koiv__ctx {
   int mapped;      /* allocations are host-visible and mapped (unified memory) */
   int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry, mesh_shader, task_shader;
   PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
-  int mesh_ext; /* VK_EXT_mesh_shader is enabled (Koi's devices; assumed for the program's if it has it) */
+  int mesh_ext; /* VK_EXT_mesh_shader is enabled (Koi's own devices) */
+  int coopmat_ext; /* VK_KHR_cooperative_matrix is enabled (Koi's own devices) */
+  koiv_coopmat_shape *coopmat_shapes; /* the device's subgroup-scope shapes */
+  uint32_t ncoopmat;
   VkCommandPool pool;
   VkCommandBuffer cb; /* recording, or NULL */
   unsigned ncmds;     /* commands in cb */
@@ -12720,6 +12782,41 @@ static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwor
   return spv;
 }
 
+/* Each cooperative-matrix multiply in src ("// koi-coopmat: M,N,K,A,B,C,R"
+ * lines) must be one of the device's shapes. */
+static VkComponentTypeKHR koiv__ctype(const char *s) {
+  return !strncmp(s, "f16", 3)   ? VK_COMPONENT_TYPE_FLOAT16_KHR
+         : !strncmp(s, "f32", 3) ? VK_COMPONENT_TYPE_FLOAT32_KHR
+         : !strncmp(s, "i8", 2)  ? VK_COMPONENT_TYPE_SINT8_KHR
+         : !strncmp(s, "u8", 2)  ? VK_COMPONENT_TYPE_UINT8_KHR
+         : !strncmp(s, "i32", 3) ? VK_COMPONENT_TYPE_SINT32_KHR
+         : !strncmp(s, "u32", 3) ? VK_COMPONENT_TYPE_UINT32_KHR
+                                 : VK_COMPONENT_TYPE_MAX_ENUM_KHR;
+}
+static koi_result koiv__check_coopmat(struct koiv__ctx *v, const koi__kernel *k, const char *src) {
+  if (!v->coopmat_ext)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses cooperative matrices, which the Vulkan device lacks "
+                     "(VK_KHR_cooperative_matrix)", koi__what(k), k->name);
+  for (const char *p = src; (p = strstr(p, "// koi-coopmat: ")) != NULL;) {
+    p += 16;
+    unsigned m, n, kk;
+    char t[4][8];
+    if (sscanf(p, "%u,%u,%u,%7[a-z0-9],%7[a-z0-9],%7[a-z0-9],%7[a-z0-9]", &m, &n, &kk, t[0], t[1], t[2], t[3]) != 7)
+      continue;
+    int ok = 0;
+    for (uint32_t i = 0; i < v->ncoopmat && !ok; ++i) {
+      const koiv_coopmat_shape *s = &v->coopmat_shapes[i];
+      ok = s->m == m && s->n == n && s->k == kk && s->a == koiv__ctype(t[0]) && s->b == koiv__ctype(t[1]) &&
+           s->c == koiv__ctype(t[2]) && s->result == koiv__ctype(t[3]);
+    }
+    if (!ok)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s multiplies %ux%ux%u cooperative matrices of %s and %s into %s "
+                       "(plus %s), which the Vulkan device doesn't (koiv_coopmat_shapes lists what it does)",
+                       koi__what(k), k->name, m, n, kk, t[0], t[1], t[3], t[2]);
+  }
+  return KOI_SUCCESS;
+}
+
 /* The shader module of kernel or shader k (its GLSL assembled with its
  * items and compiled, or from the SPIR-V cache), or VK_NULL_HANDLE with *r
  * set; *flags gets its koi__flags. */
@@ -12760,6 +12857,8 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
   }
   koi__sb_puts(&b, koiv__prelude);
   if (*flags & KOI__SUBGROUPS) koi__sb_puts(&b, koiv__subgroup_ext);
+  if (*flags & KOI__COOPMAT)
+    koi__sb_puts(&b, "#extension GL_KHR_cooperative_matrix : require\n#extension GL_KHR_memory_scope_semantics : require\n");
   if (v->i64_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_int64 : enable\n");
   if (v->f32_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_float : enable\n");
   for (size_t i = 0; i < set.n; ++i) koi__sb_puts(&b, set.items[i]->wgsl);
@@ -12767,6 +12866,10 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
   koi__sb_puts(&b, k->glsl->decls);
   koi__sb_puts(&b, koiv__print_fns);
   koi__sb_puts(&b, k->glsl->body);
+  if (!b.oom && (*flags & KOI__COOPMAT) && (*r = koiv__check_coopmat(v, k, b.s)) != KOI_SUCCESS) {
+    free(b.s);
+    return VK_NULL_HANDLE;
+  }
   if (b.oom) {
     free(b.s);
     *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -13179,6 +13282,8 @@ static void koiv__free_graphics(koi_context *c);
 static void koiv__destroy(koi_context *c) {
   struct koiv__ctx *v = c->vk;
   if (!v) return;
+  free(v->coopmat_shapes);
+  v->coopmat_shapes = NULL;
   if (v->dev) {
     if (koiv__idle(c) != KOI_SUCCESS) v->f.vkDeviceWaitIdle(v->dev); /* (lost: nothing is running) */
     koiv__collect(v);
@@ -13267,6 +13372,25 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   v->geometry = f2.features.geometryShader;
   v->vkCmdDrawMeshTasksEXT =
       v->mesh_ext ? (PFN_vkCmdDrawMeshTasksEXT)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdDrawMeshTasksEXT") : NULL;
+  if (v->coopmat_ext) {
+    PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR gp =
+        (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)koiv__gipa(
+            v->inst, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+    uint32_t n = 0;
+    if (gp && gp(v->pd, &n, NULL) == VK_SUCCESS && n) {
+      VkCooperativeMatrixPropertiesKHR *cp = calloc(n, sizeof *cp);
+      v->coopmat_shapes = calloc(n, sizeof *v->coopmat_shapes);
+      for (uint32_t i = 0; cp && i < n; ++i) cp[i].sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+      if (cp && v->coopmat_shapes && gp(v->pd, &n, cp) == VK_SUCCESS)
+        for (uint32_t i = 0; i < n; ++i)
+          if (cp[i].scope == VK_SCOPE_SUBGROUP_KHR && !cp[i].saturatingAccumulation) {
+            koiv_coopmat_shape s = {cp[i].MSize, cp[i].NSize, cp[i].KSize, cp[i].AType, cp[i].BType, cp[i].CType,
+                                    cp[i].ResultType};
+            v->coopmat_shapes[v->ncoopmat++] = s;
+          }
+      free(cp);
+    }
+  }
   if (v->vkCmdDrawMeshTasksEXT) {
     VkPhysicalDeviceMeshShaderFeaturesEXT mf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 m2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &mf};
@@ -13522,8 +13646,23 @@ static koi_result koiv__init_locked(koi_context **out) {
     emf.pNext = e2.pNext;
     e2.pNext = &emf;
   }
-  const char *exts[3];
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR hcm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR ecm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+  int coopmat = koiv__has_ext(v, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) && !getenv("KOI_NO_COOPMAT");
+  if (coopmat) {
+    VkPhysicalDeviceFeatures2 q2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hcm};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
+    coopmat = hcm.cooperativeMatrix;
+  }
+  if (coopmat) {
+    ecm.cooperativeMatrix = 1;
+    ecm.pNext = e2.pNext;
+    e2.pNext = &ecm;
+  }
+  const char *exts[4];
   VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
+  if (coopmat) exts[di.enabledExtensionCount++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
+  v->coopmat_ext = coopmat;
   if (mesh) exts[di.enabledExtensionCount++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
   v->mesh_ext = mesh;
   if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
@@ -13585,6 +13724,20 @@ koi_result koiv_get_buffer(const void *ptr, VkBuffer *buffer, VkDeviceSize *offs
 }
 
 VkDevice koiv_context_get_device(koi_context *c) { return c && c->vk ? c->vk->dev : VK_NULL_HANDLE; }
+koi_result koiv_coopmat_shapes(koiv_coopmat_shape *shapes, uint32_t *count) {
+  koi_result r = KOI_SUCCESS;
+  if (!count) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_coopmat_shapes: count is NULL");
+  koi_context *c = koi__current_on(KOI__BK_VULKAN, "koiv_coopmat_shapes", &r);
+  if (!c) return r;
+  struct koiv__ctx *v = c->vk;
+  uint32_t n = v->coopmat_ext ? v->ncoopmat : 0;
+  if (shapes) {
+    if (*count < n) n = *count;
+    memcpy(shapes, v->coopmat_shapes, n * sizeof *shapes);
+  }
+  *count = n;
+  return KOI_SUCCESS;
+}
 koi_result koiv_context_get_queue(koi_context *c, VkQueue *queue, uint32_t *family) {
   if (!c || !c->vk) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_get_queue needs a Vulkan context");
   if (queue) *queue = c->vk->queue;
