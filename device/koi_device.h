@@ -44,7 +44,7 @@ inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum koi__flags in koi.h (internal section).
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
-                  FlagPrint = 32, FlagWgslBody = 64 };
+                  FlagPrint = 32, FlagWgslBody = 64, FlagSubgroups = 128 };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };

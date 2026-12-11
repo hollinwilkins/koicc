@@ -144,6 +144,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
        << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &koi__state_" << K.Name << ", "
        << (Host ? "koi__h_" + K.Name : "0") << "};\n";
+    // For koi_kernel_supported (koi.h), which names the kernel from any file.
+    OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";
 
     // The stub has the shader's or kernel's own prototype: koi_launch and
     // koiw_draw declare it with __typeof__.

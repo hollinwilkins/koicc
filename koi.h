@@ -2181,6 +2181,99 @@ static inline void koi_workgroup_barrier(void) { koi__host_barrier(); }
 static inline void koi_storage_barrier(void) { koi__host_barrier(); }
 #endif
 
+/* ------------------------------------------------------------- subgroups */
+/* A subgroup is a set of invocations of a workgroup that the GPU runs
+ * together (a warp on NVIDIA, a SIMD-group on Apple). Its size depends on the
+ * device and must not be assumed: 8 on lavapipe, 32 on many GPUs, 1 on CPU
+ * contexts. In kernels:
+ *
+ *   koi_subgroup_size            invocations in this invocation's subgroup
+ *   koi_subgroup_invocation_id   this invocation's index in it (0 to size - 1)
+ *
+ * and in kernels and fragment shaders, over the subgroup's active
+ * invocations (int, unsigned or float; and, or and xor on integers):
+ *
+ *   koi_subgroup_add(x), _mul, _min, _max, _and, _or, _xor   reductions
+ *   koi_subgroup_inclusive_add(x), koi_subgroup_exclusive_add(x)  prefix sums
+ *   koi_subgroup_broadcast_first(x)   x of the lowest active invocation
+ *   koi_subgroup_shuffle(x, id)       x of invocation `id`
+ *   koi_subgroup_shuffle_xor(x, mask), _up(x, delta), _down(x, delta)
+ *   koi_subgroup_ballot(b)            a koi_u32_4 bit mask of where b is true
+ *   koi_subgroup_all(b), koi_subgroup_any(b), koi_subgroup_elect()
+ *
+ * Each also has typed names (koi_subgroup_add_i32, _u32, _f32). A kernel or
+ * shader that uses any of them needs the device's subgroups feature:
+ * launching it where the device lacks it returns KOI_ERROR_UNSUPPORTED.
+ * Check with koi_device_has(KOI_FEATURE_SUBGROUPS) or koi_kernel_supported. */
+KOI__BUILTIN unsigned __koi_builtin_subgroup_size;
+KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
+#define koi_subgroup_size          __koi_builtin_subgroup_size
+#define koi_subgroup_invocation_id __koi_builtin_subgroup_invocation_id
+
+#ifdef __KOI_DEVICE__
+#  define KOI__SG1(name, wgsl, T, s) KOI__INTRINSIC(wgsl "($0)") T koi_subgroup_##name##_##s(T x);
+#  define KOI__SG2(name, wgsl, T, s) KOI__INTRINSIC(wgsl "($0, $1)") T koi_subgroup_##name##_##s(T x, unsigned n);
+#else /* CPU contexts: a subgroup is one invocation */
+#  define KOI__SG1(name, wgsl, T, s) \
+    static inline T koi_subgroup_##name##_##s(T x) { (void)x; return KOI__SG_ONE_##name; }
+#  define KOI__SG2(name, wgsl, T, s) \
+    static inline T koi_subgroup_##name##_##s(T x, unsigned n) { (void)n; return x; }
+#  define KOI__SG_ONE_add x
+#  define KOI__SG_ONE_mul x
+#  define KOI__SG_ONE_min x
+#  define KOI__SG_ONE_max x
+#  define KOI__SG_ONE_and x
+#  define KOI__SG_ONE_or x
+#  define KOI__SG_ONE_xor x
+#  define KOI__SG_ONE_inclusive_add x
+#  define KOI__SG_ONE_exclusive_add 0
+#  define KOI__SG_ONE_broadcast_first x
+#endif
+#define KOI__SG_NUM(M, name, wgsl) M(name, wgsl, int, i32) M(name, wgsl, unsigned, u32) M(name, wgsl, float, f32)
+#define KOI__SG_INT(M, name, wgsl) M(name, wgsl, int, i32) M(name, wgsl, unsigned, u32)
+KOI__SG_NUM(KOI__SG1, add, "subgroupAdd")
+KOI__SG_NUM(KOI__SG1, mul, "subgroupMul")
+KOI__SG_NUM(KOI__SG1, min, "subgroupMin")
+KOI__SG_NUM(KOI__SG1, max, "subgroupMax")
+KOI__SG_INT(KOI__SG1, and, "subgroupAnd")
+KOI__SG_INT(KOI__SG1, or, "subgroupOr")
+KOI__SG_INT(KOI__SG1, xor, "subgroupXor")
+KOI__SG_NUM(KOI__SG1, inclusive_add, "subgroupInclusiveAdd")
+KOI__SG_NUM(KOI__SG1, exclusive_add, "subgroupExclusiveAdd")
+KOI__SG_NUM(KOI__SG1, broadcast_first, "subgroupBroadcastFirst")
+KOI__SG_NUM(KOI__SG2, shuffle, "subgroupShuffle")
+KOI__SG_NUM(KOI__SG2, shuffle_xor, "subgroupShuffleXor")
+KOI__SG_NUM(KOI__SG2, shuffle_up, "subgroupShuffleUp")
+KOI__SG_NUM(KOI__SG2, shuffle_down, "subgroupShuffleDown")
+#ifdef __KOI_DEVICE__
+KOI__INTRINSIC("subgroupBallot($0)") koi_u32_4 koi_subgroup_ballot(_Bool b);
+KOI__INTRINSIC("subgroupAll($0)") _Bool koi_subgroup_all(_Bool b);
+KOI__INTRINSIC("subgroupAny($0)") _Bool koi_subgroup_any(_Bool b);
+KOI__INTRINSIC("subgroupElect()") _Bool koi_subgroup_elect(void);
+#else
+static inline koi_u32_4 koi_subgroup_ballot(_Bool b) { koi_u32_4 m = {b ? 1u : 0u, 0u, 0u, 0u}; return m; }
+static inline _Bool koi_subgroup_all(_Bool b) { return b; }
+static inline _Bool koi_subgroup_any(_Bool b) { return b; }
+static inline _Bool koi_subgroup_elect(void) { return 1; }
+#endif
+#define KOI__SG_GEN(name, x) _Generic((x), int: koi_subgroup_##name##_i32, unsigned: koi_subgroup_##name##_u32, \
+                                      float: koi_subgroup_##name##_f32)
+#define KOI__SG_GEN_INT(name, x) _Generic((x), int: koi_subgroup_##name##_i32, unsigned: koi_subgroup_##name##_u32)
+#define koi_subgroup_add(x) KOI__SG_GEN(add, x)(x)
+#define koi_subgroup_mul(x) KOI__SG_GEN(mul, x)(x)
+#define koi_subgroup_min(x) KOI__SG_GEN(min, x)(x)
+#define koi_subgroup_max(x) KOI__SG_GEN(max, x)(x)
+#define koi_subgroup_and(x) KOI__SG_GEN_INT(and, x)(x)
+#define koi_subgroup_or(x) KOI__SG_GEN_INT(or, x)(x)
+#define koi_subgroup_xor(x) KOI__SG_GEN_INT(xor, x)(x)
+#define koi_subgroup_inclusive_add(x) KOI__SG_GEN(inclusive_add, x)(x)
+#define koi_subgroup_exclusive_add(x) KOI__SG_GEN(exclusive_add, x)(x)
+#define koi_subgroup_broadcast_first(x) KOI__SG_GEN(broadcast_first, x)(x)
+#define koi_subgroup_shuffle(x, id) KOI__SG_GEN(shuffle, x)(x, id)
+#define koi_subgroup_shuffle_xor(x, mask) KOI__SG_GEN(shuffle_xor, x)(x, mask)
+#define koi_subgroup_shuffle_up(x, delta) KOI__SG_GEN(shuffle_up, x)(x, delta)
+#define koi_subgroup_shuffle_down(x, delta) KOI__SG_GEN(shuffle_down, x)(x, delta)
+
 /* ------------------------------------------------------------- atomics */
 /* Device code uses C11 atomics from <stdatomic.h> on _Atomic int, unsigned
  * (any operation) and _Atomic unsigned char/short (load and store only),
@@ -2371,6 +2464,32 @@ koi_context *koi_get_context(void);
 void koi_context_destroy(koi_context *ctx);
 /* The context's WebGPU device, for interoperation with other WebGPU code. */
 WGPUDevice koiw_context_get_device(koi_context *ctx);
+
+/* Optional device features. koi_device_has(feature) is 1 if the current
+ * context's device has it, and 0 if not (or with no current context). CPU
+ * contexts have both: half precision wherever the program compiles, and
+ * subgroups of one invocation. */
+typedef enum koi_feature {
+  KOI_FEATURE_F16 = 1,   /* koi_f16 in device code (WebGPU's shader-f16) */
+  KOI_FEATURE_SUBGROUPS  /* the koi_subgroup_* built-ins */
+} koi_feature;
+int koi_device_has(koi_feature feature);
+
+/* Whether a kernel or shader will run on the current context, before
+ * launching or drawing it: KOI_SUCCESS, or the error the launch or draw would
+ * return, with its message (koi_get_error_string). It checks that its device
+ * code is complete and that the device has what it uses (f16, subgroups);
+ * on a CPU context, that it is a kernel with a C body and no textures or
+ * samplers. Arguments and limits depend on the call and are not checked.
+ *
+ *   if (koi_kernel_supported(reduce_subgroups) == KOI_SUCCESS) ... */
+#define koi_kernel_supported(kernel)                                \
+  (__extension__({                                                 \
+    extern const struct koi__kernel *const __koi_kinfo_##kernel;   \
+    koi__kernel_supported(__koi_kinfo_##kernel);                   \
+  }))
+struct koi__kernel;
+koi_result koi__kernel_supported(const struct koi__kernel *k);
 
 /* ------------------------------------------------------------- memory */
 /* koi_dptr(T) is a pointer to T in device memory: koi_dptr(float) d;
@@ -2870,7 +2989,7 @@ koi_result koi_wait_frame(void);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 9
+#define KOI__ABI_VERSION 10
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -2883,7 +3002,8 @@ enum koi__flags {
   KOI__TEMPLATE = 8,         /* item: a function with pointer parameters, instantiated per call (below) */
   KOI__BARRIER = 16,         /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
   KOI__PRINT = 32,           /* uses device printf or assert: the print buffer (below) */
-  KOI__WGSL_BODY = 64        /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
+  KOI__WGSL_BODY = 64,       /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
+  KOI__SUBGROUPS = 128       /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
 };
 
 /* Device printf and assert. A module that uses them declares
@@ -3270,6 +3390,7 @@ struct koi_context {
   WGPULimits limits;
   int immediates; /* pass argument blocks as immediates when they fit */
   int f16;        /* the device has shader-f16 */
+  int subgroups;  /* the device has subgroups */
   int std_uniform; /* WGSL uniform_buffer_standard_layout is available */
   pthread_mutex_t lock; /* guards everything below and all use of the device */
 
@@ -3778,6 +3899,7 @@ static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
                   c->limits.maxImmediateSize != WGPU_LIMIT_U32_UNDEFINED && c->limits.maxImmediateSize >= 16 &&
                   !getenv("KOI_NO_IMMEDIATES");
   c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
+  c->subgroups = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Subgroups) && !getenv("KOI_NO_SUBGROUPS");
   c->std_uniform =
       wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout) &&
       !getenv("KOI_NO_STD_UNIFORM");
@@ -3925,7 +4047,7 @@ static koi_result koi__init_default(koi_context **out) {
       WGPUFeatureName_Float32Blendable,   WGPUFeatureName_TextureFormatsTier1,
       WGPUFeatureName_TextureFormatsTier2, WGPUFeatureName_Unorm16TextureFormats,
       WGPUFeatureName_DepthClipControl,   WGPUFeatureName_IndirectFirstInstance,
-      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances};
+      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances, WGPUFeatureName_Subgroups};
   WGPUFeatureName dfeats[sizeof want / sizeof *want];
   size_t nfeats = 0;
   for (size_t i = 0; i < sizeof want / sizeof *want; ++i)
@@ -4402,7 +4524,21 @@ static void koi__sb_printf(koi__sbuf *b, const char *fmt, ...) {
   va_start(ap, fmt);
   int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
   va_end(ap);
-  if (n > 0) koi__sb_put(b, tmp, (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1);
+  if (n <= 0) return;
+  if ((size_t)n < sizeof tmp) {
+    koi__sb_put(b, tmp, (size_t)n);
+    return;
+  }
+  char *big = malloc((size_t)n + 1); /* longer than tmp: format again */
+  if (!big) {
+    b->oom = 1;
+    return;
+  }
+  va_start(ap, fmt);
+  vsnprintf(big, (size_t)n + 1, fmt, ap);
+  va_end(ap);
+  koi__sb_put(b, big, (size_t)n);
+  free(big);
 }
 
 /* ------------------------------------------------------------- linking */
@@ -4464,6 +4600,24 @@ static koi_result koi__closure(const koi__kernel *k, const char *deps, koi__item
   return KOI_SUCCESS;
 }
 
+static const char *koi__what(const koi__kernel *k);
+/* What a kernel or shader needs from the device, given its flags (with its
+ * items'): the checks a launch or draw makes before compiling it. */
+static koi_result koi__check_flags(koi_context *c, const koi__kernel *k, unsigned flags) {
+  if ((flags & KOI__PRINT) && k->stage == KOI__STAGE_VERTEX)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s uses printf or assert, which vertex shaders cannot (WebGPU vertex "
+                                          "shaders cannot write to memory)", k->name);
+  if ((flags & KOI__SUBGROUPS) && k->stage == KOI__STAGE_VERTEX)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s uses subgroups, which vertex shaders cannot", k->name);
+  if ((flags & KOI__F16) && !c->f16)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses half precision (f16), but the device lacks shader-f16",
+                     koi__what(k), k->name);
+  if ((flags & KOI__SUBGROUPS) && !c->subgroups)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses subgroups, but the device lacks the subgroups feature",
+                     koi__what(k), k->name);
+  return KOI_SUCCESS;
+}
+
 int koi__kernel_flags(const koi__kernel *k, unsigned *flags) {
   koi__itemset set = {0};
   pthread_mutex_lock(&koi__registry_lock);
@@ -4473,6 +4627,29 @@ int koi__kernel_flags(const koi__kernel *k, unsigned *flags) {
   for (size_t i = 0; i < set.n; ++i) *flags |= set.items[i]->flags;
   free(set.items);
   return r == KOI_SUCCESS ? 0 : -1;
+}
+
+static koi_result koi__host_check(const koi__kernel *k);
+koi_result koi__kernel_supported(const koi__kernel *k) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!k) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_kernel_supported: no kernel");
+  unsigned flags;
+  if (koi__kernel_flags(k, &flags)) return KOI_ERROR_INVALID_KERNEL;
+  if (c->host) return koi__host_check(k);
+  return koi__check_flags(c, k, flags);
+}
+
+int koi_device_has(koi_feature feature) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return 0;
+  switch (feature) {
+  case KOI_FEATURE_F16: return c->host || c->f16;
+  case KOI_FEATURE_SUBGROUPS: return c->host || c->subgroups;
+  }
+  return 0;
 }
 
 /* ------------------------------------------------------------- templates */
@@ -4668,6 +4845,17 @@ static koi_result koi__expand(const koi__kernel *k, koi__sbuf *out, const char *
 static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemset *set, const unsigned *binding_of);
 
 /* Must match the device pass's prelude (device/emitter.cpp). */
+/* Subgroups (KOI__SUBGROUPS): the extension, the built-ins and how the
+ * compute entry point sets them. Subgroup operations may be used in divergent
+ * control flow, as in CUDA, so WGSL's subgroup uniformity diagnostic is off.
+ * Must match the device pass (Subgroups* in emitter.cpp). */
+static const char koi__subgroups_enable[] = "enable subgroups;\ndiagnostic(off, subgroup_uniformity);\n";
+static const char koi__subgroups_vars[] = "var<private> koi_subgroup_size: u32;\n"
+                                          "var<private> koi_subgroup_invocation_id: u32;\n";
+static const char koi__subgroups_params[] = ",\n           @builtin(subgroup_size) sgsize: u32,\n"
+                                            "           @builtin(subgroup_invocation_id) sginv: u32";
+static const char koi__subgroups_set[] = "  koi_subgroup_size = sgsize; koi_subgroup_invocation_id = sginv;\n";
+
 static const char koi__prelude[] =
     "// Generated by the Koi runtime.\n"
     "var<private> koi_global_id: vec3<u32>;\n"
@@ -4706,7 +4894,9 @@ char *koi__link_module(const koi__bound_stage *s) {
   if (r == KOI_SUCCESS) {
     for (size_t i = 0; i < set.n; ++i) flags |= set.items[i]->flags;
     if (flags & KOI__F16) koi__sb_puts(&b, "enable f16;\n");
+    if (flags & KOI__SUBGROUPS) koi__sb_puts(&b, koi__subgroups_enable);
     koi__sb_puts(&b, koi__prelude);
+    if (flags & KOI__SUBGROUPS) koi__sb_puts(&b, koi__subgroups_vars);
     for (size_t i = 0; i < set.n; ++i) {
       if (set.items[i]->flags & KOI__TEMPLATE) continue; /* instantiated where called */
       koi__sb_puts(&b, set.items[i]->wgsl);
@@ -4741,10 +4931,11 @@ char *koi__link_module(const koi__bound_stage *s) {
               "           @builtin(local_invocation_id) lid: vec3<u32>,\n"
               "           @builtin(workgroup_id) wid: vec3<u32>,\n"
               "           @builtin(num_workgroups) nwg: vec3<u32>,\n"
-              "           @builtin(local_invocation_index) lidx: u32) {\n"
+              "           @builtin(local_invocation_index) lidx: u32%s) {\n"
               "  koi_global_id = gid; koi_local_id = lid; koi_workgroup_id = wid;\n"
-              "  koi_num_workgroups = nwg; koi_local_index = lidx;\n",
-              k->wg[0], k->wg[1], k->wg[2]);
+              "  koi_num_workgroups = nwg; koi_local_index = lidx;\n%s",
+              k->wg[0], k->wg[1], k->wg[2], (flags & KOI__SUBGROUPS) ? koi__subgroups_params : "",
+              (flags & KOI__SUBGROUPS) ? koi__subgroups_set : "");
     koi__sb_puts(&b, k->body);
     koi__sb_puts(&b, "}\n");
   } else {
@@ -5572,20 +5763,11 @@ koi__compiled *koi__get_module(koi_context *c, koi__bound_stage *s, koi_result *
     *r = KOI_ERROR_INVALID_KERNEL;
     return NULL;
   }
-  if ((flags & KOI__PRINT) && k->stage == KOI__STAGE_VERTEX) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s uses printf or assert, which vertex shaders cannot (WebGPU vertex "
-                                        "shaders cannot write to memory)", k->name);
-    return NULL;
-  }
+  if ((*r = koi__check_flags(c, k, flags)) != KOI_SUCCESS) return NULL;
   if ((flags & KOI__PRINT) && s->nbind + 1 > c->limits.maxStorageBuffersPerShaderStage) {
     *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers and printf's; the device allows %u per %s",
                   koi__what(k), k->name, s->nbind, c->limits.maxStorageBuffersPerShaderStage,
                   k->stage ? "stage" : "kernel");
-    return NULL;
-  }
-  if ((flags & KOI__F16) && !c->f16) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses half precision (f16), but the device lacks shader-f16", koi__what(k),
-                 k->name);
     return NULL;
   }
   char *wgsl = koi__link_module(s);
@@ -9974,13 +10156,22 @@ void koi__wgsl_host(const char *file, int line) {
 
 static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g);
 
-koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g) {
+/* What a CPU context needs of a kernel: a C body, without textures or samplers. */
+static koi_result koi__host_check(const koi__kernel *k) {
+  if (k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: CPU contexts cannot draw", k->name);
   if (!k->host && (k->flags & KOI__WGSL_BODY))
     return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has a WGSL body (koiw_wgsl_file) and no C body, which CPU contexts "
                     "need", k->name);
   if (!k->host)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s uses textures or samplers, which CPU contexts do not support",
                    k->name);
+  return KOI_SUCCESS;
+}
+
+koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g) {
+  koi_result hr = koi__host_check(k);
+  if (hr != KOI_SUCCESS) return hr;
   atomic_store(&koi__wgsl_hit, 0);
   koi_result r = koi__host_run(c, k, frame, g);
   if (atomic_load(&koi__wgsl_hit) && r == KOI_SUCCESS)
@@ -10117,6 +10308,8 @@ _Thread_local koi_f32_4 __koi_builtin_frag_coord;
 _Thread_local _Bool __koi_builtin_front_facing;
 _Thread_local unsigned __koi_builtin_sample_index;
 _Thread_local unsigned __koi_builtin_sample_mask;
+_Thread_local unsigned __koi_builtin_subgroup_size = 1; /* CPU contexts: subgroups of one invocation */
+_Thread_local unsigned __koi_builtin_subgroup_invocation_id;
 
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx);
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx) {

@@ -254,6 +254,9 @@ koi_adapter_arg(storage_adapter uniform) # lavapipe, or Metal on macOS
 koi_unity_test(run.storage-args native runtime "run;uniform" ${storage_adapter}
               --env KOI_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
 
+# A device without subgroups: kernels that use them are reported unsupported.
+koi_unity_test(run.no-subgroups native runtime "run;gpu" --env KOI_NO_SUBGROUPS=1 --args "--filter test_subgroups")
+
 # wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
 # on the default adapter; wasm-cpu: JSPI on lavapipe; wasm-asyncify:
 # Asyncify on lavapipe. No threads on wasm.

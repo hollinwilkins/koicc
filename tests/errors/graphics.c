@@ -20,6 +20,7 @@ __compute__ koi_workgroup_size(1, 1, 1) void k_kill(void) { kill(); }           
 __compute__ koi_workgroup_size(1, 1, 1) void k_sample(koi_texture2d t, koi_sampler s, float *o) { // expected-error {{'koi_texture2d_sample' is only available in fragment shaders}}
   o[0] = koi_texture2d_sample(t, s, koi_f32_2_make(0.5f, 0.5f)).x;
 }
+__fragment__ koi_f32_4 f_sgsize(V in) { return koi_f32_4_splat((float)koi_subgroup_size); } // expected-error {{'koi_subgroup_size' is only available in kernels}}
 
 // Shader signatures.
 __vertex__ int v_ret(void) { return 0; }                                      // expected-error {{a vertex shader returns its output}}
