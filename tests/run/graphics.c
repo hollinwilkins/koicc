@@ -120,12 +120,12 @@ __compute__ koi_workgroup_size(1, 1, 1) void read_px(koi_texture2d t, float *out
 }
 
 /* ------------------------------------------------------------- helpers */
-static koi_texture make_target(WGPUTextureFormat f, uint32_t samples) {
-  koi_texture t;
-  OK(koi_texture_create(&(koi_texture_desc){.width = W, .height = H, .format = f, .sample_count = samples}, &t));
+static koiw_texture make_target(WGPUTextureFormat f, uint32_t samples) {
+  koiw_texture t;
+  OK(koiw_texture_create(&(koiw_texture_desc){.width = W, .height = H, .format = f, .sample_count = samples}, &t));
   return t;
 }
-static void read_rgba8(koi_texture t, unsigned char *img) { OK(koi_texture_read(img, t, NULL, 0, 0)); }
+static void read_rgba8(koiw_texture t, unsigned char *img) { OK(koiw_texture_read(img, t, NULL, 0, 0)); }
 static koi_dptr(koi_f32_2) upload_tri(void) { /* the top-left half triangle, for vertex pulling */
   koi_f32_2 tri[3] = {{-1, 1}, {1, 1}, {-1, -1}};
   koi_dptr(koi_f32_2) d;
@@ -161,44 +161,44 @@ static const WGPUDepthStencilState less = {.depthWriteEnabled = WGPUOptionalBool
 /* A full-screen triangle, cleared and drawn. */
 void test_graphics_clear_and_draw(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(1, 0.5f, 0, 1))));
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(1, 0.5f, 0, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 255, 128, 0, 255);
   PX(img, W - 1, H - 1, 255, 128, 0, 255);
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Load op: keep the previous contents; a triangle over the left-top half
  * from pulled vertices. */
 void test_graphics_load_op(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(1, 0.5f, 0, 1))));
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(1, 0.5f, 0, 1))));
 
   koi_dptr(koi_f32_2) dtri = upload_tri();
-  OK(koi_draw(vs_pull, fs_solid, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (koi_f32_4_make(0, 0, 1, 1))));
+  OK(koiw_draw(vs_pull, fs_solid, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (koi_f32_4_make(0, 0, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 0, 255, 255);
   PX(img, W - 1, H - 1, 255, 128, 0, 255);
   OK(koi_free(dtri));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Hardware attributes: an indexed quad, instanced twice with offsets and
  * tints; the clear color shows between. */
 void test_graphics_attributes(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   koi_dptr(Vertex) dquad;
   koi_dptr(Instance) dinst;
   koi_dptr(uint16_t) didx;
   upload_quad(&dquad, &dinst, &didx);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0.2, 1}));
-  OK(koi_draw(vs_attrs, fs_colored,
-               koi_draw_config(.color = {{.view = rt.view}}, .indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0.2, 1}));
+  OK(koiw_draw(vs_attrs, fs_colored,
+               koiw_draw_config(.color = {{.view = rt.view}}, .indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
                                 .instance_count = 2),
                (dquad, dinst), ()));
   read_rgba8(rt, img);
@@ -208,7 +208,7 @@ void test_graphics_attributes(void) {
   PX(img, 8, 8, 0, 0, 51, 255);
   PX(img, 13, 3, 0, 0, 51, 255);
   free_quad(dquad, dinst, didx);
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Integer target and flat instance ids. */
@@ -219,10 +219,10 @@ void test_graphics_integer_target(void) {
   koi_dptr(uint16_t) didx;
   upload_quad(&dquad, &dinst, &didx);
 
-  koi_texture ut = make_target(WGPUTextureFormat_RGBA8Uint, 1);
-  OK(koi_texture_clear(ut.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_attrs, fs_id,
-               koi_draw_config(.color = {{.view = ut.view}}, .indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
+  koiw_texture ut = make_target(WGPUTextureFormat_RGBA8Uint, 1);
+  OK(koiw_texture_clear(ut.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_attrs, fs_id,
+               koiw_draw_config(.color = {{.view = ut.view}}, .indices = didx, .index_format = WGPUIndexFormat_Uint16, .index_count = 6,
                                 .instance_count = 2),
                (dquad, dinst), ()));
   read_rgba8(ut, img);
@@ -230,76 +230,76 @@ void test_graphics_integer_target(void) {
   PX(img, 13, 13, 2, 0, 0, 1);
   PX(img, 8, 8, 0, 0, 0, 0);
   free_quad(dquad, dinst, didx);
-  OK(koi_texture_destroy(ut));
+  OK(koiw_texture_destroy(ut));
 }
 
 /* Depth: a far red triangle, then a near green one, then a farther blue
  * one that fails the test. */
 void test_graphics_depth(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
-  koi_depth_stencil_attachment dsa = {.view = depth.view};
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
+  koiw_depth_stencil_attachment dsa = {.view = depth.view};
   float dv[W * H];
 
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_clear_depth(depth.view, 0, 1.0f, 0));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.75f),
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_clear_depth(depth.view, 0, 1.0f, 0));
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.75f),
                (koi_f32_4_make(1, 0, 0, 1))));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.25f),
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.25f),
                (koi_f32_4_make(0, 1, 0, 1))));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.5f),
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.5f),
                (koi_f32_4_make(0, 0, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 5, 5, 0, 255, 0, 255);
-  OK(koi_texture_read(dv, depth, &(koi_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
+  OK(koiw_texture_read(dv, depth, &(koiw_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
   CHECK(fabsf(dv[0] - 0.25f) < 1e-6f);
-  OK(koi_texture_destroy(depth));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(depth));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Stencil: mark the left half (scissor) with reference 1, then draw only
  * where the stencil equals 1. */
 void test_graphics_stencil(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_texture ds = make_target(WGPUTextureFormat_Depth24PlusStencil8, 1);
-  koi_depth_stencil_attachment dsa2 = {.view = ds.view};
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture ds = make_target(WGPUTextureFormat_Depth24PlusStencil8, 1);
+  koiw_depth_stencil_attachment dsa2 = {.view = ds.view};
   WGPUDepthStencilState mark = {.stencilFront = {.compare = WGPUCompareFunction_Always, .passOp = WGPUStencilOperation_Replace},
                                 .stencilBack = {.compare = WGPUCompareFunction_Always, .passOp = WGPUStencilOperation_Replace}};
   WGPUDepthStencilState test = {.stencilFront = {.compare = WGPUCompareFunction_Equal},
                                 .stencilBack = {.compare = WGPUCompareFunction_Equal}};
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_clear_depth(ds.view, 0, 1.0f, 0));
-  OK(koi_draw(vs_full, fs_color,
-               koi_draw_config(.color = {{.view = rt.view, .write_mask = KOI_COLOR_WRITE_NONE}}, .depth = dsa2,
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_clear_depth(ds.view, 0, 1.0f, 0));
+  OK(koiw_draw(vs_full, fs_color,
+               koiw_draw_config(.color = {{.view = rt.view, .write_mask = KOIW_COLOR_WRITE_NONE}}, .depth = dsa2,
                               .vertex_count = 3, .depth_stencil = mark, .stencil_reference = 1,
                               .scissor = {0, 0, W / 2, H}),
                (0.0f), (koi_f32_4_make(1, 1, 1, 1))));
   /* The whole target again: a new pass, which loads what the first stored. */
-  OK(koi_draw(vs_full, fs_color,
-               koi_draw_config(.color = {{.view = rt.view}}, .depth = dsa2, .vertex_count = 3, .depth_stencil = test,
+  OK(koiw_draw(vs_full, fs_color,
+               koiw_draw_config(.color = {{.view = rt.view}}, .depth = dsa2, .vertex_count = 3, .depth_stencil = test,
                               .stencil_reference = 1),
                (0.0f), (koi_f32_4_make(1, 0, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 2, 8, 255, 0, 255, 255);
   PX(img, 12, 8, 0, 0, 0, 0);
   unsigned char sv[W * H];
-  OK(koi_texture_read(sv, ds, &(koi_texture_region){.aspect = WGPUTextureAspect_StencilOnly}, 0, 0));
+  OK(koiw_texture_read(sv, ds, &(koiw_texture_region){.aspect = WGPUTextureAspect_StencilOnly}, 0, 0));
   CHECK(sv[8 * W + 2] == 1 && sv[8 * W + 12] == 0);
-  OK(koi_texture_destroy(ds));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(ds));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Multisampling, resolved: a triangle edge gets intermediate coverage. */
 void test_graphics_multisample(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   koi_dptr(koi_f32_2) dtri = upload_tri();
 
-  koi_texture ms = make_target(WGPUTextureFormat_RGBA8Unorm, 4);
-  OK(koi_texture_clear(ms.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_pull, fs_solid, koi_draw_config(.color = {{.view = ms.view, .resolve_view = rt.view, .discard = 1}}, .vertex_count = 3), (dtri), (koi_f32_4_make(1, 1, 1, 1))));
+  koiw_texture ms = make_target(WGPUTextureFormat_RGBA8Unorm, 4);
+  OK(koiw_texture_clear(ms.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_pull, fs_solid, koiw_draw_config(.color = {{.view = ms.view, .resolve_view = rt.view, .discard = 1}}, .vertex_count = 3), (dtri), (koi_f32_4_make(1, 1, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 0, 0, 255, 255, 255, 255);
   PX(img, W - 1, H - 1, 0, 0, 0, 0);
@@ -311,49 +311,49 @@ void test_graphics_multisample(void) {
     }
     CHECK(partial);
   }
-  OK(koi_texture_destroy(ms));
+  OK(koiw_texture_destroy(ms));
   OK(koi_free(dtri));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Blending over the clear color. */
 void test_graphics_blend(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 1, 1}));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .blend = &koi_blend_alpha), (0.0f),
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 1, 1}));
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .blend = &koiw_blend_alpha), (0.0f),
                (koi_f32_4_make(1, 0, 0, 0.5f))));
   read_rgba8(rt, img);
   PX(img, 4, 4, 128, 0, 128, 255);
   /* Blend constant, per-target blend state. */
   WGPUBlendState cblend = {.color = {WGPUBlendOperation_Add, WGPUBlendFactor_Constant, WGPUBlendFactor_Zero},
                            .alpha = {WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_Zero}};
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_color,
-             koi_draw_config(.color = {{.view = rt.view, .blend = &cblend}}, .vertex_count = 3,
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_color,
+             koiw_draw_config(.color = {{.view = rt.view, .blend = &cblend}}, .vertex_count = 3,
                             .blend_constant = {0.25, 0.5, 1, 1}),
              (0.0f),
                (koi_f32_4_make(1, 1, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 4, 4, 64, 128, 255, 255);
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Two targets and frag_depth; a view's format given explicitly. */
 void test_graphics_targets_and_frag_depth(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
-  koi_depth_stencil_attachment dsa = {.view = depth.view};
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
+  koiw_depth_stencil_attachment dsa = {.view = depth.view};
   float dv[W * H];
 
-  koi_texture rt2 = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture rt2 = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   WGPUTextureView v2 = wgpuTextureCreateView(rt2.texture, NULL);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_texture_clear(v2, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_clear_depth(depth.view, 0, 1.0f, 0));
-  OK(koi_draw(vs_full, fs_mrt,
-               koi_draw_config(.color = {{.view = rt.view}, {.view = v2, .format = WGPUTextureFormat_RGBA8Unorm}}, .depth = dsa, .vertex_count = 3,
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_texture_clear(v2, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_clear_depth(depth.view, 0, 1.0f, 0));
+  OK(koiw_draw(vs_full, fs_mrt,
+               koiw_draw_config(.color = {{.view = rt.view}, {.view = v2, .format = WGPUTextureFormat_RGBA8Unorm}}, .depth = dsa, .vertex_count = 3,
                                 .depth_stencil = {.depthWriteEnabled = WGPUOptionalBool_True,
                                                   .depthCompare = WGPUCompareFunction_Always}),
                (0.0f), (0.625f)));
@@ -363,50 +363,50 @@ void test_graphics_targets_and_frag_depth(void) {
   read_rgba8(rt2, img);
   PX(img, 2, 4, 0, 255, 0, 255);
   PX(img, 13, 4, 0, 0, 0, 255);
-  OK(koi_texture_read(dv, depth, &(koi_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
+  OK(koiw_texture_read(dv, depth, &(koiw_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
   CHECK(fabsf(dv[5 * W + 5] - 0.625f) < 1e-6f);
-  OK(koi_texture_destroy(depth));
-  OK(koi_texture_destroy(rt2));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(depth));
+  OK(koiw_texture_destroy(rt2));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* A fragment shader writing device memory: one hit per pixel. */
 void test_graphics_fragment_writes_memory(void) {
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   unsigned h[W * H]; koi_dptr(unsigned) hits;
   OK(koi_malloc(&hits, sizeof h));
   OK(koi_memset(hits, 0, sizeof h));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_count, koi_draw_config(.color = {{.view = rt.view, .write_mask = KOI_COLOR_WRITE_NONE}}, .vertex_count = 3),
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_count, koiw_draw_config(.color = {{.view = rt.view, .write_mask = KOIW_COLOR_WRITE_NONE}}, .vertex_count = 3),
                (0.0f), (hits)));
   OK(koi_memcpy(h, hits, sizeof h));
   for (int i = 0; i < W * H; ++i) CHECK(h[i] == 1);
   OK(koi_free(hits));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Sampling a texture uploaded from the host: a 2x2 checker, nearest and
  * linear. */
 void test_graphics_sampling(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_texture chk;
-  OK(koi_texture_create(&(koi_texture_desc){.width = 2, .height = 2, .format = WGPUTextureFormat_RGBA8Unorm}, &chk));
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture chk;
+  OK(koiw_texture_create(&(koiw_texture_desc){.width = 2, .height = 2, .format = WGPUTextureFormat_RGBA8Unorm}, &chk));
   unsigned char checker[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
-  OK(koi_texture_write(chk, NULL, checker, 0, 0));
+  OK(koiw_texture_write(chk, NULL, checker, 0, 0));
   koi_sampler nearest, linear;
-  OK(koi_sampler_create(NULL, &nearest));
-  OK(koi_sampler_create(&(WGPUSamplerDescriptor){.magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear},
+  OK(koiw_sampler_create(NULL, &nearest));
+  OK(koiw_sampler_create(&(WGPUSamplerDescriptor){.magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear},
                          &linear));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_tex, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (chk.view, nearest)));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_tex, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (chk.view, nearest)));
   read_rgba8(rt, img);
   PX(img, 1, 1, 255, 0, 0, 255);
   PX(img, 14, 1, 0, 255, 0, 255);
   PX(img, 1, 14, 0, 0, 255, 255);
   PX(img, 14, 14, 255, 255, 255, 255);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_tex, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (chk.view, linear)));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_tex, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (chk.view, linear)));
   read_rgba8(rt, img);
   {
     const unsigned char *c = img + ((H / 2) * W + W / 2) * 4; /* near the middle: a mix of all four */
@@ -414,13 +414,13 @@ void test_graphics_sampling(void) {
   }
   wgpuSamplerRelease(nearest);
   wgpuSamplerRelease(linear);
-  OK(koi_texture_destroy(chk));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(chk));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Drawing with WebGPU objects only: a raw target, texture and sampler. */
 void test_graphics_raw(void) {
-  WGPUDevice dev = koi_context_get_device(koi_get_context());
+  WGPUDevice dev = koiw_context_get_device(koi_get_context());
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
   td.size = (WGPUExtent3D){W, H, 1};
   td.format = WGPUTextureFormat_RGBA8Unorm;
@@ -432,17 +432,17 @@ void test_graphics_raw(void) {
   WGPUTexture chk = wgpuDeviceCreateTexture(dev, &td);
   WGPUTextureView cview = wgpuTextureCreateView(chk, NULL);
   unsigned char checker[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
-  OK(koi_memcpy_to_texture(&(WGPUTexelCopyTextureInfo){.texture = chk}, NULL, checker, 0, 0));
+  OK(koiw_memcpy_to_texture(&(WGPUTexelCopyTextureInfo){.texture = chk}, NULL, checker, 0, 0));
   WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
   WGPUSampler s = wgpuDeviceCreateSampler(dev, &sd);
   /* A raw view needs its format. */
   EXPECT(KOI_ERROR_INVALID_VALUE,
-         koi_draw(vs_full, fs_tex_raw, koi_draw_config(.color = {{.view = tview}}, .vertex_count = 3), (0.0f), (cview, s)));
+         koiw_draw(vs_full, fs_tex_raw, koiw_draw_config(.color = {{.view = tview}}, .vertex_count = 3), (0.0f), (cview, s)));
   CHECK(strstr(koi_get_error_string(), "needs its format"));
-  OK(koi_texture_clear(tview, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_tex_raw, koi_draw_config(.color = {{.view = tview, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (0.0f), (cview, s)));
+  OK(koiw_texture_clear(tview, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_tex_raw, koiw_draw_config(.color = {{.view = tview, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (0.0f), (cview, s)));
   unsigned char img[W * H * 4];
-  OK(koi_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
+  OK(koiw_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
   PX(img, 1, 1, 255, 0, 0, 255);
   PX(img, 14, 14, 255, 255, 255, 255);
   wgpuSamplerRelease(s);
@@ -456,59 +456,59 @@ void test_graphics_raw(void) {
  * the fragment coordinate. vs_full winds clockwise: a back face. */
 void test_graphics_builtins(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_builtins, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Back}),
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_builtins, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Back}),
                (0.0f), ()));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 0, 0, 0);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_builtins, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Front}),
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_builtins, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3, .primitive = {.cullMode = WGPUCullMode_Front}),
                (0.0f), ()));
   read_rgba8(rt, img);
   PX(img, 0, 0, 0, 8, 0, 255);
   PX(img, 8, 0, 0, 136, 0, 255);
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Indirect draws. */
 void test_graphics_indirect(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   uint32_t args[4] = {3, 1, 0, 0};
   koi_dptr(uint32_t) dargs;
   OK(koi_malloc(&dargs, sizeof args));
   OK(koi_memcpy(dargs, args, sizeof args));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .indirect = dargs), (0.0f), (koi_f32_4_make(0, 1, 1, 1))));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .indirect = dargs), (0.0f), (koi_f32_4_make(0, 1, 1, 1))));
   read_rgba8(rt, img);
   PX(img, 9, 9, 0, 255, 255, 255);
   OK(koi_free(dargs));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
-/* Depth only, and koi_draw_prepare (pipeline only). */
+/* Depth only, and koiw_draw_prepare (pipeline only). */
 void test_graphics_depth_only_and_prepare(void) {
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  koi_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
-  koi_depth_stencil_attachment dsa = {.view = depth.view};
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture depth = make_target(WGPUTextureFormat_Depth32Float, 1);
+  koiw_depth_stencil_attachment dsa = {.view = depth.view};
   float dv[W * H];
 
-  OK(koi_clear_depth(depth.view, 0, 1.0f, 0));
-  OK(koi_draw_depth_only(vs_full, koi_draw_config(.depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.125f)));
-  OK(koi_texture_read(dv, depth, &(koi_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
+  OK(koiw_clear_depth(depth.view, 0, 1.0f, 0));
+  OK(koiw_draw_depth_only(vs_full, koiw_draw_config(.depth = dsa, .vertex_count = 3, .depth_stencil = less), (0.125f)));
+  OK(koiw_texture_read(dv, depth, &(koiw_texture_region){.aspect = WGPUTextureAspect_DepthOnly}, 0, 0));
   CHECK(fabsf(dv[3] - 0.125f) < 1e-6f);
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw_prepare(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(0, 0, 0, 1))));
-  OK(koi_texture_destroy(depth));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw_prepare(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f), (koi_f32_4_make(0, 0, 0, 1))));
+  OK(koiw_texture_destroy(depth));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* A render pass the program began on its own encoder. */
 void test_graphics_program_pass(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  WGPUDevice dev = koi_context_get_device(koi_get_context());
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  WGPUDevice dev = koiw_context_get_device(koi_get_context());
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev, NULL);
   WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
   WGPUTextureView view = wgpuTextureCreateView(rt.texture, NULL);
@@ -519,18 +519,18 @@ void test_graphics_program_pass(void) {
   rpd.colorAttachmentCount = 1;
   rpd.colorAttachments = &ca;
   WGPURenderPassEncoder rpe = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
-  OK(koi_set_render_pass(rpe, &(koi_render_targets){.color = {WGPUTextureFormat_RGBA8Unorm}}));
-  CHECK(koi_get_render_pass() == rpe);
+  OK(koiw_set_render_pass(rpe, &(koiw_render_targets){.color = {WGPUTextureFormat_RGBA8Unorm}}));
+  CHECK(koiw_get_render_pass() == rpe);
   /* Draws without targets go into it; nothing else can be recorded. */
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.vertex_count = 3), (0.0f), (koi_f32_4_make(1, 1, 0, 1))));
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3),
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.vertex_count = 3), (0.0f), (koi_f32_4_make(1, 1, 0, 1))));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3),
                                          (0.0f), (koi_f32_4_make(1, 1, 0, 1))));
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_submit());
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_device_synchronize());
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_wait_frame());
-  OK(koi_set_render_pass(NULL, NULL));
-  CHECK(koi_get_render_pass() == NULL);
+  OK(koiw_set_render_pass(NULL, NULL));
+  CHECK(koiw_get_render_pass() == NULL);
   wgpuRenderPassEncoderEnd(rpe);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
   wgpuQueueSubmit(wgpuDeviceGetQueue(dev), 1, &cb);
@@ -542,36 +542,36 @@ void test_graphics_program_pass(void) {
   PX(img, 7, 7, 255, 255, 0, 255);
 
   OK(koi_wait_frame());
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 
 /* Compute, render and compute recorded into one encoder and submitted
  * once: Koi's pending encoder and the program's. */
 static void compute_render_compute(int program) {
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
   koi_dptr(koi_f32_2) tri;
   float h[2] = {0, 0};
   koi_dptr(float) out;
   OK(koi_malloc(&tri, 3 * sizeof *tri));
   OK(koi_malloc(&out, sizeof h));
   OK(koi_memset(tri, 0, 3 * sizeof *tri));
-  WGPUDevice dev = koi_context_get_device(koi_get_context());
+  WGPUDevice dev = koiw_context_get_device(koi_get_context());
   WGPUCommandEncoder enc = NULL;
   if (program) {
     enc = wgpuDeviceCreateCommandEncoder(dev, NULL);
-    OK(koi_set_command_encoder(enc));
+    OK(koiw_set_command_encoder(enc));
   } else {
     OK(koi_submit()); /* the memset: the rest goes into one new encoder */
   }
   OK(koi_launch(make_tri, koi_dim3_make(1, 1, 1), tri));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 1}));
-  OK(koi_draw(vs_pull, fs_solid, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (tri), (koi_f32_4_make(1, 0, 0, 1))));
-  CHECK(koi_get_render_pass() != NULL);
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 1}));
+  OK(koiw_draw(vs_pull, fs_solid, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (tri), (koi_f32_4_make(1, 0, 0, 1))));
+  CHECK(koiw_get_render_pass() != NULL);
   OK(koi_launch(read_px, koi_dim3_make(1, 1, 1), rt.view, out)); /* ends the render pass */
-  CHECK(koi_get_render_pass() == NULL);
-  CHECK(program || koi_get_command_encoder() != NULL); /* still pending */
+  CHECK(koiw_get_render_pass() == NULL);
+  CHECK(program || koiw_get_command_encoder() != NULL); /* still pending */
   if (program) {
-    OK(koi_set_command_encoder(NULL));
+    OK(koiw_set_command_encoder(NULL));
     WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
     wgpuQueueSubmit(wgpuDeviceGetQueue(dev), 1, &cb);
     wgpuCommandBufferRelease(cb);
@@ -582,7 +582,7 @@ static void compute_render_compute(int program) {
   TEST_ASSERT_EQUAL_FLOAT(0.0f, h[1]); /* outside */
   OK(koi_free(tri));
   OK(koi_free(out));
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }
 void test_graphics_one_encoder(void) { compute_render_compute(0); }
 void test_graphics_one_encoder_program(void) { compute_render_compute(1); }
@@ -592,33 +592,33 @@ void test_graphics_one_encoder_program(void) { compute_render_compute(1); }
  * pass that clears; draws need targets or the program's pass. */
 void test_graphics_implicit_passes(void) {
   unsigned char img[W * H * 4];
-  koi_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1), rt2 = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
-  CHECK(koi_get_render_pass() == NULL);
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_draw(vs_full, fs_color, koi_draw_config(.vertex_count = 3), (0.0f),
+  koiw_texture rt = make_target(WGPUTextureFormat_RGBA8Unorm, 1), rt2 = make_target(WGPUTextureFormat_RGBA8Unorm, 1);
+  CHECK(koiw_get_render_pass() == NULL);
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_draw(vs_full, fs_color, koiw_draw_config(.vertex_count = 3), (0.0f),
                                          (koi_f32_4_make(1, 1, 1, 1))));
   CHECK(strstr(koi_get_error_string(), "no targets"));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 1, 1}));
-  CHECK(koi_get_render_pass() == NULL); /* a pending clear */
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 1, 1}));
+  CHECK(koiw_get_render_pass() == NULL); /* a pending clear */
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
                                                .scissor = {0, 0, W / 2, H}),
              (0.0f), (koi_f32_4_make(1, 0, 0, 1))));
-  WGPURenderPassEncoder p = koi_get_render_pass();
+  WGPURenderPassEncoder p = koiw_get_render_pass();
   CHECK(p != NULL);
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
                                                .scissor = {0, 0, W / 4, H}),
              (0.0f), (koi_f32_4_make(0, 1, 0, 1))));
-  CHECK(koi_get_render_pass() == p); /* the same pass */
+  CHECK(koiw_get_render_pass() == p); /* the same pass */
   read_rgba8(rt, img);
-  CHECK(koi_get_render_pass() == NULL);
+  CHECK(koiw_get_render_pass() == NULL);
   PX(img, 1, 1, 0, 255, 0, 255);
   PX(img, W / 2 - 1, 1, 255, 0, 0, 255);
   PX(img, W - 1, 1, 0, 0, 255, 255);
   /* A clear between draws to the same target. */
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f),
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (0.0f),
              (koi_f32_4_make(1, 1, 1, 1))));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 1}));
-  OK(koi_texture_clear(rt2.view, (WGPUColor){1, 0, 1, 1})); /* not drawn to: a clear of its own */
-  OK(koi_draw(vs_full, fs_color, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 1}));
+  OK(koiw_texture_clear(rt2.view, (WGPUColor){1, 0, 1, 1})); /* not drawn to: a clear of its own */
+  OK(koiw_draw(vs_full, fs_color, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3,
                                                .scissor = {0, 0, 1, 1}),
              (0.0f), (koi_f32_4_make(1, 1, 0, 1))));
   read_rgba8(rt, img);
@@ -627,7 +627,7 @@ void test_graphics_implicit_passes(void) {
   read_rgba8(rt2, img);
   PX(img, 5, 5, 255, 0, 255, 255);
   /* A depth format check. */
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_clear_depth(rt.view, 0, 1.0f, 0));
-  OK(koi_texture_destroy(rt));
-  OK(koi_texture_destroy(rt2));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_clear_depth(rt.view, 0, 1.0f, 0));
+  OK(koiw_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt2));
 }

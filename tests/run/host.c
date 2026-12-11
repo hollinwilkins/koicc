@@ -65,10 +65,10 @@ void test_host_with_gpu(void) {
 void test_host_unsupported(void) {
   koi_context *shared = koi_get_context(), *host;
   OK(koi_init_host(&host));
-  CHECK(koi_context_get_device(host) == NULL);
-  koi_texture t;
+  CHECK(koiw_context_get_device(host) == NULL);
+  koiw_texture t;
   EXPECT(KOI_ERROR_UNSUPPORTED,
-         koi_texture_create(&(koi_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
+         koiw_texture_create(&(koiw_texture_desc){.width = 4, .height = 4, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
   koi_context_destroy(host);
   koi_set_context(shared);
 }

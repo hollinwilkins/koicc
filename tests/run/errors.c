@@ -44,7 +44,7 @@ void test_errors_adapter_selection(void) {
   restore_env("VK_DRIVER_FILES", drivers);
 #endif
   restore_env("KOI_ADAPTER", adapter);
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_context_create(NULL, NULL));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_context_create(NULL, NULL));
 }
 
 /* Kernels the runtime cannot build or launch, asynchronous validation
@@ -57,7 +57,7 @@ void test_errors_kernels_and_limits(void) {
   restore_env("KOI_NO_IMMEDIATES", imm);
   OK(r);
   WGPULimits lim = WGPU_LIMITS_INIT;
-  wgpuDeviceGetLimits(koi_context_get_device(ctx), &lim);
+  wgpuDeviceGetLimits(koiw_context_get_device(ctx), &lim);
   koi_dptr(unsigned) d;
   OK(koi_malloc(&d, 1024));
   koi_dptr(void) ptrs[64] = {d};
@@ -145,7 +145,7 @@ void test_errors_device_loss(void) {
   koi_dptr(void) big, ptrs[1];
   OK(koi_malloc(&d, 1024));
   ptrs[0] = d;
-  wgpuDeviceDestroy(koi_context_get_device(ctx));
+  wgpuDeviceDestroy(koiw_context_get_device(ctx));
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_malloc(&big, 16));
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_memcpy(d, ptrs, 4));
   koi__kernel k = {KOI__ABI_VERSION, "lost", "errors.c", "", "  $b0$[koi_args.o0] = 1u;\n",

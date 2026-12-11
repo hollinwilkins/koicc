@@ -35,7 +35,7 @@ void errors(koi_dptr(float) d, koi_dptr(struct node) n, WGPUTextureView view) {
   koi_launch(copy, koi_dim3_make(1, 1, 1), d, p);             // expected-error {{argument 2 of 'copy' is a host pointer ('float *')}}
   koi_launch(walk, koi_dim3_make(1, 1, 1), n, &v);            // expected-error {{argument 2 of 'walk' is a host pointer ('int *')}}
   koi_f32_2 tri[3];
-  koi_draw(vs, fs, koi_draw_config(.color = {{.view = view}}, .vertex_count = 3), (tri), ()); // expected-error {{argument 1 of 'vs' is a host pointer}}
+  koiw_draw(vs, fs, koiw_draw_config(.color = {{.view = view}}, .vertex_count = 3), (tri), ()); // expected-error {{argument 1 of 'vs' is a host pointer}}
   float *hp;
   koi_malloc(&hp, 16);                                        // expected-error {{koi_malloc stores a device pointer: pass the address of a koi_dptr, not 'float **'}}
   (void)x; (void)arr; (void)s; (void)leak;
@@ -62,6 +62,6 @@ void allowed(koi_dptr(float) d, koi_dptr(float) e, koi_dptr(struct node) n, WGPU
   koi_launch(walk, koi_dim3_make(1, 1, 1), n, (koi_dptr(int))d);
   struct node host = {1, n};
   koi_dptr(koi_f32_2) tri = (koi_dptr(koi_f32_2))d;
-  koi_draw(vs, fs, koi_draw_config(.color = {{.view = view}}, .vertex_count = 3), (tri), ());
+  koiw_draw(vs, fs, koiw_draw_config(.color = {{.view = view}}, .vertex_count = 3), (tri), ());
   (void)diff; (void)cast; (void)elem; (void)field; (void)size; (void)host; (void)a; (void)b;
 }

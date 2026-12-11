@@ -873,3 +873,28 @@ Four milestones are added before the release, and a fifth for a unified API, so 
 - **OpenGL ES 2.0 for graphics, with compute on the CPU** (User), because Koi's graphics API is much easier to use; one combined context (User); all platforms, shipping ANGLE on macOS (User); indexed shader pointers as float data textures (User).
 - **Backends are chosen at compile time** (User): the device pass compiles for the selected backends, defaulting to every backend the platform supports (Claude → User), and code differs per backend with `#ifdef` (User). Launching on a backend the program wasn't compiled for is `KOI_ERROR_UNSUPPORTED` (Claude → User), with helpers to check first (User).
 - **Backend-specific APIs first, a unified API later** (User): prefixes `koiw_`, `koiv_`, `koim_` and `koigles20_` (User), with today's WebGPU-specific names renamed in M22 (Claude → User). The unified API will use Koi's own descriptors (User).
+
+## M22: Native WebGPU features
+
+The full scope is in the [plan](plan.md#m22-native-webgpu-features).
+
+### Decisions
+
+- **The rename to `koiw_`** (User) covers every name in the plan's list, the `koiw_wgsl_file` and `koiw_binding` attributes, and `KOIW_COLOR_WRITE_NONE` and `KOIW_MAX_COLOR_ATTACHMENTS` (Claude). Device-language texture types and functions (`koi_texture2d`, `koi_sampler`, `koi_texture2d_sample`, ...) keep `koi_`: every backend will have textures. `tools/check-names.py` fails on any pre-M22 name, including one right after an escape such as `\n` in a string, which the rename first missed in `tests/runner.py`.
+- **Subgroup built-in names** (Claude): `koi_subgroup_invocation_id`, not `koi_subgroup_id`, because WGSL's `subgroup_id` is the subgroup's index in the workgroup; and `koi_subgroup_broadcast_first`, since WGSL's `subgroupBroadcast` needs a constant lane. Each operation is typed (`koi_subgroup_add_u32`) with a `_Generic` wrapper (`koi_subgroup_add`) for `int`, `unsigned` and `float`. `koi_subgroup_size` and `koi_subgroup_invocation_id` are compute-only for now, and vertex shaders can't use subgroups at all (WGSL). WGSL's `subgroup_uniformity` diagnostic is turned off, since C code can't say which values are uniform.
+- **`koi_kernel_supported(kernel)`** (Claude): a macro over `koi__kernel_supported`, reaching the kernel's descriptor through a symbol every stub exports, `__koi_kinfo_<name>`. It returns the result and message a launch would give. Shader pairs get the same check later, if needed. `KOI__ABI_VERSION` went from 9 to 10.
+- **`koi_device_has(feature)`** (Claude) takes `KOI_FEATURE_F16` or `KOI_FEATURE_SUBGROUPS`; CPU contexts have both. `KOI_NO_SUBGROUPS=1` turns subgroups off, for the test of the unsupported path.
+- **Long WGSL entry points** (Claude): a subgroup kernel's entry point was cut at 512 bytes by the runtime's string builder, which truncated silently. It now moves to the heap when longer.
+- **Memory tiers** (Claude → User for the tiers, Claude for the details): the context picks wrap on one device-local, host-visible heap (not on software adapters), map with `BufferMapExtendedUsages`, else copy; `KOI_MEMORY` forces one. Wrapped allocations commit pages at the reserved device address and wrap them with `HostMappedPointer`, so the device address and the host address are the same. H→D and D→H copies, unaligned D→D copies and nonzero `memset`s of wrapped memory are host `memcpy`s after waiting for submitted work; aligned D→D copies and zero `memset`s stay on the GPU. The wait is skipped when nothing was submitted since the last one (unless the program brought its own device, which may have its own work). When the program's command encoder is current, Koi can't wait for it, so copies take the queue path.
+- **Freed wrapped memory** (Claude): Dawn's Vulkan backend called the dispose callback only at device destruction in every test, while Metal called it after the buffer was destroyed and its work finished. Koi decommits freed ranges itself, after a wait that began with no recorded commands outstanding; the address reservation never reuses addresses, so nothing new can be there.
+- **Host access** (User for the shape, Claude for details): in place on CPU contexts and wrapped allocations (`*required = 0`), else a copy into `buf`. Read-only acquires don't copy back; write-only acquires don't fill `buf`. Each allocation counts its outstanding acquires; `KOI_VALIDATE=1` makes a launch with an acquired argument fail, and releasing a range that isn't acquired is `KOI_ERROR_INVALID_VALUE`.
+- **`allow_unsafe_apis`** is chained into both the adapter request and the device descriptor, natively only (Claude).
+- **Mac runs** (User): "Avoid running tests or CI on the MacBook, only run it when you are developing the Metal features", with one cleanup pass at the end of M22–M26 to fix Mac issues. One run had finished before that instruction (all 75 tests passed, with the M2 choosing the wrap tier); I22.2 waits for M24.
+
+### Built
+
+- `koiw_` names everywhere outside the research documents and this report.
+- Subgroups in the emitter and `koi.h` (built-ins, operations, host versions), `koi_device_has`, `koi_kernel_supported`, `KOI_ERROR_UNSUPPORTED` for subgroup kernels where they are missing.
+- Memory tiers, `KOI_MEMORY`, `koi_malloc_flags` with `KOI_MALLOC_HOST`, `koi_host_acquire` / `koi_host_release`, `KOI_ERROR_BUFFER_TOO_SMALL`.
+- Tests: `tests/run/subgroups.c`, `tests/run/hostaccess.c` (host access, `KOI_MALLOC_HOST`, copies of every alignment under each tier, many allocations freed); suites `mem-wrap` (RTX 2080) and `mem-map` (lavapipe), `run.no-subgroups`, `run.host-access-validate`. On Linux all 103 tests pass.
+- Investigations I22.1, I22.3 and I22.4 in the [plan](plan.md#m22-native-webgpu-features).

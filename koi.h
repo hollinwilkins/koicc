@@ -13,7 +13,7 @@
  *   __host__ __device__   compiled for both
  *   __compute__           a kernel, launched from host code with koi_launch
  *   __vertex__            a vertex shader   } drawn from host code with
- *   __fragment__          a fragment shader } koi_draw (see "graphics")
+ *   __fragment__          a fragment shader } koiw_draw (see "graphics")
  *
  * Variables:
  *   __workgroup__ T name;  memory shared by the invocations of one workgroup
@@ -1277,12 +1277,12 @@ static inline koi_f32_4x4 koi_f32_4x4_transpose(koi_f32_4x4 m) { koi_f32_4x4 r =
  *   sampler, and as unfilterable float (which also takes formats such as
  *   r32float) when it is only loaded or sampled with a non-filtering one. A
  *   sampler used with a depth texture binds as non-filtering. In a
- *   koi_wgsl_file function, which can't be inspected, float textures are
+ *   koiw_wgsl_file function, which can't be inspected, float textures are
  *   filterable when the function has a filtering sampler.
  *
  *   The runtime can't check a raw view against its parameter: a mismatch is
  *   a WebGPU validation error (KOI_VALIDATE=1 names the parameter). Views
- *   of a koi_texture (koi.h) are checked, and the view of the shape the
+ *   of a koiw_texture (koi.h) are checked, and the view of the shape the
  *   parameter needs is bound for them.
  *
  * Functions are koi_<texture type>_<op>, with WGSL's semantics:
@@ -2181,6 +2181,99 @@ static inline void koi_workgroup_barrier(void) { koi__host_barrier(); }
 static inline void koi_storage_barrier(void) { koi__host_barrier(); }
 #endif
 
+/* ------------------------------------------------------------- subgroups */
+/* A subgroup is a set of invocations of a workgroup that the GPU runs
+ * together (a warp on NVIDIA, a SIMD-group on Apple). Its size depends on the
+ * device and must not be assumed: 8 on lavapipe, 32 on many GPUs, 1 on CPU
+ * contexts. In kernels:
+ *
+ *   koi_subgroup_size            invocations in this invocation's subgroup
+ *   koi_subgroup_invocation_id   this invocation's index in it (0 to size - 1)
+ *
+ * and in kernels and fragment shaders, over the subgroup's active
+ * invocations (int, unsigned or float; and, or and xor on integers):
+ *
+ *   koi_subgroup_add(x), _mul, _min, _max, _and, _or, _xor   reductions
+ *   koi_subgroup_inclusive_add(x), koi_subgroup_exclusive_add(x)  prefix sums
+ *   koi_subgroup_broadcast_first(x)   x of the lowest active invocation
+ *   koi_subgroup_shuffle(x, id)       x of invocation `id`
+ *   koi_subgroup_shuffle_xor(x, mask), _up(x, delta), _down(x, delta)
+ *   koi_subgroup_ballot(b)            a koi_u32_4 bit mask of where b is true
+ *   koi_subgroup_all(b), koi_subgroup_any(b), koi_subgroup_elect()
+ *
+ * Each also has typed names (koi_subgroup_add_i32, _u32, _f32). A kernel or
+ * shader that uses any of them needs the device's subgroups feature:
+ * launching it where the device lacks it returns KOI_ERROR_UNSUPPORTED.
+ * Check with koi_device_has(KOI_FEATURE_SUBGROUPS) or koi_kernel_supported. */
+KOI__BUILTIN unsigned __koi_builtin_subgroup_size;
+KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
+#define koi_subgroup_size          __koi_builtin_subgroup_size
+#define koi_subgroup_invocation_id __koi_builtin_subgroup_invocation_id
+
+#ifdef __KOI_DEVICE__
+#  define KOI__SG1(name, wgsl, T, s) KOI__INTRINSIC(wgsl "($0)") T koi_subgroup_##name##_##s(T x);
+#  define KOI__SG2(name, wgsl, T, s) KOI__INTRINSIC(wgsl "($0, $1)") T koi_subgroup_##name##_##s(T x, unsigned n);
+#else /* CPU contexts: a subgroup is one invocation */
+#  define KOI__SG1(name, wgsl, T, s) \
+    static inline T koi_subgroup_##name##_##s(T x) { (void)x; return KOI__SG_ONE_##name; }
+#  define KOI__SG2(name, wgsl, T, s) \
+    static inline T koi_subgroup_##name##_##s(T x, unsigned n) { (void)n; return x; }
+#  define KOI__SG_ONE_add x
+#  define KOI__SG_ONE_mul x
+#  define KOI__SG_ONE_min x
+#  define KOI__SG_ONE_max x
+#  define KOI__SG_ONE_and x
+#  define KOI__SG_ONE_or x
+#  define KOI__SG_ONE_xor x
+#  define KOI__SG_ONE_inclusive_add x
+#  define KOI__SG_ONE_exclusive_add 0
+#  define KOI__SG_ONE_broadcast_first x
+#endif
+#define KOI__SG_NUM(M, name, wgsl) M(name, wgsl, int, i32) M(name, wgsl, unsigned, u32) M(name, wgsl, float, f32)
+#define KOI__SG_INT(M, name, wgsl) M(name, wgsl, int, i32) M(name, wgsl, unsigned, u32)
+KOI__SG_NUM(KOI__SG1, add, "subgroupAdd")
+KOI__SG_NUM(KOI__SG1, mul, "subgroupMul")
+KOI__SG_NUM(KOI__SG1, min, "subgroupMin")
+KOI__SG_NUM(KOI__SG1, max, "subgroupMax")
+KOI__SG_INT(KOI__SG1, and, "subgroupAnd")
+KOI__SG_INT(KOI__SG1, or, "subgroupOr")
+KOI__SG_INT(KOI__SG1, xor, "subgroupXor")
+KOI__SG_NUM(KOI__SG1, inclusive_add, "subgroupInclusiveAdd")
+KOI__SG_NUM(KOI__SG1, exclusive_add, "subgroupExclusiveAdd")
+KOI__SG_NUM(KOI__SG1, broadcast_first, "subgroupBroadcastFirst")
+KOI__SG_NUM(KOI__SG2, shuffle, "subgroupShuffle")
+KOI__SG_NUM(KOI__SG2, shuffle_xor, "subgroupShuffleXor")
+KOI__SG_NUM(KOI__SG2, shuffle_up, "subgroupShuffleUp")
+KOI__SG_NUM(KOI__SG2, shuffle_down, "subgroupShuffleDown")
+#ifdef __KOI_DEVICE__
+KOI__INTRINSIC("subgroupBallot($0)") koi_u32_4 koi_subgroup_ballot(_Bool b);
+KOI__INTRINSIC("subgroupAll($0)") _Bool koi_subgroup_all(_Bool b);
+KOI__INTRINSIC("subgroupAny($0)") _Bool koi_subgroup_any(_Bool b);
+KOI__INTRINSIC("subgroupElect()") _Bool koi_subgroup_elect(void);
+#else
+static inline koi_u32_4 koi_subgroup_ballot(_Bool b) { koi_u32_4 m = {b ? 1u : 0u, 0u, 0u, 0u}; return m; }
+static inline _Bool koi_subgroup_all(_Bool b) { return b; }
+static inline _Bool koi_subgroup_any(_Bool b) { return b; }
+static inline _Bool koi_subgroup_elect(void) { return 1; }
+#endif
+#define KOI__SG_GEN(name, x) _Generic((x), int: koi_subgroup_##name##_i32, unsigned: koi_subgroup_##name##_u32, \
+                                      float: koi_subgroup_##name##_f32)
+#define KOI__SG_GEN_INT(name, x) _Generic((x), int: koi_subgroup_##name##_i32, unsigned: koi_subgroup_##name##_u32)
+#define koi_subgroup_add(x) KOI__SG_GEN(add, x)(x)
+#define koi_subgroup_mul(x) KOI__SG_GEN(mul, x)(x)
+#define koi_subgroup_min(x) KOI__SG_GEN(min, x)(x)
+#define koi_subgroup_max(x) KOI__SG_GEN(max, x)(x)
+#define koi_subgroup_and(x) KOI__SG_GEN_INT(and, x)(x)
+#define koi_subgroup_or(x) KOI__SG_GEN_INT(or, x)(x)
+#define koi_subgroup_xor(x) KOI__SG_GEN_INT(xor, x)(x)
+#define koi_subgroup_inclusive_add(x) KOI__SG_GEN(inclusive_add, x)(x)
+#define koi_subgroup_exclusive_add(x) KOI__SG_GEN(exclusive_add, x)(x)
+#define koi_subgroup_broadcast_first(x) KOI__SG_GEN(broadcast_first, x)(x)
+#define koi_subgroup_shuffle(x, id) KOI__SG_GEN(shuffle, x)(x, id)
+#define koi_subgroup_shuffle_xor(x, mask) KOI__SG_GEN(shuffle_xor, x)(x, mask)
+#define koi_subgroup_shuffle_up(x, delta) KOI__SG_GEN(shuffle_up, x)(x, delta)
+#define koi_subgroup_shuffle_down(x, delta) KOI__SG_GEN(shuffle_down, x)(x, delta)
+
 /* ------------------------------------------------------------- atomics */
 /* Device code uses C11 atomics from <stdatomic.h> on _Atomic int, unsigned
  * (any operation) and _Atomic unsigned char/short (load and store only),
@@ -2221,7 +2314,8 @@ typedef enum koi_result {
   KOI_ERROR_VALIDATION,       /* WebGPU reported a validation error */
   KOI_ERROR_DEVICE_LOST,      /* the device was lost */
   KOI_ERROR_INTERNAL,         /* anything else */
-  KOI_ERROR_DEVICE_ASSERT     /* an assert failed in device code (sticky: see koi_get_last_error) */
+  KOI_ERROR_DEVICE_ASSERT,    /* an assert failed in device code (sticky: see koi_get_last_error) */
+  KOI_ERROR_BUFFER_TOO_SMALL  /* koi_host_acquire: buf is too small (or NULL); see *required */
 } koi_result;
 
 /* Message describing the most recent failure on the calling thread ("" if none). */
@@ -2266,7 +2360,7 @@ koi_result koi_get_last_error(void);
 /* ------------------------------------------------------------- inline WGSL */
 /* Device code can be written directly in WGSL where C can't express it.
  *
- *   koi_wgsl("text");   a statement, in any device function, kernel or
+ *   koiw_wgsl("text");  a statement, in any device function, kernel or
  *                      shader body: the text is copied into the generated
  *                      WGSL at that point. $name means the C name `name`:
  *                      a parameter or local (a value: scalar, vector or
@@ -2280,9 +2374,9 @@ koi_result koi_get_last_error(void);
  *                      as in C after a $name ($p.count, $b[i].count,
  *                      $S(1).n, $m.c[0] of a matrix); the WGSL fields are
  *                      named m_<field>, which other WGSL text (and
- *                      koi_wgsl_file bodies) must use.
+ *                      koiw_wgsl_file bodies) must use.
  *
- *   koi_wgsl_file("f.wgsl")  before a kernel or shader declaration: the
+ *   koiw_wgsl_file("f.wgsl")  before a kernel or shader declaration: the
  *                      file is its body, found like an #include (next to the
  *                      source file, then the -I directories) and listed in
  *                      dependency files (-MD). It holds module-scope helpers
@@ -2296,14 +2390,14 @@ koi_result koi_get_last_error(void);
  *                      underscore (f_, v_, S_, ...): prefixing them with the
  *                      kernel's name works. Put the declaration in one .c
  *                      file (it defines the kernel); other files declare the
- *                      kernel without koi_wgsl_file.
+ *                      kernel without koiw_wgsl_file.
  *                      Every parameter (except vertex attributes and a
- *                      fragment shader's input) needs koi_binding. An optional
+ *                      fragment shader's input) needs koiw_binding. An optional
  *                      C body is what CPU contexts run; without one, launching
  *                      the kernel on a CPU context returns KOI_ERROR_UNSUPPORTED.
  *
- *   koi_binding(group, binding)  before each parameter of a kernel or
- *                      shader with a koi_wgsl_file body (and only there:
+ *   koiw_binding(group, binding)  before each parameter of a kernel or
+ *                      shader with a koiw_wgsl_file body (and only there:
  *                      elsewhere the compiler binds parameters): binds it at
  *                      that WGSL group and binding, which the file's WGSL
  *                      and the program's own pipelines can rely on. In WGSL
@@ -2317,31 +2411,31 @@ koi_result koi_get_last_error(void);
  *                        T x (by value)       var<uniform> T
  *                        a texture or sampler its own WGSL type
  *                      The vertex and fragment shaders drawn together must
- *                      use different groups (shaders without koi_wgsl_file
+ *                      use different groups (shaders without koiw_wgsl_file
  *                      use 0-1 for vertex and 2-3 for fragment). Arena
  *                      parameters cannot be bound explicitly.
  *
- * In the host pass koi_wgsl is a call that fails: on a CPU context the
+ * In the host pass koiw_wgsl is a call that fails: on a CPU context the
  * launch returns KOI_ERROR_UNSUPPORTED. The host compiler doesn't see the
  * names used in WGSL text, so a variable used only there needs (void)x;
  * against unused-variable warnings. Use #ifdef __KOI_DEVICE__ to give C
  * code for the host instead:
  *   #ifdef __KOI_DEVICE__
- *     koi_wgsl("$r = countOneBits($x);");
+ *     koiw_wgsl("$r = countOneBits($x);");
  *   #else
  *     r = __builtin_popcount(x);
  *   #endif
  */
 #ifdef __KOI_DEVICE__
 __attribute__((koi_device, koi_host)) void __koi_wgsl(const char *text);
-#  define koi_wgsl(text) __koi_wgsl(text)
-#  define koi_wgsl_file(path) __attribute__((koi_wgsl_file(path)))
-#  define koi_binding(group, binding) __attribute__((koi_binding(group, binding)))
+#  define koiw_wgsl(text) __koi_wgsl(text)
+#  define koiw_wgsl_file(path) __attribute__((koiw_wgsl_file(path)))
+#  define koiw_binding(group, binding) __attribute__((koiw_binding(group, binding)))
 #else
 void koi__wgsl_host(const char *file, int line);
-#  define koi_wgsl(text) koi__wgsl_host(__FILE__, __LINE__)
-#  define koi_wgsl_file(path)
-#  define koi_binding(group, binding)
+#  define koiw_wgsl(text) koi__wgsl_host(__FILE__, __LINE__)
+#  define koiw_wgsl_file(path)
+#  define koiw_binding(group, binding)
 #endif
 
 /* ------------------------------------------------------------- contexts */
@@ -2355,11 +2449,11 @@ typedef struct koi_context koi_context;
 koi_result koi_init_default(koi_context **out);
 /* Wraps a device the program created itself. The context does not take
  * ownership of the device. */
-koi_result koi_context_create(WGPUDevice device, koi_context **out);
+koi_result koiw_context_create(WGPUDevice device, koi_context **out);
 /* A CPU context: kernels run on the host as their compiled C bodies (one
  * call per invocation, workgroups in parallel on a thread pool natively and
  * one at a time on wasm), and device memory is host memory. Compute only:
- * koi_draw, textures and samplers return KOI_ERROR_UNSUPPORTED. Kernels can be
+ * koiw_draw, textures and samplers return KOI_ERROR_UNSUPPORTED. Kernels can be
  * debugged like any C code. It can be used alongside GPU contexts.
  * koi_init_default makes one when KOI_ADAPTER=host. KOI_HOST_THREADS sets
  * the number of threads (default: one per CPU). */
@@ -2370,7 +2464,33 @@ koi_context *koi_get_context(void);
 /* Waits for outstanding work and frees the context's resources. */
 void koi_context_destroy(koi_context *ctx);
 /* The context's WebGPU device, for interoperation with other WebGPU code. */
-WGPUDevice koi_context_get_device(koi_context *ctx);
+WGPUDevice koiw_context_get_device(koi_context *ctx);
+
+/* Optional device features. koi_device_has(feature) is 1 if the current
+ * context's device has it, and 0 if not (or with no current context). CPU
+ * contexts have both: half precision wherever the program compiles, and
+ * subgroups of one invocation. */
+typedef enum koi_feature {
+  KOI_FEATURE_F16 = 1,   /* koi_f16 in device code (WebGPU's shader-f16) */
+  KOI_FEATURE_SUBGROUPS  /* the koi_subgroup_* built-ins */
+} koi_feature;
+int koi_device_has(koi_feature feature);
+
+/* Whether a kernel or shader will run on the current context, before
+ * launching or drawing it: KOI_SUCCESS, or the error the launch or draw would
+ * return, with its message (koi_get_error_string). It checks that its device
+ * code is complete and that the device has what it uses (f16, subgroups);
+ * on a CPU context, that it is a kernel with a C body and no textures or
+ * samplers. Arguments and limits depend on the call and are not checked.
+ *
+ *   if (koi_kernel_supported(reduce_subgroups) == KOI_SUCCESS) ... */
+#define koi_kernel_supported(kernel)                                \
+  (__extension__({                                                 \
+    extern const struct koi__kernel *const __koi_kinfo_##kernel;   \
+    koi__kernel_supported(__koi_kinfo_##kernel);                   \
+  }))
+struct koi__kernel;
+koi_result koi__kernel_supported(const struct koi__kernel *k);
 
 /* ------------------------------------------------------------- memory */
 /* koi_dptr(T) is a pointer to T in device memory: koi_dptr(float) d;
@@ -2390,6 +2510,14 @@ WGPUDevice koi_context_get_device(koi_context *ctx);
  * koi_dptr. */
 koi_result koi_malloc(koi_dptr(void) *dptr, size_t size);
 #define koi_malloc(dptr, size) koi_malloc((koi_dptr(void) *)(dptr), (size))
+/* koi_malloc with flags. KOI_MALLOC_HOST asks for device memory the host
+ * can reach directly (see "Memory tiers" below) even where Koi wouldn't
+ * choose it: on a discrete GPU, kernels then read and write system RAM over
+ * PCIe, which is slower for them but makes host access free. It is a hint:
+ * without the HostMappedPointer feature the allocation is an ordinary one. */
+enum { KOI_MALLOC_HOST = 1 };
+koi_result koi_malloc_flags(koi_dptr(void) *dptr, size_t size, unsigned flags);
+#define koi_malloc_flags(dptr, size, flags) koi_malloc_flags((koi_dptr(void) *)(dptr), (size), (flags))
 koi_result koi_free(koi_dptr(void) dptr);
 /* Copies n bytes. The direction (host to device, device to host, device to
  * device) is inferred from the pointers. Device-to-host copies block until
@@ -2400,7 +2528,51 @@ koi_result koi_memset(koi_dptr(void) dptr, int value, size_t n);
  * for the program's own WebGPU commands (copies, bind groups, vertex
  * buffers). The buffer stays Koi's: don't destroy it. KOI_ERROR_UNSUPPORTED
  * on CPU contexts. */
-koi_result koi_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_t *offset);
+koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_t *offset);
+
+/* Memory tiers. How device memory reaches the host is chosen per context,
+ * when it is created; koi_malloc, koi_memcpy, koi_memset and koi_free work
+ * the same on every tier:
+ *
+ *   wrap  Device memory is host memory (Dawn's HostMappedPointer): koi_malloc
+ *         commits pages at the device address and the GPU uses them in place.
+ *         Copies to and from the host are one memcpy, after waiting for the
+ *         GPU work submitted so far. Chosen on devices whose memory is one
+ *         heap the host can see, such as Apple silicon.
+ *   map   Device-to-host copies map the allocation itself instead of copying
+ *         it into a staging buffer (BufferMapExtendedUsages).
+ *   copy  Copies go through staging buffers and queue writes. Discrete GPUs,
+ *         software adapters (lavapipe) and the browser.
+ *
+ * KOI_MEMORY=copy, map or wrap forces a tier (KOI_ERROR_UNSUPPORTED from
+ * context creation if the device can't); KOI_DEBUG=1 prints the one chosen.
+ * CPU contexts need none of this: their device memory is host memory. */
+
+/* Host access to device memory, without a copy where none is needed:
+ *
+ *   size_t need;
+ *   void *p;
+ *   koi_result r = koi_host_acquire(d, n, KOI_HOST_READ | KOI_HOST_WRITE, NULL, 0, &p, &need);
+ *   void *tmp = NULL;
+ *   if (r == KOI_ERROR_BUFFER_TOO_SMALL)
+ *     r = koi_host_acquire(d, n, KOI_HOST_READ | KOI_HOST_WRITE, tmp = malloc(need), need, &p, &need);
+ *   ... read and write n bytes at p ...
+ *   koi_host_release(d, p, n, KOI_HOST_READ | KOI_HOST_WRITE);
+ *   free(tmp);
+ *
+ * Where the host can reach the memory (CPU contexts, the wrap tier and
+ * KOI_MALLOC_HOST allocations), acquire waits for the GPU work submitted so
+ * far and sets *out = src and *required = 0. Elsewhere it sets *required =
+ * len and, if buf holds at least len bytes, copies the range into buf
+ * (unless flags lacks KOI_HOST_READ) and sets *out = buf; if not (buf NULL
+ * asks for the size), it fails with KOI_ERROR_BUFFER_TOO_SMALL. Release
+ * copies buf back if KOI_HOST_WRITE is set. Between the two, don't launch
+ * kernels or draw with the range: that is a race, which KOI_VALIDATE=1
+ * reports at the launch. */
+enum { KOI_HOST_READ = 1, KOI_HOST_WRITE = 2 };
+koi_result koi_host_acquire(koi_dptr(const void) src, size_t len, unsigned flags, void *buf, size_t buf_len, void **out,
+                            size_t *required);
+koi_result koi_host_release(koi_dptr(void) src, const void *out, size_t len, unsigned flags);
 
 /* ------------------------------------------------------------- arenas */
 /* An arena is an ordinary device allocation (koi_malloc) that device code
@@ -2487,8 +2659,8 @@ void koi_event_destroy(koi_event *e);
  * the first of them) and submitted together, in program order:
  *
  *   koi_launch(simulate, groups, particles, dt);
- *   koi_texture_clear(image.view, (WGPUColor){0, 0, 0, 1});
- *   koi_draw(vs, fs, koi_draw_config(.color = {{.view = image.view}}, ...), (particles), ());
+ *   koiw_texture_clear(image.view, (WGPUColor){0, 0, 0, 1});
+ *   koiw_draw(vs, fs, koiw_draw_config(.color = {{.view = image.view}}, ...), (particles), ());
  *   koi_launch(analyze, groups, image.view, stats);
  *   koi_memcpy(&host_stats, stats, sizeof host_stats); // submits, then reads
  *
@@ -2509,7 +2681,7 @@ void koi_event_destroy(koi_event *e);
  * thread's pending work is submitted when it exits. Before the program's
  * own queue operations (wgpuQueueSubmit, wgpuQueueWriteBuffer,
  * wgpuSurfacePresent) that must come after Koi's work, call koi_submit, or
- * record into Koi's encoder (koi_get_command_encoder).
+ * record into Koi's encoder (koiw_get_command_encoder).
  *
  * On CPU contexts the work runs at once and koi_submit does nothing.
  * Validation errors in Koi's encoder are reported by the next
@@ -2529,11 +2701,11 @@ koi_result koi_set_submit_limit(uint64_t commands);
  * its own commands between Koi calls. While it is current, calls that need
  * submitted work and koi_submit return KOI_ERROR_INVALID_VALUE. Errors in its
  * commands surface when the program finishes and submits it. GPU only. */
-koi_result koi_set_command_encoder(WGPUCommandEncoder encoder);
+koi_result koiw_set_command_encoder(WGPUCommandEncoder encoder);
 /* The program's current encoder, or Koi's pending one (created if there is
  * none), for the program's own commands in order with Koi's. Don't finish
  * or release Koi's. NULL on CPU contexts. */
-WGPUCommandEncoder koi_get_command_encoder(void);
+WGPUCommandEncoder koiw_get_command_encoder(void);
 
 /* ------------------------------------------------------------- launch */
 /* koi_launch(kernel, groups, args...) launches `kernel` over `groups`
@@ -2590,19 +2762,19 @@ koi_result koi__take_launch_result(void);
  *
  * Draws render into textures:
  *
- *   koi_texture_clear(target.view, (WGPUColor){0, 0, 0, 1});
- *   koi_draw(vs, fs, config, (vertex shader args), (fragment shader args))
+ *   koiw_texture_clear(target.view, (WGPUColor){0, 0, 0, 1});
+ *   koiw_draw(vs, fs, config, (vertex shader args), (fragment shader args))
  *
- * draws with `config` (a const koi_draw_config *, usually written
- * koi_draw_config(.color = {{.view = target.view}}, .vertex_count = 3, ...)),
+ * draws with `config` (a const koiw_draw_config *, usually written
+ * koiw_draw_config(.color = {{.view = target.view}}, .vertex_count = 3, ...)),
  * which names the targets: texture views, with their formats, which a
- * koi_texture's view can leave out. Each argument group is converted and
+ * koiw_texture's view can leave out. Each argument group is converted and
  * type-checked against its shader's parameters, as in koi_launch; the
  * fragment shader's group leaves out its first (input) parameter, which
  * must have the vertex shader's return type. Pipelines are created on first
  * use of each combination of shaders, target formats, state in the config
- * and pointer aliasing, and cached; koi_draw_prepare takes the same
- * arguments and only creates the pipeline. koi_draw_depth_only draws
+ * and pointer aliasing, and cached; koiw_draw_prepare takes the same
+ * arguments and only creates the pipeline. koiw_draw_depth_only draws
  * without a fragment shader.
  *
  * Render passes are implicit: draws are recorded into the thread's pending
@@ -2611,11 +2783,11 @@ koi_result koi__take_launch_result(void);
  * else recorded (a launch, a copy, a clear) or submitted. Draws load their
  * targets and store them (unless discarded); a pending clear of a target
  * becomes the next pass's load operation. Read results back with
- * koi_texture_read or koi_memcpy_from_texture.
+ * koiw_texture_read or koiw_memcpy_from_texture.
  *
  * For what a pass needs set when it begins (occlusion queries, timestamps,
  * other load operations), begin the pass yourself, make it current with
- * koi_set_render_pass, and draw with a config without targets.
+ * koiw_set_render_pass, and draw with a config without targets.
  *
  * WebGPU tracks resource use per render pass: a buffer written by a fragment
  * shader cannot be read as a vertex buffer, index buffer or read-only
@@ -2623,16 +2795,16 @@ koi_result koi__take_launch_result(void);
  */
 
 /* A color target: a texture view, with its format and sample count (a view
- * of a koi_texture can leave both out; the runtime then attaches its mip
- * level 0, or the koi_texture_view's first level, and first layer),
+ * of a koiw_texture can leave both out; the runtime then attaches its mip
+ * level 0, or the koiw_texture_view's first level, and first layer),
  * resolve_view for a multisampled target, depth_slice for a 3D texture,
  * and discard to drop the contents after the pass instead of storing them.
- * blend NULL means no blending (koi_blend_alpha, koi_blend_additive and
- * koi_blend_premultiplied are presets); write_mask 0 means all channels
- * (KOI_COLOR_WRITE_NONE writes none). Draws load the target's contents:
- * clear it first with koi_texture_clear. */
-#define KOI_COLOR_WRITE_NONE 0x100u
-typedef struct koi_color_attachment {
+ * blend NULL means no blending (koiw_blend_alpha, koiw_blend_additive and
+ * koiw_blend_premultiplied are presets); write_mask 0 means all channels
+ * (KOIW_COLOR_WRITE_NONE writes none). Draws load the target's contents:
+ * clear it first with koiw_texture_clear. */
+#define KOIW_COLOR_WRITE_NONE 0x100u
+typedef struct koiw_color_attachment {
   WGPUTextureView view;
   WGPUTextureFormat format;
   uint32_t sample_count;        /* 0 means 1 */
@@ -2641,56 +2813,56 @@ typedef struct koi_color_attachment {
   int discard;
   const WGPUBlendState *blend;
   WGPUColorWriteMask write_mask;
-} koi_color_attachment;
-extern const WGPUBlendState koi_blend_alpha, koi_blend_additive, koi_blend_premultiplied;
+} koiw_color_attachment;
+extern const WGPUBlendState koiw_blend_alpha, koiw_blend_additive, koiw_blend_premultiplied;
 
 /* The depth/stencil target, likewise; the read-only flags keep an aspect
  * unchanged (and let shaders sample it in the same pass). Clear it first
- * with koi_clear_depth. */
-typedef struct koi_depth_stencil_attachment {
+ * with koiw_clear_depth. */
+typedef struct koiw_depth_stencil_attachment {
   WGPUTextureView view;
   WGPUTextureFormat format;
   uint32_t sample_count;
   int depth_read_only;
   int stencil_read_only;
   int discard;
-} koi_depth_stencil_attachment;
+} koiw_depth_stencil_attachment;
 
-#define KOI_MAX_COLOR_ATTACHMENTS 8
+#define KOIW_MAX_COLOR_ATTACHMENTS 8
 
 /* A viewport (width 0: the whole target; min_depth and max_depth both 0
  * mean 0 to 1) and a scissor rectangle (width 0: the whole target). */
-typedef struct koi_viewport {
+typedef struct koiw_viewport {
   float x, y, width, height, min_depth, max_depth;
-} koi_viewport;
-typedef struct koi_scissor {
+} koiw_viewport;
+typedef struct koiw_scissor {
   uint32_t x, y, width, height;
-} koi_scissor;
+} koiw_scissor;
 
 /* Clears a color target (a texture view usable as a render attachment) to
  * `color`. The clear is recorded into the pending encoder; when the next
  * recorded command is a draw to the view, it becomes that render pass's
  * load operation, at no extra cost. */
-koi_result koi_texture_clear(WGPUTextureView view, WGPUColor color);
+koi_result koiw_texture_clear(WGPUTextureView view, WGPUColor color);
 /* Clears a depth/stencil target: the aspects its format has. format may be
- * left out (0) for a view of a koi_texture. */
-koi_result koi_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float depth, uint32_t stencil);
+ * left out (0) for a view of a koiw_texture. */
+koi_result koiw_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float depth, uint32_t stencil);
 
 /* What a render pipeline needs to know about the program's render pass,
  * which WebGPU can't report: its attachments' formats and sample count. */
-typedef struct koi_render_targets {
-  WGPUTextureFormat color[KOI_MAX_COLOR_ATTACHMENTS]; /* used up to the first Undefined */
+typedef struct koiw_render_targets {
+  WGPUTextureFormat color[KOIW_MAX_COLOR_ATTACHMENTS]; /* used up to the first Undefined */
   WGPUTextureFormat depth_stencil;                   /* or Undefined */
   uint32_t sample_count;                             /* 0 means 1 */
-} koi_render_targets;
+} koiw_render_targets;
 /* Makes the program's own render pass current on this thread (NULL clears
  * it): draws whose config has no targets go into it. Koi never ends it.
  * While it is current, launches, copies and calls that need submitted work
  * return KOI_ERROR_INVALID_VALUE. */
-koi_result koi_set_render_pass(WGPURenderPassEncoder pass, const koi_render_targets *targets);
+koi_result koiw_set_render_pass(WGPURenderPassEncoder pass, const koiw_render_targets *targets);
 /* The current render pass (the program's, or Koi's for the latest draws),
  * or NULL. Koi's ends at the next call that records anything else. */
-WGPURenderPassEncoder koi_get_render_pass(void);
+WGPURenderPassEncoder koiw_get_render_pass(void);
 
 /* What to draw, where, and the pipeline state. Zero-initialized fields take
  * WebGPU's defaults (triangle list, counter-clockwise front faces, no
@@ -2700,7 +2872,7 @@ WGPURenderPassEncoder koi_get_render_pass(void);
  *   color[i], depth: the targets (up to the first color target without a
  *     view). Consecutive draws to the same targets share a render pass.
  *     Without targets, the draw goes into the program's render pass
- *     (koi_set_render_pass), and only color[i].blend and write_mask are used.
+ *     (koiw_set_render_pass), and only color[i].blend and write_mask are used.
  *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
  *   indices: a device pointer to index_count indices of index_format (uint32
  *     by default) makes the draw indexed; base_vertex is added to each
@@ -2715,9 +2887,9 @@ WGPURenderPassEncoder koi_get_render_pass(void);
  *   viewport, scissor, stencil_reference, blend_constant: the dynamic state
  *     for this draw (zero: the whole target, reference 0, constant 0).
  */
-typedef struct koi_draw_config {
-  koi_color_attachment color[KOI_MAX_COLOR_ATTACHMENTS];
-  koi_depth_stencil_attachment depth;
+typedef struct koiw_draw_config {
+  koiw_color_attachment color[KOIW_MAX_COLOR_ATTACHMENTS];
+  koiw_depth_stencil_attachment depth;
   uint32_t vertex_count, instance_count, first_vertex, first_instance;
   koi_dptr(const void) indices;
   WGPUIndexFormat index_format;
@@ -2728,14 +2900,14 @@ typedef struct koi_draw_config {
   WGPUDepthStencilState depth_stencil;
   WGPUMultisampleState multisample;
   const WGPUBlendState *blend;
-  koi_viewport viewport;
-  koi_scissor scissor;
+  koiw_viewport viewport;
+  koiw_scissor scissor;
   uint32_t stencil_reference;
   WGPUColor blend_constant;
-} koi_draw_config;
-#define koi_draw_config(...) (&(const koi_draw_config){__VA_ARGS__})
+} koiw_draw_config;
+#define koiw_draw_config(...) (&(const koiw_draw_config){__VA_ARGS__})
 
-void koi__draw_start(const koi_draw_config *config, int mode);
+void koi__draw_start(const koiw_draw_config *config, int mode);
 koi_result koi__draw_finish(void);
 #define KOI__UNPAREN(...) __VA_ARGS__
 #define KOI__FSCALL(f, in, args) KOI__FSCALL2(f, in, KOI__UNPAREN args)
@@ -2750,9 +2922,9 @@ koi_result koi__draw_finish(void);
     KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
     koi__draw_finish();                                           \
   }))
-#define koi_draw(vs, fs, config, vargs, fargs) KOI__DRAW(0, vs, fs, config, vargs, fargs)
-#define koi_draw_prepare(vs, fs, config, vargs, fargs) KOI__DRAW(1, vs, fs, config, vargs, fargs)
-#define koi_draw_depth_only(vs, config, vargs)                     \
+#define koiw_draw(vs, fs, config, vargs, fargs) KOI__DRAW(0, vs, fs, config, vargs, fargs)
+#define koiw_draw_prepare(vs, fs, config, vargs, fargs) KOI__DRAW(1, vs, fs, config, vargs, fargs)
+#define koiw_draw_depth_only(vs, config, vargs)                    \
   (__extension__({                                                 \
     extern __typeof__(vs) __koi_stub_##vs;                        \
     koi__draw_start((config), 2);                                 \
@@ -2764,10 +2936,10 @@ koi_result koi__draw_finish(void);
  *
  * Kernels and shaders take WebGPU's own WGPUTextureView and WGPUSampler
  * (see "Texture and sampler parameters" above), which the program creates
- * with WebGPU (on koi_context_get_device(koi_get_context())) and releases
+ * with WebGPU (on koiw_context_get_device(koi_get_context())) and releases
  * itself. The functions below
  * add copies between textures and host or device memory, and an opt-in
- * convenience layer, koi_texture. */
+ * convenience layer, koiw_texture. */
 
 /* Copies between a texture region and memory (host or device, inferred
  * from the pointer, as in koi_memcpy). `texture` names the texture, mip
@@ -2778,19 +2950,19 @@ koi_result koi__draw_finish(void);
  * device memory WebGPU requires bytes_per_row to be a multiple of 256.
  * Reads into host memory block, like koi_memcpy. Depth/stencil formats copy
  * the aspect given (depth only or stencil only). */
-koi_result koi_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+koi_result koiw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
                                koi_dptr(const void) src, size_t bytes_per_row, size_t rows_per_image);
-koi_result koi_memcpy_from_texture(koi_dptr(void) dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+koi_result koiw_memcpy_from_texture(koi_dptr(void) dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
                                  size_t bytes_per_row, size_t rows_per_image);
 
 /* Samplers: a WGPUSampler from desc with Koi's defaults. desc may be NULL
  * (nearest filtering, clamp to edge); a zero lodMaxClamp means 32 and a zero
  * maxAnisotropy means 1. Release it with wgpuSamplerRelease. */
-koi_result koi_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out);
+koi_result koiw_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out);
 
-/* koi_texture: the opt-in convenience layer. A texture and a view of it,
+/* koiw_texture: the opt-in convenience layer. A texture and a view of it,
  * both public WebGPU handles: pass `view` to kernels, shaders and render
- * passes and `texture` to WebGPU. Views a koi_texture hands out are known
+ * passes and `texture` to WebGPU. Views a koiw_texture hands out are known
  * to the runtime, which
  *   - checks them against the parameter they're passed to (format, sample
  *     type, dimension, multisampling) and names the parameter in errors;
@@ -2798,12 +2970,12 @@ koi_result koi_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *ou
  *     of a 6-layer texture, the depth aspect of a depth-stencil texture, a
  *     single mip level for storage textures and render targets);
  *   - lets render-pass attachments leave out their format and sample count.
- * The program owns both handles through the koi_texture: release them with
- * koi_texture_destroy (or koi_context_destroy), not with WebGPU. */
-typedef struct koi_texture {
+ * The program owns both handles through the koiw_texture: release them with
+ * koiw_texture_destroy (or koi_context_destroy), not with WebGPU. */
+typedef struct koiw_texture {
   WGPUTexture texture;
   WGPUTextureView view;
-} koi_texture;
+} koiw_texture;
 
 /* Zero fields take defaults: dimension 2D, depth_or_layers, mip_levels and
  * sample_count 1, and usage TextureBinding | CopySrc | CopyDst, plus
@@ -2811,7 +2983,7 @@ typedef struct koi_texture {
  * WebGPU texture format can be used; formats that need an adapter feature
  * (compressed formats, for example) fail with KOI_ERROR_UNSUPPORTED where
  * the device lacks it. */
-typedef struct koi_texture_desc {
+typedef struct koiw_texture_desc {
   WGPUTextureDimension dimension;
   uint32_t width, height, depth_or_layers;
   uint32_t mip_levels, sample_count;
@@ -2820,33 +2992,33 @@ typedef struct koi_texture_desc {
   const WGPUTextureFormat *view_formats;
   size_t view_format_count;
   const char *label;
-} koi_texture_desc;
-koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture *out);
-/* A koi_texture restricted to some mip levels and layers of `t` (and
+} koiw_texture_desc;
+koi_result koiw_texture_create(const koiw_texture_desc *desc, koiw_texture *out);
+/* A koiw_texture restricted to some mip levels and layers of `t` (and
  * optionally viewed in another compatible format), usable wherever t is. It
  * shares t's storage and must be destroyed before t. Zero counts mean "the
  * rest". */
-typedef struct koi_texture_view_desc {
+typedef struct koiw_texture_view_desc {
   uint32_t base_mip_level, mip_level_count;
   uint32_t base_array_layer, array_layer_count;
   WGPUTextureFormat format;
-} koi_texture_view_desc;
-koi_result koi_texture_view(koi_texture t, const koi_texture_view_desc *desc, koi_texture *out);
-koi_result koi_texture_destroy(koi_texture t);
+} koiw_texture_view_desc;
+koi_result koiw_texture_view(koiw_texture t, const koiw_texture_view_desc *desc, koiw_texture *out);
+koi_result koiw_texture_destroy(koiw_texture t);
 
-/* Copies between a koi_texture and memory, as koi_memcpy_to_texture and
- * koi_memcpy_from_texture. region may be NULL (all of mip level 0); its mip
+/* Copies between a koiw_texture and memory, as koiw_memcpy_to_texture and
+ * koiw_memcpy_from_texture. region may be NULL (all of mip level 0); its mip
  * level and z are relative to the texture's first level and layer (for a
- * koi_texture_view), and zero width, height or depth mean "to the edge". */
-typedef struct koi_texture_region {
+ * koiw_texture_view), and zero width, height or depth mean "to the edge". */
+typedef struct koiw_texture_region {
   uint32_t mip_level;
   uint32_t x, y, z;
   uint32_t width, height, depth;
   WGPUTextureAspect aspect;
-} koi_texture_region;
-koi_result koi_texture_write(koi_texture dst, const koi_texture_region *region, koi_dptr(const void) src, size_t bytes_per_row,
+} koiw_texture_region;
+koi_result koiw_texture_write(koiw_texture dst, const koiw_texture_region *region, koi_dptr(const void) src, size_t bytes_per_row,
                            size_t rows_per_image);
-koi_result koi_texture_read(koi_dptr(void) dst, koi_texture src, const koi_texture_region *region, size_t bytes_per_row,
+koi_result koiw_texture_read(koi_dptr(void) dst, koiw_texture src, const koiw_texture_region *region, size_t bytes_per_row,
                           size_t rows_per_image);
 
 /* Waits for the next frame. On the web it waits for the browser's next
@@ -2870,7 +3042,7 @@ koi_result koi_wait_frame(void);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 9
+#define KOI__ABI_VERSION 10
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -2883,7 +3055,8 @@ enum koi__flags {
   KOI__TEMPLATE = 8,         /* item: a function with pointer parameters, instantiated per call (below) */
   KOI__BARRIER = 16,         /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
   KOI__PRINT = 32,           /* uses device printf or assert: the print buffer (below) */
-  KOI__WGSL_BODY = 64        /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
+  KOI__WGSL_BODY = 64,       /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
+  KOI__SUBGROUPS = 128       /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
 };
 
 /* Device printf and assert. A module that uses them declares
@@ -2960,7 +3133,7 @@ enum koi__param_flags {
   KOI__P_WRITE = 16,
   KOI__P_ARENA = 32,       /* buffer: an arena (array<u32>); its slot is followed by the
                              allocation's start address (low, high words) */
-  KOI__P_EXPLICIT = 64,    /* bound at (group, binding) by koi_binding: a buffer from the
+  KOI__P_EXPLICIT = 64,    /* bound at (group, binding) by koiw_binding: a buffer from the
                              pointer to the end of its allocation (no argument slot), a
                              value in a uniform buffer of its own (its bytes are in the
                              argument block at offset, after the block's own fields), a
@@ -3045,11 +3218,11 @@ void koi__set_print_streams(void *out, void *err);
  * for k->host. `ptrs` holds one value per buffer
  * parameter in order (vertex shaders: buffer and attribute parameters, in
  * order); `args` is the argument block with the scalar slots filled in (the
- * runtime fills the offset slots); `handles` one koi_texture or
+ * runtime fills the offset slots); `handles` one koiw_texture or
  * koi_sampler per handle parameter. The result is collected by
  * koi__take_launch_result(). */
 void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void *const *handles, const void *frame);
-/* Called by shader stubs inside koi_draw: records the shader's arguments
+/* Called by shader stubs inside koiw_draw: records the shader's arguments
  * for koi__draw_finish. */
 void koi__shader_args(const koi__kernel *k, void *const *ptrs, const void *args, void *const *handles);
 
@@ -3255,9 +3428,14 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 /* One device allocation: a fake address range backed by one GPU buffer. */
 typedef struct koi__alloc {
   uintptr_t addr;
-  size_t size;      /* requested size */
-  WGPUBuffer buf;   /* size rounded up to a multiple of 4 */
+  size_t size;       /* requested size */
+  WGPUBuffer buf;    /* size rounded up to a multiple of 4 */
+  size_t wrapped;    /* wrapped host memory: the length committed at addr (0: none) */
+  unsigned acquired; /* koi_host_acquire calls not yet released */
 } koi__alloc;
+
+/* Memory tiers (koi_context.memory; see "Memory tiers" in the API). */
+enum { KOI__MEM_COPY, KOI__MEM_MAP, KOI__MEM_WRAP };
 
 struct koi_context {
   int host;              /* a CPU context (the cpu section): no WebGPU objects */
@@ -3270,6 +3448,7 @@ struct koi_context {
   WGPULimits limits;
   int immediates; /* pass argument blocks as immediates when they fit */
   int f16;        /* the device has shader-f16 */
+  int subgroups;  /* the device has subgroups */
   int std_uniform; /* WGSL uniform_buffer_standard_layout is available */
   pthread_mutex_t lock; /* guards everything below and all use of the device */
 
@@ -3306,10 +3485,19 @@ struct koi_context {
   char assert_msg[1024];
 
   int float32_filterable; /* r32float etc. can be filtered */
+  int memory;        /* KOI__MEM_*: the memory tier */
+  int can_wrap;      /* HostMappedPointer: allocations can wrap host memory */
+  size_t wrap_align; /* address and size alignment of wrapped memory */
+  int busy;          /* work was submitted since the last wait for the queue */
+  /* Freed wrapped ranges, decommitted after a wait shows the GPU is done
+   * with them. (Dawn's Vulkan backend calls the dispose callback only when
+   * the device is destroyed, so it can't be what releases them.) */
+  struct { uintptr_t addr; size_t len; } *zombies;
+  size_t nzombies, cap_zombies;
   WGPUBindGroupLayout empty_bgl; /* for unused bind groups of render pipelines */
   WGPUBindGroup empty_bg;
-  struct koi__texture *textures; /* every koi_texture, freed with the context */
-  /* The registry: koi_texture views (koi__texture.view) to their textures, an
+  struct koi__texture *textures; /* every koiw_texture, freed with the context */
+  /* The registry: koiw_texture views (koi__texture.view) to their textures, an
    * open-addressing table of reg_cap (a power of two) slots. */
   struct koi__texture **reg;
   size_t reg_cap, reg_n;
@@ -3325,14 +3513,14 @@ typedef struct koi__view {
   WGPUTextureView view;
 } koi__view;
 
-/* A koi_texture: its handles and what the runtime knows about it. */
+/* A koiw_texture: its handles and what the runtime knows about it. */
 struct koi__texture {
   struct koi__texture *next;
   koi_context *ctx;
   WGPUTexture tex;
-  WGPUTextureView view;          /* the koi_texture's view (the registry key) */
-  int owned;                     /* created by koi_texture_create (destroyed with it) */
-  struct koi__texture *parent;    /* koi_texture_view */
+  WGPUTextureView view;          /* the koiw_texture's view (the registry key) */
+  int owned;                     /* created by koiw_texture_create (destroyed with it) */
+  struct koi__texture *parent;    /* koiw_texture_view */
   int nchildren;
   WGPUTextureFormat format;      /* view format */
   WGPUTextureDimension dim;
@@ -3359,7 +3547,7 @@ const koi__format *koi__format_by_name(const char *name);
  * the lock. NULL with the error set on failure. */
 WGPUTextureView koi__texture_view(koi_context *c, struct koi__texture *t, WGPUTextureViewDimension dim,
                                 WGPUTextureAspect aspect, int single_mip);
-/* The koi_texture whose view v is, or NULL for other views. Caller holds the
+/* The koiw_texture whose view v is, or NULL for other views. Caller holds the
  * lock. */
 struct koi__texture *koi__registry_find(koi_context *c, WGPUTextureView v);
 void koi__free_textures(koi_context *c);
@@ -3466,7 +3654,7 @@ void koi__set_launch_result(koi_result r);
 void koi__dump_wgsl(const koi__kernel *k, const char *key, const char *wgsl);
 /* the render section */
 void koi__release_render(koi_context *c);
-/* Inside koi_draw (a kernel was passed as a shader): records the error and
+/* Inside koiw_draw (a kernel was passed as a shader): records the error and
  * returns 1. */
 int koi__in_draw(const koi__kernel *k);
 /* the cpu section: CPU contexts */
@@ -3479,13 +3667,13 @@ int koi__js_can_block(void);
 #endif
 /* the koi section: the thread's pending command encoder and current
  * render pass. Launches, uploads, device copies and draws are recorded into
- * the pending encoder (or the program's, koi_set_command_encoder); calls that
+ * the pending encoder (or the program's, koiw_set_command_encoder); calls that
  * need submitted work submit it first. */
 /* What makes two draws' targets the same (compared bytewise). */
 typedef struct koi__tkey {
-  WGPUTextureView color[KOI_MAX_COLOR_ATTACHMENTS], resolve[KOI_MAX_COLOR_ATTACHMENTS];
-  uint32_t slice[KOI_MAX_COLOR_ATTACHMENTS];
-  int discard[KOI_MAX_COLOR_ATTACHMENTS];
+  WGPUTextureView color[KOIW_MAX_COLOR_ATTACHMENTS], resolve[KOIW_MAX_COLOR_ATTACHMENTS];
+  uint32_t slice[KOIW_MAX_COLOR_ATTACHMENTS];
+  int discard[KOIW_MAX_COLOR_ATTACHMENTS];
   WGPUTextureView depth;
   int depth_ro, stencil_ro, depth_discard;
 } koi__tkey;
@@ -3496,11 +3684,11 @@ typedef struct koi__rpass {
   int vp_set, sc_set;         /* a draw set the viewport or scissor */
   koi__tkey key;
   unsigned ncolor;
-  WGPUTextureFormat color[KOI_MAX_COLOR_ATTACHMENTS];
+  WGPUTextureFormat color[KOIW_MAX_COLOR_ATTACHMENTS];
   WGPUTextureFormat depth;
   uint32_t samples;
 } koi__rpass;
-/* A pending clear (koi_texture_clear, koi_clear_depth). */
+/* A pending clear (koiw_texture_clear, koiw_clear_depth). */
 typedef struct koi__clear {
   WGPUTextureView key, att; /* the view given, and the one attached (both referenced) */
   int depth;
@@ -3573,6 +3761,16 @@ static inline int koi__cmd_pending(koi_context *c) {
 void koi__cmd_drop_all(koi_context *c);
 void koi__submit_limit_from_env(koi_context *c);
 
+/* Submits one command buffer, noting that the queue has work. */
+static inline void koi__queue_submit(koi_context *c, WGPUCommandBuffer cb) {
+  wgpuQueueSubmit(c->queue, 1, &cb);
+  c->busy = 1;
+}
+/* Waits until submitted work is done if any may be pending; then frees
+ * wrapped memory freed before. Caller holds the lock and has submitted its
+ * work (koi__cmd_prep(KOI__CMD_SYNC)). */
+koi_result koi__queue_idle(koi_context *c);
+
 /* For APIs that need a GPU context. */
 #define KOI__NEED_GPU(c, what)                                                                              \
   do {                                                                                                     \
@@ -3611,6 +3809,7 @@ const char *koi_result_name(koi_result r) {
   case KOI_ERROR_DEVICE_LOST: return "KOI_ERROR_DEVICE_LOST";
   case KOI_ERROR_INTERNAL: return "KOI_ERROR_INTERNAL";
   case KOI_ERROR_DEVICE_ASSERT: return "KOI_ERROR_DEVICE_ASSERT";
+  case KOI_ERROR_BUFFER_TOO_SMALL: return "KOI_ERROR_BUFFER_TOO_SMALL";
   }
   return "KOI_ERROR_UNKNOWN";
 }
@@ -3764,7 +3963,59 @@ static int koi__reserve_va(koi_context *c) {
 static void koi__release_va(koi_context *c) { munmap((void *)c->va_base, KOI__VA_SIZE); }
 #endif
 
+#ifndef __EMSCRIPTEN__
+/* Chooses the memory tier (see "Memory tiers" in the API). */
+static koi_result koi__choose_memory(koi_context *c) {
+  int map = wgpuDeviceHasFeature(c->device, WGPUFeatureName_BufferMapExtendedUsages);
+  int wrap = wgpuDeviceHasFeature(c->device, WGPUFeatureName_HostMappedPointer);
+  if (wrap) { /* addresses and sizes: multiples of the page size and the device's alignment */
+    WGPUDawnHostMappedPointerLimits hl = WGPU_DAWN_HOST_MAPPED_POINTER_LIMITS_INIT;
+    WGPULimits l = WGPU_LIMITS_INIT;
+    l.nextInChain = &hl.chain;
+    wgpuDeviceGetLimits(c->device, &l);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), a = hl.hostMappedPointerAlignment;
+    wrap = a && a != WGPU_LIMIT_U32_UNDEFINED && !(a & (a - 1)) && page && !(page & (page - 1));
+    c->wrap_align = a > page ? a : page;
+  }
+  c->can_wrap = wrap;
+  int unified = 0, cpu = 0;
+  if (c->adapter) { /* one memory heap, device-local and host-visible */
+    WGPUAdapterPropertiesMemoryHeaps mh = WGPU_ADAPTER_PROPERTIES_MEMORY_HEAPS_INIT;
+    int heaps = wgpuAdapterHasFeature(c->adapter, WGPUFeatureName_AdapterPropertiesMemoryHeaps);
+    WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+    if (heaps) info.nextInChain = &mh.chain;
+    if (wgpuAdapterGetInfo(c->adapter, &info) == WGPUStatus_Success) {
+      WGPUHeapProperty both = WGPUHeapProperty_DeviceLocal | WGPUHeapProperty_HostVisible;
+      unified = heaps && mh.heapCount == 1 && (mh.heapInfo[0].properties & both) == both;
+      cpu = info.adapterType == WGPUAdapterType_CPU;
+      if (heaps) wgpuAdapterPropertiesMemoryHeapsFreeMembers(mh);
+      wgpuAdapterInfoFreeMembers(info);
+    }
+  }
+  /* Software adapters stay on the copy path unless asked: they gain little,
+   * and it is the path the browser takes. */
+  c->memory = wrap && unified && !cpu ? KOI__MEM_WRAP : map && !cpu ? KOI__MEM_MAP : KOI__MEM_COPY;
+  const char *e = getenv("KOI_MEMORY");
+  if (e && *e) {
+    if (!strcmp(e, "copy")) c->memory = KOI__MEM_COPY;
+    else if (!strcmp(e, "map") && map) c->memory = KOI__MEM_MAP;
+    else if (!strcmp(e, "wrap") && wrap) c->memory = KOI__MEM_WRAP;
+    else if (!strcmp(e, "map") || !strcmp(e, "wrap"))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "KOI_MEMORY=%s: the device lacks %s", e,
+                     !strcmp(e, "map") ? "BufferMapExtendedUsages" : "HostMappedPointer");
+    else return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_MEMORY=%s: expected copy, map or wrap", e);
+  }
+  if (getenv("KOI_DEBUG"))
+    fprintf(stderr, "koi: memory tier: %s\n", c->memory == KOI__MEM_WRAP ? "wrap" : c->memory == KOI__MEM_MAP ? "map" : "copy");
+  return KOI_SUCCESS;
+}
+#endif
+
 static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
+#ifndef __EMSCRIPTEN__
+  koi_result mr = koi__choose_memory(c);
+  if (mr != KOI_SUCCESS) return mr;
+#endif
   if (!koi__reserve_va(c))
     return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "cannot reserve address space for device pointers"
 #ifdef __EMSCRIPTEN__
@@ -3778,6 +4029,7 @@ static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
                   c->limits.maxImmediateSize != WGPU_LIMIT_U32_UNDEFINED && c->limits.maxImmediateSize >= 16 &&
                   !getenv("KOI_NO_IMMEDIATES");
   c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
+  c->subgroups = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Subgroups) && !getenv("KOI_NO_SUBGROUPS");
   c->std_uniform =
       wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout) &&
       !getenv("KOI_NO_STD_UNIFORM");
@@ -3850,6 +4102,13 @@ static int koi__select_lavapipe(void) {
 static pthread_mutex_t koi__device_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static koi_result koi__init_default(koi_context **out);
+#ifndef __EMSCRIPTEN__
+/* Dawn's allow_unsafe_apis toggle, for its native memory features
+ * (HostMappedPointer, BufferMapExtendedUsages). Dawn is pinned, so these
+ * experimental APIs change only when Koi upgrades it. */
+static const char *const koi__toggles[] = {"allow_unsafe_apis"};
+#endif
+
 koi_result koi_init_default(koi_context **out) {
   pthread_mutex_lock(&koi__device_lock);
   koi_result r = koi__init_default(out);
@@ -3860,6 +4119,12 @@ koi_result koi_init_default(koi_context **out) {
 static koi_result koi__init_default(koi_context **out) {
   WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   ao.powerPreference = WGPUPowerPreference_HighPerformance;
+#ifndef __EMSCRIPTEN__
+  WGPUDawnTogglesDescriptor atog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
+  atog.enabledToggleCount = 1;
+  atog.enabledToggles = koi__toggles;
+  ao.nextInChain = &atog.chain;
+#endif
   const char *sel = getenv("KOI_ADAPTER");
   if (sel && *sel) {
     if (!strcasecmp(sel, "low-power")) ao.powerPreference = WGPUPowerPreference_LowPower;
@@ -3925,13 +4190,23 @@ static koi_result koi__init_default(koi_context **out) {
       WGPUFeatureName_Float32Blendable,   WGPUFeatureName_TextureFormatsTier1,
       WGPUFeatureName_TextureFormatsTier2, WGPUFeatureName_Unorm16TextureFormats,
       WGPUFeatureName_DepthClipControl,   WGPUFeatureName_IndirectFirstInstance,
-      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances};
+      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances, WGPUFeatureName_Subgroups,
+#ifndef __EMSCRIPTEN__
+      WGPUFeatureName_HostMappedPointer,  WGPUFeatureName_BufferMapExtendedUsages,
+#endif
+  };
   WGPUFeatureName dfeats[sizeof want / sizeof *want];
   size_t nfeats = 0;
   for (size_t i = 0; i < sizeof want / sizeof *want; ++i)
     if (wgpuAdapterHasFeature(c->adapter, want[i])) dfeats[nfeats++] = want[i];
   dd.requiredFeatureCount = nfeats;
   dd.requiredFeatures = dfeats;
+#ifndef __EMSCRIPTEN__
+  WGPUDawnTogglesDescriptor dtog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
+  dtog.enabledToggleCount = 1;
+  dtog.enabledToggles = koi__toggles;
+  dd.nextInChain = &dtog.chain;
+#endif
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback = koi__on_lost;
   dd.deviceLostCallbackInfo.userdata1 = c;
@@ -3965,8 +4240,8 @@ static koi_result koi__init_default(koi_context **out) {
   return r;
 }
 
-koi_result koi_context_create(WGPUDevice device, koi_context **out) {
-  if (!device) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_context_create: device is NULL");
+koi_result koiw_context_create(WGPUDevice device, koi_context **out) {
+  if (!device) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_context_create: device is NULL");
   koi_context *c = calloc(1, sizeof *c);
   if (!c) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   c->device = device;
@@ -3993,7 +4268,7 @@ koi_result koi_context_create(WGPUDevice device, koi_context **out) {
   return r;
 }
 
-WGPUDevice koi_context_get_device(koi_context *c) { return c ? c->device : NULL; }
+WGPUDevice koiw_context_get_device(koi_context *c) { return c ? c->device : NULL; }
 
 void koi_context_destroy(koi_context *c) {
   if (!c) return;
@@ -4027,7 +4302,8 @@ void koi_context_destroy(koi_context *c) {
   wgpuDeviceRelease(c->device);
   if (c->adapter) wgpuAdapterRelease(c->adapter);
   wgpuInstanceRelease(c->instance);
-  koi__release_va(c);
+  koi__release_va(c); /* and with it every wrapped page */
+  free(c->zombies);
   pthread_mutex_unlock(&c->lock);
   pthread_mutex_unlock(&koi__device_lock);
   pthread_mutex_destroy(&c->lock);
@@ -4037,6 +4313,21 @@ void koi_context_destroy(koi_context *c) {
 /* ------------------------------------------------------------- sync */
 static void koi__on_done(WGPUQueueWorkDoneStatus s, WGPUStringView m, void *u1, void *u2) {
   (void)s; (void)m; (void)u1; (void)u2;
+}
+
+static void koi__reap(koi_context *c, size_t n);
+koi_result koi__queue_idle(koi_context *c) {
+  if (!c->busy && c->owns_device) return KOI_SUCCESS; /* (a program's device may have its own work) */
+  int reap = !koi__cmd_pending(c); /* no recorded command can use a freed buffer */
+  size_t nz = c->nzombies;
+  WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.callback = koi__on_done;
+  koi_result r = koi__wait(c, wgpuQueueOnSubmittedWorkDone(c->queue, ci));
+  if (r != KOI_SUCCESS) return r;
+  c->busy = 0;
+  if (reap && nz) koi__reap(c, nz);
+  return KOI_SUCCESS;
 }
 
 koi_result koi_device_synchronize(void) {
@@ -4053,10 +4344,8 @@ koi_result koi_device_synchronize(void) {
     pthread_mutex_unlock(&c->lock);
     return r;
   }
-  WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
-  ci.callback = koi__on_done;
-  r = koi__wait(c, wgpuQueueOnSubmittedWorkDone(c->queue, ci));
+  c->busy = 1; /* always waits: work may come from outside Koi */
+  r = koi__queue_idle(c);
   if (r == KOI_SUCCESS) r = koi__flush_errors(c);
   koi_result pr = koi__print_drain(c); /* printed even after an error */
   if (r == KOI_SUCCESS) r = pr;
@@ -4179,7 +4468,7 @@ void koi__cmd_submit(koi_context *c) {
   koi__cmd_end_compute();
   koi__push_scope(c);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(koi__cmd.enc, NULL);
-  wgpuQueueSubmit(c->queue, 1, &cb);
+  koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
   koi__pop_scope_async(c);
   koi__cmd_unlink(&koi__cmd);
@@ -4200,11 +4489,11 @@ koi_result koi__cmd_prep(koi_context *c, int how, const char *what) {
   if (how == KOI__CMD_USE) return KOI_SUCCESS;
   if (koi__cmd.rp && !koi__cmd.rp->begun)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the program's render pass is current (end it, and clear it with "
-                                            "koi_set_render_pass(NULL, NULL))", what);
+                                            "koiw_set_render_pass(NULL, NULL))", what);
   if (how == KOI__CMD_SYNC) {
     if (koi__cmd.program)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "%s needs submitted work, but the program's command encoder is current: "
-                                              "submit it and clear it with koi_set_command_encoder(NULL) first", what);
+                                              "submit it and clear it with koiw_set_command_encoder(NULL) first", what);
     koi__cmd_submit(c);
   }
   return KOI_SUCCESS;
@@ -4270,7 +4559,7 @@ koi_result koi_submit(void) {
     r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_submit: the program's render pass is current");
   else if (r == KOI_SUCCESS && koi__cmd.program)
     r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_submit: the current command encoder is the program's: finish and submit "
-                                         "it yourself, and clear it with koi_set_command_encoder(NULL)");
+                                         "it yourself, and clear it with koiw_set_command_encoder(NULL)");
   else if (r == KOI_SUCCESS)
     koi__cmd_submit(c);
   pthread_mutex_unlock(&c->lock);
@@ -4287,14 +4576,14 @@ koi_result koi_set_submit_limit(uint64_t commands) {
   return KOI_SUCCESS;
 }
 
-koi_result koi_set_command_encoder(WGPUCommandEncoder enc) {
+koi_result koiw_set_command_encoder(WGPUCommandEncoder enc) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (!enc) {
     if (!koi__cmd.program) return KOI_SUCCESS;
     if (koi__cmd.rp && !koi__cmd.rp->begun)
-      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_command_encoder: the program's render pass is current");
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_set_command_encoder: the program's render pass is current");
     c = koi__cmd.ctx;
     pthread_mutex_lock(&c->lock);
     koi__cmd_end_pass();
@@ -4305,14 +4594,14 @@ koi_result koi_set_command_encoder(WGPUCommandEncoder enc) {
     pthread_mutex_unlock(&c->lock);
     return KOI_SUCCESS;
   }
-  KOI__NEED_GPU(c, "koi_set_command_encoder");
+  KOI__NEED_GPU(c, "koiw_set_command_encoder");
   pthread_mutex_lock(&c->lock);
-  r = koi__cmd_prep(c, KOI__CMD_USE, "koi_set_command_encoder");
+  r = koi__cmd_prep(c, KOI__CMD_USE, "koiw_set_command_encoder");
   if (r == KOI_SUCCESS && koi__cmd.rp && !koi__cmd.rp->begun)
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_command_encoder: the program's render pass is current");
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_set_command_encoder: the program's render pass is current");
   else if (r == KOI_SUCCESS && koi__cmd.program)
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_command_encoder: the program's command encoder is already current "
-                                         "(clear it with koi_set_command_encoder(NULL) first)");
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_set_command_encoder: the program's command encoder is already current "
+                                         "(clear it with koiw_set_command_encoder(NULL) first)");
   if (r == KOI_SUCCESS) {
     koi__cmd_submit(c); /* Koi's pending work comes first */
     wgpuCommandEncoderAddRef(enc);
@@ -4326,12 +4615,12 @@ koi_result koi_set_command_encoder(WGPUCommandEncoder enc) {
   return r;
 }
 
-WGPUCommandEncoder koi_get_command_encoder(void) {
+WGPUCommandEncoder koiw_get_command_encoder(void) {
   koi_context *c = koi_get_context();
   if (!c || c->host) return NULL;
   pthread_mutex_lock(&c->lock);
   WGPUCommandEncoder e = NULL;
-  if (koi__cmd_prep(c, KOI__CMD_USE, "koi_get_command_encoder") == KOI_SUCCESS) {
+  if (koi__cmd_prep(c, KOI__CMD_USE, "koiw_get_command_encoder") == KOI_SUCCESS) {
     if (koi__cmd.rp && !koi__cmd.rp->begun) e = koi__cmd.enc; /* not usable until the program's pass ends */
     else e = koi__cmd_encoder(c);
   }
@@ -4402,7 +4691,21 @@ static void koi__sb_printf(koi__sbuf *b, const char *fmt, ...) {
   va_start(ap, fmt);
   int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
   va_end(ap);
-  if (n > 0) koi__sb_put(b, tmp, (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1);
+  if (n <= 0) return;
+  if ((size_t)n < sizeof tmp) {
+    koi__sb_put(b, tmp, (size_t)n);
+    return;
+  }
+  char *big = malloc((size_t)n + 1); /* longer than tmp: format again */
+  if (!big) {
+    b->oom = 1;
+    return;
+  }
+  va_start(ap, fmt);
+  vsnprintf(big, (size_t)n + 1, fmt, ap);
+  va_end(ap);
+  koi__sb_put(b, big, (size_t)n);
+  free(big);
 }
 
 /* ------------------------------------------------------------- linking */
@@ -4464,6 +4767,24 @@ static koi_result koi__closure(const koi__kernel *k, const char *deps, koi__item
   return KOI_SUCCESS;
 }
 
+static const char *koi__what(const koi__kernel *k);
+/* What a kernel or shader needs from the device, given its flags (with its
+ * items'): the checks a launch or draw makes before compiling it. */
+static koi_result koi__check_flags(koi_context *c, const koi__kernel *k, unsigned flags) {
+  if ((flags & KOI__PRINT) && k->stage == KOI__STAGE_VERTEX)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s uses printf or assert, which vertex shaders cannot (WebGPU vertex "
+                                          "shaders cannot write to memory)", k->name);
+  if ((flags & KOI__SUBGROUPS) && k->stage == KOI__STAGE_VERTEX)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s uses subgroups, which vertex shaders cannot", k->name);
+  if ((flags & KOI__F16) && !c->f16)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses half precision (f16), but the device lacks shader-f16",
+                     koi__what(k), k->name);
+  if ((flags & KOI__SUBGROUPS) && !c->subgroups)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses subgroups, but the device lacks the subgroups feature",
+                     koi__what(k), k->name);
+  return KOI_SUCCESS;
+}
+
 int koi__kernel_flags(const koi__kernel *k, unsigned *flags) {
   koi__itemset set = {0};
   pthread_mutex_lock(&koi__registry_lock);
@@ -4473,6 +4794,29 @@ int koi__kernel_flags(const koi__kernel *k, unsigned *flags) {
   for (size_t i = 0; i < set.n; ++i) *flags |= set.items[i]->flags;
   free(set.items);
   return r == KOI_SUCCESS ? 0 : -1;
+}
+
+static koi_result koi__host_check(const koi__kernel *k);
+koi_result koi__kernel_supported(const koi__kernel *k) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!k) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_kernel_supported: no kernel");
+  unsigned flags;
+  if (koi__kernel_flags(k, &flags)) return KOI_ERROR_INVALID_KERNEL;
+  if (c->host) return koi__host_check(k);
+  return koi__check_flags(c, k, flags);
+}
+
+int koi_device_has(koi_feature feature) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return 0;
+  switch (feature) {
+  case KOI_FEATURE_F16: return c->host || c->f16;
+  case KOI_FEATURE_SUBGROUPS: return c->host || c->subgroups;
+  }
+  return 0;
 }
 
 /* ------------------------------------------------------------- templates */
@@ -4668,6 +5012,17 @@ static koi_result koi__expand(const koi__kernel *k, koi__sbuf *out, const char *
 static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemset *set, const unsigned *binding_of);
 
 /* Must match the device pass's prelude (device/emitter.cpp). */
+/* Subgroups (KOI__SUBGROUPS): the extension, the built-ins and how the
+ * compute entry point sets them. Subgroup operations may be used in divergent
+ * control flow, as in CUDA, so WGSL's subgroup uniformity diagnostic is off.
+ * Must match the device pass (Subgroups* in emitter.cpp). */
+static const char koi__subgroups_enable[] = "enable subgroups;\ndiagnostic(off, subgroup_uniformity);\n";
+static const char koi__subgroups_vars[] = "var<private> koi_subgroup_size: u32;\n"
+                                          "var<private> koi_subgroup_invocation_id: u32;\n";
+static const char koi__subgroups_params[] = ",\n           @builtin(subgroup_size) sgsize: u32,\n"
+                                            "           @builtin(subgroup_invocation_id) sginv: u32";
+static const char koi__subgroups_set[] = "  koi_subgroup_size = sgsize; koi_subgroup_invocation_id = sginv;\n";
+
 static const char koi__prelude[] =
     "// Generated by the Koi runtime.\n"
     "var<private> koi_global_id: vec3<u32>;\n"
@@ -4706,7 +5061,9 @@ char *koi__link_module(const koi__bound_stage *s) {
   if (r == KOI_SUCCESS) {
     for (size_t i = 0; i < set.n; ++i) flags |= set.items[i]->flags;
     if (flags & KOI__F16) koi__sb_puts(&b, "enable f16;\n");
+    if (flags & KOI__SUBGROUPS) koi__sb_puts(&b, koi__subgroups_enable);
     koi__sb_puts(&b, koi__prelude);
+    if (flags & KOI__SUBGROUPS) koi__sb_puts(&b, koi__subgroups_vars);
     for (size_t i = 0; i < set.n; ++i) {
       if (set.items[i]->flags & KOI__TEMPLATE) continue; /* instantiated where called */
       koi__sb_puts(&b, set.items[i]->wgsl);
@@ -4741,10 +5098,11 @@ char *koi__link_module(const koi__bound_stage *s) {
               "           @builtin(local_invocation_id) lid: vec3<u32>,\n"
               "           @builtin(workgroup_id) wid: vec3<u32>,\n"
               "           @builtin(num_workgroups) nwg: vec3<u32>,\n"
-              "           @builtin(local_invocation_index) lidx: u32) {\n"
+              "           @builtin(local_invocation_index) lidx: u32%s) {\n"
               "  koi_global_id = gid; koi_local_id = lid; koi_workgroup_id = wid;\n"
-              "  koi_num_workgroups = nwg; koi_local_index = lidx;\n",
-              k->wg[0], k->wg[1], k->wg[2]);
+              "  koi_num_workgroups = nwg; koi_local_index = lidx;\n%s",
+              k->wg[0], k->wg[1], k->wg[2], (flags & KOI__SUBGROUPS) ? koi__subgroups_params : "",
+              (flags & KOI__SUBGROUPS) ? koi__subgroups_set : "");
     koi__sb_puts(&b, k->body);
     koi__sb_puts(&b, "}\n");
   } else {
@@ -4842,15 +5200,62 @@ void koi__free_all(koi_context *c) {
   c->nallocs = c->cap_allocs = 0;
 }
 
-koi_result (koi_malloc)(void **dptr, size_t size) {
+#ifndef __EMSCRIPTEN__
+static void koi__on_dispose(void *u) { (void)u; } /* see koi_context.zombies */
+
+/* Commits len bytes of pages at addr, inside the address reservation, and
+ * wraps them as a buffer; NULL if the device refuses. Caller holds the lock. */
+static WGPUBuffer koi__wrap(koi_context *c, uintptr_t addr, size_t len) {
+  void *p = mmap((void *)addr, len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) return NULL;
+  WGPUBufferHostMappedPointer hp = {{NULL, WGPUSType_BufferHostMappedPointer}, p, koi__on_dispose, NULL};
+  WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+  d.nextInChain = &hp.chain;
+  d.size = len;
+  d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
+            WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
+  koi__push_scope(c);
+  WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
+  if (koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, "koi_malloc") != KOI_SUCCESS || !b) {
+    if (b) wgpuBufferRelease(b);
+    mmap(p, len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    koi__tls_msg[0] = 0; /* not an error: the caller falls back to an ordinary buffer */
+    return NULL;
+  }
+  return b;
+}
+
+/* Decommits the first n freed wrapped ranges. Caller holds the lock. */
+static void koi__reap(koi_context *c, size_t n) {
+  for (size_t i = 0; i < n; ++i)
+    mmap((void *)c->zombies[i].addr, c->zombies[i].len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+         -1, 0);
+  memmove(c->zombies, c->zombies + n, (c->nzombies - n) * sizeof *c->zombies);
+  c->nzombies -= n;
+}
+#else
+static void koi__reap(koi_context *c, size_t n) { (void)c; (void)n; }
+#endif
+
+static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const char *what);
+koi_result (koi_malloc)(void **dptr, size_t size) { return koi__malloc(dptr, size, 0, "koi_malloc"); }
+koi_result (koi_malloc_flags)(void **dptr, size_t size, unsigned flags) {
+  if (flags & ~(unsigned)KOI_MALLOC_HOST)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_malloc_flags: unknown flags 0x%x", flags & ~(unsigned)KOI_MALLOC_HOST);
+  return koi__malloc(dptr, size, flags, "koi_malloc_flags");
+}
+
+static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const char *what) {
   koi_result r = KOI_SUCCESS;
-  if (!dptr) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_malloc: dptr is NULL");
+  if (!dptr) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: dptr is NULL", what);
   *dptr = NULL;
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (size == 0) size = 1;
   if (c->host) return koi__host_malloc(c, dptr, size);
   uint64_t bytes = KOI__ROUND_UP((uint64_t)size, 4);
+  int wrap = c->can_wrap && (c->memory == KOI__MEM_WRAP || (flags & KOI_MALLOC_HOST));
+  if (wrap && KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align) > c->limits.maxBufferSize) wrap = 0;
   if (bytes > c->limits.maxBufferSize)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_malloc: %zu bytes exceeds the device's maximum buffer size (%llu)",
                    size, (unsigned long long)c->limits.maxBufferSize);
@@ -4860,7 +5265,12 @@ koi_result (koi_malloc)(void **dptr, size_t size) {
     return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   }
   uintptr_t addr = c->va_next;
-  uintptr_t next = KOI__ROUND_UP(addr + size + KOI__GAP, KOI__ALIGN);
+  size_t wlen = 0;
+  if (wrap) {
+    addr = KOI__ROUND_UP(addr, (uintptr_t)c->wrap_align);
+    wlen = (size_t)KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align);
+  }
+  uintptr_t next = KOI__ROUND_UP(addr + (wlen ? wlen : size) + KOI__GAP, KOI__ALIGN);
   if (next > c->va_end || next < addr) {
     pthread_mutex_unlock(&c->lock);
     return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "koi_malloc: device address space exhausted");
@@ -4875,19 +5285,26 @@ koi_result (koi_malloc)(void **dptr, size_t size) {
     c->allocs = p;
     c->cap_allocs = n;
   }
-  WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
-  d.size = bytes;
-  d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
-            WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
-  koi__push_scope(c);
-  WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
-  r = koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, "koi_malloc");
-  if (r != KOI_SUCCESS || !b) {
-    if (b) wgpuBufferRelease(b);
-    pthread_mutex_unlock(&c->lock);
-    return r != KOI_SUCCESS ? r : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "koi_malloc: buffer creation failed");
+  WGPUBuffer b = NULL;
+#ifndef __EMSCRIPTEN__
+  if (wrap && !(b = koi__wrap(c, addr, wlen))) wlen = 0;
+#endif
+  if (!b) {
+    WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+    d.size = bytes;
+    d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
+              WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
+    if (c->memory == KOI__MEM_MAP) d.usage |= WGPUBufferUsage_MapRead; /* read backs map it directly */
+    koi__push_scope(c);
+    b = wgpuDeviceCreateBuffer(c->device, &d);
+    r = koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, what);
+    if (r != KOI_SUCCESS || !b) {
+      if (b) wgpuBufferRelease(b);
+      pthread_mutex_unlock(&c->lock);
+      return r != KOI_SUCCESS ? r : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "%s: buffer creation failed", what);
+    }
   }
-  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b};
+  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b, wlen, 0};
   c->va_next = next;
   pthread_mutex_unlock(&c->lock);
   *dptr = (void *)addr;
@@ -4911,6 +5328,17 @@ koi_result koi_free(void *dptr) {
   } else { /* WebGPU keeps the buffer alive until queued work using it has finished. */
     if (!koi__cmd_pending(c)) wgpuBufferDestroy(a->buf); /* not while recorded commands may use it */
     wgpuBufferRelease(a->buf);
+    if (a->wrapped) { /* its pages are decommitted once the GPU is done with them */
+      if (c->nzombies == c->cap_zombies) {
+        size_t n = c->cap_zombies ? 2 * c->cap_zombies : 16;
+        void *z = realloc(c->zombies, n * sizeof *c->zombies);
+        if (z) c->zombies = z, c->cap_zombies = n;
+      }
+      if (c->nzombies < c->cap_zombies) { /* (else they stay committed until the context goes) */
+        c->zombies[c->nzombies].addr = a->addr;
+        c->zombies[c->nzombies++].len = a->wrapped;
+      }
+    }
   }
   size_t i = (size_t)(a - c->allocs);
   memmove(a, a + 1, (c->nallocs - i - 1) * sizeof *a);
@@ -4978,7 +5406,7 @@ WGPUFuture koi__start_read(koi_context *c, WGPUBuffer src, uint64_t off, size_t 
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
   wgpuCommandEncoderCopyBufferToBuffer(e, src, lo, st, 0, hi - lo);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-  wgpuQueueSubmit(c->queue, 1, &cb);
+  koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
   wgpuCommandEncoderRelease(e);
   *staging = st;
@@ -5012,6 +5440,27 @@ koi_result koi__read_bytes(koi_context *c, WGPUBuffer src, uint64_t off, void *d
   return r;
 }
 
+/* The map tier's read back: maps the allocation's own buffer (MapRead) and
+ * copies out of it. Caller holds the lock, after koi__cmd_prep(KOI__CMD_SYNC). */
+static koi_result koi__read_mapped(koi_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n) {
+  uint64_t lo = off & ~(uint64_t)7, hi = KOI__ROUND_UP(off + n, 4);
+  WGPUMapAsyncStatus ms = 0;
+  WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.callback = koi__on_map;
+  ci.userdata1 = &ms;
+  koi__push_scope(c);
+  koi_result r = koi__wait(c, wgpuBufferMapAsync(src, WGPUMapMode_Read, lo, hi - lo, ci));
+  koi_result r2 = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, "device to host copy");
+  if (r == KOI_SUCCESS) r = r2;
+  if (r == KOI_SUCCESS && ms != WGPUMapAsyncStatus_Success)
+    r = koi__fail(c->lost ? KOI_ERROR_DEVICE_LOST : KOI_ERROR_INTERNAL, "device to host copy: mapping failed (%d)",
+                (int)ms);
+  if (r == KOI_SUCCESS) memcpy(dst, (const unsigned char *)wgpuBufferGetConstMappedRange(src, lo, hi - lo) + (off - lo), n);
+  if (wgpuBufferGetMapState(src) != WGPUBufferMapState_Unmapped) wgpuBufferUnmap(src);
+  return r;
+}
+
 /* Writes n bytes at off (4-byte aligned), in order with the work recorded
  * before: a queue write after submitting the pending encoder, or, into the
  * program's encoder (which Koi can't submit), a copy from a staging buffer
@@ -5026,6 +5475,7 @@ static void koi__record_write(koi_context *c, WGPUBuffer dst, uint64_t off, cons
   } else {
     koi__cmd_submit(c);
     wgpuQueueWriteBuffer(c->queue, dst, off, src, n);
+    c->busy = 1;
   }
   koi__pop_scope_async(c);
 }
@@ -5080,12 +5530,26 @@ koi_result koi_memcpy(void *dst, const void *src, size_t n) {
       (r = koi__cmd_prep(c, da ? KOI__CMD_RECORD : KOI__CMD_SYNC, da ? "koi_memcpy" : "koi_memcpy (device to host)")) !=
           KOI_SUCCESS)
     goto out;
-  if ((!da && !sa) || c->host) { /* CPU contexts: device memory is host memory */
+  /* Wrapped memory is copied by the host once the GPU is done with it,
+   * unless the program's encoder is current (its work can't be waited for). */
+  int direct = !c->host && !(koi__cmd.program && koi__cmd.ctx == c) && (!da || da->wrapped) && (!sa || sa->wrapped) &&
+               !(da && sa && doff % 4 == 0 && soff % 4 == 0 && n % 4 == 0); /* (aligned: the GPU copies) */
+  if (direct && (da || sa)) {
+    koi__cmd_submit(c);
+    r = koi__queue_idle(c);
+    if (r == KOI_SUCCESS) memmove(dst, src, n);
+    if (r == KOI_SUCCESS && sa) r = koi__flush_errors(c); /* a synchronizing call */
+    if (sa) {
+      koi_result pr = koi__print_drain(c);
+      if (r == KOI_SUCCESS) r = pr;
+    }
+  } else if ((!da && !sa) || c->host) { /* CPU contexts: device memory is host memory */
     memmove(dst, src, n);
   } else if (da && !sa) {
     r = koi__write_bytes(c, da->buf, doff, src, n);
   } else if (!da && sa) {
-    r = koi__read_bytes(c, sa->buf, soff, dst, n);
+    r = c->memory == KOI__MEM_MAP && !sa->wrapped ? koi__read_mapped(c, sa->buf, soff, dst, n)
+                                                  : koi__read_bytes(c, sa->buf, soff, dst, n);
     if (r == KOI_SUCCESS) r = koi__flush_errors(c); /* a synchronizing call */
     koi_result pr = koi__print_drain(c);
     if (r == KOI_SUCCESS) r = pr;
@@ -5125,7 +5589,10 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
   } else if ((r = koi__check_range(a, off, n, "koi_memset")) == KOI_SUCCESS) {
     if (c->host)
       memset(dptr, value, n);
-    else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
+    else if (((value & 0xff) || off % 4 || n % 4) && a->wrapped && !(koi__cmd.program && koi__cmd.ctx == c)) {
+      koi__cmd_submit(c); /* wrapped memory: set by the host once the GPU is done with it */
+      if ((r = koi__queue_idle(c)) == KOI_SUCCESS) memset(dptr, value, n);
+    } else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
       koi__push_scope(c);
       WGPUCommandEncoder e = koi__cmd_encoder(c);
       wgpuCommandEncoderClearBuffer(e, a->buf, off, n);
@@ -5145,14 +5612,79 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
   return r;
 }
 
-koi_result koi_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset) {
+/* ------------------------------------------------------------- host access */
+static koi_result koi__host_flags(unsigned flags, const char *what) {
+  if (!flags || (flags & ~(unsigned)(KOI_HOST_READ | KOI_HOST_WRITE)))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: flags must be KOI_HOST_READ, KOI_HOST_WRITE or both (got 0x%x)", what,
+                   flags);
+  return KOI_SUCCESS;
+}
+
+koi_result koi_host_acquire(const void *src, size_t len, unsigned flags, void *buf, size_t buf_len, void **out,
+                            size_t *required) {
   koi_result r = KOI_SUCCESS;
-  if (!buffer || !offset) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_get_buffer: buffer and offset must not be NULL");
+  if (required) *required = 0;
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_acquire: out is NULL");
+  *out = NULL;
+  if ((r = koi__host_flags(flags, "koi_host_acquire")) != KOI_SUCCESS) return r;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koi__alloc *a = koi__lookup(c, src, &off);
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_acquire: %p is not a device pointer", src);
+  else if ((r = koi__check_range(a, off, len, "koi_host_acquire")) != KOI_SUCCESS) {
+  } else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if (c->host || a->wrapped) { /* in place */
+    if (!c->host && (r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_host_acquire")) == KOI_SUCCESS) r = koi__queue_idle(c);
+    if (r == KOI_SUCCESS) {
+      a->acquired++;
+      *out = (void *)src;
+    }
+  } else {
+    if (required) *required = len;
+    if (!buf || buf_len < len)
+      r = koi__fail(KOI_ERROR_BUFFER_TOO_SMALL, "koi_host_acquire: a copy is needed, and buf %s (%zu bytes needed)",
+                  buf ? "is too small" : "is NULL", len);
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (r != KOI_SUCCESS || *out) return r;
+  if ((flags & KOI_HOST_READ) && (r = koi_memcpy(buf, src, len)) != KOI_SUCCESS) return r;
+  pthread_mutex_lock(&c->lock);
+  if ((a = koi__lookup(c, src, &off))) a->acquired++;
+  pthread_mutex_unlock(&c->lock);
+  *out = buf;
+  return KOI_SUCCESS;
+}
+
+koi_result koi_host_release(void *src, const void *out, size_t len, unsigned flags) {
+  koi_result r = KOI_SUCCESS;
+  if ((r = koi__host_flags(flags, "koi_host_release")) != KOI_SUCCESS) return r;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koi__alloc *a = koi__lookup(c, src, &off);
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not a device pointer", src);
+  else if ((r = koi__check_range(a, off, len, "koi_host_release")) != KOI_SUCCESS) {
+  } else if (!a->acquired) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not acquired", src);
+  else a->acquired--;
+  pthread_mutex_unlock(&c->lock);
+  if (r == KOI_SUCCESS && out != src && (flags & KOI_HOST_WRITE)) {
+    if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: out is NULL");
+    r = koi_memcpy(src, out, len);
+  }
+  return r;
+}
+
+koi_result koiw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset) {
+  koi_result r = KOI_SUCCESS;
+  if (!buffer || !offset) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_get_buffer: buffer and offset must not be NULL");
   *buffer = NULL;
   *offset = 0;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_get_buffer: a CPU context has no WebGPU buffers");
+  if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_get_buffer: a CPU context has no WebGPU buffers");
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, ptr, &off);
@@ -5161,7 +5693,7 @@ koi_result koi_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset)
     *offset = off;
   }
   pthread_mutex_unlock(&c->lock);
-  if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_get_buffer: %p is not a device pointer", ptr);
+  if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_get_buffer: %p is not a device pointer", ptr);
   return KOI_SUCCESS;
 }
 
@@ -5198,7 +5730,7 @@ static const char *koi__what(const koi__kernel *k) { return k->stage == KOI__STA
 static unsigned koi__group_base(const koi__kernel *k) { return k->stage == KOI__STAGE_FRAGMENT ? 2 : 0; }
 
 /* The view a texture parameter binds, and its binding's type (from the
- * parameter). A view of a koi_texture is checked against the parameter and
+ * parameter). A view of a koiw_texture is checked against the parameter and
  * replaced by a view of the shape the parameter needs; other views are
  * bound as they are. */
 static koi_result koi__bind_texture(koi_context *c, const koi__kernel *k, const koi__param *p, WGPUTextureView v,
@@ -5352,7 +5884,7 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
                         k->name, p->name, ptrs[np]);
       if (off % align)
         return koi__fail(KOI_ERROR_INVALID_VALUE,
-                        "%s %s: argument '%s' has koi_binding, so it must be %u-byte aligned in its allocation (it is "
+                        "%s %s: argument '%s' has koiw_binding, so it must be %u-byte aligned in its allocation (it is "
                         "at byte %zu)", koi__what(k), k->name, p->name, align, off);
       if (off % p->size || off >= a->size)
         return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is %s", koi__what(k), k->name, p->name,
@@ -5380,6 +5912,9 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
     if (off % p->size)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type", koi__what(k),
                      k->name, p->name, p->size);
+    if (c->validate && a->acquired)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' points into memory acquired with koi_host_acquire and "
+                                              "not released (a race)", koi__what(k), k->name, p->name);
     unsigned j = 0;
     while (j < s->nbind && s->bound[j] != a) ++j;
     if (j == s->nbind) {
@@ -5572,20 +6107,11 @@ koi__compiled *koi__get_module(koi_context *c, koi__bound_stage *s, koi_result *
     *r = KOI_ERROR_INVALID_KERNEL;
     return NULL;
   }
-  if ((flags & KOI__PRINT) && k->stage == KOI__STAGE_VERTEX) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s uses printf or assert, which vertex shaders cannot (WebGPU vertex "
-                                        "shaders cannot write to memory)", k->name);
-    return NULL;
-  }
+  if ((*r = koi__check_flags(c, k, flags)) != KOI_SUCCESS) return NULL;
   if ((flags & KOI__PRINT) && s->nbind + 1 > c->limits.maxStorageBuffersPerShaderStage) {
     *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers and printf's; the device allows %u per %s",
                   koi__what(k), k->name, s->nbind, c->limits.maxStorageBuffersPerShaderStage,
                   k->stage ? "stage" : "kernel");
-    return NULL;
-  }
-  if ((flags & KOI__F16) && !c->f16) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses half precision (f16), but the device lacks shader-f16", koi__what(k),
-                 k->name);
     return NULL;
   }
   char *wgsl = koi__link_module(s);
@@ -5606,7 +6132,7 @@ koi__compiled *koi__get_module(koi_context *c, koi__bound_stage *s, koi_result *
 
   /* Explicit layouts, by group: every buffer binding plus the argument
    * block, whether or not the body uses them; every handle; and the
-   * parameters with koi_binding at their own group and binding. */
+   * parameters with koiw_binding at their own group and binding. */
   WGPUShaderStage vis = koi__stage_bit(k);
   WGPUBindGroupLayoutEntry *e = malloc((KOI__MAX_BINDINGS + KOI__MAX_HANDLES + 2) * sizeof *e);
   if (!e) {
@@ -5809,7 +6335,7 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   if (k->stage != KOI__STAGE_COMPUTE)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koi_draw", k->name);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koiw_draw", k->name);
   koi_result cr = koi__cmd_prep(c, KOI__CMD_RECORD, "kernel launch");
   if (cr != KOI_SUCCESS) return cr;
   unsigned maxg = c->limits.maxComputeWorkgroupsPerDimension;
@@ -6298,19 +6824,19 @@ static koi_result koi__publish_texture(koi_context *c, struct koi__texture *t, c
   return KOI_SUCCESS;
 }
 
-koi_result koi_texture_create(const koi_texture_desc *d, koi_texture *out) {
+koi_result koiw_texture_create(const koiw_texture_desc *d, koiw_texture *out) {
   koi_result r = KOI_SUCCESS;
-  if (out) *out = (koi_texture){0};
+  if (out) *out = (koiw_texture){0};
   koi_context *c = koi__current(&r);
   if (!c) return r;
   KOI__NEED_GPU(c, "textures");
-  if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_texture_create: desc and out must not be NULL");
-  if (!d->width) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_texture_create: width is 0");
+  if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_texture_create: desc and out must not be NULL");
+  if (!d->width) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_texture_create: width is 0");
   const char *feat = NULL;
   pthread_mutex_lock(&c->lock);
   if (!koi__format_supported(c, d->format, &feat)) {
     pthread_mutex_unlock(&c->lock);
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_texture_create: %s needs the %s feature, which the device lacks",
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_texture_create: %s needs the %s feature, which the device lacks",
                    koi__fmt_name(d->format), feat);
   }
   const koi__format *f = koi__format_info(d->format);
@@ -6343,7 +6869,7 @@ koi_result koi_texture_create(const koi_texture_desc *d, koi_texture *out) {
   }
   koi__push_scope(c);
   t->tex = wgpuDeviceCreateTexture(c->device, &td);
-  r = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, "koi_texture_create");
+  r = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, "koiw_texture_create");
   if (r != KOI_SUCCESS) {
     if (t->tex) wgpuTextureRelease(t->tex);
     free(t);
@@ -6361,7 +6887,7 @@ koi_result koi_texture_create(const koi_texture_desc *d, koi_texture *out) {
   t->layer_count = td.dimension == WGPUTextureDimension_3D ? 1 : td.size.depthOrArrayLayers;
   t->samples = td.sampleCount;
   t->usage = td.usage;
-  r = koi__publish_texture(c, t, "koi_texture_create");
+  r = koi__publish_texture(c, t, "koiw_texture_create");
   if (r != KOI_SUCCESS) {
     koi__release_texture(t, 0);
     pthread_mutex_unlock(&c->lock);
@@ -6373,9 +6899,9 @@ koi_result koi_texture_create(const koi_texture_desc *d, koi_texture *out) {
   return KOI_SUCCESS;
 }
 
-/* The koi_texture behind t in the current context. Locks the context on
+/* The koiw_texture behind t in the current context. Locks the context on
  * success. */
-static koi_result koi__find_texture(koi_texture t, koi_context **cp, struct koi__texture **out, const char *koi__what) {
+static koi_result koi__find_texture(koiw_texture t, koi_context **cp, struct koi__texture **out, const char *koi__what) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
@@ -6385,7 +6911,7 @@ static koi_result koi__find_texture(koi_texture t, koi_context **cp, struct koi_
   if (!x) {
     pthread_mutex_unlock(&c->lock);
     return koi__fail(KOI_ERROR_INVALID_VALUE,
-                    "%s: not a koi_texture of the current context (or already destroyed); for other textures use "
+                    "%s: not a koiw_texture of the current context (or already destroyed); for other textures use "
                     "the WebGPU handles directly", koi__what);
   }
   *cp = c;
@@ -6393,21 +6919,21 @@ static koi_result koi__find_texture(koi_texture t, koi_context **cp, struct koi_
   return KOI_SUCCESS;
 }
 
-koi_result koi_texture_view(koi_texture pt, const koi_texture_view_desc *d, koi_texture *out) {
-  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_texture_view: out must not be NULL");
-  *out = (koi_texture){0};
+koi_result koiw_texture_view(koiw_texture pt, const koiw_texture_view_desc *d, koiw_texture *out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_texture_view: out must not be NULL");
+  *out = (koiw_texture){0};
   koi_context *c = NULL;
   struct koi__texture *p = NULL;
-  koi_result r = koi__find_texture(pt, &c, &p, "koi_texture_view");
+  koi_result r = koi__find_texture(pt, &c, &p, "koiw_texture_view");
   if (r != KOI_SUCCESS) return r;
-  koi_texture_view_desc z = {0};
+  koiw_texture_view_desc z = {0};
   if (!d) d = &z;
   if (d->base_mip_level >= p->mip_count || (d->mip_level_count && d->mip_level_count > p->mip_count - d->base_mip_level))
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_texture_view: mip levels %u+%u exceed the texture's %u", d->base_mip_level,
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_texture_view: mip levels %u+%u exceed the texture's %u", d->base_mip_level,
                  d->mip_level_count, p->mip_count);
   else if (d->base_array_layer >= p->layer_count ||
            (d->array_layer_count && d->array_layer_count > p->layer_count - d->base_array_layer))
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_texture_view: layers %u+%u exceed the texture's %u", d->base_array_layer,
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_texture_view: layers %u+%u exceed the texture's %u", d->base_array_layer,
                  d->array_layer_count, p->layer_count);
   struct koi__texture *t = r == KOI_SUCCESS ? calloc(1, sizeof *t) : NULL;
   if (r == KOI_SUCCESS && !t) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -6428,7 +6954,7 @@ koi_result koi_texture_view(koi_texture pt, const koi_texture_view_desc *d, koi_
   t->base_layer = p->base_layer + d->base_array_layer;
   t->layer_count = d->array_layer_count ? d->array_layer_count : p->layer_count - d->base_array_layer;
   if (d->format) t->format = d->format;
-  r = koi__publish_texture(c, t, "koi_texture_view");
+  r = koi__publish_texture(c, t, "koiw_texture_view");
   if (r != KOI_SUCCESS) {
     koi__release_texture(t, 0);
     pthread_mutex_unlock(&c->lock);
@@ -6441,15 +6967,15 @@ koi_result koi_texture_view(koi_texture pt, const koi_texture_view_desc *d, koi_
   return KOI_SUCCESS;
 }
 
-koi_result koi_texture_destroy(koi_texture tt) {
+koi_result koiw_texture_destroy(koiw_texture tt) {
   if (!tt.view && !tt.texture) return KOI_SUCCESS;
   koi_context *c = NULL;
   struct koi__texture *t = NULL;
-  koi_result r = koi__find_texture(tt, &c, &t, "koi_texture_destroy");
+  koi_result r = koi__find_texture(tt, &c, &t, "koiw_texture_destroy");
   if (r != KOI_SUCCESS) return r;
   if (t->nchildren) {
     pthread_mutex_unlock(&c->lock);
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_texture_destroy: the texture still has %d view(s); destroy them first",
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_texture_destroy: the texture still has %d view(s); destroy them first",
                    t->nchildren);
   }
   struct koi__texture **pp = &c->textures;
@@ -6574,11 +7100,11 @@ static koi_result koi__plan_copy(const WGPUTexelCopyTextureInfo *ti, const WGPUE
   return KOI_SUCCESS;
 }
 
-/* A koi_texture region as a WebGPU copy location and size (zeros: to the
+/* A koiw_texture region as a WebGPU copy location and size (zeros: to the
  * edge of the level, and of the texture's layers). */
-static koi_result koi__region_copy(const struct koi__texture *t, const koi_texture_region *rg, WGPUTexelCopyTextureInfo *ti,
+static koi_result koi__region_copy(const struct koi__texture *t, const koiw_texture_region *rg, WGPUTexelCopyTextureInfo *ti,
                                  WGPUExtent3D *sz, const char *koi__what) {
-  koi_texture_region z = {0};
+  koiw_texture_region z = {0};
   if (!rg) rg = &z;
   if (rg->mip_level >= t->mip_count)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: mip level %u, but the texture has %u", koi__what, rg->mip_level,
@@ -6731,7 +7257,7 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
   wgpuCommandEncoderCopyTextureToBuffer(e, &cp.tex, &bi, &cp.size);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-  wgpuQueueSubmit(c->queue, 1, &cb);
+  koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
   wgpuCommandEncoderRelease(e);
   WGPUMapAsyncStatus ms = 0;
@@ -6756,27 +7282,27 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
   return r;
 }
 
-koi_result koi_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size, const void *src,
+koi_result koiw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size, const void *src,
                                size_t bytes_per_row, size_t rows_per_image) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
   KOI__NEED_GPU(c, "textures");
-  return koi__copy_to(c, texture, size, src, bytes_per_row, rows_per_image, "koi_memcpy_to_texture");
+  return koi__copy_to(c, texture, size, src, bytes_per_row, rows_per_image, "koiw_memcpy_to_texture");
 }
 
-koi_result koi_memcpy_from_texture(void *dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
+koi_result koiw_memcpy_from_texture(void *dst, const WGPUTexelCopyTextureInfo *texture, const WGPUExtent3D *size,
                                  size_t bytes_per_row, size_t rows_per_image) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
   KOI__NEED_GPU(c, "textures");
-  return koi__copy_from(c, dst, texture, size, bytes_per_row, rows_per_image, "koi_memcpy_from_texture");
+  return koi__copy_from(c, dst, texture, size, bytes_per_row, rows_per_image, "koiw_memcpy_from_texture");
 }
 
-koi_result koi_texture_write(koi_texture dst, const koi_texture_region *region, const void *src, size_t bytes_per_row,
+koi_result koiw_texture_write(koiw_texture dst, const koiw_texture_region *region, const void *src, size_t bytes_per_row,
                            size_t rows_per_image) {
-  static const char koi__what[] = "koi_texture_write";
+  static const char koi__what[] = "koiw_texture_write";
   koi_context *c = NULL;
   struct koi__texture *t = NULL;
   koi_result r = koi__find_texture(dst, &c, &t, koi__what);
@@ -6788,9 +7314,9 @@ koi_result koi_texture_write(koi_texture dst, const koi_texture_region *region, 
   return r == KOI_SUCCESS ? koi__copy_to(c, &ti, &sz, src, bytes_per_row, rows_per_image, koi__what) : r;
 }
 
-koi_result koi_texture_read(void *dst, koi_texture src, const koi_texture_region *region, size_t bytes_per_row,
+koi_result koiw_texture_read(void *dst, koiw_texture src, const koiw_texture_region *region, size_t bytes_per_row,
                           size_t rows_per_image) {
-  static const char koi__what[] = "koi_texture_read";
+  static const char koi__what[] = "koiw_texture_read";
   koi_context *c = NULL;
   struct koi__texture *t = NULL;
   koi_result r = koi__find_texture(src, &c, &t, koi__what);
@@ -6803,12 +7329,12 @@ koi_result koi_texture_read(void *dst, koi_texture src, const koi_texture_region
 }
 
 /* ------------------------------------------------------------- samplers */
-koi_result koi_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out) {
+koi_result koiw_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *out) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
   KOI__NEED_GPU(c, "samplers");
-  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_sampler_create: out must not be NULL");
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_sampler_create: out must not be NULL");
   *out = NULL;
   WGPUSamplerDescriptor d = WGPU_SAMPLER_DESCRIPTOR_INIT;
   if (desc) d = *desc;
@@ -6817,7 +7343,7 @@ koi_result koi_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *ou
   pthread_mutex_lock(&c->lock);
   koi__push_scope(c);
   WGPUSampler s = wgpuDeviceCreateSampler(c->device, &d);
-  r = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, "koi_sampler_create");
+  r = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, "koiw_sampler_create");
   pthread_mutex_unlock(&c->lock);
   if (r != KOI_SUCCESS) {
     if (s) wgpuSamplerRelease(s);
@@ -6830,7 +7356,7 @@ koi_result koi_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *ou
 /* ------------------------------------------------------------- runtime: render
  * render passes, render pipelines and draws.
  *
- * koi_draw expands to calls of the two shaders' stubs between
+ * koiw_draw expands to calls of the two shaders' stubs between
  * koi__draw_start and koi__draw_finish. Each stub hands its converted
  * arguments to koi__shader_args; koi__draw_finish resolves them like a
  * launch's, finds or creates the render pipeline for the shaders' modules,
@@ -6838,15 +7364,15 @@ koi_result koi_sampler_create(const WGPUSamplerDescriptor *desc, WGPUSampler *ou
  * the draw into that pass. */
 
 /* ------------------------------------------------------------- passes */
-const WGPUBlendState koi_blend_alpha = {
+const WGPUBlendState koiw_blend_alpha = {
     .color = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_SrcAlpha,
               .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha},
     .alpha = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One,
               .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha}};
-const WGPUBlendState koi_blend_additive = {
+const WGPUBlendState koiw_blend_additive = {
     .color = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_One},
     .alpha = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_One}};
-const WGPUBlendState koi_blend_premultiplied = {
+const WGPUBlendState koiw_blend_premultiplied = {
     .color = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One,
               .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha},
     .alpha = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One,
@@ -6863,12 +7389,12 @@ static int koi__has_stencil(WGPUTextureFormat f) {
 
 /* Formats, sample count and key of a config's targets, and their
  * attachments (loaded and stored or discarded) when ca is not NULL. */
-static koi_result koi__pass_formats(koi_context *c, const koi_draw_config *d, koi__rpass *p,
+static koi_result koi__pass_formats(koi_context *c, const koiw_draw_config *d, koi__rpass *p,
                                 WGPURenderPassColorAttachment *ca, WGPURenderPassDepthStencilAttachment *da,
                                 const char *koi__what) {
   memset(p, 0, sizeof *p);
-  for (unsigned i = 0; i < KOI_MAX_COLOR_ATTACHMENTS; ++i) {
-    const koi_color_attachment *a = &d->color[i];
+  for (unsigned i = 0; i < KOIW_MAX_COLOR_ATTACHMENTS; ++i) {
+    const koiw_color_attachment *a = &d->color[i];
     if (!a->view) break;
     struct koi__texture *t = koi__registry_find(c, a->view);
     uint32_t s;
@@ -6881,7 +7407,7 @@ static koi_result koi__pass_formats(koi_context *c, const koi_draw_config *d, ko
     } else {
       if (!a->format)
         return koi__fail(KOI_ERROR_INVALID_VALUE,
-                        "%s: color target %u needs its format (only a koi_texture's view can leave it out)",
+                        "%s: color target %u needs its format (only a koiw_texture's view can leave it out)",
                         koi__what, i);
       p->color[i] = a->format;
       s = a->sample_count ? a->sample_count : 1;
@@ -6907,7 +7433,7 @@ static koi_result koi__pass_formats(koi_context *c, const koi_draw_config *d, ko
     p->ncolor = i + 1;
   }
   p->depth = WGPUTextureFormat_Undefined;
-  const koi_depth_stencil_attachment *a = &d->depth;
+  const koiw_depth_stencil_attachment *a = &d->depth;
   if (a->view) {
     struct koi__texture *t = koi__registry_find(c, a->view);
     uint32_t s;
@@ -6920,7 +7446,7 @@ static koi_result koi__pass_formats(koi_context *c, const koi_draw_config *d, ko
     } else {
       if (!a->format)
         return koi__fail(KOI_ERROR_INVALID_VALUE,
-                        "%s: the depth/stencil target needs its format (only a koi_texture's view can leave it out)",
+                        "%s: the depth/stencil target needs its format (only a koiw_texture's view can leave it out)",
                         koi__what);
       p->depth = a->format;
       s = a->sample_count ? a->sample_count : 1;
@@ -7027,7 +7553,7 @@ static koi_result koi__add_clear(WGPUTextureView view, WGPUTextureFormat format,
   } else if (t && format && format != t->format)
     r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the view is %s, not the format given", what, koi__fmt_name(t->format));
   else if (depth && !t && !format)
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the view needs its format (only a koi_texture's view can leave it out)",
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the view needs its format (only a koiw_texture's view can leave it out)",
                  what);
   else if (depth && !koi__has_depth(t ? t->format : format) && !koi__has_stencil(t ? t->format : format))
     r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %s is not a depth or stencil format", what,
@@ -7063,11 +7589,11 @@ static koi_result koi__add_clear(WGPUTextureView view, WGPUTextureFormat format,
   return r;
 }
 
-koi_result koi_texture_clear(WGPUTextureView view, WGPUColor color) {
-  return koi__add_clear(view, 0, 0, color, 0, 0, "koi_texture_clear");
+koi_result koiw_texture_clear(WGPUTextureView view, WGPUColor color) {
+  return koi__add_clear(view, 0, 0, color, 0, 0, "koiw_texture_clear");
 }
-koi_result koi_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float depth, uint32_t stencil) {
-  return koi__add_clear(view, format, 1, (WGPUColor){0, 0, 0, 0}, depth, stencil, "koi_clear_depth");
+koi_result koiw_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float depth, uint32_t stencil) {
+  return koi__add_clear(view, format, 1, (WGPUColor){0, 0, 0, 0}, depth, stencil, "koiw_clear_depth");
 }
 
 /* ------------------------------------------------------------- implicit passes */
@@ -7076,7 +7602,7 @@ koi_result koi_clear_depth(WGPUTextureView view, WGPUTextureFormat format, float
  * resets), else a new one in the pending encoder, with pending clears of
  * its targets as load operations. Caller holds the lock. */
 static WGPURenderPassEncoder koi__implicit_pass(koi_context *c, const koi__rpass *t, WGPURenderPassColorAttachment *ca,
-                                              WGPURenderPassDepthStencilAttachment *da, const koi_draw_config *cfg) {
+                                              WGPURenderPassDepthStencilAttachment *da, const koiw_draw_config *cfg) {
   koi__rpass *p = koi__cmd.rp;
   int vp = cfg->viewport.width > 0, sc = cfg->scissor.width > 0;
   if (p && p->begun && !memcmp(&p->key, &t->key, sizeof t->key) && !(p->vp_set && !vp) && !(p->sc_set && !sc))
@@ -7116,7 +7642,7 @@ static WGPURenderPassEncoder koi__implicit_pass(koi_context *c, const koi__rpass
   return p->pass;
 }
 
-koi_result koi_set_render_pass(WGPURenderPassEncoder pass, const koi_render_targets *t) {
+koi_result koiw_set_render_pass(WGPURenderPassEncoder pass, const koiw_render_targets *t) {
   koi_result r = KOI_SUCCESS;
   if (!pass) {
     koi__rpass *p = koi__cmd.rp;
@@ -7130,18 +7656,18 @@ koi_result koi_set_render_pass(WGPURenderPassEncoder pass, const koi_render_targ
   koi_context *c = koi__current(&r);
   if (!c) return r;
   KOI__NEED_GPU(c, "render passes");
-  if (!t) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_render_pass: targets must not be NULL");
+  if (!t) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_set_render_pass: targets must not be NULL");
   pthread_mutex_lock(&c->lock);
-  r = koi__cmd_prep(c, KOI__CMD_RECORD, "koi_set_render_pass");
+  r = koi__cmd_prep(c, KOI__CMD_RECORD, "koiw_set_render_pass");
   if (r == KOI_SUCCESS && koi__cmd.nclears)
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_render_pass: clears are pending; record them before beginning your "
-                                         "pass (koi_submit, or koi_get_command_encoder)");
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_set_render_pass: clears are pending; record them before beginning your "
+                                         "pass (koi_submit, or koiw_get_command_encoder)");
   if (r == KOI_SUCCESS) koi__cmd_end_pass();
   pthread_mutex_unlock(&c->lock);
   if (r != KOI_SUCCESS) return r;
   koi__rpass *p = calloc(1, sizeof *p);
   if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  while (p->ncolor < KOI_MAX_COLOR_ATTACHMENTS && t->color[p->ncolor] != WGPUTextureFormat_Undefined) {
+  while (p->ncolor < KOIW_MAX_COLOR_ATTACHMENTS && t->color[p->ncolor] != WGPUTextureFormat_Undefined) {
     p->color[p->ncolor] = t->color[p->ncolor];
     ++p->ncolor;
   }
@@ -7149,7 +7675,7 @@ koi_result koi_set_render_pass(WGPURenderPassEncoder pass, const koi_render_targ
   p->samples = t->sample_count ? t->sample_count : 1;
   if (!p->ncolor && !p->depth) {
     free(p);
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_render_pass: the targets have no formats");
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_set_render_pass: the targets have no formats");
   }
   p->ctx = c;
   wgpuRenderPassEncoderAddRef(pass);
@@ -7159,7 +7685,7 @@ koi_result koi_set_render_pass(WGPURenderPassEncoder pass, const koi_render_targ
   return KOI_SUCCESS;
 }
 
-WGPURenderPassEncoder koi_get_render_pass(void) { return koi__cmd.rp ? koi__cmd.rp->pass : NULL; }
+WGPURenderPassEncoder koiw_get_render_pass(void) { return koi__cmd.rp ? koi__cmd.rp->pass : NULL; }
 
 /* ------------------------------------------------------------- pipelines */
 /* Everything a render pipeline depends on, compared bytewise (built from a
@@ -7168,15 +7694,15 @@ WGPURenderPassEncoder koi_get_render_pass(void) { return koi__cmd.rp ? koi__cmd.
 typedef struct {
   koi__compiled *vm, *fm;
   unsigned ncolor;
-  WGPUTextureFormat color[KOI_MAX_COLOR_ATTACHMENTS];
+  WGPUTextureFormat color[KOIW_MAX_COLOR_ATTACHMENTS];
   WGPUTextureFormat depth;
   uint32_t samples;
   WGPUPrimitiveState prim;
   WGPUDepthStencilState ds;
   WGPUMultisampleState ms;
-  int blended[KOI_MAX_COLOR_ATTACHMENTS];
-  WGPUBlendState blend[KOI_MAX_COLOR_ATTACHMENTS];
-  WGPUColorWriteMask mask[KOI_MAX_COLOR_ATTACHMENTS];
+  int blended[KOIW_MAX_COLOR_ATTACHMENTS];
+  WGPUBlendState blend[KOIW_MAX_COLOR_ATTACHMENTS];
+  WGPUColorWriteMask mask[KOIW_MAX_COLOR_ATTACHMENTS];
 } koi__pkey;
 
 typedef struct koi__rpipe {
@@ -7271,7 +7797,7 @@ static int koi__blendable(koi_context *c, WGPUTextureFormat f) {
   return i->kind == 'f' || (i->kind == 'u' && wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Blendable));
 }
 
-static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *pass, const koi_draw_config *cfg,
+static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *pass, const koiw_draw_config *cfg,
                                               koi__bound_stage *vs, koi__compiled *vm, koi__bound_stage *fs, koi__compiled *fm,
                                               koi_result *r) {
   koi__pkey key;
@@ -7308,7 +7834,7 @@ static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *p
       key.blend[i] = *b;
     }
     WGPUColorWriteMask m = cfg->color[i].write_mask;
-    key.mask[i] = i >= fk->ntargets || m == KOI_COLOR_WRITE_NONE ? WGPUColorWriteMask_None
+    key.mask[i] = i >= fk->ntargets || m == KOIW_COLOR_WRITE_NONE ? WGPUColorWriteMask_None
                   : m ? m
                       : WGPUColorWriteMask_All;
   }
@@ -7316,7 +7842,7 @@ static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *p
     if (!memcmp(&p->key, &key, sizeof key)) return p->pipe;
 
   /* Layout: each stage's groups (vertex 0-1 and fragment 2-3, or those
-   * chosen with koi_binding), which koi__draw checked are disjoint. */
+   * chosen with koiw_binding), which koi__draw checked are disjoint. */
   koi__ensure_empty(c);
   WGPUBindGroupLayout bgl[4];
   unsigned ngroups = koi__draw_groups(vm, fm);
@@ -7370,7 +7896,7 @@ static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *p
   pd.primitive = key.prim;
   pd.depthStencil = pass->depth ? &key.ds : NULL;
   pd.multisample = key.ms;
-  WGPUColorTargetState ct[KOI_MAX_COLOR_ATTACHMENTS];
+  WGPUColorTargetState ct[KOIW_MAX_COLOR_ATTACHMENTS];
   WGPUFragmentState fst = WGPU_FRAGMENT_STATE_INIT;
   if (fm) {
     for (unsigned i = 0; i < key.ncolor; ++i) {
@@ -7389,7 +7915,7 @@ static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *p
   WGPURenderPipeline pipe = wgpuDeviceCreateRenderPipeline(c->device, &pd);
   wgpuPipelineLayoutRelease(pl);
   char msg[512];
-  snprintf(msg, sizeof msg, "koi_draw %s", label);
+  snprintf(msg, sizeof msg, "koiw_draw %s", label);
   *r = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, msg);
   if (*r != KOI_SUCCESS) {
     if (pipe) wgpuRenderPipelineRelease(pipe);
@@ -7418,12 +7944,12 @@ typedef struct {
 
 static _Thread_local struct {
   int active, mode, n;
-  const koi_draw_config *cfg;
+  const koiw_draw_config *cfg;
   koi__shader_call call[2];
   koi_result err;
 } koi__tls_draw;
 
-void koi__draw_start(const koi_draw_config *config, int mode) {
+void koi__draw_start(const koiw_draw_config *config, int mode) {
   koi__tls_draw.active = 1;
   koi__tls_draw.mode = mode;
   koi__tls_draw.n = 0;
@@ -7434,18 +7960,18 @@ void koi__draw_start(const koi_draw_config *config, int mode) {
 int koi__in_draw(const koi__kernel *k) {
   if (!koi__tls_draw.active) return 0;
   if (koi__tls_draw.err == KOI_SUCCESS)
-    koi__tls_draw.err = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: %s is a kernel, not a shader", k->name);
+    koi__tls_draw.err = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: %s is a kernel, not a shader", k->name);
   return 1;
 }
 
 void koi__shader_args(const koi__kernel *k, void *const *ptrs, const void *args, void *const *handles) {
   if (!koi__tls_draw.active) {
-    koi__set_launch_result(koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koi_draw", k->name));
+    koi__set_launch_result(koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koiw_draw", k->name));
     return;
   }
   if (koi__tls_draw.err != KOI_SUCCESS) return;
   if (koi__tls_draw.n >= 2) {
-    koi__tls_draw.err = koi__fail(KOI_ERROR_INTERNAL, "koi_draw: too many shaders");
+    koi__tls_draw.err = koi__fail(KOI_ERROR_INTERNAL, "koiw_draw: too many shaders");
     return;
   }
   koi__shader_call *s = &koi__tls_draw.call[koi__tls_draw.n++];
@@ -7485,18 +8011,18 @@ static void koi__set_groups(koi_context *c, WGPURenderPassEncoder pe, koi__bound
 /* pass: the target formats; ca, da: the attachments of an implicit pass
  * (NULL: the program's pass). */
 static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURenderPassColorAttachment *ca,
-                          WGPURenderPassDepthStencilAttachment *da, const koi_draw_config *cfg) {
+                          WGPURenderPassDepthStencilAttachment *da, const koiw_draw_config *cfg) {
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   int nshaders = mode == 2 ? 1 : 2;
-  if (koi__tls_draw.n != nshaders) return koi__fail(KOI_ERROR_INTERNAL, "koi_draw: shader arguments missing");
+  if (koi__tls_draw.n != nshaders) return koi__fail(KOI_ERROR_INTERNAL, "koiw_draw: shader arguments missing");
   const koi__kernel *vk = koi__tls_draw.call[0].k, *fk = mode == 2 ? NULL : koi__tls_draw.call[1].k;
   if (vk->stage != KOI__STAGE_VERTEX)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: %s is not a __vertex__ shader", vk->name);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: %s is not a __vertex__ shader", vk->name);
   if (fk && fk->stage != KOI__STAGE_FRAGMENT)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: %s is not a __fragment__ shader", fk->name);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: %s is not a __fragment__ shader", fk->name);
   if (fk && strcmp(vk->io_type, fk->io_type))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: %s outputs %s, but %s takes %s", vk->name, vk->io_type,
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: %s outputs %s, but %s takes %s", vk->name, vk->io_type,
                    fk->name, fk->io_type);
   koi__bound_stage *st = malloc(2 * sizeof *st);
   if (!st) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -7512,8 +8038,8 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
   if (r == KOI_SUCCESS && fk) fm = koi__get_module(c, fs, &r);
   for (unsigned g = 0; r == KOI_SUCCESS && fm && g < 4; ++g)
     if (vm->bgl[g] && fm->bgl[g])
-      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: %s and %s both use bind group %u (choose other groups with "
-                   "koi_binding)", vk->name, fk->name, g);
+      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: %s and %s both use bind group %u (choose other groups with "
+                   "koiw_binding)", vk->name, fk->name, g);
   WGPURenderPipeline pipe = NULL;
   if (r == KOI_SUCCESS) pipe = koi__get_render_pipeline(c, pass, cfg, vs, vm, fs, fm, &r);
   /* Index and indirect buffers. */
@@ -7522,19 +8048,19 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
   WGPUIndexFormat ifmt = cfg->index_format ? cfg->index_format : WGPUIndexFormat_Uint32;
   if (r == KOI_SUCCESS && cfg->indices) {
     ia = koi__lookup(c, cfg->indices, &ioff);
-    if (!ia) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: indices (%p) is not a device pointer", cfg->indices);
+    if (!ia) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indices (%p) is not a device pointer", cfg->indices);
     else if (ioff % (ifmt == WGPUIndexFormat_Uint16 ? 2 : 4))
-      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: indices is not aligned to its index format");
+      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indices is not aligned to its index format");
   }
   if (r == KOI_SUCCESS && cfg->indirect) {
     ind = koi__lookup(c, cfg->indirect, &indoff);
-    if (!ind) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: indirect (%p) is not a device pointer", cfg->indirect);
-    else if (indoff % 4) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: indirect is not 4-byte aligned");
+    if (!ind) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indirect (%p) is not a device pointer", cfg->indirect);
+    else if (indoff % 4) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indirect is not 4-byte aligned");
   }
   if (r == KOI_SUCCESS && mode != 1) {
     koi__push_scope(c);
     WGPURenderPassEncoder pe = ca ? koi__implicit_pass(c, pass, ca, da, cfg) : koi__cmd.rp->pass;
-    const koi_viewport *v = &cfg->viewport;
+    const koiw_viewport *v = &cfg->viewport;
     if (v->width > 0) {
       int dz = v->min_depth == 0 && v->max_depth == 0;
       wgpuRenderPassEncoderSetViewport(pe, v->x, v->y, v->width, v->height, dz ? 0 : v->min_depth, dz ? 1 : v->max_depth);
@@ -7571,33 +8097,33 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
 
 koi_result koi__draw_finish(void) {
   int mode = koi__tls_draw.mode;
-  const koi_draw_config *cfg = koi__tls_draw.cfg;
+  const koiw_draw_config *cfg = koi__tls_draw.cfg;
   koi_result r = koi__tls_draw.err;
   koi__tls_draw.active = 0;
   if (r != KOI_SUCCESS) return r;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw is not supported on a CPU context");
-  koi_draw_config zero;
+  if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is not supported on a CPU context");
+  koiw_draw_config zero;
   if (!cfg) {
     memset(&zero, 0, sizeof zero);
     cfg = &zero;
   }
   int targets = cfg->color[0].view || cfg->depth.view;
   koi__rpass t;
-  WGPURenderPassColorAttachment ca[KOI_MAX_COLOR_ATTACHMENTS];
+  WGPURenderPassColorAttachment ca[KOIW_MAX_COLOR_ATTACHMENTS];
   WGPURenderPassDepthStencilAttachment da;
   pthread_mutex_lock(&c->lock);
-  if ((r = koi__cmd_prep(c, KOI__CMD_USE, "koi_draw")) != KOI_SUCCESS) {
+  if ((r = koi__cmd_prep(c, KOI__CMD_USE, "koiw_draw")) != KOI_SUCCESS) {
   } else if (targets) {
     if (koi__cmd.rp && !koi__cmd.rp->begun)
-      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: the program's render pass is current, so the config can't name "
+      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: the program's render pass is current, so the config can't name "
                                            "targets");
-    else if ((r = koi__pass_formats(c, cfg, &t, ca, &da, "koi_draw")) == KOI_SUCCESS)
+    else if ((r = koi__pass_formats(c, cfg, &t, ca, &da, "koiw_draw")) == KOI_SUCCESS)
       r = koi__draw(c, mode, &t, ca, &da, cfg);
   } else if (!koi__cmd.rp || koi__cmd.rp->begun) {
-    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: the config names no targets (.color, .depth) and no render pass of "
-                                         "the program is current (koi_set_render_pass)");
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: the config names no targets (.color, .depth) and no render pass of "
+                                         "the program is current (koiw_set_render_pass)");
   } else {
     r = koi__draw(c, mode, koi__cmd.rp, NULL, NULL, cfg);
   }
@@ -9959,7 +10485,7 @@ static void koi__pool_destroy(struct koi__pool *p) {
 }
 #endif
 
-/* koi_wgsl reached in the host pass (koi.h): the first place, per launch. */
+/* koiw_wgsl reached in the host pass (koi.h): the first place, per launch. */
 static atomic_int koi__wgsl_hit;
 static const char *koi__wgsl_file;
 static int koi__wgsl_line;
@@ -9974,17 +10500,26 @@ void koi__wgsl_host(const char *file, int line) {
 
 static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g);
 
-koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g) {
+/* What a CPU context needs of a kernel: a C body, without textures or samplers. */
+static koi_result koi__host_check(const koi__kernel *k) {
+  if (k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: CPU contexts cannot draw", k->name);
   if (!k->host && (k->flags & KOI__WGSL_BODY))
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has a WGSL body (koi_wgsl_file) and no C body, which CPU contexts "
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has a WGSL body (koiw_wgsl_file) and no C body, which CPU contexts "
                     "need", k->name);
   if (!k->host)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s uses textures or samplers, which CPU contexts do not support",
                    k->name);
+  return KOI_SUCCESS;
+}
+
+koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g) {
+  koi_result hr = koi__host_check(k);
+  if (hr != KOI_SUCCESS) return hr;
   atomic_store(&koi__wgsl_hit, 0);
   koi_result r = koi__host_run(c, k, frame, g);
   if (atomic_load(&koi__wgsl_hit) && r == KOI_SUCCESS)
-    r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s reached inline WGSL (koi_wgsl at %s:%d), which CPU contexts cannot run "
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s reached inline WGSL (koiw_wgsl at %s:%d), which CPU contexts cannot run "
                  "(give C code under #ifndef __KOI_DEVICE__)", k->name, koi__wgsl_file, koi__wgsl_line);
   return r;
 }
@@ -10089,7 +10624,7 @@ koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size) {
   size_t i = c->nallocs;
   while (i && c->allocs[i - 1].addr > (uintptr_t)p) --i;
   memmove(c->allocs + i + 1, c->allocs + i, (c->nallocs - i) * sizeof *c->allocs);
-  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL};
+  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL, 0, 0};
   c->nallocs++;
   pthread_mutex_unlock(&c->lock);
   *dptr = p;
@@ -10117,6 +10652,8 @@ _Thread_local koi_f32_4 __koi_builtin_frag_coord;
 _Thread_local _Bool __koi_builtin_front_facing;
 _Thread_local unsigned __koi_builtin_sample_index;
 _Thread_local unsigned __koi_builtin_sample_mask;
+_Thread_local unsigned __koi_builtin_subgroup_size = 1; /* CPU contexts: subgroups of one invocation */
+_Thread_local unsigned __koi_builtin_subgroup_invocation_id;
 
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx);
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx) {

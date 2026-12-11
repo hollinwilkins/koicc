@@ -59,7 +59,7 @@ __fragment__ koi_f32_4 fs_print(Pos in) {
   return koi_f32_4_make(0, 0, 0, 1);
 }
 
-static int on_host(void) { return koi_context_get_device(koi_get_context()) == NULL; }
+static int on_host(void) { return koiw_context_get_device(koi_get_context()) == NULL; }
 
 /* Captured output. */
 static char *out_buf, *err_buf;
@@ -201,14 +201,14 @@ void test_printf_assert(void) {
 
 void test_printf_fragment(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
-  koi_texture rt;
-  OK(koi_texture_create(&(koi_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
+  koiw_texture rt;
+  OK(koiw_texture_create(&(koiw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
   capture();
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_cover, fs_print, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (), ()));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_cover, fs_print, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (), ()));
   OK(koi_device_synchronize());
   fflush(out_f);
   TEST_ASSERT_EQUAL_STRING("frag 0.5 0.5\n", out_buf);
   release();
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
 }

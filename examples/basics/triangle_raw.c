@@ -43,7 +43,7 @@ __fragment__ koi_f32_4 raw_fs(Varyings in, koi_texture_type(2d, f32) WGPUTexture
 
 int main(int argc, char **argv) {
   CHECK(koi_init_default(NULL));
-  WGPUDevice dev = koi_context_get_device(koi_get_context());
+  WGPUDevice dev = koiw_context_get_device(koi_get_context());
 
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
   td.size = (WGPUExtent3D){64, 64, 1};
@@ -72,11 +72,11 @@ int main(int argc, char **argv) {
   CHECK(koi_memcpy(dverts, verts, sizeof verts));
 
   /* A raw view needs its format (and sample count, if not 1). */
-  CHECK(koi_texture_clear(target_view, (WGPUColor){0.1, 0.1, 0.15, 1}));
-  CHECK(koi_draw(raw_vs, raw_fs, koi_draw_config(.color = {{.view = target_view, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (dverts, 0.9f), (tex_view, s)));
+  CHECK(koiw_texture_clear(target_view, (WGPUColor){0.1, 0.1, 0.15, 1}));
+  CHECK(koiw_draw(raw_vs, raw_fs, koiw_draw_config(.color = {{.view = target_view, .format = WGPUTextureFormat_RGBA8Unorm}}, .vertex_count = 3), (dverts, 0.9f), (tex_view, s)));
 
   static unsigned char img[W * H * 4];
-  CHECK(koi_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
+  CHECK(koiw_memcpy_from_texture(img, &(WGPUTexelCopyTextureInfo){.texture = target}, NULL, 0, 0));
   if (argc > 1) {
     FILE *f = fopen(argv[1], "wb");
     if (!f) { perror(argv[1]); return 1; }

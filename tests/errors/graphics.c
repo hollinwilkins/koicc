@@ -20,6 +20,7 @@ __compute__ koi_workgroup_size(1, 1, 1) void k_kill(void) { kill(); }           
 __compute__ koi_workgroup_size(1, 1, 1) void k_sample(koi_texture2d t, koi_sampler s, float *o) { // expected-error {{'koi_texture2d_sample' is only available in fragment shaders}}
   o[0] = koi_texture2d_sample(t, s, koi_f32_2_make(0.5f, 0.5f)).x;
 }
+__fragment__ koi_f32_4 f_sgsize(V in) { return koi_f32_4_splat((float)koi_subgroup_size); } // expected-error {{'koi_subgroup_size' is only available in kernels}}
 
 // Shader signatures.
 __vertex__ int v_ret(void) { return 0; }                                      // expected-error {{a vertex shader returns its output}}
@@ -55,7 +56,7 @@ __fragment__ BadOut f_badout(V in) { BadOut o = {0}; return o; }
 __device__ void keep(koi_texture2d t) {
   koi_texture2d u = t; // expected-error {{texture and sampler variables are not supported}}
 }
-__compute__ koi_workgroup_size(1, 1, 1) void k_generic(koi_texture t) {} // expected-error {{a koi_texture cannot be a device parameter}}
+__compute__ koi_workgroup_size(1, 1, 1) void k_generic(koiw_texture t) {} // expected-error {{a koiw_texture cannot be a device parameter}}
 __compute__ koi_workgroup_size(1, 1, 1) void k_raw(WGPUTextureView t) {} // expected-error {{texture parameter 't' needs its type}}
 __compute__ koi_workgroup_size(1, 1, 1) void k_rawfmt(koi_storage_texture_type(2d, rgba8unorm) __texture_format__(rgba8unorm) WGPUTextureView t) {} // expected-error {{already gives the texel format}}
 __compute__ koi_workgroup_size(1, 1, 1) void k_baddim(koi_texture_type(4d, f32) WGPUTextureView t) {} // expected-error {{koi_texture_type takes a dimension}}

@@ -254,6 +254,23 @@ koi_adapter_arg(storage_adapter uniform) # lavapipe, or Metal on macOS
 koi_unity_test(run.storage-args native runtime "run;uniform" ${storage_adapter}
               --env KOI_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
 
+# The memory tiers other than each adapter's own: wrap on the RTX 2080
+# (which has HostMappedPointer) and map on lavapipe; on the Mac, whose GPU
+# chooses wrap, copy and map.
+if(APPLE)
+  koi_unity_suite(mem-copy native ${SHARDS} "run;memory" --env KOI_MEMORY=copy)
+  koi_unity_suite(mem-map native ${SHARDS} "run;memory" --env KOI_MEMORY=map)
+else()
+  koi_unity_suite(mem-wrap native ${SHARDS} "run;memory" --env KOI_MEMORY=wrap)
+  koi_unity_suite(mem-map native ${SHARDS} "run;memory" --adapter cpu --env KOI_MEMORY=map)
+endif()
+# KOI_VALIDATE reports a launch on memory acquired with koi_host_acquire.
+koi_unity_test(run.host-access-validate native runtime "run;gpu" --env KOI_VALIDATE=1
+              --args "--filter test_host_access")
+
+# A device without subgroups: kernels that use them are reported unsupported.
+koi_unity_test(run.no-subgroups native runtime "run;gpu" --env KOI_NO_SUBGROUPS=1 --args "--filter test_subgroups")
+
 # wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
 # on the default adapter; wasm-cpu: JSPI on lavapipe; wasm-asyncify:
 # Asyncify on lavapipe. No threads on wasm.

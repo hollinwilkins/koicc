@@ -145,7 +145,7 @@ static void hand_off(int mode) {
     OK(koi_memcpy(h, hand, sizeof h));
     /* Not submitted yet, unless the limits did it (or it's a CPU context,
      * where the work runs at once). */
-    int ran = mode == 2 || koi_context_get_device(shared) == NULL;
+    int ran = mode == 2 || koiw_context_get_device(shared) == NULL;
     TEST_ASSERT_EQUAL_UINT(ran ? 7u : 0u, h[0]);
     step_wait(&step);
     step_wait(&step);
