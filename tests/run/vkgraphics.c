@@ -127,6 +127,21 @@ __compute__ koi_workgroup_size(1, 1, 1) void vk_read_px(koi_texture2d t, float *
   out[2] = (float)s.x;
 }
 
+/* Arguments beyond each stage's push constants (argument blocks). */
+typedef struct { koi_f32_4x4 a, b, c; } VgBig;
+__vertex__ VgVaryings vkvs_big(VgBig m, float z) {
+  unsigned i = koi_vertex_index;
+  koi_f32_2 p = koi_f32_2_make((float)((i << 1) & 2u), (float)(i & 2u));
+  VgVaryings o;
+  o.pos = koi_f32_4_make(p.x * 2.0f - 1.0f + m.a.c[0].x, 1.0f - p.y * 2.0f, z, 1.0f); /* m.a.c[0].x is 0 */
+  o.uv = p;
+  return o;
+}
+__fragment__ koi_f32_4 vkfs_big(VgVaryings in, VgBig m, koi_f32_4 color) {
+  if (koi_frag_coord.x < 1.0f && koi_frag_coord.y < 1.0f) printf("big %d\n", (int)m.c.c[3].w);
+  return koi_f32_4_make(color.x, m.b.c[1].y, color.z, 1.0f);
+}
+
 #ifdef KOI_VULKAN
 /* The same through the Vulkan API's own types. */
 __koiv_fragment__ koi_f32_4 vkfs_tex_raw(VgVaryings in, koiv_texture2d t, koiv_sampler s) {
@@ -408,6 +423,124 @@ void test_vkgraphics_builtins_print(void) {
   TEST_ASSERT_EQUAL_STRING("fragment 3 5\n", out);
   free(out);
   OK(koi_free(d));
+  koiv_texture_destroy(&rt);
+#endif
+}
+
+/* Shader arguments beyond push constants. */
+void test_vkgraphics_big_args(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  VgBig m;
+  memset(&m, 0, sizeof m);
+  m.b.c[1].y = 1.0f, m.c.c[3].w = 42.0f;
+  vcapture();
+  OK(koiv_draw(vkvs_big, vkfs_big, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (m, 0.0f),
+               (m, koi_f32_4_make(1, 0, 0, 1))));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  OK(koi_device_synchronize());
+  char *out = vcapture_end();
+  VPX(img, 5, 5, 255, 255, 0, 255);
+  TEST_ASSERT_EQUAL_STRING("big 42\n", out);
+  free(out);
+  koiv_texture_destroy(&rt);
+#endif
+}
+
+/* Stencil: one draw marks the left half, the next draws only where marked;
+ * a blend constant scales the color. */
+void test_vkgraphics_stencil_blend_constant(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM), st;
+  koi_result cr = koiv_texture_create(koiv_texture_desc(.format = VK_FORMAT_D32_SFLOAT_S8_UINT, .width = W, .height = H),
+                                      &st);
+  koi_get_last_error();
+  if (cr != KOI_SUCCESS) {
+    koiv_texture_destroy(&rt);
+    TEST_IGNORE_MESSAGE("no D32_SFLOAT_S8_UINT");
+  }
+  vclear(&rt, 0, 0, 0, 1);
+  VkClearValue zero;
+  memset(&zero, 0, sizeof zero);
+  zero.depthStencil.depth = 1.0f;
+  VkStencilOpState mark = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xff,
+                           0xff, 0};
+  VkStencilOpState test = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_EQUAL, 0xff, 0, 0};
+  VkRect2D left = {{0, 0}, {W / 2, H}};
+  OK(koiv_draw(vkvs_full, vkfs_color,
+               koiv_draw_config(.color = {{rt.view}},
+                                .depth = {st.view, .load_op = VK_ATTACHMENT_LOAD_OP_CLEAR, .clear_value = zero,
+                                          .stencil_load_op = VK_ATTACHMENT_LOAD_OP_CLEAR},
+                                .stencil_test = 1, .stencil_front = mark, .stencil_back = mark, .stencil_reference = 1,
+                                .scissor = left, .vertex_count = 3),
+               (0.5f), (koi_f32_4_make(0, 0, 1, 1))));
+  VkPipelineColorBlendAttachmentState scale = {VK_TRUE, VK_BLEND_FACTOR_CONSTANT_COLOR, VK_BLEND_FACTOR_ZERO,
+                                               VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
+                                               VK_BLEND_OP_ADD, 0xf};
+  OK(koiv_draw(vkvs_full, vkfs_color,
+               koiv_draw_config(.color = {{rt.view, .blend = &scale}}, .depth = {st.view, .compare = VK_COMPARE_OP_ALWAYS},
+                                .stencil_test = 1, .stencil_front = test, .stencil_back = test, .stencil_reference = 1,
+                                .blend_constant = {0.5f, 0.25f, 1.0f, 1.0f}, .vertex_count = 3),
+               (0.5f), (koi_f32_4_make(1, 1, 1, 1))));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 3, 8, 128, 64, 255, 255);
+  VPX(img, 12, 8, 0, 0, 0, 255);
+  /* stencil needs a stencil aspect */
+  koiv_texture dt;
+  OK(koiv_texture_create(koiv_texture_desc(.format = VK_FORMAT_D32_SFLOAT, .width = W, .height = H), &dt));
+  TEST_ASSERT_EQUAL_INT(KOI_ERROR_INVALID_VALUE,
+                        koiv_draw(vkvs_full, vkfs_color,
+                                  koiv_draw_config(.color = {{rt.view}}, .depth = {dt.view}, .stencil_test = 1,
+                                                   .vertex_count = 3),
+                                  (0.5f), (koi_f32_4_make(1, 1, 1, 1))));
+  koi_get_last_error();
+  koiv_texture_destroy(&dt);
+  koiv_texture_destroy(&st);
+  koiv_texture_destroy(&rt);
+#endif
+}
+
+/* Indirect draws, plain and indexed. */
+void test_vkgraphics_indirect(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  VkDrawIndirectCommand cmd = {3, 1, 0, 0};
+  VkDrawIndexedIndirectCommand icmd = {3, 1, 0, 0, 0};
+  uint16_t idx[3] = {0, 1, 2};
+  koi_dptr(VkDrawIndirectCommand) dc;
+  koi_dptr(VkDrawIndexedIndirectCommand) dic;
+  koi_dptr(uint16_t) dx;
+  OK(koi_malloc(&dc, sizeof cmd));
+  OK(koi_malloc(&dic, sizeof icmd));
+  OK(koi_malloc(&dx, sizeof idx));
+  OK(koi_memcpy(dc, &cmd, sizeof cmd));
+  OK(koi_memcpy(dic, &icmd, sizeof icmd));
+  OK(koi_memcpy(dx, idx, sizeof idx));
+  vclear(&rt, 0, 0, 0, 1);
+  VkRect2D left = {{0, 0}, {W / 2, H}}, right = {{W / 2, 0}, {W / 2, H}};
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .scissor = left, .indirect = dc), (0.0f),
+               (koi_f32_4_make(0, 1, 0, 1))));
+  OK(koiv_draw(vkvs_full, vkfs_color,
+               koiv_draw_config(.color = {{rt.view}}, .scissor = right, .indices = dx, .indirect = dic), (0.0f),
+               (koi_f32_4_make(1, 0, 0, 1))));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 3, 8, 0, 255, 0, 255);
+  VPX(img, 12, 8, 255, 0, 0, 255);
+  /* records past the allocation */
+  TEST_ASSERT_EQUAL_INT(KOI_ERROR_INVALID_VALUE,
+                        koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .indirect = dc,
+                                                                          .draw_count = 2),
+                                  (0.0f), (koi_f32_4_make(0, 1, 0, 1))));
+  koi_get_last_error();
+  OK(koi_free(dc));
+  OK(koi_free(dic));
+  OK(koi_free(dx));
   koiv_texture_destroy(&rt);
 #endif
 }

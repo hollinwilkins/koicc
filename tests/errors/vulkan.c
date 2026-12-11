@@ -18,7 +18,7 @@ void k_ifdef(int *p) {
 }
 
 typedef struct { koi_f32_4x4 a, b, c; } Big;
-__vertex__ koi_f32_4 v_big(Big m) { return m.a.c[0]; } // expected-error {{a vertex shader's arguments take 200 bytes; Vulkan gives it 128 (pass a pointer to a struct instead)}}
+__vertex__ koi_f32_4 v_big(Big m) { return m.a.c[0]; } /* beyond push constants: an argument block */
 
 __compute__ koi_workgroup_size(1, 1, 1)
 void k_copy(koi_texture2d t, float *o) {

@@ -158,7 +158,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(G.Deps) << ",\n"
          << "  " << cstr(G.Body) << ",\n"
          << "  " << cstr(G.Decls) << ",\n"
-         << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__pp_" << K.Name << "};\n";
+         << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__pp_" << K.Name << ", "
+         << G.ArgsBlock << "};\n";
     }
     unsigned Bk = (K.HasWgsl ? BkWebgpu : 0) | (K.HasGlsl && !(K.Glsl.Flags & FlagBroken) ? BkVulkan : 0) |
                   (Host ? BkCpu : 0);

@@ -343,7 +343,8 @@ public:
       if (auto *RT = U->getAs<RecordType>(); RT && vecName(RT->getDecl()).empty()) Dep = StructNames[RT->getDecl()];
       std::string Fld = decl(U, "v", L);
       Out.GlslItems.push_back({N, Dep, "layout(buffer_reference, std430, buffer_reference_align = " +
-                                           std::to_string(A) + ") buffer " + N + " { " + Fld + "; };\n", 0, ""});
+                                           std::to_string(A) + ") KOI_NONPRIVATE buffer " + N + " { " + Fld + "; };\n",
+                               0, ""});
     }
     return N;
   }
@@ -850,8 +851,8 @@ public:
   // Vulkan 1.3's shaderZeroInitializeWorkgroupMemory).
   std::string sharedDecl(const VarDecl *VD, const std::string &N) {
     if (SharedAddr.count(VD->getCanonicalDecl()))
-      return "shared " + type(VD->getType(), VD->getLocation()) + " " + N + "[1] = {};\n";
-    return "shared " + decl(VD->getType(), N, VD->getLocation()) + " = {};\n";
+      return "KOI_NONPRIVATE shared " + type(VD->getType(), VD->getLocation()) + " " + N + "[1] = {};\n";
+    return "KOI_NONPRIVATE shared " + decl(VD->getType(), N, VD->getLocation()) + " = {};\n";
   }
   std::string sharedName(const VarDecl *VD) {
     const FunctionDecl *F = dyn_cast_or_null<FunctionDecl>(VD->getDeclContext());
@@ -1276,8 +1277,48 @@ public:
     return "0";
   }
 
-  // ---- atomics (C11 builtins; relaxed)
+  // ---- atomics (C11 builtins)
+  // Memory orders other than relaxed are fences around the atomic, under
+  // the Vulkan memory model (GL_KHR_memory_scope_semantics), where pointer
+  // blocks and shared variables are nonprivate so the fences order them.
+  // seq_cst is acquire-release (Vulkan's model has no total order).
+  std::string fence(bool Acq, bool Rel) {
+    CurFlags |= FlagMemoryModel;
+    std::string Sem = Acq && Rel ? "gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible"
+                      : Rel      ? "gl_SemanticsRelease | gl_SemanticsMakeAvailable"
+                                 : "gl_SemanticsAcquire | gl_SemanticsMakeVisible";
+    return "memoryBarrier(gl_ScopeQueueFamily, gl_StorageSemanticsBuffer | gl_StorageSemanticsShared, " + Sem + ")";
+  }
+  bool memoryOrder(const Expr *O, int64_t &R) {
+    R = 0;
+    if (!O) return true;
+    Expr::EvalResult ER;
+    if (!O->EvaluateAsInt(ER, Ctx)) return false;
+    R = ER.Val.getInt().getExtValue();
+    return true;
+  }
   std::string atomic(const AtomicExpr *A) {
+    SourceLocation L = A->getExprLoc();
+    int64_t Ord = 0, OrdF = 0;
+    if (!memoryOrder(A->getOrder(), Ord) || !memoryOrder(A->getOrderFail(), OrdF)) {
+      err(L, "an atomic's memory order must be a constant in device code");
+      return "0";
+    }
+    AtomicExpr::AtomicOp Op0 = A->getOp();
+    bool IsLoad = Op0 == AtomicExpr::AO__c11_atomic_load || Op0 == AtomicExpr::AO__atomic_load_n;
+    bool IsStore = Op0 == AtomicExpr::AO__c11_atomic_store || Op0 == AtomicExpr::AO__atomic_store_n ||
+                   Op0 == AtomicExpr::AO__c11_atomic_init;
+    auto acq = [](int64_t O) { return O == 1 || O == 2 || O == 4 || O == 5; };
+    bool Acq = !IsStore && (acq(Ord) || acq(OrdF)), Rel = !IsLoad && (Ord == 3 || Ord == 4 || Ord == 5);
+    if (Rel) pre(fence(false, true) + ";");
+    std::string R = atomicOp(A);
+    if (!Acq || R == "0") return R;
+    std::string T = tmp();
+    pre(type(A->getType(), L) + " " + T + " = " + R + ";");
+    pre(fence(true, false) + ";");
+    return T;
+  }
+  std::string atomicOp(const AtomicExpr *A) {
     SourceLocation L = A->getExprLoc();
     GPtr P = ptr(A->getPtr());
     if (P.Bad) return "0";
@@ -1602,6 +1643,16 @@ public:
     if (N == "__koi_glsl") {
       err(L, "koiv_glsl is a statement");
       return "0";
+    }
+    if (N == "__c11_atomic_thread_fence" || N == "atomic_thread_fence") {
+      int64_t O = 0;
+      if (C->getNumArgs() != 1 || !memoryOrder(C->getArg(0), O)) {
+        err(L, "atomic_thread_fence's memory order must be a constant in device code");
+        return "0";
+      }
+      if (O == 0) return "0";
+      bool Acq = O == 1 || O == 2 || O == 4 || O == 5, Rel = O == 3 || O == 4 || O == 5;
+      return fence(Acq, Rel);
     }
     if (N == "printf" || N == "__assert_fail" || N == "__assert_rtn") {
       err(L, N == "printf" ? "printf's result is not available in device code; call it as a statement"
@@ -2809,22 +2860,33 @@ public:
       else Prologue += "  " + decl(T, PN, PL) + " = koi_pc.a" + std::to_string(i) + ";\n";
       K.Params.push_back(PI);
     }
+    // Arguments that don't fit the stage's push-constant range (with the
+    // print buffer's address: bytes 0-127 for kernels and vertex shaders,
+    // 128-255 for fragment shaders) go in an argument block in memory; the
+    // push constants hold its address.
+    std::string ArgsDecl;
+    if (roundUp(8, End) + 8 > PushBase + 128) {
+      KC.ArgsBlock = (unsigned)roundUp(16, End);
+      ArgsDecl = "layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer KoiArgs {\n" + Members +
+                 "};\n";
+      Members = "  layout(offset = " + std::to_string(PushBase) + ") KoiArgs koi_args;\n";
+      End = PushBase + 8;
+      for (size_t At = 0; (At = Prologue.find("koi_pc.a", At)) != std::string::npos; At += 17)
+        Prologue.replace(At, 8, "koi_pc.koi_args.a");
+    }
     // the print buffer's address, after the arguments
     uint64_t PrintOff = roundUp(8, End);
     Members += "  layout(offset = " + std::to_string(PrintOff) + ") uint64_t koi_print;\n";
     End = PrintOff + 8;
     KC.PushSize = (unsigned)roundUp(8, End);
     KC.PrintOffset = (unsigned)PrintOff;
-    if (Stage == StageVertex && KC.PushSize > 128)
-      err(FD->getLocation(), "a vertex shader's arguments take " + std::to_string(KC.PushSize) +
-                                 " bytes; Vulkan gives it 128 (pass a pointer to a struct instead)");
     SharedDecls.clear();
     Lines B;
     if (auto *CS = dyn_cast_or_null<CompoundStmt>(FD->getBody()))
       for (auto *S : CS->body()) stmt(S, 1, B);
     std::string Shared;
     for (auto &S : SharedDecls) Shared += S.second;
-    std::string Push = "layout(push_constant, std430) uniform KoiPush {\n" + Members + "} koi_pc;\n" +
+    std::string Push = ArgsDecl + "layout(push_constant, std430) uniform KoiPush {\n" + Members + "} koi_pc;\n" +
                        "#define KOI_PRINT_ADDR koi_pc.koi_print\n";
     if (Stage == StageCompute) {
       KC.Decls = "layout(local_size_x = " + std::to_string(K.Wg[0]) + ", local_size_y = " + std::to_string(K.Wg[1]) +

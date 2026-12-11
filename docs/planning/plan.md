@@ -776,7 +776,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
   - the rule that a pointer's buffer is known at compile time, per-buffer specialization and alias patterns;
   - the bans on stored pointers, pointer comparison, subtraction, NULL checks and casts;
   - the bans on byte and 16-bit stores, `long` and `double`;
-  - relaxed-only 32-bit atomics (64-bit and float atomics are allowed; other memory orders depend on I23.5);
+  - relaxed-only 32-bit atomics (64-bit and float atomics are allowed; acquire, release and seq_cst in Vulkan code, I23.5);
   - arenas become ordinary memory.
   - Recursion, function pointers, `goto` and mutable globals stay banned.
 - **Address collisions** (Claude): each allocation's GPU address range is also reserved in the host's address space, so `koi_memcpy` can't mistake a host pointer for a device pointer (I23.4).
@@ -807,7 +807,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 | I23.2 | ~~Size added by glslang, and its compile time per kernel.~~ **Done:** glslang is in every Linux program's runtime: about 2 MB of code by its symbols, in binaries of 20 MB of code that are mostly Dawn. Compiling a small kernel takes about 90 ms, the first launch on the RTX 2080 97 ms against 10–20 ms through Dawn. Koi caches the SPIR-V on disk, after which a first launch takes 7 ms. |
 | I23.3 | ~~The on-disk pipeline cache's effect on startup.~~ **Done:** small next to glslang: about 1 ms of a first launch on the RTX 2080, none on lavapipe, which compiles through LLVM on every run (110 ms). |
 | I23.4 | ~~Reserving GPU address ranges in the host's address space on NVIDIA, Mesa and lavapipe.~~ **Done:** on the RTX 2080 every allocation's range was free and is reserved with `MAP_FIXED_NOREPLACE`; on lavapipe the device address is the driver's own host mapping, so it is reserved already. Other Mesa drivers are untested (no such GPU here). |
-| I23.5 | C11 memory orders other than relaxed under the Vulkan memory model |
+| I23.5 | ~~C11 memory orders other than relaxed under the Vulkan memory model.~~ **Done:** fences (`memoryBarrier` with `GL_KHR_memory_scope_semantics`, queue-family scope, buffer and workgroup storage) around Koi's relaxed atomics, in modules compiled with `use_vulkan_memory_model` whose pointer blocks and shared variables are `nonprivate`; seq_cst is acquire-release, since Vulkan's model has no single total order. Generic code stays relaxed-only (WGSL). Message passing holds on the RTX 2080 and lavapipe. |
 | I23.6 | ~~Loading `libvulkan` at run time against linking it.~~ **Done:** loaded with `dlopen`, so programs start on machines without a Vulkan loader and fail only when a Vulkan context is asked for (`KOI_ERROR_NO_DEVICE`). |
 | I23.7 | ~~The CPU backend's macro, given that the host pass compiles both host code and CPU kernels.~~ **Done:** `__KOI_BACKEND_CPU__` is defined in the host compile, so host code sees it too. The device pass sees the first GPU backend's macro. |
 
