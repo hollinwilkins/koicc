@@ -58,6 +58,9 @@ const std::map<std::string, std::string> &builtinVars() {
       {"__koi_builtin_sample_mask", "koi_sample_mask"},
       {"__koi_builtin_subgroup_size", "koi_subgroup_size"},
       {"__koi_builtin_subgroup_invocation_id", "koi_subgroup_invocation_id"},
+      {"__koi_builtin_invocation_id", "koiv_invocation_id"},
+      {"__koi_builtin_primitive_id", "koiv_primitive_id"},
+      {"__koi_builtin_tess_coord", "koiv_tess_coord"},
   };
   return M;
 }
@@ -2543,7 +2546,7 @@ public:
       err(L, "kernels cannot be called directly; use koi_launch");
       return "0i";
     }
-    if (K == KVertex || K == KFragment) {
+    if (isShader(K)) {
       err(L, "shaders cannot be called; draw them with koiw_draw");
       return "0i";
     }
@@ -5179,7 +5182,7 @@ public:
       Kind K = kindOf(FD);
       if (K == KCompute)
         E.err(C->getExprLoc(), "kernels cannot be called directly; use koi_launch(kernel, groups, ...)");
-      else if (K == KVertex || K == KFragment)
+      else if (isShader(K))
         E.err(C->getExprLoc(), "shaders cannot be called directly; draw them with koiw_draw");
       else if (!onHost(K))
         E.err(C->getExprLoc(), "cannot call __device__ function '" + FD->getName().str() + "' from host code");

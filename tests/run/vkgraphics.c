@@ -152,6 +152,60 @@ __koiv_compute__ koi_workgroup_size(8, 8, 1) void vk_fill_raw(__texture_format__
   koi_storage_texture2d_store(t, koi_i32_2_make((int)x, (int)y), koi_f32_4_make(0.0f, 1.0f, 0.0f, 1.0f));
 }
 __koiv_compute__ koi_workgroup_size(1, 1, 1) void vk_mark(unsigned *p) { p[0] = 77u; }
+
+/* Geometry: each point becomes a square of half-size *half, colored per
+ * primitive. Arguments (a pointer and a value) come from a storage buffer. */
+typedef struct { koi_f32_4 pos __position__; } VgPt;
+typedef struct {
+  koi_f32_4 pos __position__;
+  koi_f32_4 color;
+  unsigned prim __flat__;
+} VgGs;
+__koiv_vertex__ VgPt vkvs_pt(const koi_f32_2 *pos) {
+  VgPt o;
+  koi_f32_2 p = pos[koi_vertex_index];
+  o.pos = koi_f32_4_make(p.x, p.y, 0.0f, 1.0f);
+  return o;
+}
+__koiv_geometry__ koiv_geometry_output(triangle_strip, 4) void vkgs_square(const VgPt in[1], const float *half,
+                                                                           koi_f32_4 tint) {
+  float h = *half;
+  for (int i = 0; i < 4; ++i) {
+    VgGs o;
+    o.pos = koi_f32_4_make(in[0].pos.x + ((i & 1) ? h : -h), in[0].pos.y + ((i & 2) ? h : -h), 0.0f, 1.0f);
+    o.color = koiv_primitive_id == 0u ? tint : koi_f32_4_make(0.0f, 1.0f, 0.0f, 1.0f);
+    o.prim = koiv_primitive_id;
+    koiv_emit_vertex(o);
+  }
+  koiv_end_primitive();
+}
+__koiv_fragment__ koi_f32_4 vkfs_gs(VgGs in) {
+  return koi_f32_4_make(in.color.x, in.color.y, in.color.z, in.prim < 2u ? 1.0f : 0.0f);
+}
+
+/* Tessellation: one triangle patch, subdivided; the evaluation shader
+ * places each vertex from its barycentric coordinates. */
+__koiv_tess_control__ VgVaryings vktcs(const VgVaryings in[3], float level) {
+  if (koiv_invocation_id == 0u)
+    koiv_set_tess_levels(koi_f32_4_make(level, level, level, 1.0f), koi_f32_2_make(level, 1.0f));
+  return in[koiv_invocation_id];
+}
+__koiv_tess_eval__ koiv_tess_layout(triangles, equal_spacing, ccw) VgVaryings vktes(const VgVaryings in[3], float z) {
+  koi_f32_3 t = koiv_tess_coord;
+  VgVaryings o;
+  o.pos = koi_f32_4_make(in[0].pos.x * t.x + in[1].pos.x * t.y + in[2].pos.x * t.z,
+                         in[0].pos.y * t.x + in[1].pos.y * t.y + in[2].pos.y * t.z, z, 1.0f);
+  o.uv = koi_f32_2_make(in[0].uv.x * t.x + in[1].uv.x * t.y + in[2].uv.x * t.z,
+                        in[0].uv.y * t.x + in[1].uv.y * t.y + in[2].uv.y * t.z);
+  return o;
+}
+__koiv_fragment__ koi_f32_4 vkfs_uv(VgVaryings in) {
+  return koi_f32_4_make(in.uv.x * 0.5f, in.uv.y * 0.5f, 0.0f, 1.0f);
+}
+/* A geometry shader passing triangles through, after tessellation. */
+__koiv_geometry__ koiv_geometry_output(triangle_strip, 3) void vkgs_pass(const VgVaryings in[3]) {
+  for (int i = 0; i < 3; ++i) koiv_emit_vertex(in[i]);
+}
 #endif
 
 /* ------------------------------------------------------------- helpers */
@@ -665,5 +719,66 @@ void test_vkgraphics_command_buffer(void) {
   koiv_texture_destroy(&rt);
   vkDestroyCommandPool(dev, pool, NULL);
   dlclose(lib);
+#endif
+}
+
+/* A geometry shader turning points into squares. */
+void test_vkgraphics_geometry(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  vclear(&rt, 0, 0, 0, 1);
+  koi_f32_2 pts[2] = {{-0.5f, 0.5f}, {0.5f, -0.5f}};
+  float half = 0.25f;
+  koi_dptr(koi_f32_2) d;
+  koi_dptr(float) dh;
+  OK(koi_malloc(&d, sizeof pts));
+  OK(koi_malloc(&dh, sizeof half));
+  OK(koi_memcpy(d, pts, sizeof pts));
+  OK(koi_memcpy(dh, &half, sizeof half));
+  OK(koiv_draw_geometry(vkvs_pt, vkgs_square, VgGs, vkfs_gs,
+                        koiv_draw_config(.color = {{rt.view}}, .vertex_count = 2,
+                                         .topology = KOIV_TOPOLOGY_POINT_LIST),
+                        (d), (dh, koi_f32_4_make(1, 0, 0, 1)), ()));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 4, 4, 255, 0, 0, 255);   /* the first point's square, top left */
+  VPX(img, 12, 12, 0, 255, 0, 255); /* the second's, bottom right */
+  VPX(img, 8, 8, 0, 0, 0, 255);
+  VPX(img, 0, 0, 0, 0, 0, 255);
+  OK(koi_free(d));
+  OK(koi_free(dh));
+  koiv_texture_destroy(&rt);
+#endif
+}
+
+/* Tessellation of a full-screen triangle; then with a geometry shader
+ * after it. */
+void test_vkgraphics_tessellation(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  vclear(&rt, 0, 0, 1, 1);
+  OK(koiv_draw_tess(vkvs_full, vktcs, vktes, vkfs_uv, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3),
+                    (0.0f), (4.0f), (0.0f), ()));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  /* uv runs 0 to 1 across the target; the color is half of it */
+  VPX(img, 12, 2, (int)(12.5f / W * 0.5f * 255 + 0.5f), (int)(2.5f / H * 0.5f * 255 + 0.5f), 0, 255);
+  VPX(img, 2, 12, (int)(2.5f / W * 0.5f * 255 + 0.5f), (int)(12.5f / H * 0.5f * 255 + 0.5f), 0, 255);
+  /* a tessellation level of 0 culls the patch */
+  vclear(&rt, 0, 0, 1, 1);
+  OK(koiv_draw_tess(vkvs_full, vktcs, vktes, vkfs_uv, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3),
+                    (0.0f), (0.0f), (0.0f), ()));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 8, 8, 0, 0, 255, 255);
+  vclear(&rt, 0, 0, 0, 1);
+  OK(koiv_draw_tess_geometry(vkvs_full, vktcs, vktes, vkgs_pass, VgVaryings, vkfs_color,
+                             koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f), (3.0f), (0.0f), (),
+                             (koi_f32_4_make(1, 1, 0, 1))));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 3, 3, 255, 255, 0, 255);
+  VPX(img, 12, 12, 255, 255, 0, 255);
+  koiv_texture_destroy(&rt);
 #endif
 }

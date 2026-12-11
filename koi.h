@@ -2168,6 +2168,11 @@ extern "C" {
 #define __koiv_vertex__   KOI__BK_ATTR(koi_vertex, "vulkan")
 #define __koiv_fragment__ KOI__BK_ATTR(koi_fragment, "vulkan")
 #define __koiv_device__   KOI__BK_ATTR(koi_device, "vulkan")
+/* Vulkan's other shader stages, drawn with koiv_draw_tess and
+ * koiv_draw_geometry (see "Tessellation and geometry shaders" below). */
+#define __koiv_tess_control__ KOI__BK_ATTR(koi_tess_control, "vulkan")
+#define __koiv_tess_eval__    KOI__BK_ATTR(koi_tess_eval, "vulkan")
+#define __koiv_geometry__     KOI__BK_ATTR(koi_geometry, "vulkan")
 #define __koim_compute__  KOI__BK_ATTR(koi_compute, "metal")
 #define __koim_vertex__   KOI__BK_ATTR(koi_vertex, "metal")
 #define __koim_fragment__ KOI__BK_ATTR(koi_fragment, "metal")
@@ -2264,6 +2269,56 @@ KOI__BUILTIN unsigned __koi_builtin_subgroup_size;
 KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
 #define koi_subgroup_size          __koi_builtin_subgroup_size
 #define koi_subgroup_invocation_id __koi_builtin_subgroup_invocation_id
+
+/* Tessellation and geometry shaders (Vulkan). They run between a vertex
+ * shader and a fragment shader, and take their input as their first
+ * parameter: an array of the previous stage's output type, one element per
+ * vertex of the input primitive or patch.
+ *
+ *   __koiv_tess_control__ vout tcs(const vout in[3], float level)
+ *     runs once per control point of a patch of 3 (koiv_invocation_id) and
+ *     returns that control point; koiv_set_tess_levels(outer, inner) sets
+ *     the patch's tessellation levels.
+ *   __koiv_tess_eval__ koiv_tess_layout(triangles, equal_spacing, ccw)
+ *   vout tes(const vout in[3], ...)
+ *     runs once per generated vertex (koiv_tess_coord) and returns it, as a
+ *     vertex shader does. The layout is optional (these are the defaults;
+ *     domains quads and isolines, spacings fractional_even_spacing and
+ *     fractional_odd_spacing, winding cw).
+ *   __koiv_geometry__ koiv_geometry_output(triangle_strip, 4)
+ *   void gs(const vout in[1], float size)
+ *     runs once per input primitive (1 vertex: points, 2: lines, 3:
+ *     triangles, 4 and 6: with adjacency); koiv_emit_vertex(v) emits a
+ *     vertex of the output primitive (points, line_strip or triangle_strip;
+ *     at most max_vertices) and koiv_end_primitive() ends a strip. Every
+ *     emitted vertex has the same type, the fragment shader's input.
+ *
+ * koiv_primitive_id is the input primitive's (or patch's) index. A draw
+ * needs the device's tessellationShader or geometryShader feature, else it
+ * returns KOI_ERROR_UNSUPPORTED. */
+KOI__BUILTIN unsigned __koi_builtin_invocation_id;
+KOI__BUILTIN unsigned __koi_builtin_primitive_id;
+KOI__BUILTIN koi_f32_3 __koi_builtin_tess_coord;
+#define koiv_invocation_id __koi_builtin_invocation_id /* tessellation control: the control point written */
+#define koiv_primitive_id  __koi_builtin_primitive_id  /* the primitive's or patch's index in the draw */
+#define koiv_tess_coord    __koi_builtin_tess_coord    /* tessellation evaluation: the vertex's coordinates */
+#define KOI__ATTR_STR(x) #x
+#ifdef __KOI_DEVICE__
+#  define koiv_geometry_output(primitive, max_vertices) \
+    __attribute__((koiv_geometry_output(#primitive "," KOI__ATTR_STR(max_vertices))))
+#  define koiv_tess_layout(domain, spacing, winding) \
+    __attribute__((koiv_tess_layout(#domain "," #spacing "," #winding)))
+__attribute__((koi_device, koi_host)) void __koiv_emit_vertex(int, ...);
+#  define koiv_emit_vertex(v) __koiv_emit_vertex(0, v)
+KOI__INTRINSIC("EndPrimitive()") void koiv_end_primitive(void);
+KOI__INTRINSIC("koi_set_tess_levels($0, $1)") void koiv_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner);
+#else
+#  define koiv_geometry_output(primitive, max_vertices)
+#  define koiv_tess_layout(domain, spacing, winding)
+#  define koiv_emit_vertex(v) ((void)(v))
+static inline void koiv_end_primitive(void) {}
+static inline void koiv_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner) { (void)outer; (void)inner; }
+#endif
 
 #ifdef __KOI_DEVICE__
 #  define KOI__SG1(name, wgsl, T, s) KOI__INTRINSIC(wgsl "($0)") T koi_subgroup_##name##_##s(T x);
@@ -3196,7 +3251,7 @@ typedef struct koiv_draw_config {
   VkIndexType index_type;
   uint32_t index_count;
   int32_t base_vertex;
-  VkPrimitiveTopology topology; /* 0: triangle list (Vulkan's 0 is a point list) */
+  VkPrimitiveTopology topology; /* 0: triangle list (Vulkan's 0 is a point list: KOIV_TOPOLOGY_POINT_LIST) */
   VkCullModeFlags cull_mode;
   VkFrontFace front_face;
   VkViewport viewport; /* zero width: the whole target */
@@ -3207,8 +3262,11 @@ typedef struct koiv_draw_config {
   float blend_constant[4];
   koi_dptr(const void) indirect;
   uint32_t draw_count;
+  uint32_t patch_control_points; /* koiv_draw_tess: 0 means the tessellation control shader's input size */
 } koiv_draw_config;
 #define koiv_draw_config(...) (&(const koiv_draw_config){__VA_ARGS__})
+/* .topology for a point list, since a zero topology means a triangle list. */
+#define KOIV_TOPOLOGY_POINT_LIST VK_PRIMITIVE_TOPOLOGY_MAX_ENUM
 extern const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state, koiv_blend_additive_state,
     koiv_blend_premultiplied_state;
 #define koiv_blend_alpha (&koiv_blend_alpha_state)
@@ -3243,6 +3301,53 @@ void koiv__draw_start(const koiv_draw_config *config, int mode);
     koi__draw_finish();                                           \
   }))
 #define koiv_draw(vs, fs, config, vargs, fargs) KOIV__DRAW(0, vs, fs, config, vargs, fargs)
+/* Draws with tessellation (patches of the tessellation control shader's
+ * input size; the config's topology is ignored), a geometry shader, or
+ * both. gout is the type the geometry shader emits, which the fragment
+ * shader takes. See "Tessellation and geometry shaders". */
+#define KOIV__MID(f, args) KOI__FSCALL(__koi_stub_##f, 0, args)
+#define koiv_draw_tess(vs, tcs, tes, fs, config, vargs, tcargs, teargs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(tcs) __koi_stub_##tcs;                      \
+    extern __typeof__(tes) __koi_stub_##tes;                      \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static __typeof__(KOIV__MID(tes, teargs)) koi_vout_;          \
+    koiv__draw_start((config), 0);                                \
+    __koi_stub_##vs vargs;                                        \
+    KOIV__MID(tcs, tcargs);                                       \
+    KOIV__MID(tes, teargs);                                       \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koiv_draw_geometry(vs, gs, gout, fs, config, vargs, gargs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(gs) __koi_stub_##gs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static gout koi_vout_;                                        \
+    koiv__draw_start((config), 0);                                \
+    __koi_stub_##vs vargs;                                        \
+    KOIV__MID(gs, gargs);                                         \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koiv_draw_tess_geometry(vs, tcs, tes, gs, gout, fs, config, vargs, tcargs, teargs, gargs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(tcs) __koi_stub_##tcs;                      \
+    extern __typeof__(tes) __koi_stub_##tes;                      \
+    extern __typeof__(gs) __koi_stub_##gs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static gout koi_vout_;                                        \
+    koiv__draw_start((config), 0);                                \
+    __koi_stub_##vs vargs;                                        \
+    KOIV__MID(tcs, tcargs);                                       \
+    KOIV__MID(tes, teargs);                                       \
+    KOIV__MID(gs, gargs);                                         \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
 #define koiv_draw_prepare(vs, fs, config, vargs, fargs) KOIV__DRAW(1, vs, fs, config, vargs, fargs)
 #define koiv_draw_depth_only(vs, config, vargs)                    \
   (__extension__({                                                 \
@@ -3500,7 +3605,8 @@ typedef struct koi__param {
   unsigned binding;
 } koi__param;
 
-enum koi__stage { KOI__STAGE_COMPUTE = 0, KOI__STAGE_VERTEX = 1, KOI__STAGE_FRAGMENT = 2 };
+enum koi__stage { KOI__STAGE_COMPUTE = 0, KOI__STAGE_VERTEX = 1, KOI__STAGE_FRAGMENT = 2,
+                  KOI__STAGE_TESS_CONTROL = 3, KOI__STAGE_TESS_EVAL = 4, KOI__STAGE_GEOMETRY = 5 /* Vulkan */ };
 
 /* A kernel or shader. Bind groups: compute uses group 0 (buffers, then the
  * argument block) and group 1 (handles); vertex shaders groups 0 and 1, and
@@ -8489,7 +8595,7 @@ static _Thread_local struct {
   const koiw_draw_config *cfg;
   const void *vcfg; /* koiv_draw: its koiv_draw_config */
   int vk;           /* koiv_draw */
-  koi__shader_call call[2];
+  koi__shader_call call[5]; /* vertex, [tessellation control, evaluation,] [geometry,] fragment */
   koi_result err;
 } koi__tls_draw;
 
@@ -8522,7 +8628,7 @@ void koi__shader_args(const koi__kernel *k, void *const *ptrs, const void *args,
     return;
   }
   if (koi__tls_draw.err != KOI_SUCCESS) return;
-  if (koi__tls_draw.n >= 2) {
+  if (koi__tls_draw.n >= 5) {
     koi__tls_draw.err = koi__fail(KOI_ERROR_INTERNAL, "koiw_draw: too many shaders");
     return;
   }
@@ -11227,6 +11333,9 @@ _Thread_local unsigned __koi_builtin_sample_index;
 _Thread_local unsigned __koi_builtin_sample_mask;
 _Thread_local unsigned __koi_builtin_subgroup_size = 1; /* CPU contexts: subgroups of one invocation */
 _Thread_local unsigned __koi_builtin_subgroup_invocation_id;
+_Thread_local unsigned __koi_builtin_invocation_id;
+_Thread_local unsigned __koi_builtin_primitive_id;
+_Thread_local koi_f32_3 __koi_builtin_tess_coord;
 
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx);
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx) {
@@ -11571,7 +11680,7 @@ struct koiv__ctx {
   VkPhysicalDeviceMemoryProperties mp;
   uint32_t mt_device, mt_upload, mt_readback; /* memory types */
   int mapped;      /* allocations are host-visible and mapped (unified memory) */
-  int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model;
+  int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry;
   VkCommandPool pool;
   VkCommandBuffer cb; /* recording, or NULL */
   unsigned ncmds;     /* commands in cb */
@@ -12439,7 +12548,9 @@ void koiv__dump(const koi__kernel *k, const char *src) {
   if (!dir || !*dir) return;
   char path[1024];
   snprintf(path, sizeof path, "%s/%s.%s", dir, k->name,
-           k->stage == KOI__STAGE_VERTEX ? "vert" : k->stage == KOI__STAGE_FRAGMENT ? "frag" : "comp");
+           k->stage == KOI__STAGE_VERTEX ? "vert" : k->stage == KOI__STAGE_FRAGMENT ? "frag"
+           : k->stage == KOI__STAGE_TESS_CONTROL ? "tesc" : k->stage == KOI__STAGE_TESS_EVAL ? "tese"
+           : k->stage == KOI__STAGE_GEOMETRY ? "geom" : "comp");
   FILE *f = fopen(path, "w");
   if (!f) return;
   fputs(src, f);
@@ -12586,9 +12697,12 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
     return VK_NULL_HANDLE;
   }
   koiv__dump(k, b.s);
-  glslang_stage_t st = k->stage == KOI__STAGE_VERTEX     ? GLSLANG_STAGE_VERTEX
-                       : k->stage == KOI__STAGE_FRAGMENT ? GLSLANG_STAGE_FRAGMENT
-                                                         : GLSLANG_STAGE_COMPUTE;
+  glslang_stage_t st = k->stage == KOI__STAGE_VERTEX         ? GLSLANG_STAGE_VERTEX
+                       : k->stage == KOI__STAGE_FRAGMENT     ? GLSLANG_STAGE_FRAGMENT
+                       : k->stage == KOI__STAGE_TESS_CONTROL ? GLSLANG_STAGE_TESSCONTROL
+                       : k->stage == KOI__STAGE_TESS_EVAL    ? GLSLANG_STAGE_TESSEVALUATION
+                       : k->stage == KOI__STAGE_GEOMETRY     ? GLSLANG_STAGE_GEOMETRY
+                                                             : GLSLANG_STAGE_COMPUTE;
   size_t nwords = 0;
   uint32_t *spv = koiv__spirv(k, b.s, &nwords, st);
   free(b.s);
@@ -13071,6 +13185,8 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
                  !getenv("KOI_NO_SUBGROUPS");
   v->f64 = f2.features.shaderFloat64;
   v->multi_draw_indirect = f2.features.multiDrawIndirect;
+  v->tessellation = f2.features.tessellationShader;
+  v->geometry = f2.features.geometryShader;
   v->memory_model = f12.vulkanMemoryModel;
   v->i64_atomics = f12.shaderBufferInt64Atomics;
   v->f32_atomics = af.shaderBufferFloat32AtomicAdd;
@@ -13303,6 +13419,8 @@ static koi_result koiv__init_locked(koi_context **out) {
   e2.features.shaderImageGatherExtended = h2.features.shaderImageGatherExtended;
   e2.features.sampleRateShading = h2.features.sampleRateShading;
   e2.features.multiDrawIndirect = h2.features.multiDrawIndirect;
+  e2.features.tessellationShader = h2.features.tessellationShader;
+  e2.features.geometryShader = h2.features.geometryShader;
   const char *exts[2];
   VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
   if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
@@ -13753,6 +13871,8 @@ const VkPipelineColorBlendAttachmentState koiv_blend_premultiplied_state = {
 /* A graphics pipeline, for one combination of shaders, targets and state. */
 typedef struct koiv__gkey {
   const koi__kernel *vs, *fs;
+  const koi__kernel *tcs, *tes, *gs; /* or NULL */
+  uint32_t patch;                    /* tessellation: control points per patch */
   VkFormat color[KOIV_MAX_COLOR_ATTACHMENTS], depth;
   uint32_t ncolor;
   VkSampleCountFlagBits samples;
@@ -13821,25 +13941,85 @@ static VkFormat koiv__vertex_format(const char *f) {
   return VK_FORMAT_UNDEFINED;
 }
 
+/* Graphics stages: their order in a pipeline, descriptor binding bases for
+ * textures and samplers, and (tessellation and geometry, whose arguments
+ * are in a storage buffer) argument bindings. */
+enum { KOIV__NSTAGES = 5 };
+static const VkShaderStageFlagBits koiv__stage_bit[KOIV__NSTAGES] = {
+    VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
+    VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
+static const unsigned koiv__stage_base[KOIV__NSTAGES] = {0, 32, 48, 64, 16};
+static const unsigned koiv__stage_args[KOIV__NSTAGES] = {0, 120, 121, 122, 0};
+static void koiv__stages(const koiv__gkey *key, const koi__kernel *ks[KOIV__NSTAGES]) {
+  ks[0] = key->vs, ks[1] = key->tcs, ks[2] = key->tes, ks[3] = key->gs, ks[4] = key->fs;
+}
+
+/* A graphics pipeline's layout: push descriptors for every stage's textures
+ * and samplers and the middle stages' arguments, and one push-constant range
+ * for the vertex and fragment shaders. */
+static koi_result koiv__glayout(struct koiv__ctx *v, const koiv__gkey *key, VkDescriptorSetLayout *dsl,
+                                VkPipelineLayout *layout) {
+  const koi__kernel *ks[KOIV__NSTAGES];
+  koiv__stages(key, ks);
+  VkDescriptorSetLayoutBinding b[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1)];
+  unsigned n = 0, size = 0;
+  for (int s = 0; s < KOIV__NSTAGES; ++s) {
+    if (!ks[s]) continue;
+    n = koiv__bindings(ks[s], koiv__stage_base[s], koiv__stage_bit[s], b, n);
+    if (koiv__stage_args[s]) {
+      VkDescriptorSetLayoutBinding x = {koiv__stage_args[s], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, koiv__stage_bit[s],
+                                        NULL};
+      b[n++] = x;
+    } else if (ks[s]->glsl->push_size > size) {
+      size = ks[s]->glsl->push_size;
+    }
+  }
+  *dsl = VK_NULL_HANDLE;
+  if (n) {
+    if (!v->push_descriptors)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: texture and sampler parameters, and tessellation and "
+                       "geometry shaders, need VK_KHR_push_descriptor, which the Vulkan device lacks (or doesn't "
+                       "enable)", key->vs->name);
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL,
+                                          VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, n, b};
+    KOIV__CHECK(v->f.vkCreateDescriptorSetLayout(v->dev, &di, NULL, dsl), "vkCreateDescriptorSetLayout");
+  }
+  VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | (key->fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0), 0,
+                            (size + 3) & ~3u};
+  VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, n ? 1u : 0u, dsl, 1, &pr};
+  VkResult vr = v->f.vkCreatePipelineLayout(v->dev, &li, NULL, layout);
+  if (vr != VK_SUCCESS) {
+    if (*dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, *dsl, NULL);
+    *dsl = VK_NULL_HANDLE;
+    return koiv__error(vr, "vkCreatePipelineLayout");
+  }
+  return KOI_SUCCESS;
+}
+
 static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_result *r) {
   struct koiv__ctx *v = c->vk;
   for (koiv__gpipe *p = v->gpipes; p; p = p->next)
     if (!memcmp(&p->key, key, sizeof *key)) return p;
-  unsigned fv = 0, ff = 0;
-  VkShaderModule mv = koiv__module(c, key->vs, &fv, r), mf = VK_NULL_HANDLE;
-  if (!mv) return NULL;
-  if (key->fs && !(mf = koiv__module(c, key->fs, &ff, r))) {
-    v->f.vkDestroyShaderModule(v->dev, mv, NULL);
-    return NULL;
+  const koi__kernel *ks[KOIV__NSTAGES];
+  koiv__stages(key, ks);
+  VkShaderModule mods[KOIV__NSTAGES] = {0};
+  VkPipelineShaderStageCreateInfo st[KOIV__NSTAGES];
+  uint32_t nst = 0;
+  unsigned flags = 0;
+  *r = KOI_SUCCESS;
+  for (int s = 0; s < KOIV__NSTAGES && *r == KOI_SUCCESS; ++s) {
+    if (!ks[s]) continue;
+    unsigned f = 0;
+    if (!(mods[s] = koiv__module(c, ks[s], &f, r))) break;
+    flags |= f;
+    VkPipelineShaderStageCreateInfo x = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
+                                         koiv__stage_bit[s], mods[s], "main", NULL};
+    st[nst++] = x;
   }
-  koiv__gpipe *p = calloc(1, sizeof *p);
-  if (!p) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  else *r = koiv__layout(v, key->vs, VK_SHADER_STAGE_VERTEX_BIT, key->fs, key->fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0,
-                         &p->dsl, &p->layout);
+  koiv__gpipe *p = NULL;
+  if (*r == KOI_SUCCESS && !(p = calloc(1, sizeof *p))) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (*r == KOI_SUCCESS) *r = koiv__glayout(v, key, &p->dsl, &p->layout);
   if (*r == KOI_SUCCESS) {
-    VkPipelineShaderStageCreateInfo st[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, mv, "main", NULL},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, mf, "main", NULL}};
     VkVertexInputBindingDescription vb[16];
     VkVertexInputAttributeDescription va[32];
     uint32_t nvb = 0, nva = 0;
@@ -13866,6 +14046,8 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
                                                nvb, vb, nva, va};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0,
                                                  key->topology, VK_FALSE};
+    VkPipelineTessellationStateCreateInfo ts = {VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO, NULL, 0,
+                                                key->patch};
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1,
                                             NULL};
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -13894,10 +14076,11 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     if (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.stencilAttachmentFormat = key->depth;
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ri;
-    gi.stageCount = key->fs ? 2 : 1;
+    gi.stageCount = nst;
     gi.pStages = st;
     gi.pVertexInputState = &vi;
     gi.pInputAssemblyState = &ia;
+    if (key->tcs) gi.pTessellationState = &ts;
     gi.pViewportState = &vp;
     gi.pRasterizationState = &rs;
     gi.pMultisampleState = &ms;
@@ -13910,8 +14093,8 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
       if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a graphics pipeline");
     }
   }
-  v->f.vkDestroyShaderModule(v->dev, mv, NULL);
-  if (mf) v->f.vkDestroyShaderModule(v->dev, mf, NULL);
+  for (int s = 0; s < KOIV__NSTAGES; ++s)
+    if (mods[s]) v->f.vkDestroyShaderModule(v->dev, mods[s], NULL);
   if (*r != KOI_SUCCESS) {
     if (p && p->layout) v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
     if (p && p->dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, p->dsl, NULL);
@@ -13919,7 +14102,7 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     return NULL;
   }
   p->key = *key;
-  p->flags = fv | ff;
+  p->flags = flags;
   p->next = v->gpipes;
   v->gpipes = p;
   return p;
@@ -13966,20 +14149,75 @@ static struct koiv__tex *koiv__tex_by_view(struct koiv__ctx *v, VkImageView view
   return NULL;
 }
 
+/* A tessellation or geometry shader's arguments, written into a storage
+ * buffer range (in the argument chunk, freed once the work recorded so far
+ * finishes), with the print buffer's address if print. */
+static koi_result koiv__stage_args_block(koi_context *c, koi__shader_call *s, int print, VkDescriptorBufferInfo *out) {
+  struct koiv__ctx *v = c->vk;
+  const koi__kernel *k = s->k;
+  if (koiv__prog(v))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: tessellation and geometry shaders need Koi's own command "
+                     "buffer (koiv_set_command_buffer is current)", k->name);
+  size_t al = v->props.limits.minStorageBufferOffsetAlignment, n = (k->glsl->push_size + 15) & ~(size_t)15;
+  if (al < 16) al = 16;
+  if (!n) n = 16;
+  size_t at = (v->args_used + al - 1) / al * al;
+  if (!v->args.buf || at + n > v->args.size) {
+    if (v->args.buf) koiv__discard(v, v->args.buf, v->args.mem, 0, 0);
+    koi_result r = koiv__buffer(v, 65536, v->mt_upload, 1, &v->args);
+    if (r != KOI_SUCCESS) return r;
+    if (!v->args.map) return koi__fail(KOI_ERROR_INTERNAL, "Vulkan: argument memory is not host-visible");
+    at = 0;
+  }
+  unsigned char *blk = v->args.map + at;
+  memset(blk, 0, n);
+  koi_result r = koiv__push(c, k, s->ptrs, s->args, blk);
+  if (r != KOI_SUCCESS) return r;
+  if (print) memcpy(blk + k->glsl->print_offset, &v->print.addr, 8);
+  out->buffer = v->args.buf;
+  out->offset = at;
+  out->range = n;
+  v->args_used = at + n;
+  return KOI_SUCCESS;
+}
+
 static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   struct koiv__ctx *v = c->vk;
   koiv_draw_config zero;
   memset(&zero, 0, sizeof zero);
   const koiv_draw_config *cfg = cfg_ ? cfg_ : &zero;
   int n = koi__tls_draw.n;
-  koi__shader_call *vs = n > 0 ? &koi__tls_draw.call[0] : NULL, *fs = n > 1 ? &koi__tls_draw.call[1] : NULL;
-  if (!vs || vs->k->stage != KOI__STAGE_VERTEX || (fs && fs->k->stage != KOI__STAGE_FRAGMENT) || (!fs && mode != 2))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: expected a vertex shader and a fragment shader");
+  /* The calls in pipeline order: vertex, [tessellation control and
+   * evaluation,] [geometry,] fragment. */
+  koi__shader_call *sc[KOIV__NSTAGES] = {0};
+  static const unsigned want[KOIV__NSTAGES] = {KOI__STAGE_VERTEX, KOI__STAGE_TESS_CONTROL, KOI__STAGE_TESS_EVAL,
+                                               KOI__STAGE_GEOMETRY, KOI__STAGE_FRAGMENT};
+  int bad = 0;
+  for (int i = 0, s = 0; i < n; ++i) {
+    while (s < KOIV__NSTAGES && koi__tls_draw.call[i].k->stage != want[s]) ++s;
+    if (s == KOIV__NSTAGES) bad = 1;
+    else sc[s++] = &koi__tls_draw.call[i];
+  }
+  koi__shader_call *vs = sc[0], *fs = sc[4];
+  if (bad || !vs || (!fs && mode != 2) || !sc[1] != !sc[2])
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: expected a vertex shader, [tessellation control and "
+                     "evaluation shaders,] [a geometry shader,] and a fragment shader");
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (sc[1] && !v->tessellation)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw_tess: the Vulkan device has no tessellationShader feature");
+  if (sc[3] && !v->geometry)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw_geometry: the Vulkan device has no geometryShader feature");
+  if (sc[1] && sc[2]->k->wg[0] != sc[1]->k->wg[0])
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw_tess: %s makes patches of %u control points but %s takes %u",
+                     sc[1]->k->name, sc[1]->k->wg[0], sc[2]->k->name, sc[2]->k->wg[0]);
   koiv__gkey key;
   memset(&key, 0, sizeof key);
   key.vs = vs->k;
   key.fs = fs ? fs->k : NULL;
+  key.tcs = sc[1] ? sc[1]->k : NULL;
+  key.tes = sc[2] ? sc[2]->k : NULL;
+  key.gs = sc[3] ? sc[3]->k : NULL;
+  if (key.tcs) key.patch = cfg->patch_control_points ? cfg->patch_control_points : key.tcs->wg[0];
   key.samples = VK_SAMPLE_COUNT_1_BIT;
   VkExtent2D ext = cfg->extent;
   int own = cfg->color[0].view || cfg->depth.view; /* else the program's rendering */
@@ -14037,7 +14275,9 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
                      fs->k->name, fs->k->ntargets, key.ncolor);
   for (uint32_t i = fs ? fs->k->ntargets : 0; i < key.ncolor; ++i) /* targets the shader doesn't write: kept */
     memset(&key.blend[i], 0, sizeof key.blend[i]);
-  key.topology = cfg->topology ? cfg->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; /* 0 is a point list */
+  key.topology = key.tcs ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
+                 : cfg->topology == KOIV_TOPOLOGY_POINT_LIST ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                 : cfg->topology ? cfg->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; /* 0 is a point list */
   key.cull = cfg->cull_mode;
   key.front = cfg->front_face;
   koi_result r = KOI_SUCCESS;
@@ -14046,16 +14286,32 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   unsigned char pc[256] = {0};
   if ((r = koiv__push_args(c, vs->k, vs->ptrs, vs->args, pc)) != KOI_SUCCESS) return r;
   if (fs && (r = koiv__push_args(c, fs->k, fs->ptrs, fs->args, pc)) != KOI_SUCCESS) return r;
-  VkWriteDescriptorSet wr[2 * KOI__MAX_HANDLES];
-  VkDescriptorImageInfo ii[2 * KOI__MAX_HANDLES];
-  unsigned nw = 0;
-  if (p->dsl && (r = koiv__handle_writes(vs->k, vs->handles, 0, wr, ii, &nw)) != KOI_SUCCESS) return r;
-  if (p->dsl && fs && (r = koiv__handle_writes(fs->k, fs->handles, 16, wr, ii, &nw)) != KOI_SUCCESS) return r;
+  VkWriteDescriptorSet wr[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1)];
+  VkDescriptorImageInfo ii[KOIV__NSTAGES * KOI__MAX_HANDLES];
+  VkDescriptorBufferInfo bi[KOIV__NSTAGES];
+  unsigned nw = 0, nii = 0;
   if (p->flags & KOI__PRINT) {
     if ((r = koiv__print_buffer(c)) != KOI_SUCCESS) return r;
     memcpy(pc + vs->k->glsl->print_offset, &v->print.addr, 8);
     if (fs) memcpy(pc + fs->k->glsl->print_offset, &v->print.addr, 8);
     c->print_dirty = 1;
+  }
+  for (int s = 0; s < KOIV__NSTAGES; ++s) {
+    if (!sc[s]) continue;
+    if (p->dsl) {
+      unsigned m = 0;
+      if ((r = koiv__handle_writes(sc[s]->k, sc[s]->handles, koiv__stage_base[s], wr + nw, ii + nii, &m)) !=
+          KOI_SUCCESS)
+        return r;
+      nw += m;
+      nii += m;
+    }
+    if (koiv__stage_args[s]) { /* a middle stage's arguments: a storage buffer */
+      if ((r = koiv__stage_args_block(c, sc[s], (p->flags & KOI__PRINT) != 0, &bi[s])) != KOI_SUCCESS) return r;
+      VkWriteDescriptorSet x = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, koiv__stage_args[s], 0,
+                                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[s], NULL};
+      wr[nw++] = x;
+    }
   }
   VkBuffer vbuf[16] = {0};
   VkDeviceSize voff[16] = {0};
@@ -14148,12 +14404,12 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   vpt.y += vpt.height;
   vpt.height = -vpt.height;
   v->f.vkCmdSetViewport(cb, 0, 1, &vpt);
-  VkRect2D sc = cfg->scissor;
-  if (!sc.extent.width) {
-    sc.offset.x = sc.offset.y = 0;
-    sc.extent = ext;
+  VkRect2D scis = cfg->scissor;
+  if (!scis.extent.width) {
+    scis.offset.x = scis.offset.y = 0;
+    scis.extent = ext;
   }
-  v->f.vkCmdSetScissor(cb, 0, 1, &sc);
+  v->f.vkCmdSetScissor(cb, 0, 1, &scis);
   v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe);
   v->f.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, cfg->stencil_reference);
   v->f.vkCmdSetBlendConstants(cb, cfg->blend_constant);

@@ -363,6 +363,29 @@ or in an argument block in memory when a kernel's or shader's take more than
 its 128 bytes. `koiv_draw_config` also has stencil state, blend constants and
 indirect draws (`.indirect`, `.draw_count`).
 
+Vulkan also has tessellation and geometry shaders. Each takes the previous
+stage's output as an array, its first parameter:
+
+```c
+__koiv_geometry__ koiv_geometry_output(triangle_strip, 4)
+void sprite(const Varyings in[1], float half) {          /* a point in, a square out */
+  for (int i = 0; i < 4; ++i) {
+    Varyings o = in[0];
+    o.pos.x += (i & 1) ? half : -half;
+    o.pos.y += (i & 2) ? half : -half;
+    koiv_emit_vertex(o);
+  }
+}
+koiv_draw_geometry(vs_main, sprite, Varyings, fs_main,
+                   koiv_draw_config(.color = {{rt.view}}, .vertex_count = n, .topology = KOIV_TOPOLOGY_POINT_LIST),
+                   (points), (0.05f), ());
+```
+
+`__koiv_tess_control__` shaders return their control point and set the
+patch's levels with `koiv_set_tess_levels`; `__koiv_tess_eval__` shaders
+place each vertex from `koiv_tess_coord`. They draw with `koiv_draw_tess`,
+or `koiv_draw_tess_geometry` with a geometry shader too.
+
 ## WebAssembly
 
 ```sh
@@ -399,7 +422,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
-| `KOI_DUMP_GLSL=<dir>` | Write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`) |
+| `KOI_DUMP_GLSL=<dir>` | Write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`) |
 | `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan SPIR-V and pipeline caches |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init_default` makes |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |

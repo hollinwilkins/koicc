@@ -27,3 +27,18 @@ void kv_glsl_bad(int *p, int x) {
   koiv_glsl("$p[0] = $w_only(1);"); // expected-error {{'w_only' is a WebGPU device function (__koiw_device__); Vulkan code can't call it (Vulkan)}}
   (void)x;
 }
+
+// Tessellation and geometry shaders.
+typedef struct { koi_f32_4 pos __position__; } GtV;
+__koiv_geometry__ void g_no_output(const GtV in[1]) { // expected-error {{a geometry shader needs koiv_geometry_output(primitive, max_vertices), such as koiv_geometry_output(triangle_strip, 4) (Vulkan)}}
+  koiv_emit_vertex(in[0]);
+}
+__koiv_geometry__ koiv_geometry_output(triangle_strip, 3) void g_no_emit(const GtV in[3]) {} // expected-error {{a geometry shader emits vertices with koiv_emit_vertex(v) (Vulkan)}}
+__koiv_geometry__ koiv_geometry_output(quads, 3) void g_bad_prim(const GtV in[5]) { // expected-error {{koiv_geometry_output's primitive is points, line_strip or triangle_strip (Vulkan)}} expected-error {{a geometry shader's input has 1 (points), 2 (lines), 3 (triangles), 4 (lines with adjacency) or 6 vertices (triangles with adjacency) (Vulkan)}}
+  koiv_emit_vertex(in[0]);
+  koiv_emit_vertex(in[0].pos); // expected-error {{koiv_emit_vertex emits 'koi_f32_4' here but 'GtV' elsewhere: a geometry shader has one output type (Vulkan)}}
+}
+__koiv_tess_control__ GtV t_no_array(GtV in) { return in; } // expected-error {{a geometry or tessellation shader's first parameter is its input, an array of the previous stage's output type (const vout in[3]) (Vulkan)}}
+__koiv_tess_eval__ void t_void(const GtV in[3]) {} // expected-error {{a tessellation shader returns its output vertex (Vulkan)}}
+__koiv_tess_eval__ koiv_tess_layout(triangles, even, ccw) GtV t_layout(const GtV in[3]) { return in[0]; } // expected-error {{koiv_tess_layout takes a domain (triangles, quads, isolines), a spacing (equal_spacing, fractional_even_spacing, fractional_odd_spacing) and a winding (cw, ccw) (Vulkan)}}
+__koiv_device__ void emits(GtV v) { koiv_emit_vertex(v); } // expected-error {{koiv_emit_vertex is for the body of a __koiv_geometry__ shader (Vulkan)}}
