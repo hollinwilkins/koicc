@@ -405,6 +405,28 @@ A `__koiv_task__` shader fills a payload (its first parameter, the mesh
 shader's `__koiv_payload__` one) and chooses the mesh grid with
 `koiv_emit_mesh_tasks`; `koiv_draw_mesh_tasks` draws the pair.
 
+Cooperative matrices (`VK_KHR_cooperative_matrix`) are types such as
+`koiv_coopmat_f16_16x16_a`, which a subgroup holds together and multiplies
+on the GPU's matrix units:
+
+```c
+__koiv_compute__ koi_workgroup_size(32, 1, 1)
+void tile(const koi_f16 *a, const koi_f16 *b, float *c) {
+  koiv_coopmat_f16_16x16_a ma;
+  koiv_coopmat_f16_16x16_b mb;
+  koiv_coopmat_f32_16x16_acc mc;
+  koiv_coopmat_load(ma, a, 16, KOIV_COOPMAT_ROW_MAJOR);
+  koiv_coopmat_load(mb, b, 16, KOIV_COOPMAT_ROW_MAJOR);
+  koiv_coopmat_fill(mc, 0.0f);
+  koiv_coopmat_mul_add(mc, ma, mb, mc);
+  koiv_coopmat_store(mc, c, 16, KOIV_COOPMAT_ROW_MAJOR);
+}
+```
+
+Devices support only a few shapes (16x16x16 and others on NVIDIA, 8x8x8 on
+lavapipe): `koiv_coopmat_shapes` lists them, and a kernel multiplying a
+shape the device lacks fails its launch with `KOI_ERROR_UNSUPPORTED`.
+
 ## WebAssembly
 
 ```sh
@@ -438,6 +460,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_DEBUG=1` | Print the selected adapter and memory tier |
 | `KOI_MEMORY` | Force a memory tier: `copy`, `map` or `wrap` (see "Memory tiers" in `koi.h`) |
 | `KOI_NO_SUBGROUPS=1` | Act as if the device lacks subgroups |
+| `KOI_NO_COOPMAT=1` | Don't enable cooperative matrices on Vulkan devices Koi creates |
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
