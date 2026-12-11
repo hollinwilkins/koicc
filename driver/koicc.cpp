@@ -584,15 +584,18 @@ void addNativeIncludes(Args &cmd, const Config &cfg) {
 void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, const std::string &src,
                 const std::string &out, const std::string &tmp, int index) {
   Args backends = backendsFor(tc, inv);
-  // For the device pass: a default backend that can't run some code just
-  // leaves those kernels out ("name?"); one the program asked for makes it
-  // an error. Until Vulkan has shaders and textures, Vulkan is lenient by
-  // default.
+  // For the device pass: a default backend that can't run some generic code
+  // just leaves those kernels out ("name?"); one the program asked for makes
+  // it an error. Vulkan is lenient by default. The target's other device
+  // backends follow as "name-": generic code isn't compiled for them, but
+  // namespaced code (__koiv_compute__, ...) still is.
   std::string blist, first;
   for (auto &b : backends) {
     blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && b == "vulkan" ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
+  for (auto &b : backendsFor(tc, Invocation{}))
+    if (b != "cpu" && !hasBackend(backends, b.c_str())) blist += "," + b + "-";
   std::string pfx = tmp + "/" + std::to_string(index) + "-" + stripExt(baseName(src));
   std::string stub = pfx + ".stub.c", hostObj = pfx + ".host.o", stubObj = pfx + ".stub.o";
 

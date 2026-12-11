@@ -1340,6 +1340,20 @@ typedef WGPUTextureView koi_depth_texture_cube_array, koi_depth_texture2d_ms, ko
 typedef WGPUTextureView koi_storage_texture2d_array, koi_storage_texture3d, koi_istorage_texture1d, koi_istorage_texture2d;
 typedef WGPUTextureView koi_istorage_texture2d_array, koi_istorage_texture3d, koi_ustorage_texture1d, koi_ustorage_texture2d;
 typedef WGPUTextureView koi_ustorage_texture2d_array, koi_ustorage_texture3d;
+/* The same types in the WebGPU API's namespace, for __koiw_ code (the koi_
+ * ones become the generic API's own handles in M26). */
+typedef WGPUSampler koiw_sampler, koiw_sampler_nonfiltering, koiw_sampler_comparison;
+
+typedef WGPUTextureView koiw_texture1d, koiw_texture2d, koiw_texture2d_array, koiw_texture3d;
+typedef WGPUTextureView koiw_texture_cube, koiw_texture_cube_array, koiw_texture2d_ms, koiw_itexture1d;
+typedef WGPUTextureView koiw_itexture2d, koiw_itexture2d_array, koiw_itexture3d, koiw_itexture_cube;
+typedef WGPUTextureView koiw_itexture_cube_array, koiw_itexture2d_ms, koiw_utexture1d, koiw_utexture2d;
+typedef WGPUTextureView koiw_utexture2d_array, koiw_utexture3d, koiw_utexture_cube, koiw_utexture_cube_array;
+typedef WGPUTextureView koiw_utexture2d_ms, koiw_depth_texture2d, koiw_depth_texture2d_array, koiw_depth_texture_cube;
+typedef WGPUTextureView koiw_depth_texture_cube_array, koiw_depth_texture2d_ms, koiw_storage_texture1d, koiw_storage_texture2d;
+typedef WGPUTextureView koiw_storage_texture2d_array, koiw_storage_texture3d, koiw_istorage_texture1d, koiw_istorage_texture2d;
+typedef WGPUTextureView koiw_istorage_texture2d_array, koiw_istorage_texture3d, koiw_ustorage_texture1d, koiw_ustorage_texture2d;
+typedef WGPUTextureView koiw_ustorage_texture2d_array, koiw_ustorage_texture3d;
 
 /* ------------------------------------------------------------- texture functions */
 #ifdef __KOI_DEVICE__
@@ -2128,6 +2142,33 @@ extern "C" {
 #  define __arena__
 #endif
 
+/* Namespaced keywords: an entry or device function for one backend's API
+ * (__koiw_ WebGPU, __koiv_ Vulkan, __koim_ Metal, __koigles20_ OpenGL ES
+ * 2.0). It is compiled for that backend only, whatever --koi-backends says,
+ * and can use that backend's types and features; generic code (__compute__,
+ * __device__) is compiled for every selected backend. One function may
+ * carry the keywords of several backends. */
+#ifdef __KOI_DEVICE__
+#  define KOI__BK_ATTR(kind, bk) __attribute__((kind, koi_backend(bk)))
+#else
+#  define KOI__BK_ATTR(kind, bk) __attribute__((unused))
+#endif
+#define __koiw_compute__  KOI__BK_ATTR(koi_compute, "webgpu")
+#define __koiw_vertex__   KOI__BK_ATTR(koi_vertex, "webgpu")
+#define __koiw_fragment__ KOI__BK_ATTR(koi_fragment, "webgpu")
+#define __koiw_device__   KOI__BK_ATTR(koi_device, "webgpu")
+#define __koiv_compute__  KOI__BK_ATTR(koi_compute, "vulkan")
+#define __koiv_vertex__   KOI__BK_ATTR(koi_vertex, "vulkan")
+#define __koiv_fragment__ KOI__BK_ATTR(koi_fragment, "vulkan")
+#define __koiv_device__   KOI__BK_ATTR(koi_device, "vulkan")
+#define __koim_compute__  KOI__BK_ATTR(koi_compute, "metal")
+#define __koim_vertex__   KOI__BK_ATTR(koi_vertex, "metal")
+#define __koim_fragment__ KOI__BK_ATTR(koi_fragment, "metal")
+#define __koim_device__   KOI__BK_ATTR(koi_device, "metal")
+#define __koigles20_vertex__   KOI__BK_ATTR(koi_vertex, "gles20") /* (no compute on OpenGL ES 2.0) */
+#define __koigles20_fragment__ KOI__BK_ATTR(koi_fragment, "gles20")
+#define __koigles20_device__   KOI__BK_ATTR(koi_device, "gles20")
+
 /* ------------------------------------------------------------- sizes */
 /* 32-bit size and pointer-difference types, the same on the host and the
  * device, so they can be used in shared structs, buffers and kernel
@@ -2749,6 +2790,39 @@ koi_result koi__take_launch_result(void);
     koi__take_launch_result();                              \
   }))
 
+/* ------------------------------------------------------------- backend APIs
+ * Each backend has its own API (koiw_ WebGPU, koiv_ Vulkan; koim_ Metal and
+ * koigles20_ OpenGL ES 2.0 to come): a raw layer of native objects and a
+ * high-level layer over it. The calls below are the high-level layer's
+ * memory and launches: the generic calls, for the current context only when
+ * it is that backend's (else KOI_ERROR_INVALID_VALUE), and for kernels only
+ * when they were compiled for it (__koiw_compute__ or __compute__ for
+ * koiw_launch; else KOI_ERROR_UNSUPPORTED). */
+void koi__set_launch_on(koi_dim3 groups, unsigned backend);
+#define KOI__LAUNCH_ON(bk, kernel, groups, ...)              \
+  (__extension__({                                           \
+    extern __typeof__(kernel) __koi_stub_##kernel;          \
+    koi__set_launch_on((groups), (bk));                     \
+    __koi_stub_##kernel(__VA_ARGS__);                       \
+    koi__take_launch_result();                              \
+  }))
+#define koiw_launch(kernel, groups, ...) KOI__LAUNCH_ON(1u /* KOI__BK_WEBGPU */, kernel, groups, __VA_ARGS__)
+#define koiv_launch(kernel, groups, ...) KOI__LAUNCH_ON(2u /* KOI__BK_VULKAN */, kernel, groups, __VA_ARGS__)
+/* WebGPU: koi_init_default's device, whatever KOI_BACKEND says. */
+koi_result koiw_init(koi_context **out);
+koi_result koiw_malloc(koi_dptr(void) *dptr, size_t size);
+koi_result koiw_free(koi_dptr(void) dptr);
+koi_result koiw_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n);
+koi_result koiw_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
+koi_result koiw_memset(koi_dptr(void) dptr, int value, size_t n);
+#define koiw_malloc(dptr, size) koiw_malloc((koi_dptr(void) *)(dptr), (size))
+koi_result koiv_malloc(koi_dptr(void) *dptr, size_t size);
+koi_result koiv_free(koi_dptr(void) dptr);
+koi_result koiv_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n);
+koi_result koiv_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
+koi_result koiv_memset(koi_dptr(void) dptr, int value, size_t n);
+#define koiv_malloc(dptr, size) koiv_malloc((koi_dptr(void) *)(dptr), (size))
+
 /* ------------------------------------------------------------- graphics */
 /*
  * Shaders. A __vertex__ function returns the vertex shader's output: a
@@ -3088,7 +3162,7 @@ enum koi__flags {
 };
 
 /* The backends a kernel was compiled for (koi__kernel.backends). */
-enum koi__backend { KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4 };
+enum koi__backend { KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4, KOI__BK_METAL = 8, KOI__BK_GLES20 = 16 };
 
 /* Device printf and assert. A module that uses them declares
  *   @group(G) @binding(KOI__PRINT_BINDING) var<storage, read_write>
@@ -4193,8 +4267,18 @@ koi_result koi_init_default(koi_context **out) {
   return r;
 }
 
+static int koi__webgpu_only; /* koiw_init (under koi__device_lock) */
+koi_result koiw_init(koi_context **out) {
+  pthread_mutex_lock(&koi__device_lock);
+  koi__webgpu_only = 1;
+  koi_result r = koi__init_default(out);
+  koi__webgpu_only = 0;
+  pthread_mutex_unlock(&koi__device_lock);
+  return r;
+}
+
 static koi_result koi__init_default(koi_context **out) {
-  const char *be = getenv("KOI_BACKEND");
+  const char *be = koi__webgpu_only ? NULL : getenv("KOI_BACKEND");
   if (be && *be && strcasecmp(be, "webgpu")) {
 #ifdef KOI_VULKAN
     if (!strcasecmp(be, "vulkan")) { /* (out may be NULL here: the context is made current) */
@@ -4224,7 +4308,7 @@ static koi_result koi__init_default(koi_context **out) {
   const char *sel = getenv("KOI_ADAPTER");
   if (sel && *sel) {
     if (!strcasecmp(sel, "low-power")) ao.powerPreference = WGPUPowerPreference_LowPower;
-    else if (!strcasecmp(sel, "host")) return koi_init_host(out);
+    else if (!strcasecmp(sel, "host") && !koi__webgpu_only) return koi_init_host(out);
     else if (!strcasecmp(sel, "cpu")) {
       if (!koi__select_lavapipe()) ao.forceFallbackAdapter = 1;
     } else if (strcasecmp(sel, "high-performance"))
@@ -5852,7 +5936,56 @@ koi_result koiw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset
 static _Thread_local koi_dim3 koi__tls_groups;
 static _Thread_local koi_result koi__tls_launch_result;
 
-void koi__set_launch(koi_dim3 groups) { koi__tls_groups = groups; }
+static _Thread_local unsigned koi__tls_launch_bk; /* koiw_launch, koiv_launch: the backend asked for */
+void koi__set_launch(koi_dim3 groups) {
+  koi__tls_groups = groups;
+  koi__tls_launch_bk = 0;
+}
+void koi__set_launch_on(koi_dim3 groups, unsigned backend) {
+  koi__tls_groups = groups;
+  koi__tls_launch_bk = backend;
+}
+static unsigned koi__context_backend(const koi_context *c) {
+  return c->host ? KOI__BK_CPU : c->vk ? KOI__BK_VULKAN : KOI__BK_WEBGPU;
+}
+static const char *koi__backend_name(unsigned bk) {
+  return bk == KOI__BK_WEBGPU ? "WebGPU" : bk == KOI__BK_VULKAN ? "Vulkan" : bk == KOI__BK_CPU ? "CPU" : "?";
+}
+static const char *koi__backend_prefix(unsigned bk) { return bk == KOI__BK_WEBGPU ? "koiw" : "koiv"; }
+/* The current context, if it is backend bk's (for the backend APIs). */
+static koi_context *koi__current_on(unsigned bk, const char *what, koi_result *r) {
+  koi_context *c = koi__current(r);
+  if (c && koi__context_backend(c) != bk) {
+    *r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s needs a %s context (the current one is %s)", what,
+                   koi__backend_name(bk), koi__backend_name(koi__context_backend(c)));
+    return NULL;
+  }
+  return c;
+}
+#define KOI__BACKEND_MEMORY(pfx, bk)                                                                          \
+  koi_result(pfx##_malloc)(koi_dptr(void) * dptr, size_t size) {                                              \
+    koi_result r = KOI_SUCCESS;                                                                               \
+    if (!koi__current_on(bk, #pfx "_malloc", &r)) return r;                                                   \
+    return koi__malloc(dptr, size, 0, #pfx "_malloc");                                                        \
+  }                                                                                                           \
+  koi_result pfx##_free(koi_dptr(void) dptr) {                                                                \
+    koi_result r = KOI_SUCCESS;                                                                               \
+    return koi__current_on(bk, #pfx "_free", &r) ? koi_free(dptr) : r;                                        \
+  }                                                                                                           \
+  koi_result pfx##_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n) {                           \
+    koi_result r = KOI_SUCCESS;                                                                               \
+    return koi__current_on(bk, #pfx "_memcpy", &r) ? koi_memcpy(dst, src, n) : r;                             \
+  }                                                                                                           \
+  koi_result pfx##_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out) {    \
+    koi_result r = KOI_SUCCESS;                                                                               \
+    return koi__current_on(bk, #pfx "_memcpy_async", &r) ? koi_memcpy_async(dst, src, n, out) : r;            \
+  }                                                                                                           \
+  koi_result pfx##_memset(koi_dptr(void) dptr, int value, size_t n) {                                         \
+    koi_result r = KOI_SUCCESS;                                                                               \
+    return koi__current_on(bk, #pfx "_memset", &r) ? koi_memset(dptr, value, n) : r;                          \
+  }
+KOI__BACKEND_MEMORY(koiw, KOI__BK_WEBGPU)
+KOI__BACKEND_MEMORY(koiv, KOI__BK_VULKAN)
 void koi__set_launch_result(koi_result r) { koi__tls_launch_result = r; }
 koi_result koi__take_launch_result(void) {
   koi_result r = koi__tls_launch_result;
@@ -6535,7 +6668,14 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
 void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void *const *handles, const void *frame) {
   if (koi__in_draw(k)) return;
   koi_result r = KOI_SUCCESS;
-  koi_context *c = koi__current(&r);
+  unsigned bk = koi__tls_launch_bk;
+  koi__tls_launch_bk = 0;
+  koi_context *c = bk ? koi__current_on(bk, bk == KOI__BK_WEBGPU ? "koiw_launch" : "koiv_launch", &r) : koi__current(&r);
+  if (c && bk && !(k->backends & bk)) {
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s isn't %s code (declare it __%s_compute__ or __compute__)", k->name,
+                  koi__backend_name(bk), koi__backend_prefix(bk));
+    c = NULL;
+  }
   if (c) {
     pthread_mutex_lock(&c->lock);
     r = koi__launch_kernel(c, k, ptrs, args, handles, frame);

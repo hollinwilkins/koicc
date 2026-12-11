@@ -124,7 +124,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     }
     // CPU runtime: the kernel's own host body, called once per invocation
     // with the stub's arguments (the frame).
-    bool Host = K.Stage == StageCompute && !K.NoCBody && (T.Backends & BkCpu);
+    bool Host = K.Stage == StageCompute && !K.NoCBody && !K.Only && (T.Backends & BkCpu);
     for (auto &Q : K.Params) Host &= !Q.isHandle();
     std::string Frame, Call;
     unsigned NA = 0;

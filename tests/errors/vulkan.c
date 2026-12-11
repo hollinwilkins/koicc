@@ -5,7 +5,7 @@
 
 __compute__ koi_workgroup_size(1, 1, 1)
 void k_wgsl(int *p) {
-  koiw_wgsl("$p[0] = 1;"); // expected-error {{koiw_wgsl is WebGPU-only: put it under #ifdef __KOI_BACKEND_WEBGPU__ (Vulkan)}}
+  koiw_wgsl("$p[0] = 1;"); // expected-error {{koiw_wgsl is WebGPU-only: use it in __koiw_ code or under #ifdef __KOI_BACKEND_WEBGPU__ (Vulkan)}}
 }
 
 __compute__ koi_workgroup_size(1, 1, 1)

@@ -1438,9 +1438,13 @@ public:
       err(L, "kernels and shaders cannot be called from device code");
       return "0";
     }
+    if (std::string X = crossBackendCall(FD, BkVulkan); !X.empty()) {
+      err(L, X);
+      return "0";
+    }
     std::string N = FD->getName().str();
     if (N == "__koi_wgsl") {
-      err(L, "koiw_wgsl is WebGPU-only: put it under #ifdef __KOI_BACKEND_WEBGPU__");
+      err(L, "koiw_wgsl is WebGPU-only: use it in __koiw_ code or under #ifdef __KOI_BACKEND_WEBGPU__");
       return "0";
     }
     if (N == "printf" || N == "__assert_fail" || N == "__assert_rtn") {
@@ -2204,6 +2208,7 @@ public:
     K.Name = FD->getName().str();
     K.Stage = Stage;
     K.FD = FD;
+    K.Only = entryBackends(FD);
     K.Loc = FD->getLocation();
     std::string Wg;
     if (hasAnnotation(FD, NWorkgroupSize, &Wg)) sscanf(Wg.c_str(), "koi_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
@@ -2380,14 +2385,20 @@ public:
 } // namespace
 
 // Runs the GLSL emitter over a translation unit (Consumer, emitter.cpp).
-void emitGlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict) {
+// Generic: generic code (__compute__, __device__) is compiled for Vulkan, not
+// just namespaced __koiv_ code, which is always strict.
+void emitGlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic) {
   GlslEmitter Em(Ctx, Diags, T, Strict);
   for (Decl *D : Ctx.getTranslationUnitDecl()->decls())
     if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)))
       Em.collectSharedAddr(FD->getBody());
   for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
     auto *FD = dyn_cast<FunctionDecl>(D);
-    if (FD && !FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile)) {
+    if (!FD) continue;
+    unsigned M = entryBackends(FD);
+    if (M ? !(M & BkVulkan) : !Generic) continue;
+    Em.Strict = Strict || M;
+    if (!FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile)) {
       Kind K = kindOf(FD);
       if (K == KCompute || K == KVertex || K == KFragment)
         Em.unsupported(FD, std::string(K == KCompute ? "kernels" : "shaders") +
@@ -2395,7 +2406,7 @@ void emitGlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Stric
                                "__KOI_BACKEND_WEBGPU__");
       continue;
     }
-    if (!FD || !FD->doesThisDeclarationHaveABody()) continue;
+    if (!FD->doesThisDeclarationHaveABody()) continue;
     Kind K = kindOf(FD);
     if (K == KCompute) Em.entry(FD, StageCompute);
     else if (K == KVertex) Em.entry(FD, StageVertex);
@@ -2403,6 +2414,7 @@ void emitGlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Stric
     else if (onDevice(K)) Em.deviceFn(FD);
     Em.drain();
   }
+  Em.Strict = Strict;
   Em.drain();
   T.Backends |= BkVulkan;
 }

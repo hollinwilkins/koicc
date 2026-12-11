@@ -24,7 +24,48 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NSampleMask[] = "koi_sample_mask", NTextureFormat[] = "koi_texture_format",
            NVertexFormat[] = "koi_vertex_format", NArena[] = "koi_arena",
            NWgslFile[] = "koiw_wgsl_file", NBinding[] = "koiw_binding", NTextureType[] = "koi_texture_type",
-           NStorageTextureType[] = "koi_storage_texture_type", NSamplerType[] = "koi_sampler_type";
+           NStorageTextureType[] = "koi_storage_texture_type", NSamplerType[] = "koi_sampler_type",
+           NBackend[] = "koi_backend";
+
+unsigned backendBit(llvm::StringRef Name) {
+  return Name == "webgpu" ? BkWebgpu : Name == "vulkan" ? BkVulkan : Name == "metal" ? BkMetal
+         : Name == "gles20" ? BkGles20 : 0;
+}
+const char *backendName(unsigned Bit) {
+  return Bit == BkWebgpu ? "WebGPU" : Bit == BkVulkan ? "Vulkan" : Bit == BkMetal ? "Metal"
+         : Bit == BkGles20 ? "OpenGL ES 2.0" : Bit == BkCpu ? "CPU" : "?";
+}
+const char *backendPrefix(unsigned Bit) {
+  return Bit == BkWebgpu ? "koiw" : Bit == BkVulkan ? "koiv" : Bit == BkMetal ? "koim" : Bit == BkGles20 ? "koigles20" : "koi";
+}
+std::string backendList(unsigned M) {
+  std::vector<std::string> N;
+  for (unsigned B : {BkWebgpu, BkVulkan, BkMetal, BkGles20})
+    if (M & B) N.push_back(backendName(B));
+  std::string R;
+  for (size_t i = 0; i < N.size(); ++i) R += (i ? (i + 1 == N.size() ? " and " : ", ") : "") + N[i];
+  return R;
+}
+// "'f' is a Vulkan device function (__koiv_device__); WebGPU code can't call it", or "" if
+// code for backend Bit may call FD.
+std::string crossBackendCall(const FunctionDecl *FD, unsigned Bit) {
+  unsigned M = entryBackends(FD);
+  if (!M || (M & Bit)) return "";
+  unsigned First = 0;
+  for (unsigned B : {BkWebgpu, BkVulkan, BkMetal, BkGles20})
+    if (!First && (M & B)) First = B;
+  return "'" + FD->getName().str() + "' is a " + backendList(M) + " device function (__" + backendPrefix(First) +
+         "_device__); " + backendName(Bit) + " code can't call it";
+}
+unsigned entryBackends(const FunctionDecl *FD) {
+  unsigned M = 0;
+  for (const Decl *R : FD->redecls())
+    for (auto *A : R->specific_attrs<AnnotateAttr>()) {
+      StringRef S = A->getAnnotation();
+      if (S.consume_front("koi_backend:")) M |= backendBit(S);
+    }
+  return M;
+}
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
   for (const Decl *R : D->redecls())
@@ -158,5 +199,7 @@ ParsedAttrInfoRegistry::Add<KoiAttr<NBinding, TParam, AInts2>> A22(NBinding, "")
 ParsedAttrInfoRegistry::Add<KoiAttr<NTextureType, TParam, AString>> A23(NTextureType, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NStorageTextureType, TParam, AString>> A24(NStorageTextureType, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NSamplerType, TParam, AString>> A25(NSamplerType, "");
+// koi_backend("vulkan"): __koiv_compute__ and the other namespaced keywords.
+ParsedAttrInfoRegistry::Add<KoiAttr<NBackend, TFn, AString>> A26(NBackend, "");
 } // namespace
 } // namespace koi

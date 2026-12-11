@@ -122,6 +122,11 @@ const std::map<std::string, HandleInfo> &handleMap() {
     R["koi_sampler_nonfiltering"] = {PSampler, "sampler", 0, 0, PFNonFiltering};
     R[RawTexture] = {0, RawTexture, 0, 0, 0};             // needs koi_texture_type or koi_storage_texture_type
     R[RawSampler] = {PSampler, "sampler", 0, 0, 0};       // filtering unless koi_sampler_type says otherwise
+    // The WebGPU API's names for the same types (koiw_texture2d, koiw_sampler, ...).
+    std::vector<std::pair<std::string, HandleInfo>> W;
+    for (auto &[N, H] : R)
+      if (StringRef(N).starts_with("koi_")) W.push_back({"koiw_" + N.substr(4), H});
+    for (auto &P : W) R.insert(P);
     R["koiw_texture"] = {0, "koiw_texture", 0, 0, 0};         // the high-level struct: pass its .view
     return R;
   }();
@@ -2516,6 +2521,10 @@ public:
       err(L, "shaders cannot be called; draw them with koiw_draw");
       return "0i";
     }
+    if (std::string X = crossBackendCall(FD, BkWebgpu); !X.empty()) {
+      err(L, X);
+      return "0i";
+    }
     if (FD->getName() == "__koi_wgsl") {
       err(L, "koiw_wgsl is a statement");
       return "0i";
@@ -4307,6 +4316,7 @@ public:
     K.Name = FD->getName().str();
     K.Stage = Stage;
     K.FD = FD;
+    K.Only = entryBackends(FD);
     SourceLocation L = FD->getLocation();
     K.Loc = L;
     std::string What = Stage == StageCompute ? "kernels" : "shaders";
@@ -5282,37 +5292,40 @@ public:
 // __KOI_BACKEND_VULKAN__ defined in place of the first backend's macro).
 class GlslAction : public ASTFrontendAction {
   TuOutput &T;
-  bool Strict;
+  bool Strict, Generic;
   struct C : ASTConsumer {
     CompilerInstance &CI;
     TuOutput &T;
-    bool Strict;
-    C(CompilerInstance &CI, TuOutput &T, bool S) : CI(CI), T(T), Strict(S) {}
+    bool Strict, Generic;
+    C(CompilerInstance &CI, TuOutput &T, bool S, bool G) : CI(CI), T(T), Strict(S), Generic(G) {}
     void HandleTranslationUnit(ASTContext &Ctx) override {
-      if (!CI.getDiagnostics().hasErrorOccurred()) emitGlsl(Ctx, CI.getDiagnostics(), T, Strict);
+      if (!CI.getDiagnostics().hasErrorOccurred()) emitGlsl(Ctx, CI.getDiagnostics(), T, Strict, Generic);
     }
   };
 
 public:
-  GlslAction(TuOutput &T, bool S) : T(T), Strict(S) {}
+  GlslAction(TuOutput &T, bool S, bool G) : T(T), Strict(S), Generic(G) {}
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override {
-    return std::make_unique<C>(CI, T, Strict);
+    return std::make_unique<C>(CI, T, Strict, Generic);
   }
 };
 
 class Consumer : public ASTConsumer {
   CompilerInstance &CI;
   std::string OutPath;
-  std::vector<std::string> Backends; // device backends, the parsed one first; "name?" if not asked for
+  // Device backends, the parsed one first: "name" asked for, "name?" a default (lenient for generic code),
+  // "name-" the target's but not selected (only namespaced code is compiled for it).
+  std::vector<std::string> Backends;
   bool Cpu;
   bool Tested = false; // the file tests a backend macro
 
-  static std::string macroFor(StringRef B) { return "__KOI_BACKEND_" + B.rtrim('?').upper() + "__"; }
+  static StringRef bare(StringRef B) { return B.rtrim("?-"); }
+  static std::string macroFor(StringRef B) { return "__KOI_BACKEND_" + bare(B).upper() + "__"; }
 
   // GLSL for Vulkan, from this AST or a new parse; false on errors.
   bool glsl(ASTContext &Ctx, TuOutput &T, bool Strict) {
     if (!Tested) {
-      emitGlsl(Ctx, CI.getDiagnostics(), T, Strict);
+      emitGlsl(Ctx, CI.getDiagnostics(), T, Strict, has("vulkan"));
       return !CI.getDiagnostics().hasErrorOccurred();
     }
     auto Inv = std::make_shared<CompilerInvocation>(CI.getInvocation());
@@ -5325,7 +5338,7 @@ class Consumer : public ASTConsumer {
     Inv->getDiagnosticOpts().VerifyDiagnostics = false;
     CompilerInstance C2(std::move(Inv));
     C2.createDiagnostics(CI.getVirtualFileSystem(), CI.getDiagnostics().getClient(), false);
-    GlslAction A(T, Strict);
+    GlslAction A(T, Strict, has("vulkan"));
     C2.ExecuteAction(A);
     if (C2.getDiagnostics().hasErrorOccurred()) {
       // Make the error count on the main diagnostics too.
@@ -5341,21 +5354,58 @@ public:
       : CI(CI), OutPath(std::move(OutPath)) {
     Cpu = false;
     for (auto &X : B) {
-      if (StringRef(X).rtrim('?') == "cpu") Cpu = true;
+      if (bare(X) == "cpu") Cpu = true;
       else Backends.push_back(X);
     }
     if (Backends.empty() && !Cpu) Backends.push_back("webgpu");
     if (Backends.size() > 1) CI.getPreprocessor().addPPCallbacks(std::make_unique<BackendTests>(Tested));
   }
+  // Generic code is compiled for B.
   bool has(StringRef B) const {
     for (auto &X : Backends)
-      if (StringRef(X).rtrim('?') == B) return true;
+      if (bare(X) == B) return !StringRef(X).ends_with("-");
+    return false;
+  }
+  // The target has B: namespaced code for it is compiled.
+  bool avail(StringRef B) const {
+    for (auto &X : Backends)
+      if (bare(X) == B) return true;
     return false;
   }
   bool strict(StringRef B) const {
     for (auto &X : Backends)
-      if (StringRef(X).rtrim('?') == B) return !StringRef(X).ends_with("?");
+      if (bare(X) == B) return !StringRef(X).ends_with("?") && !StringRef(X).ends_with("-");
     return false;
+  }
+  // FD (an entry or device function) is compiled for backend B.
+  bool forBackend(const FunctionDecl *FD, StringRef B) const {
+    unsigned M = entryBackends(FD);
+    return M ? (M & backendBit(B)) && avail(B) : has(B);
+  }
+  // Namespaced functions: checked once; returns the backends any of them use.
+  unsigned checkNamespaced(ASTContext &Ctx) {
+    unsigned Used = 0;
+    auto &D = CI.getDiagnostics();
+    for (Decl *Dl : Ctx.getTranslationUnitDecl()->decls()) {
+      auto *FD = dyn_cast<FunctionDecl>(Dl);
+      if (!FD || (!FD->isThisDeclarationADefinition() && !hasOwnAnnotation(FD, NWgslFile))) continue;
+      unsigned M = entryBackends(FD);
+      if (!M) continue;
+      Used |= M;
+      for (unsigned Bk : {BkMetal, BkGles20})
+        if (M & Bk)
+          D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
+              << std::string("__") + backendPrefix(Bk) + "_ code needs the " + backendName(Bk) + " backend, which " +
+                     (Bk == BkMetal ? "arrives in M24" : "arrives in M25");
+      // Code for several backends is compiled for those the target has; code
+      // for none of them is an error.
+      unsigned Have = (avail("webgpu") ? BkWebgpu : 0) | (avail("vulkan") ? BkVulkan : 0) | BkMetal | BkGles20;
+      if (!(M & Have))
+        D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
+            << "this is " + backendList(M) + " code (__" + backendPrefix(M & BkWebgpu ? BkWebgpu : BkVulkan) +
+                   "_), but this target has no " + backendList(M) + " backend";
+    }
+    return Used;
   }
 
   void HandleTranslationUnit(ASTContext &Ctx) override {
@@ -5365,7 +5415,9 @@ public:
     llvm::SmallString<256> Real;
     if (llvm::sys::fs::real_path(T.Source, Real)) Real = T.Source;
     T.TuHash = hex8(llvm::xxh3_64bits(Real.str()));
-    bool Wgsl = has("webgpu");
+    unsigned Ns = checkNamespaced(Ctx); // (code for a missing backend is skipped below)
+    bool Wgsl = has("webgpu") || ((Ns & BkWebgpu) && avail("webgpu"));
+    bool Glsl = has("vulkan") || ((Ns & BkVulkan) && avail("vulkan"));
     T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
@@ -5381,7 +5433,8 @@ public:
       if (auto *VD = dyn_cast<VarDecl>(D); VD && hasAnnotation(VD, NWorkgroup) && VD->hasInit())
         Em.err(VD->getLocation(), "__workgroup__ variables cannot have an initializer (they start as zero)");
       auto *FD = dyn_cast<FunctionDecl>(D);
-      if (Wgsl && FD && !FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile) && !FD->getDefinition() &&
+      if (Wgsl && FD && forBackend(FD, "webgpu") && !FD->doesThisDeclarationHaveABody() &&
+          hasOwnAnnotation(FD, NWgslFile) && !FD->getDefinition() &&
           WgslDecls.insert(FD->getCanonicalDecl()).second) { // a kernel or shader whose body is a .wgsl file
         Kind K = kindOf(FD);
         if (K == KCompute) Em.entry(FD, StageCompute);
@@ -5395,7 +5448,7 @@ public:
         HC.Dptr = K == KHost;
         HC.TraverseDecl(FD);
       }
-      if (!Wgsl) continue;
+      if (!Wgsl || !forBackend(FD, "webgpu")) continue;
       if (K == KCompute) Em.entry(FD, StageCompute);
       else if (K == KVertex) Em.entry(FD, StageVertex);
       else if (K == KFragment) Em.entry(FD, StageFragment);
@@ -5417,7 +5470,7 @@ public:
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     if (Wgsl) Em.validateKernels();
     if (CI.getDiagnostics().hasErrorOccurred()) return;
-    if (has("vulkan") && !glsl(Ctx, T, strict("vulkan"))) return;
+    if (Glsl && !glsl(Ctx, T, strict("vulkan"))) return;
     if (OutPath.empty()) return;
     if (Wgsl) {
       DrawFinder DF(Em);
