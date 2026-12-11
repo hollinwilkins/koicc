@@ -10,12 +10,17 @@
 // the statement that contains them, in C's evaluation order, and the
 // expression refers to the result (a temporary or a re-read of the target).
 #include "koi_device.h"
+#include "common.h"
 #include "clang/AST/AST.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/DiagnosticAST.h"
 #include "clang/Frontend/CompilerInstance.h"
+#include "clang/Frontend/FrontendAction.h"
 #include "clang/Lex/HeaderSearchOptions.h"
+#include "clang/Lex/PPCallbacks.h"
+#include "clang/Lex/Preprocessor.h"
+#include "clang/Lex/PreprocessorOptions.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/xxhash.h"
@@ -29,7 +34,6 @@ namespace koi {
 
 WgslValidator Validator = nullptr;
 
-namespace {
 
 std::string hex8(uint64_t h) {
   char b[17];
@@ -82,15 +86,7 @@ const char *stageName(unsigned S) {
 // WGPUTextureView or WGPUSampler parameter takes its type from an attribute
 // (koi_texture_type, koi_storage_texture_type, koi_sampler_type; see declHandle).
 // Dim is a WGPUTextureViewDimension.
-struct HandleInfo {
-  unsigned Kind; // PTexture, PStorageTexture, PSampler; 0: a type that needs an attribute (or the koiw_texture struct)
-  std::string Wgsl; // sampled: full type; storage: the stem (texture_storage_2d)
-  unsigned Dim = 0, Sample = 0, Flags = 0;
-  char Chan = 'f'; // storage: channel type of the texel format (f, i, u)
-  std::string Format; // storage texture declared with koi_storage_texture_type: its texel format
-  unsigned Access = 0; // ... and its declared access (PFRead | PFWrite), 0 if inferred
-};
-const char *const RawTexture = "WGPUTextureView", *const RawSampler = "WGPUSampler";
+extern const char *const RawTexture = "WGPUTextureView", *const RawSampler = "WGPUSampler";
 const std::map<std::string, HandleInfo> &handleMap() {
   static const std::map<std::string, HandleInfo> M = [] {
     std::map<std::string, HandleInfo> R;
@@ -376,13 +372,6 @@ std::string printDecl(const std::string &Group) {
 // Koi's vector and matrix types (koi.h) and their WGSL equivalents.
 // Packed types (koi_u8_4, ...) are one u32 word on the device; their
 // components are bit fields of PackBits bits.
-struct VecInfo {
-  const char *Wgsl;
-  unsigned Size, Align;
-  bool F16, Matrix;
-  unsigned PackBits = 0;
-  bool PackSigned = false;
-};
 const VecInfo *vecInfo(const RecordDecl *RD) {
   static const std::map<std::string, VecInfo> M = {
       {"koi_f32_2", {"vec2<f32>", 8, 8, false, false}},    {"koi_f32_3", {"vec3<f32>", 12, 16, false, false}},
@@ -416,6 +405,8 @@ bool isSmall(QualType T) {
     }
   return false;
 }
+
+namespace {
 
 // A pointer known at compile time: where it points (Store, an array
 // expression indexed by the offset) and how to pass that to a function
@@ -4611,6 +4602,7 @@ public:
     K.Flags |= CurFlags;
     if (K.NoCBody) K.Flags |= FlagWgslBody;
     FnBuiltins[CurFn] = CurBuiltins;
+    K.HasWgsl = true;
     Out.Kernels.push_back(K);
   }
 
@@ -5006,6 +4998,8 @@ public:
   }
 };
 
+} // namespace
+
 // T is a device pointer: koi_dptr(U), which the device pass spells
 // U __attribute__((noderef)) *.
 bool isDptr(QualType T) {
@@ -5013,6 +5007,8 @@ bool isDptr(QualType T) {
   auto *PT = T->getAs<PointerType>();
   return PT && PT->getPointeeType()->hasAttr(attr::NoDeref);
 }
+
+namespace {
 
 // Host code must not call device-only functions or kernels, or use built-ins.
 // In host-only functions (Dptr), it must not dereference device pointers or
@@ -5262,12 +5258,105 @@ public:
   }
 };
 
+// Notes whether the source tests a __KOI_BACKEND_*__ macro: if it doesn't,
+// every backend sees the same code and one parse serves them all.
+class BackendTests : public PPCallbacks {
+  bool &Seen;
+  void check(const Token &T) {
+    if (auto *II = T.getIdentifierInfo(); II && II->getName().starts_with("__KOI_BACKEND_")) Seen = true;
+  }
+
+public:
+  explicit BackendTests(bool &S) : Seen(S) {}
+  void Ifdef(SourceLocation, const Token &T, const MacroDefinition &) override { check(T); }
+  void Ifndef(SourceLocation, const Token &T, const MacroDefinition &) override { check(T); }
+  void Elifdef(SourceLocation, const Token &T, const MacroDefinition &) override { check(T); }
+  void Elifdef(SourceLocation, SourceRange, SourceLocation) override {}
+  void Elifndef(SourceLocation, const Token &T, const MacroDefinition &) override { check(T); }
+  void Elifndef(SourceLocation, SourceRange, SourceLocation) override {}
+  void Defined(const Token &T, const MacroDefinition &, SourceRange) override { check(T); }
+  void MacroExpands(const Token &T, const MacroDefinition &, SourceRange, const MacroArgs *) override { check(T); }
+};
+
+// Runs the GLSL emitter over a fresh parse of the file (with
+// __KOI_BACKEND_VULKAN__ defined in place of the first backend's macro).
+class GlslAction : public ASTFrontendAction {
+  TuOutput &T;
+  bool Strict;
+  struct C : ASTConsumer {
+    CompilerInstance &CI;
+    TuOutput &T;
+    bool Strict;
+    C(CompilerInstance &CI, TuOutput &T, bool S) : CI(CI), T(T), Strict(S) {}
+    void HandleTranslationUnit(ASTContext &Ctx) override {
+      if (!CI.getDiagnostics().hasErrorOccurred()) emitGlsl(Ctx, CI.getDiagnostics(), T, Strict);
+    }
+  };
+
+public:
+  GlslAction(TuOutput &T, bool S) : T(T), Strict(S) {}
+  std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override {
+    return std::make_unique<C>(CI, T, Strict);
+  }
+};
+
 class Consumer : public ASTConsumer {
   CompilerInstance &CI;
   std::string OutPath;
+  std::vector<std::string> Backends; // device backends, the parsed one first; "name?" if not asked for
+  bool Cpu;
+  bool Tested = false; // the file tests a backend macro
+
+  static std::string macroFor(StringRef B) { return "__KOI_BACKEND_" + B.rtrim('?').upper() + "__"; }
+
+  // GLSL for Vulkan, from this AST or a new parse; false on errors.
+  bool glsl(ASTContext &Ctx, TuOutput &T, bool Strict) {
+    if (!Tested) {
+      emitGlsl(Ctx, CI.getDiagnostics(), T, Strict);
+      return !CI.getDiagnostics().hasErrorOccurred();
+    }
+    auto Inv = std::make_shared<CompilerInvocation>(CI.getInvocation());
+    auto &M = Inv->getPreprocessorOpts().Macros;
+    M.erase(std::remove_if(M.begin(), M.end(),
+                           [](auto &D) { return StringRef(D.first).starts_with("__KOI_BACKEND_"); }),
+            M.end());
+    M.push_back({macroFor("vulkan"), false});
+    Inv->getFrontendOpts().AddPluginActions.clear();
+    Inv->getDiagnosticOpts().VerifyDiagnostics = false;
+    CompilerInstance C2(std::move(Inv));
+    C2.createDiagnostics(CI.getVirtualFileSystem(), CI.getDiagnostics().getClient(), false);
+    GlslAction A(T, Strict);
+    C2.ExecuteAction(A);
+    if (C2.getDiagnostics().hasErrorOccurred()) {
+      // Make the error count on the main diagnostics too.
+      CI.getDiagnostics().Report(CI.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "%0"))
+          << "koi: the Vulkan pass failed";
+      return false;
+    }
+    return true;
+  }
 
 public:
-  Consumer(CompilerInstance &CI, std::string OutPath) : CI(CI), OutPath(std::move(OutPath)) {}
+  Consumer(CompilerInstance &CI, std::string OutPath, std::vector<std::string> B)
+      : CI(CI), OutPath(std::move(OutPath)) {
+    Cpu = false;
+    for (auto &X : B) {
+      if (StringRef(X).rtrim('?') == "cpu") Cpu = true;
+      else Backends.push_back(X);
+    }
+    if (Backends.empty() && !Cpu) Backends.push_back("webgpu");
+    if (Backends.size() > 1) CI.getPreprocessor().addPPCallbacks(std::make_unique<BackendTests>(Tested));
+  }
+  bool has(StringRef B) const {
+    for (auto &X : Backends)
+      if (StringRef(X).rtrim('?') == B) return true;
+    return false;
+  }
+  bool strict(StringRef B) const {
+    for (auto &X : Backends)
+      if (StringRef(X).rtrim('?') == B) return !StringRef(X).ends_with("?");
+    return false;
+  }
 
   void HandleTranslationUnit(ASTContext &Ctx) override {
     auto &SM = Ctx.getSourceManager();
@@ -5276,6 +5365,8 @@ public:
     llvm::SmallString<256> Real;
     if (llvm::sys::fs::real_path(T.Source, Real)) Real = T.Source;
     T.TuHash = hex8(llvm::xxh3_64bits(Real.str()));
+    bool Wgsl = has("webgpu");
+    T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
     HandlePass AP;
@@ -5290,7 +5381,7 @@ public:
       if (auto *VD = dyn_cast<VarDecl>(D); VD && hasAnnotation(VD, NWorkgroup) && VD->hasInit())
         Em.err(VD->getLocation(), "__workgroup__ variables cannot have an initializer (they start as zero)");
       auto *FD = dyn_cast<FunctionDecl>(D);
-      if (FD && !FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile) && !FD->getDefinition() &&
+      if (Wgsl && FD && !FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile) && !FD->getDefinition() &&
           WgslDecls.insert(FD->getCanonicalDecl()).second) { // a kernel or shader whose body is a .wgsl file
         Kind K = kindOf(FD);
         if (K == KCompute) Em.entry(FD, StageCompute);
@@ -5304,6 +5395,7 @@ public:
         HC.Dptr = K == KHost;
         HC.TraverseDecl(FD);
       }
+      if (!Wgsl) continue;
       if (K == KCompute) Em.entry(FD, StageCompute);
       else if (K == KVertex) Em.entry(FD, StageVertex);
       else if (K == KFragment) Em.entry(FD, StageFragment);
@@ -5321,13 +5413,17 @@ public:
         }
     }
     Em.checkRecursion();
-    Em.finishEntries();
+    if (Wgsl) Em.finishEntries();
     if (CI.getDiagnostics().hasErrorOccurred()) return;
-    Em.validateKernels();
-    if (CI.getDiagnostics().hasErrorOccurred() || OutPath.empty()) return;
-    DrawFinder DF(Em);
-    DF.TraverseDecl(Ctx.getTranslationUnitDecl());
-    Em.writeNote(DF.Draws);
+    if (Wgsl) Em.validateKernels();
+    if (CI.getDiagnostics().hasErrorOccurred()) return;
+    if (has("vulkan") && !glsl(Ctx, T, strict("vulkan"))) return;
+    if (OutPath.empty()) return;
+    if (Wgsl) {
+      DrawFinder DF(Em);
+      DF.TraverseDecl(Ctx.getTranslationUnitDecl());
+      Em.writeNote(DF.Draws);
+    }
     std::string Err;
     if (!writeStub(T, OutPath, Err)) {
       auto &D = CI.getDiagnostics();
@@ -5338,8 +5434,9 @@ public:
 
 } // namespace
 
-std::unique_ptr<ASTConsumer> createConsumer(CompilerInstance &CI, std::string OutPath) {
-  return std::make_unique<Consumer>(CI, std::move(OutPath));
+std::unique_ptr<ASTConsumer> createConsumer(CompilerInstance &CI, std::string OutPath,
+                                            std::vector<std::string> Backends) {
+  return std::make_unique<Consumer>(CI, std::move(OutPath), std::move(Backends));
 }
 
 } // namespace koi

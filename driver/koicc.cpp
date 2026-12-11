@@ -20,6 +20,11 @@
 //
 // Options of its own:
 //   -Xkoi <arg>    pass <arg> to the device pass only
+//   --koi-backends=<list>  the backends to compile device code for, from
+//                  webgpu, vulkan (Linux) and cpu (default: every backend
+//                  the target supports). Device code is compiled once per
+//                  backend with __KOI_BACKEND_<NAME>__ defined; host code
+//                  sees __KOI_BACKEND_CPU__ when cpu is selected.
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -203,7 +208,7 @@ std::string runCapture(const Args &cmd) {
 // ------------------------------------------------------------- configuration
 struct Config {
   std::string device, plugin, resourceDir, include, webgpuInclude, libdir, wasmLibdir;
-  Args linkLibs;
+  Args linkLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
 };
 
 std::string selfPath() {
@@ -248,6 +253,7 @@ Config loadConfig() {
   c.libdir = pathOf("libdir");
   if (!kv["wasm_libdir"].empty()) c.wasmLibdir = pathOf("wasm_libdir");
   c.linkLibs = splitWords(kv["link_libs"]);
+  for (auto &p : splitWords(kv["extra_include"])) c.extraInclude.push_back(p[0] == '/' ? p : dir + "/" + p);
   return c;
 }
 
@@ -338,6 +344,7 @@ struct Invocation {
   std::string output;
   Args flags;    // all options in order, values attached as separate entries
   Args devExtra; // -Xkoi
+  std::string backends; // --koi-backends
   std::vector<Input> inputs;
   std::vector<size_t> inputPos; // position in the original argument order
   Args ordered;  // options and inputs in order, for the link line
@@ -363,6 +370,10 @@ Invocation parse(const Args &args) {
         inv.output = args[++i];
       } else
         inv.output = a.substr(2);
+      continue;
+    }
+    if (startsWith(a, "--koi-backends=")) {
+      inv.backends = a.substr(strlen("--koi-backends="));
       continue;
     }
     if (a == "-Xkoi") {
@@ -531,8 +542,57 @@ void addWgslDeps(const Invocation &inv, const std::string &stub, const std::stri
   for (auto &p : deps) dout << esc(p) << ":\n";
 }
 
+// The backends to compile for: --koi-backends, checked, or the target's.
+Args backendsFor(const Toolchain &tc, const Invocation &inv) {
+#ifdef __APPLE__
+  Args all = {"webgpu", "cpu"};
+#else
+  Args all = {"webgpu", "vulkan", "cpu"};
+#endif
+  if (tc.emcc) all = {"webgpu", "cpu"};
+  if (inv.backends.empty()) return all;
+  Args got;
+  std::stringstream ss(inv.backends);
+  for (std::string b; std::getline(ss, b, ',');) {
+    if (b.empty()) continue;
+    bool ok = false;
+    for (auto &a : all) ok |= a == b;
+    if (!ok) {
+      std::string list;
+      for (auto &a : all) list += (list.empty() ? "" : ", ") + a;
+      die("--koi-backends: '" + b + "' is not a backend for this target (" + list + ")");
+    }
+    bool dup = false;
+    for (auto &g : got) dup |= g == b;
+    if (!dup) got.push_back(b);
+  }
+  if (got.empty()) die("--koi-backends: no backends");
+  return got;
+}
+
+bool hasBackend(const Args &b, const char *name) {
+  for (auto &x : b)
+    if (x == name) return true;
+  return false;
+}
+
+void addNativeIncludes(Args &cmd, const Config &cfg) {
+  cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
+  for (auto &d : cfg.extraInclude) cmd.insert(cmd.end(), {"-idirafter", d});
+}
+
 void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, const std::string &src,
                 const std::string &out, const std::string &tmp, int index) {
+  Args backends = backendsFor(tc, inv);
+  // For the device pass: a default backend that can't run some code just
+  // leaves those kernels out ("name?"); one the program asked for makes it
+  // an error. Until Vulkan has shaders and textures, Vulkan is lenient by
+  // default.
+  std::string blist, first;
+  for (auto &b : backends) {
+    blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && b == "vulkan" ? "?" : "");
+    if (first.empty() && b != "cpu") first = b;
+  }
   std::string pfx = tmp + "/" + std::to_string(index) + "-" + stripExt(baseName(src));
   std::string stub = pfx + ".stub.c", hostObj = pfx + ".host.o", stubObj = pfx + ".stub.o";
 
@@ -541,12 +601,17 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   std::string plugClang = env("KOI_PLUGIN_CLANG");
   if (!plugClang.empty())
     dev = {plugClang, "-fsyntax-only", "-D__KOI_DEVICE__", "-fplugin=" + cfg.plugin, "-Xclang",
-           "-plugin-arg-koi", "-Xclang", "out=" + stub, "-Xclang", "-fnative-half-type", "-Xclang",
-           "-fnative-half-arguments-and-returns"};
+           "-plugin-arg-koi", "-Xclang", "out=" + stub, "-Xclang", "-plugin-arg-koi", "-Xclang",
+           "backends=" + blist, "-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns"};
   else
-    dev = {cfg.device, "-koi-out=" + stub, "-resource-dir", cfg.resourceDir};
+    dev = {cfg.device, "-koi-out=" + stub, "-koi-backends=" + blist, "-resource-dir", cfg.resourceDir};
   dev.insert(dev.end(), {"-w", "-I", cfg.include});
-  if (!tc.emcc) dev.insert(dev.end(), {"-idirafter", cfg.webgpuInclude});
+  if (!first.empty()) {
+    std::string m = "-D__KOI_BACKEND_";
+    for (char ch : first) m += (char)toupper((unsigned char)ch);
+    dev.push_back(m + "__");
+  }
+  if (!tc.emcc) addNativeIncludes(dev, cfg);
   dev.insert(dev.end(), tc.deviceTarget.begin(), tc.deviceTarget.end());
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
@@ -572,7 +637,9 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   if (tc.emcc) {
     host.push_back("--use-port=emdawnwebgpu");
     host.insert(host.end(), nativeHalf.begin(), nativeHalf.end());
-  } else host.insert(host.end(), {"-idirafter", cfg.webgpuInclude});
+  } else addNativeIncludes(host, cfg);
+  // CPU contexts run kernels as the host pass compiles them (I23.7).
+  if (hasBackend(backends, "cpu")) host.push_back("-D__KOI_BACKEND_CPU__");
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
     if ((tc.emcc && emccLinkOnly(a)) || linkOnly(a)) {
@@ -603,7 +670,8 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   if (tc.emcc) {
     st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
     st.push_back("--use-port=emdawnwebgpu");
-  } else st.insert(st.end(), {"-idirafter", cfg.webgpuInclude});
+  } else addNativeIncludes(st, cfg);
+  if (hasBackend(backends, "cpu")) st.push_back("-D__KOI_BACKEND_CPU__");
   st.insert(st.end(), {"-w", "-I", cfg.include, "-x", "c", "-c", stub, "-o", stubObj});
   runOrExit(st);
 
@@ -626,7 +694,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &link, const std::string &tmp) {
   Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-w", "-I", cfg.include};
   if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
-  else cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
+  else addNativeIncludes(cmd, cfg);
   bool opt = false;
   for (size_t i = 0; i < link.size(); ++i) {
     const std::string &a = link[i];
@@ -694,8 +762,10 @@ int main(int argc, char **argv) {
     Config cfg = loadConfig();
     Args cmd = {tc.cc, "-I", cfg.include};
     if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
-    else cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
-    cmd.insert(cmd.end(), args.begin(), args.end());
+    else addNativeIncludes(cmd, cfg);
+    if (hasBackend(backendsFor(tc, inv), "cpu")) cmd.push_back("-D__KOI_BACKEND_CPU__");
+    for (auto &a : args)
+      if (!startsWith(a, "--koi-backends=")) cmd.push_back(a);
     return run(cmd);
   }
 

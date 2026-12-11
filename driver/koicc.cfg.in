@@ -4,6 +4,7 @@ plugin=@CFG_PLUGIN@
 resource_dir=@CFG_RESOURCE_DIR@
 include=@CFG_INCLUDE@
 webgpu_include=@CFG_WEBGPU_INCLUDE@
+extra_include=@CFG_EXTRA_INCLUDE@
 libdir=@CFG_LIBDIR@
 wasm_libdir=@CFG_WASM_LIBDIR@
 link_libs=@CFG_LINK_LIBS@

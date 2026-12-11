@@ -23,4 +23,20 @@
   } while (0)
 #define OK(call) EXPECT(KOI_SUCCESS, call)
 #define CHECK(cond) TEST_ASSERT_MESSAGE(cond, #cond)
+
+/* The current context's backend. */
+static inline int koitest_webgpu(void) { return koiw_context_get_device(koi_get_context()) != NULL; }
+static inline int koitest_vulkan(void) {
+#ifdef KOI_VULKAN
+  return koiv_context_get_device(koi_get_context()) != VK_NULL_HANDLE;
+#else
+  return 0;
+#endif
+}
+static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan(); }
+/* Skips the test unless the context is a WebGPU one. */
+#define KOITEST_WEBGPU_ONLY(what)                                                                  \
+  do {                                                                                             \
+    if (!koitest_webgpu()) TEST_IGNORE_MESSAGE(what " needs a WebGPU context");                    \
+  } while (0)
 #endif

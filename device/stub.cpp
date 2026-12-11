@@ -46,6 +46,16 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     for (auto &I : T.Items) item(I);
     OS << "};\n";
   }
+  size_t NGlsl = T.GlslStructs.size() + T.GlslItems.size();
+  if (NGlsl) {
+    auto item = [&](const Item &I) {
+      OS << "  {" << cstr(I.Name) << ", " << cstr(I.Deps) << ",\n    " << cstr(I.Wgsl) << ", " << I.Flags << "u},\n";
+    };
+    OS << "static const koi__item koi__glsl_items[] = {\n";
+    for (auto &S : T.GlslStructs) item(S.second);
+    for (auto &I : T.GlslItems) item(I);
+    OS << "};\n";
+  }
   if (!T.Fmts.empty()) {
     OS << "static const koi__fmt koi__fmts[] = {\n";
     for (auto &F : T.Fmts)
@@ -55,7 +65,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   }
   OS << "static const koi__module koi__module_data = {KOI__ABI_VERSION, " << cstr(T.Source) << ", "
      << (NItems ? "koi__items" : "0") << ", " << NItems << ", " << (T.Fmts.empty() ? "0" : "koi__fmts") << ", "
-     << T.Fmts.size() << "};\n"
+     << T.Fmts.size() << ", " << (NGlsl ? "koi__glsl_items" : "0") << ", " << NGlsl << "};\n"
      << "__attribute__((constructor)) static void koi__register(void) {\n"
      << "  koi__register_module(&koi__module_data);\n}\n";
 
@@ -114,7 +124,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     }
     // CPU runtime: the kernel's own host body, called once per invocation
     // with the stub's arguments (the frame).
-    bool Host = K.Stage == StageCompute && !K.NoCBody;
+    bool Host = K.Stage == StageCompute && !K.NoCBody && (T.Backends & BkCpu);
     for (auto &Q : K.Params) Host &= !Q.isHandle();
     std::string Frame, Call;
     unsigned NA = 0;
@@ -134,6 +144,24 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  const koi__fr_" << K.Name << " *f = (const koi__fr_" << K.Name << " *)p;\n"
          << "  (void)f;\n  " << K.Name << "(" << Call << ");\n}\n";
     }
+    if (K.HasGlsl) {
+      auto &G = K.Glsl;
+      OS << "static const unsigned koi__pp_" << K.Name << "[] = {";
+      for (auto &Q : K.Params) {
+        unsigned O = ~0u;
+        for (auto &X : G.Push)
+          if (X.first == Q.Name) O = X.second;
+        OS << O << "u, ";
+      }
+      OS << "0};\n"
+         << "static const koi__kcode koi__g_" << K.Name << " = {\n"
+         << "  " << cstr(G.Deps) << ",\n"
+         << "  " << cstr(G.Body) << ",\n"
+         << "  " << cstr(G.Decls) << ",\n"
+         << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__pp_" << K.Name << "};\n";
+    }
+    unsigned Bk = (K.HasWgsl ? BkWebgpu : 0) | (K.HasGlsl && !(K.Glsl.Flags & FlagBroken) ? BkVulkan : 0) |
+                  (Host ? BkCpu : 0);
     OS << "static void *koi__state_" << K.Name << ";\n"
        << "static const koi__kernel koi__k_" << K.Name << " = {\n"
        << "  KOI__ABI_VERSION, " << cstr(K.Name) << ", " << cstr(T.Source) << ",\n"
@@ -143,7 +171,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << "  " << cstr(K.HandlesDecl) << ", " << K.Stage << ", " << cstr(K.IoType) << ", " << K.NTargets << ",\n"
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
        << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &koi__state_" << K.Name << ", "
-       << (Host ? "koi__h_" + K.Name : "0") << "};\n";
+       << (Host ? "koi__h_" + K.Name : "0") << ", " << Bk << ", "
+       << (K.HasGlsl ? "&koi__g_" + K.Name : "0") << "};\n";
     // For koi_kernel_supported (koi.h), which names the kernel from any file.
     OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";
 

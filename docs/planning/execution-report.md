@@ -898,3 +898,28 @@ The full scope is in the [plan](plan.md#m22-native-webgpu-features).
 - Memory tiers, `KOI_MEMORY`, `koi_malloc_flags` with `KOI_MALLOC_HOST`, `koi_host_acquire` / `koi_host_release`, `KOI_ERROR_BUFFER_TOO_SMALL`.
 - Tests: `tests/run/subgroups.c`, `tests/run/hostaccess.c` (host access, `KOI_MALLOC_HOST`, copies of every alignment under each tier, many allocations freed); suites `mem-wrap` (RTX 2080) and `mem-map` (lavapipe), `run.no-subgroups`, `run.host-access-validate`. On Linux all 103 tests pass.
 - Investigations I22.1, I22.3 and I22.4 in the [plan](plan.md#m22-native-webgpu-features).
+
+## M23: Vulkan backend (compute)
+
+The full scope is in the [plan](plan.md#m23-vulkan-backend). M23 lands in two pull requests: compute on Vulkan first, then shaders, textures and `koiv_draw` (Claude, to keep each review a reasonable size).
+
+### Decisions
+
+- **A separate GLSL emitter instead of splitting the WGSL one** (Claude, a deviation from the plan). `device/glsl.cpp` walks the same AST with its own pointer model: buffer device addresses read through `buffer_reference` blocks, while local and workgroup pointers are resolved at compile time as in WGSL. Separating the WGSL emitter's analysis from its output would have touched every line of a 5,400-line file that the tests pin down. The two emitters share the device pass's front end, attributes and kernel metadata (`KernelInfo`, which now carries each backend's code). Whether MSL and GLSL ES reuse the GLSL emitter's pointer model or the WGSL one's is decided in M24 and M25.
+- **Vulkan is lenient when it is only a default** (Claude). The plan makes code a selected backend can't run a compile error. That stays true for backends named in `--koi-backends`. When Vulkan is selected only by default, existing programs with inline WGSL, shaders or textures would no longer compile, so a kernel Vulkan can't translate is left out instead. A launch, or `koi_kernel_supported`, returns `KOI_ERROR_UNSUPPORTED` with the first reason and its source location. Kernel signatures must still be valid on every backend.
+- **Reparsing per backend** (Claude): the device pass parses once. When the file tests a `__KOI_BACKEND_*` macro (seen by a preprocessor callback), it parses again for Vulkan with `__KOI_BACKEND_VULKAN__` defined in place of the WebGPU macro. Otherwise it reuses the AST. The host compile, which also builds CPU kernels, defines `__KOI_BACKEND_CPU__` (I23.7).
+- **One device per adapter** (Claude). Contexts from `koiv_init` share a `VkInstance` and `VkDevice` per adapter choice, kept until exit, and submit under one queue lock. Destroying a device while another thread exits deadlocked NVIDIA's driver (620.73): `vkDestroyDevice` holds a driver mutex while joining a driver thread whose TSD destructor waits on an exiting application thread, which waits on that mutex. The threads test hung in about half of the runs before this change and never after. `koiv_context_create` contexts use the program's device as given.
+- **lavapipe loads through NULL** (Claude). In Mesa 26.2, a load whose address is uniform reads from the first active lane's address even when no lane is active, so a loop that ends on a NULL pointer faults at address 8. On lavapipe, addresses pass through `koi_addr`, which moves the lowest 64 KiB into a zeroed buffer; elsewhere it is the identity. It is a function, not a macro, so its argument is evaluated once.
+- **Pointer checks at launch** (Claude): a pointer argument must lie in one of the context's allocations and be aligned for its type, since Vulkan can't check either.
+- **Workgroup memory starts zeroed** (Claude): shared variables are declared `= {}` with `shaderZeroInitializeWorkgroupMemory`. lavapipe left them uninitialized, which broke atomics on workgroup counters that WGSL zeroes.
+- **libm functions without a GLSL built-in** call `koi.h`'s exact versions (`koi__fmodf` and others). Byte and 16-bit atomics use a compare-and-swap loop on the containing word.
+- **Staging and caches** (Claude): uploads up to 64 KiB go into the command buffer (`vkCmdUpdateBuffer`). Larger copies reuse a per-context cache of staging buffers, because `vkAllocateMemory` per copy made a staged round trip take 779 µs on the RTX 2080; it now takes 61 µs, against Dawn's 64. SPIR-V is cached on disk by a hash of the source, alongside Vulkan's pipeline cache, since glslang takes about 90 ms per kernel.
+- **`koi_init_default(NULL)`** works for every backend.
+- **Not yet built:** shaders, textures and samplers, `koiv_draw` and `koiv_texture` (next pull request); `koiv_set_command_buffer`; a fallback for arguments beyond 256 bytes of push constants (a launch fails with `KOI_ERROR_LIMIT_EXCEEDED`); feature set 2; memory orders other than relaxed (I23.5).
+
+### Built
+
+- `device/glsl.cpp`, `koicc --koi-backends`, `__KOI_BACKEND_<NAME>__`, ABI 11 (`koi__kernel` gains the backends mask and GLSL code; GLSL items per module).
+- The Vulkan runtime in `koi.h` (`KOI_VULKAN`): `koiv_init`, `koiv_context_create`, `koiv_get_buffer`, `koiv_context_get_device`, `KOI_BACKEND`, memory mapped on unified devices and staged otherwise, host address reservation, printf, arenas, events, async copies, the threads model, `KOI_DUMP_GLSL`, `KOI_VULKAN_VALIDATION`.
+- Tests: the runtime binary and the threads test on Vulkan on the RTX 2080 and lavapipe (`run;vulkan` labels; graphics and texture tests excluded); `tests/errors/vulkan.c` (strict Vulkan, through a `// koi-backends:` line the runner reads); `tests/run/backends.c` (`#ifdef` per backend, 64-bit types, a lenient kernel reported as unsupported, plain pointers in a host-built list). All 114 tests pass on Linux.
+- Investigations I23.1–I23.4, I23.6 and I23.7 in the [plan](plan.md#m23-vulkan-backend).

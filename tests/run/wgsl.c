@@ -109,9 +109,10 @@ __fragment__ koi_f32_4 fs_auto(VsOut in, const float *g) {
   return koi_f32_4_make(g[0], 0, 0, 1);
 }
 
-static int on_host(void) { return koiw_context_get_device(koi_get_context()) == NULL; }
+static int on_host(void) { return koitest_cpu(); }
 
 void test_wgsl_inline(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("koiw_wgsl is WebGPU-only (tests/vulkan checks the error)");
   enum { N = 100 };
   unsigned out[N]; koi_dptr(unsigned) dout;
   Pair p[N]; koi_dptr(Pair) dp;
@@ -130,6 +131,7 @@ void test_wgsl_inline(void) {
 }
 
 void test_wgsl_device_only(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("koiw_wgsl is WebGPU-only (tests/vulkan checks the error)");
   int r = 0; koi_dptr(int) d;
   OK(koi_malloc(&d, sizeof r));
   if (on_host()) {
@@ -144,6 +146,7 @@ void test_wgsl_device_only(void) {
 }
 
 void test_wgsl_pointers(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("koiw_wgsl is WebGPU-only (tests/vulkan checks the error)");
   enum { N = 70, OFF = 64 }; /* out starts at element 64 */
   float in[N], out[N];
   Pair pp[2] = {{0.0f, 0u}, {0.5f, 2u}};
@@ -164,6 +167,7 @@ void test_wgsl_pointers(void) {
 }
 
 void test_wgsl_file(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("koiw_wgsl is WebGPU-only (tests/vulkan checks the error)");
   enum { N = 100 };
   float x[N], y[N];
   int f[64];
@@ -195,6 +199,7 @@ void test_wgsl_file(void) {
 }
 
 void test_wgsl_texture(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("koiw_wgsl is WebGPU-only (tests/vulkan checks the error)");
   if (on_host()) TEST_IGNORE_MESSAGE("no textures on a CPU context");
   koiw_texture t;
   unsigned char img[8 * 8 * 4];
@@ -208,6 +213,7 @@ void test_wgsl_texture(void) {
 }
 
 void test_wgsl_shaders(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("koiw_wgsl is WebGPU-only (tests/vulkan checks the error)");
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
   koi_f32_2 tri[3] = {{-1, -1}, {3, -1}, {-1, 3}};
   float gain = 0.5f;

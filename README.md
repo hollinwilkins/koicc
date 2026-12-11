@@ -2,13 +2,14 @@
 
 # Koi
 
-CUDA-style GPU programming in plain C11, running on WebGPU.
+CUDA-style GPU programming in plain C11, running on WebGPU and Vulkan.
 
 Write device functions, kernels and shaders in ordinary C, mark them with
 `__device__`, `__compute__`, `__vertex__` or `__fragment__`, and build with
 `koicc`, a drop-in replacement for `cc`. Device code is translated to WGSL at compile time and runs through
-[Dawn](https://dawn.googlesource.com/dawn) on Vulkan, Metal or D3D12, and later in
-the browser through WebAssembly.
+[Dawn](https://dawn.googlesource.com/dawn) on Vulkan, Metal or D3D12, and
+in the browser through WebAssembly. On Linux it is also translated to GLSL
+and runs on Vulkan directly, with real pointers.
 
 ```c
 #include <koi.h>
@@ -47,7 +48,8 @@ M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
 (single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
 (command encoders on the thread), M19 (the rename to Koi), M20 (the
-device pointer type), M21 (macOS) and M22 (native WebGPU features).
+device pointer type), M21 (macOS), M22 (native WebGPU features) and M23
+(Vulkan compute; Vulkan graphics is in progress).
 Linux x86_64 and macOS (Apple Silicon) hosts; native and WebAssembly
 targets.
 What works:
@@ -205,7 +207,7 @@ GPU's, or Mesa's lavapipe for CPU-only machines), and about 12 GB of disk
 for LLVM.
 
 ```sh
-tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, emsdk, node webgpu, Unity into ~/.cache/koi-deps
+tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, Vulkan headers, glslang, emsdk, node webgpu, Unity into ~/.cache/koi-deps
 cmake -S . -B build
 cmake --build build -j               # also builds the test binaries
 cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as wasm in node
@@ -279,6 +281,32 @@ define `KOI_IMPLEMENTATION`. It needs C11.
 Your code must also parse with Clang, because the device compiler reads
 every file. GCC-only extensions such as nested functions are not supported.
 
+## Backends
+
+The device pass compiles device code for each selected backend:
+`koicc --koi-backends=webgpu,vulkan,cpu` (the default on Linux; macOS and
+the web have `webgpu,cpu`). `KOI_BACKEND=vulkan`, `webgpu` or `cpu` picks
+the backend `koi_init_default` uses; `koiv_init` and `koiv_context_create`
+make Vulkan contexts directly.
+
+Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
+`__KOI_BACKEND_VULKAN__` or `__KOI_BACKEND_CPU__` (host code and CPU
+kernels). A backend named in `--koi-backends` must translate every kernel,
+or compilation fails. A default backend is lenient: on Vulkan, a kernel it
+can't translate (inline WGSL without an `#ifdef`, say) is left out, and
+launching it, or `koi_kernel_supported`, returns `KOI_ERROR_UNSUPPORTED`
+with the reason and source location.
+
+On Vulkan a device pointer is the allocation's buffer device address, so
+device code can store pointers in memory, compare and subtract them, test
+them for NULL, and use `long long`, `double`, and byte and 16-bit stores; a
+list built by the host is walked by a kernel without arena declarations.
+Kernels are compiled at run time with glslang (linked in); the SPIR-V and
+Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
+device addresses, timeline semaphores, 8/16/64-bit integers and scalar
+block layout is required. Shaders, textures and `koiv_draw` are not
+available on Vulkan yet.
+
 ## WebAssembly
 
 ```sh
@@ -306,6 +334,7 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
+| `KOI_BACKEND` | `webgpu` (default), `vulkan` (Linux) or `cpu`: the backend `koi_init_default` uses |
 | `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe), or `host` (the CPU runtime, `koi_init_host`) |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
 | `KOI_DEBUG=1` | Print the selected adapter and memory tier |
@@ -314,6 +343,9 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
+| `KOI_DUMP_GLSL=<dir>` | Write each kernel's assembled GLSL (Vulkan) to `<dir>` |
+| `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan SPIR-V and pipeline caches |
+| `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init_default` makes |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
 

@@ -59,7 +59,7 @@ __fragment__ koi_f32_4 fs_print(Pos in) {
   return koi_f32_4_make(0, 0, 0, 1);
 }
 
-static int on_host(void) { return koiw_context_get_device(koi_get_context()) == NULL; }
+static int on_host(void) { return koitest_cpu(); }
 
 /* Captured output. */
 static char *out_buf, *err_buf;
@@ -200,6 +200,7 @@ void test_printf_assert(void) {
 }
 
 void test_printf_fragment(void) {
+  if (koitest_vulkan()) TEST_IGNORE_MESSAGE("no shaders on Vulkan yet");
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
   koiw_texture rt;
   OK(koiw_texture_create(&(koiw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));

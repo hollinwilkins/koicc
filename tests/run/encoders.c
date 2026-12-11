@@ -21,7 +21,6 @@ void enc_mul(unsigned *p, unsigned v, int n) {
 enum { N = 256 };
 static unsigned h[N], up[N];
 
-static int on_host(void) { return koiw_context_get_device(koi_get_context()) == NULL; }
 
 /* Several launches with different arguments, uploads and device copies
  * between them: each sees everything recorded before it, and the read at
@@ -182,7 +181,7 @@ void test_encoders_koi_encoder(void) {
     wgpuCommandEncoderCopyBufferToBuffer(enc, sb, so, db, dof, sizeof h);
     CHECK(koiw_get_command_encoder() == enc); /* still pending */
   } else {
-    CHECK(on_host());
+    CHECK(!koitest_webgpu());
     OK(koi_memcpy(d2, d, sizeof h));
   }
   OK(koi_launch(enc_mul, koi_dim3_make(N / 64, 1, 1), d2, 3u, N));

@@ -64,7 +64,7 @@ void test_errors_kernels_and_limits(void) {
 
   /* WGSL the device rejects: KOI_ERROR_INVALID_KERNEL, now and every time. */
   koi__kernel bad = {KOI__ABI_VERSION, "bad", "errors.c", "", "  this is not WGSL;\n",
-                      "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state1};
+                      "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state1, NULL, KOI__BK_WEBGPU};
   launch(&bad, ptrs);
   EXPECT(KOI_ERROR_INVALID_KERNEL, koi__take_launch_result());
   CHECK(strstr(koi_get_error_string(), "WGSL module rejected"));
@@ -73,7 +73,7 @@ void test_errors_kernels_and_limits(void) {
 
   /* A dependency nobody registered. */
   koi__kernel missing = {KOI__ABI_VERSION, "missing", "errors.c", "f_nowhere", "  f_nowhere();\n",
-                          "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state2};
+                          "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state2, NULL, KOI__BK_WEBGPU};
   launch(&missing, ptrs);
   EXPECT(KOI_ERROR_INVALID_KERNEL, koi__take_launch_result());
   CHECK(strstr(koi_get_error_string(), "f_nowhere is not registered"));
@@ -83,7 +83,7 @@ void test_errors_kernels_and_limits(void) {
   koi__kernel small = {KOI__ABI_VERSION, "small", "errors.c", "", "  $b0$[koi_args.o0] = koi_args.x7;\n",
                         "struct CwArgs {\n  o0: u32, x1: u32, x2: u32, x3: u32,\n"
                         "  x4: u32, x5: u32, x6: u32, x7: u32,\n}\n",
-                        "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state3};
+                        "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state3, NULL, KOI__BK_WEBGPU};
   launch(&small, ptrs);
   OK(koi__take_launch_result());
   EXPECT(KOI_ERROR_VALIDATION, koi_device_synchronize());
@@ -98,7 +98,7 @@ void test_errors_kernels_and_limits(void) {
       CHECK(koi_malloc(&ptrs[i], 16) == KOI_SUCCESS);
     }
     koi__kernel wide = {KOI__ABI_VERSION, "wide", "errors.c", "", "", "struct CwArgs {\n  o0: u32,\n}\n",
-                         "", 0, "", 0, {1, 1, 1}, nb, many, 256, 0, &state4};
+                         "", 0, "", 0, {1, 1, 1}, nb, many, 256, 0, &state4, NULL, KOI__BK_WEBGPU};
     launch(&wide, ptrs);
     EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi__take_launch_result());
     CHECK(strstr(koi_get_error_string(), "distinct buffers"));
@@ -109,7 +109,7 @@ void test_errors_kernels_and_limits(void) {
   static const koi__param two[] = {{"a", KOI__PARAM_BUFFER, "u32", 4, 4, 0},
                                     {"b", KOI__PARAM_BUFFER, "f32", 4, 4, 4}};
   koi__kernel mixed = {KOI__ABI_VERSION, "mixed", "errors.c", "", "", "struct CwArgs {\n  o0: u32, o1: u32,\n}\n",
-                        "", 0, "", 0, {1, 1, 1}, 2, two, 16, 0, &state5};
+                        "", 0, "", 0, {1, 1, 1}, 2, two, 16, 0, &state5, NULL, KOI__BK_WEBGPU};
   koi_dptr(void) same[2] = {d, d + 4};
   launch(&mixed, same);
   EXPECT(KOI_ERROR_INVALID_VALUE, koi__take_launch_result());
@@ -149,7 +149,7 @@ void test_errors_device_loss(void) {
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_malloc(&big, 16));
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_memcpy(d, ptrs, 4));
   koi__kernel k = {KOI__ABI_VERSION, "lost", "errors.c", "", "  $b0$[koi_args.o0] = 1u;\n",
-                  "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state6};
+                  "struct CwArgs {\n  o0: u32,\n}\n", "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state6, NULL, KOI__BK_WEBGPU};
   launch(&k, ptrs);
   EXPECT(KOI_ERROR_DEVICE_LOST, koi__take_launch_result());
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_device_synchronize());
