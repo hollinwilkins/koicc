@@ -792,13 +792,13 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 
 | ID | Investigation |
 |---|---|
-| I23.1 | Launch overhead and small-kernel throughput on Vulkan against Dawn |
-| I23.2 | Size added by glslang, and its compile time per kernel |
-| I23.3 | The on-disk pipeline cache's effect on startup |
-| I23.4 | Reserving GPU address ranges in the host's address space on NVIDIA, Mesa and lavapipe |
+| I23.1 | ~~Launch overhead and small-kernel throughput on Vulkan against Dawn.~~ **Done** (`tests/bench/roundtrip.c`, RTX 2080): a queued launch takes 0.8 µs on Vulkan against 2.7 µs through Dawn, a launch including completion 4.4 µs against 6.5, and a 4 KiB upload, launch and read back 61 µs against 64. On lavapipe: 0.2 µs against 7.7 queued, and about 50 µs either way including completion. |
+| I23.2 | ~~Size added by glslang, and its compile time per kernel.~~ **Done:** glslang is in every Linux program's runtime: about 2 MB of code by its symbols, in binaries of 20 MB of code that are mostly Dawn. Compiling a small kernel takes about 90 ms, the first launch on the RTX 2080 97 ms against 10–20 ms through Dawn. Koi caches the SPIR-V on disk, after which a first launch takes 7 ms. |
+| I23.3 | ~~The on-disk pipeline cache's effect on startup.~~ **Done:** small next to glslang: about 1 ms of a first launch on the RTX 2080, none on lavapipe, which compiles through LLVM on every run (110 ms). |
+| I23.4 | ~~Reserving GPU address ranges in the host's address space on NVIDIA, Mesa and lavapipe.~~ **Done:** on the RTX 2080 every allocation's range was free and is reserved with `MAP_FIXED_NOREPLACE`; on lavapipe the device address is the driver's own host mapping, so it is reserved already. Other Mesa drivers are untested (no such GPU here). |
 | I23.5 | C11 memory orders other than relaxed under the Vulkan memory model |
-| I23.6 | Loading `libvulkan` at run time against linking it |
-| I23.7 | The CPU backend's macro, given that the host pass compiles both host code and CPU kernels |
+| I23.6 | ~~Loading `libvulkan` at run time against linking it.~~ **Done:** loaded with `dlopen`, so programs start on machines without a Vulkan loader and fail only when a Vulkan context is asked for (`KOI_ERROR_NO_DEVICE`). |
+| I23.7 | ~~The CPU backend's macro, given that the host pass compiles both host code and CPU kernels.~~ **Done:** `__KOI_BACKEND_CPU__` is defined in the host compile, so host code sees it too. The device pass sees the first GPU backend's macro. |
 
 ### M24: Metal backend
 

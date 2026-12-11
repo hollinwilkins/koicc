@@ -4197,7 +4197,12 @@ static koi_result koi__init_default(koi_context **out) {
   const char *be = getenv("KOI_BACKEND");
   if (be && *be && strcasecmp(be, "webgpu")) {
 #ifdef KOI_VULKAN
-    if (!strcasecmp(be, "vulkan")) return koiv_init(out);
+    if (!strcasecmp(be, "vulkan")) { /* (out may be NULL here: the context is made current) */
+      koi_context *c;
+      koi_result r = koiv_init(&c);
+      if (r == KOI_SUCCESS && out) *out = c;
+      return r;
+    }
 #endif
     if (!strcasecmp(be, "cpu")) return koi_init_host(out);
     return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu%s or cpu", be,
@@ -11113,7 +11118,7 @@ koi_result koi_get_last_error(void) {
   X(vkAllocateCommandBuffers) X(vkFreeCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer)                    \
   X(vkResetCommandBuffer) X(vkQueueSubmit) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkWaitSemaphores)              \
   X(vkGetSemaphoreCounterValue) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline)     \
-  X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCreateShaderModule) X(vkDestroyShaderModule)                              \
+  X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCmdUpdateBuffer) X(vkCreateShaderModule) X(vkDestroyShaderModule)                              \
   X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateComputePipelines) X(vkDestroyPipeline)                \
   X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData)
 
@@ -11185,6 +11190,8 @@ struct koiv__ctx {
   size_t nallocs, cap_allocs;
   koiv__buf print;
   koiv__buf null_page; /* lavapipe: what NULL loads read instead (see koiv__prelude_head) */
+  struct koiv__stage { koiv__buf b; uint32_t mt; uint64_t value; } stages[8]; /* staging, reused */
+  int nstages;
   VkPipelineCache cache;
   char cache_path[512];
   size_t cache_loaded; /* bytes read from disk */
@@ -11428,6 +11435,41 @@ static koiv__buf *koiv__lookup(struct koiv__ctx *v, const void *p, size_t *offse
   return x;
 }
 
+/* A staging buffer of at least n bytes in memory type mt that no pending
+ * work uses, from the context's cache (vkAllocateMemory is slow); give it
+ * back with koiv__stage_done once the copy using it is recorded. NULL with
+ * the error set. */
+static struct koiv__stage *koiv__stage(struct koiv__ctx *v, size_t n, uint32_t mt, koi_result *r) {
+  uint64_t done = koiv__completed(v);
+  struct koiv__stage *best = NULL, *idle = NULL;
+  for (int i = 0; i < v->nstages; ++i) {
+    struct koiv__stage *s = &v->stages[i];
+    if (s->value > done) continue;
+    if (s->mt == mt && s->b.size >= n && (!best || s->b.size < best->b.size)) best = s;
+    if (!idle || s->b.size < idle->b.size) idle = s;
+  }
+  if (best) return best;
+  struct koiv__stage *s = v->nstages < (int)(sizeof v->stages / sizeof *v->stages) ? &v->stages[v->nstages] : idle;
+  if (!s) return NULL; /* all busy: the caller makes a one-off buffer */
+  if (s->b.buf) {
+    v->f.vkDestroyBuffer(v->dev, s->b.buf, NULL);
+    v->f.vkFreeMemory(v->dev, s->b.mem, NULL);
+  } else
+    v->nstages++;
+  memset(s, 0, sizeof *s);
+  size_t size = 65536;
+  while (size < n) size *= 2;
+  if ((*r = koiv__buffer(v, size, mt, 0, &s->b)) != KOI_SUCCESS) {
+    *s = v->stages[--v->nstages];
+    memset(&v->stages[v->nstages], 0, sizeof *s);
+    return NULL;
+  }
+  s->mt = mt;
+  return s;
+}
+
+static void koiv__stage_done(struct koiv__ctx *v, struct koiv__stage *s) { s->value = v->submitted + (v->cb ? 1 : 0); }
+
 static koi_result koiv__malloc(koi_context *c, void **dptr, size_t size) {
   struct koiv__ctx *v = c->vk;
   if (size > v->props.limits.maxStorageBufferRange && size > ((size_t)1 << 32) - 4)
@@ -11502,18 +11544,23 @@ static koi_result koiv__write(koi_context *c, koiv__buf *a, size_t off, const vo
     memcpy(a->map + off, src, n);
     return KOI_SUCCESS;
   }
-  koiv__buf s;
-  if ((r = koiv__buffer(v, n, v->mt_upload, 0, &s)) != KOI_SUCCESS) return r;
-  memcpy(s.map, src, n);
   VkCommandBuffer cb;
-  if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) {
-    v->f.vkDestroyBuffer(v->dev, s.buf, NULL);
-    v->f.vkFreeMemory(v->dev, s.mem, NULL);
-    return r;
+  if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  if (n <= 65536 && n % 4 == 0 && off % 4 == 0) { /* inline in the command buffer */
+    v->f.vkCmdUpdateBuffer(cb, a->buf, off, n, src);
+    return KOI_SUCCESS;
   }
+  r = KOI_SUCCESS;
+  struct koiv__stage *st = koiv__stage(v, n, v->mt_upload, &r);
+  if (r != KOI_SUCCESS) return r;
+  koiv__buf s;
+  if (st) s = st->b;
+  else if ((r = koiv__buffer(v, n, v->mt_upload, 0, &s)) != KOI_SUCCESS) return r;
+  memcpy(s.map, src, n);
   VkBufferCopy rg = {0, off, n};
   v->f.vkCmdCopyBuffer(cb, s.buf, a->buf, 1, &rg);
-  koiv__discard(v, s.buf, s.mem, 0, 0);
+  if (st) koiv__stage_done(v, st);
+  else koiv__discard(v, s.buf, s.mem, 0, 0);
   return KOI_SUCCESS;
 }
 
@@ -11526,17 +11573,24 @@ static koi_result koiv__read(koi_context *c, koiv__buf *a, size_t off, void *dst
     memcpy(dst, a->map + off, n);
     return KOI_SUCCESS;
   }
+  r = KOI_SUCCESS;
+  struct koiv__stage *st = koiv__stage(v, n, v->mt_readback, &r);
+  if (r != KOI_SUCCESS) return r;
   koiv__buf s;
-  if ((r = koiv__buffer(v, n, v->mt_readback, 0, &s)) != KOI_SUCCESS) return r;
+  if (st) s = st->b;
+  else if ((r = koiv__buffer(v, n, v->mt_readback, 0, &s)) != KOI_SUCCESS) return r;
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
     VkBufferCopy rg = {off, 0, n};
     v->f.vkCmdCopyBuffer(cb, a->buf, s.buf, 1, &rg);
+    if (st) koiv__stage_done(v, st);
     r = koiv__idle(c);
   }
   if (r == KOI_SUCCESS) memcpy(dst, s.map, n);
-  v->f.vkDestroyBuffer(v->dev, s.buf, NULL);
-  v->f.vkFreeMemory(v->dev, s.mem, NULL);
+  if (!st) {
+    v->f.vkDestroyBuffer(v->dev, s.buf, NULL);
+    v->f.vkFreeMemory(v->dev, s.mem, NULL);
+  }
   return r;
 }
 
@@ -11999,6 +12053,47 @@ done:
   return out;
 }
 
+static int koiv__cache_dir(char *dir, size_t size);
+
+/* SPIR-V for src: from the on-disk cache, named by the source's hash, or
+ * compiled and saved there (glslang takes about 0.1 s per kernel). */
+static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwords) {
+  char dir[400], path[480];
+  uint64_t h = 0xcbf29ce484222325ull; /* FNV-1a */
+  for (const char *p = "glslang-16.7/koi-abi-11/"; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
+  for (const char *p = src; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
+  int cached = koiv__cache_dir(dir, sizeof dir);
+  if (cached) {
+    snprintf(path, sizeof path, "%s/spirv-%016llx.spv", dir, (unsigned long long)h);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+      fseek(f, 0, SEEK_END);
+      long len = ftell(f);
+      fseek(f, 0, SEEK_SET);
+      uint32_t *w = len >= 20 && len % 4 == 0 ? malloc((size_t)len) : NULL;
+      int ok = w && fread(w, 1, (size_t)len, f) == (size_t)len && w[0] == 0x07230203u;
+      fclose(f);
+      if (ok) {
+        *nwords = (size_t)len / 4;
+        return w;
+      }
+      free(w);
+    }
+  }
+  uint32_t *spv = koiv__compile(k, src, nwords);
+  if (spv && cached) {
+    char tmp[520];
+    snprintf(tmp, sizeof tmp, "%s.%d.%lx", path, (int)getpid(), (unsigned long)(uintptr_t)spv);
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+      int ok = fwrite(spv, 4, *nwords, f) == *nwords;
+      if (fclose(f) == 0 && ok) rename(tmp, path);
+      else remove(tmp);
+    }
+  }
+  return spv;
+}
+
 static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_result *r) {
   struct koiv__ctx *v = c->vk;
   for (koiv__pipe *p = v->pipes; p; p = p->next)
@@ -12041,7 +12136,7 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
   }
   koiv__dump(k, b.s);
   size_t nwords = 0;
-  uint32_t *spv = koiv__compile(k, b.s, &nwords);
+  uint32_t *spv = koiv__spirv(k, b.s, &nwords);
   free(b.s);
   if (!spv) {
     *r = KOI_ERROR_INVALID_KERNEL;
@@ -12240,14 +12335,21 @@ static koi_result koiv__event_query(koi_context *c, koi_event *e) {
 
 /* ---- the pipeline cache on disk */
 
-static void koiv__cache_path(struct koiv__ctx *v) {
+/* Koi's cache directory, made if missing; 0 if there is none (or
+ * KOI_NO_PIPELINE_CACHE is set). */
+static int koiv__cache_dir(char *dir, size_t size) {
   const char *x = getenv("XDG_CACHE_HOME"), *h = getenv("HOME");
-  char dir[400];
-  if (getenv("KOI_NO_PIPELINE_CACHE")) return;
-  if (x && *x) snprintf(dir, sizeof dir, "%s/koi", x);
-  else if (h && *h) snprintf(dir, sizeof dir, "%s/.cache/koi", h);
-  else return;
+  if (getenv("KOI_NO_PIPELINE_CACHE")) return 0;
+  if (x && *x) snprintf(dir, size, "%s/koi", x);
+  else if (h && *h) snprintf(dir, size, "%s/.cache/koi", h);
+  else return 0;
   mkdir(dir, 0755);
+  return 1;
+}
+
+static void koiv__cache_path(struct koiv__ctx *v) {
+  char dir[400];
+  if (!koiv__cache_dir(dir, sizeof dir)) return;
   snprintf(v->cache_path, sizeof v->cache_path, "%s/vulkan-%04x-%04x-%08x.bin", dir, v->props.vendorID,
            v->props.deviceID, v->props.driverVersion);
 }
@@ -12313,6 +12415,10 @@ static void koiv__destroy(koi_context *c) {
       if (v->allocs[i].reserved) munmap((void *)(uintptr_t)v->allocs[i].addr, v->allocs[i].reserved);
     }
     koiv__free_print(v);
+    for (int i = 0; i < v->nstages; ++i) {
+      v->f.vkDestroyBuffer(v->dev, v->stages[i].b.buf, NULL);
+      v->f.vkFreeMemory(v->dev, v->stages[i].b.mem, NULL);
+    }
     if (v->null_page.buf) {
       v->f.vkDestroyBuffer(v->dev, v->null_page.buf, NULL);
       v->f.vkFreeMemory(v->dev, v->null_page.mem, NULL);
