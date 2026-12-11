@@ -172,7 +172,7 @@ Answered by the user on 2026-12-10.
 | ID | Question | Decision |
 |---|---|---|
 | R25-Q1 | Context model | One combined context: the "OpenGL ES 2.0" context is the CPU runtime for compute plus OpenGL ES 2.0 for graphics (User) |
-| R25-Q2 | Shader scope | Strict GLSL ES 1.00 translation; shaders that need more fail with the reason (Claude → User) |
+| R25-Q2 | Shader scope | Strict GLSL ES 1.00 translation. When compiling for GLES 2.0, a shader that needs more is a compile error, and `#ifdef` gives it a GLES 2.0 version ([R23-Q1](r23-vulkan.md#decisions)) (Claude → User) |
 | R25-Q4 | Drawing into the window's framebuffer | In scope (Claude → User) |
 | R25-Q5 | Platforms | All of them: Linux (system EGL), the web (WebGL 1), and macOS with ANGLE shipped by Koi (User) |
 
