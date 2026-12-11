@@ -85,7 +85,7 @@ def esc(t):
 
 
 # ---------------------------------------------------------------- 1. phases
-s = Svg(980, 750)
+s = Svg(980, 870)
 ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "wasm parity"),
       ("m4", "M4", "Device language"), ("m5", "M5", "Pointers, bytes,", "atomics"),
       ("m6", "M6", "Math library"), ("m7", "M7", "Graphics"), ("m8", "M8", "Browser validation"),
@@ -94,7 +94,10 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m15", "M15", "SIMD vectors"), ("m16", "M16", "Single header"),
       ("m17", "M17", "Raw WebGPU", "textures"), ("m18", "M18", "Thread encoders"),
       ("m19", "M19", "Rename to Koi"), ("m20", "M20", "Device pointer", "type"),
-      ("m21", "M21", "macOS"), ("m22", "M22", "Release + docs")]
+      ("m21", "M21", "macOS"), ("m22", "M22", "Native WebGPU", "features"),
+      ("m23", "M23", "Vulkan backend"), ("m24", "M24", "Metal backend"),
+      ("m25", "M25", "OpenGL ES 2.0", "backend"), ("m26", "M26", "Unified API"),
+      ("m27", "M27", "Release + docs")]
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
     x = 30 + col * 240

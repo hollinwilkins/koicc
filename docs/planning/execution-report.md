@@ -858,3 +858,18 @@ The full scope is in the [plan](plan.md#m21-macos).
 - macOS arm64: `tools/fetch-deps.sh` picks LLVM, Dawn and CMake per system; `koi-device` links with `ld64.lld`; `koi-plugin.dylib`; `koicc` ports (executable path, SDK for the device pass, `-map`, frameworks, emsdk's Python); workgroup memory in a Mach-O thread-local section; Apple's `assert` and `__sincosf` in the device pass; a libc++ fix in the emitter.
 - minicoro fibers on Linux and macOS (`tools/gen-minicoro.py`, region `minicoro` in `koi.h`), replacing ucontext.
 - On the MacBook (M2, macOS 26.7, Xcode 26.3) all 63 registered tests pass: native on Metal, the CPU runtime, wasm in node, errors, driver, link checks, NEON and wasm SIMD. On Linux all 91 pass, including both browsers.
+
+## M22–M26 planning
+
+Four milestones are added before the release, and a fifth for a unified API, so the release moves to M27 (User). Research documents are numbered by milestone (User): [R22](../research/r22-webgpu-native-features.md) to [R26](../research/r26-unified-api.md). The full scope is in the [plan](plan.md#m22-native-webgpu-features).
+
+### Decisions
+
+- **Native WebGPU features first** (User): zero-copy memory and subgroups through Dawn, measured on the RTX 2080, lavapipe and the M2 (R22). The memory features need Dawn's `allow_unsafe_apis` toggle (Claude → User).
+- **Host access is one API whether or not a copy is needed** (User), as an acquire and release pair (Claude → User), with a new `KOI_ERROR_BUFFER_TOO_SMALL` (User).
+- **Subgroups are a runtime error where missing**, not a compile-time requirement (User).
+- **Vulkan through GLSL** (User: "If SPIR-V is not an easy path, make Vulkan work like WebGPU and Metal, and emit GLSL"). LLVM 21's Vulkan SPIR-V target produced invalid modules from plain C and dropped a pointer index (R23). Real pointers through buffer device addresses were verified on both Linux devices.
+- **Metal through MSL** (User), with real pointers and unified memory verified on the M2 (R24), and the runtime's Metal part in Objective-C (Claude → User). A macOS runner on the MacBook runs only for PRs labeled `metal` (User).
+- **OpenGL ES 2.0 for graphics, with compute on the CPU** (User), because Koi's graphics API is much easier to use; one combined context (User); all platforms, shipping ANGLE on macOS (User); indexed shader pointers as float data textures (User).
+- **Backends are chosen at compile time** (User): the device pass compiles for the selected backends, defaulting to every backend the platform supports (Claude → User), and code differs per backend with `#ifdef` (User). Launching on a backend the program wasn't compiled for is `KOI_ERROR_UNSUPPORTED` (Claude → User), with helpers to check first (User).
+- **Backend-specific APIs first, a unified API later** (User): prefixes `koiw_`, `koiv_`, `koim_` and `koigles20_` (User), with today's WebGPU-specific names renamed in M22 (Claude → User). The unified API will use Koi's own descriptors (User).
