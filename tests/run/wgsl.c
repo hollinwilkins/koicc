@@ -1,6 +1,6 @@
-/* Inline WGSL (M14): koi_wgsl statements in kernels, device functions and
+/* Inline WGSL (M14): koiw_wgsl statements in kernels, device functions and
  * shaders, pointers indexed from inline WGSL, and .wgsl file bodies
- * (tests/run/wgsl/) with parameters bound by koi_binding. On a CPU context the
+ * (tests/run/wgsl/) with parameters bound by koiw_binding. On a CPU context the
  * C alternatives run, and kernels whose body is only WGSL report
  * KOI_ERROR_UNSUPPORTED. */
 #include "koitest.h"
@@ -15,7 +15,7 @@ typedef struct {
 __device__ static unsigned bits(unsigned x) {
   unsigned r = 0;
 #ifdef __KOI_DEVICE__
-  koi_wgsl("$r = countOneBits($x); // $$ is a literal dollar");
+  koiw_wgsl("$r = countOneBits($x); // $$ is a literal dollar");
 #else
   r = (unsigned)__builtin_popcount(x);
 #endif
@@ -31,7 +31,7 @@ void k_inline(unsigned *out, Pair *pairs, unsigned n) {
   if (i >= n) return;
   Pair p = {0.0f, 0u};
 #ifdef __KOI_DEVICE__
-  koi_wgsl("let q = $Pair($twice(f32($i)),\n"
+  koiw_wgsl("let q = $Pair($twice(f32($i)),\n"
           "               $koi_global_id.x * 3u);\n"
           "$p = q;");
 #else
@@ -46,7 +46,7 @@ void k_inline(unsigned *out, Pair *pairs, unsigned n) {
 __compute__ koi_workgroup_size(1, 1, 1)
 void k_device_only(int *out) {
   int v = 0;
-  koi_wgsl("$v = 41 + 1;");
+  koiw_wgsl("$v = 41 + 1;");
   out[0] = v;
 }
 
@@ -56,19 +56,19 @@ void k_ptr(const float *in, float *out, float scale, const Pair *pp, unsigned n)
   unsigned i = koi_global_id.x;
   if (i >= n) return;
 #ifdef __KOI_DEVICE__
-  koi_wgsl("$out[$i] = $in[$i] * $scale + $pp[1].a + f32($pp[1].b); // C field names");
+  koiw_wgsl("$out[$i] = $in[$i] * $scale + $pp[1].a + f32($pp[1].b); // C field names");
 #else
   out[i] = in[i] * scale + pp[1].a + (float)pp[1].b;
 #endif
 }
 
 /* .wgsl file bodies: without a C body, and with one for CPU contexts. */
-koi_wgsl_file("wgsl/saxpy.wgsl") __compute__ koi_workgroup_size(64, 1, 1)
-void k_file(koi_binding(0, 0) const float *x, koi_binding(0, 1) float *y, koi_binding(0, 2) float a,
-            koi_binding(0, 3) unsigned n);
+koiw_wgsl_file("wgsl/saxpy.wgsl") __compute__ koi_workgroup_size(64, 1, 1)
+void k_file(koiw_binding(0, 0) const float *x, koiw_binding(0, 1) float *y, koiw_binding(0, 2) float a,
+            koiw_binding(0, 3) unsigned n);
 
-koi_wgsl_file("wgsl/fill.wgsl") __compute__ koi_workgroup_size(64, 1, 1)
-void k_fill(koi_binding(1, 0) int *out, koi_binding(1, 1) int v) {
+koiw_wgsl_file("wgsl/fill.wgsl") __compute__ koi_workgroup_size(64, 1, 1)
+void k_fill(koiw_binding(1, 0) int *out, koiw_binding(1, 1) int v) {
   out[koi_global_id.x] = v; /* CPU contexts */
 }
 
@@ -77,7 +77,7 @@ __compute__ koi_workgroup_size(8, 8, 1)
 void k_tex(float v, __texture_format__(rgba8unorm) koi_storage_texture2d out) {
   koi_u32_3 g = koi_global_id;
   (void)g, (void)v; /* used only in WGSL */
-  koi_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
+  koiw_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
 }
 
 /* Shaders: a vertex shader from a file, bound in group 0, and a C fragment
@@ -87,19 +87,19 @@ typedef struct {
   koi_f32_2 uv;
 } VsOut;
 
-koi_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(koi_binding(0, 0) const koi_f32_2 *corners);
+koiw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_file(koiw_binding(0, 0) const koi_f32_2 *corners);
 
 __fragment__ koi_f32_4 fs_inline(VsOut in, koi_f32_4 tint, const float *gain) {
   koi_f32_4 c = tint;
   (void)gain;
-  koi_wgsl("$c = vec4<f32>($c.xyz * $gain[0], $c.w);");
+  koiw_wgsl("$c = vec4<f32>($c.xyz * $gain[0], $c.w);");
   (void)in;
   return c;
 }
 
 /* The same file bound in group 2, which a runtime-bound fragment shader also
  * uses. */
-koi_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_g2(koi_binding(2, 0) const koi_f32_2 *corners);
+koiw_wgsl_file("wgsl/quad.wgsl") __vertex__ VsOut vs_g2(koiw_binding(2, 0) const koi_f32_2 *corners);
 __fragment__ koi_f32_4 fs_plain(VsOut in) {
   (void)in;
   return koi_f32_4_make(0, 1, 0, 1);
@@ -109,7 +109,7 @@ __fragment__ koi_f32_4 fs_auto(VsOut in, const float *g) {
   return koi_f32_4_make(g[0], 0, 0, 1);
 }
 
-static int on_host(void) { return koi_context_get_device(koi_get_context()) == NULL; }
+static int on_host(void) { return koiw_context_get_device(koi_get_context()) == NULL; }
 
 void test_wgsl_inline(void) {
   enum { N = 100 };
@@ -134,7 +134,7 @@ void test_wgsl_device_only(void) {
   OK(koi_malloc(&d, sizeof r));
   if (on_host()) {
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
-    CHECK(strstr(koi_get_error_string(), "koi_wgsl at") && strstr(koi_get_error_string(), "wgsl.c:"));
+    CHECK(strstr(koi_get_error_string(), "koiw_wgsl at") && strstr(koi_get_error_string(), "wgsl.c:"));
   } else {
     OK(koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
     OK(koi_memcpy(&r, d, sizeof r));
@@ -183,7 +183,7 @@ void test_wgsl_file(void) {
     OK(koi_memcpy(y, dy, sizeof y));
     /* A bound pointer must be aligned to minStorageBufferOffsetAlignment. */
     EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(k_file, koi_dim3_make(1, 1, 1), dx + 1, dy, 1.0f, 1u));
-    CHECK(strstr(koi_get_error_string(), "'x' has koi_binding"));
+    CHECK(strstr(koi_get_error_string(), "'x' has koiw_binding"));
     for (int i = 0; i < N; ++i) TEST_ASSERT_EQUAL_FLOAT(2.0f * (float)i + 1.0f, y[i]);
   }
   OK(koi_launch(k_fill, koi_dim3_make(1, 1, 1), df, 21));
@@ -196,15 +196,15 @@ void test_wgsl_file(void) {
 
 void test_wgsl_texture(void) {
   if (on_host()) TEST_IGNORE_MESSAGE("no textures on a CPU context");
-  koi_texture t;
+  koiw_texture t;
   unsigned char img[8 * 8 * 4];
-  OK(koi_texture_create(&(koi_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
+  OK(koiw_texture_create(&(koiw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &t));
   OK(koi_launch(k_tex, koi_dim3_make(1, 1, 1), 1.0f, t.view));
-  OK(koi_texture_read(img, t, NULL, 0, 0));
+  OK(koiw_texture_read(img, t, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(255, img[0]);
   TEST_ASSERT_EQUAL_UINT8(0, img[1]);
   TEST_ASSERT_EQUAL_UINT8(255, img[(7 * 8 + 7) * 4 + 1]);
-  OK(koi_texture_destroy(t));
+  OK(koiw_texture_destroy(t));
 }
 
 void test_wgsl_shaders(void) {
@@ -217,13 +217,13 @@ void test_wgsl_shaders(void) {
   OK(koi_malloc(&dgain, sizeof gain));
   OK(koi_memcpy(dtri, tri, sizeof tri));
   OK(koi_memcpy(dgain, &gain, sizeof gain));
-  koi_texture rt;
+  koiw_texture rt;
   unsigned char img[8 * 8 * 4];
-  OK(koi_texture_create(&(koi_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_file, fs_inline, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri),
+  OK(koiw_texture_create(&(koiw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_file, fs_inline, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri),
              (koi_f32_4_make(1.0f, 0.5f, 0.25f, 1.0f), dgain)));
-  OK(koi_texture_read(img, rt, NULL, 0, 0));
+  OK(koiw_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_UINT8_WITHIN(1, 128, img[0]);
   TEST_ASSERT_UINT8_WITHIN(1, 64, img[1]);
   TEST_ASSERT_UINT8_WITHIN(1, 32, img[2]);
@@ -231,14 +231,14 @@ void test_wgsl_shaders(void) {
 
   /* A shader bound in group 2: fine with a fragment shader binding nothing,
    * rejected with one whose buffers the runtime binds in group 2. */
-  OK(koi_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vs_g2, fs_plain, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), ()));
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_draw(vs_g2, fs_auto, koi_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (dgain)));
+  OK(koiw_texture_clear(rt.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vs_g2, fs_plain, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), ()));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_draw(vs_g2, fs_auto, koiw_draw_config(.color = {{.view = rt.view}}, .vertex_count = 3), (dtri), (dgain)));
   CHECK(strstr(koi_get_error_string(), "both use bind group 2"));
-  OK(koi_texture_read(img, rt, NULL, 0, 0));
+  OK(koiw_texture_read(img, rt, NULL, 0, 0));
   TEST_ASSERT_EQUAL_UINT8(0, img[0]);
   TEST_ASSERT_EQUAL_UINT8(255, img[1]);
-  OK(koi_texture_destroy(rt));
+  OK(koiw_texture_destroy(rt));
   OK(koi_free(dtri));
   OK(koi_free(dgain));
 }

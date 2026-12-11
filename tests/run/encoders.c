@@ -1,7 +1,7 @@
 /* The thread's pending command encoder: launches, uploads and device copies
  * recorded in order and submitted by the calls that need their results (or
- * koi_submit); the program's encoder (koi_set_command_encoder) and Koi's
- * (koi_get_command_encoder); koi_get_buffer. On a CPU context the work runs
+ * koi_submit); the program's encoder (koiw_set_command_encoder) and Koi's
+ * (koiw_get_command_encoder); koiw_get_buffer. On a CPU context the work runs
  * at once, with the same results. */
 #include "koitest.h"
 #include <string.h>
@@ -21,7 +21,7 @@ void enc_mul(unsigned *p, unsigned v, int n) {
 enum { N = 256 };
 static unsigned h[N], up[N];
 
-static int on_host(void) { return koi_context_get_device(koi_get_context()) == NULL; }
+static int on_host(void) { return koiw_context_get_device(koi_get_context()) == NULL; }
 
 /* Several launches with different arguments, uploads and device copies
  * between them: each sees everything recorded before it, and the read at
@@ -107,7 +107,7 @@ void test_encoders_limits(void) {
 
 /* The program's encoder: Koi records into it and never submits it, so
  * koi_submit and the calls that need submitted work are errors while it is
- * current. koi_get_buffer gives the program's own commands the WebGPU
+ * current. koiw_get_buffer gives the program's own commands the WebGPU
  * buffer of a device pointer. */
 void test_encoders_program(void) {
   koi_dptr(unsigned) d, d2;
@@ -117,21 +117,21 @@ void test_encoders_program(void) {
   for (int i = 0; i < N; ++i) up[i] = (unsigned)i;
   OK(koi_memcpy(d, up, sizeof up));
   OK(koi_memset(d2, 0, sizeof h));
-  WGPUDevice dev = koi_context_get_device(koi_get_context());
+  WGPUDevice dev = koiw_context_get_device(koi_get_context());
   if (!dev) { /* CPU context */
     WGPUBuffer b;
     uint64_t off;
-    EXPECT(KOI_ERROR_UNSUPPORTED, koi_get_buffer(d, &b, &off));
-    EXPECT(KOI_ERROR_UNSUPPORTED, koi_set_command_encoder((WGPUCommandEncoder)1));
-    CHECK(koi_get_command_encoder() == NULL);
+    EXPECT(KOI_ERROR_UNSUPPORTED, koiw_get_buffer(d, &b, &off));
+    EXPECT(KOI_ERROR_UNSUPPORTED, koiw_set_command_encoder((WGPUCommandEncoder)1));
+    CHECK(koiw_get_command_encoder() == NULL);
     OK(koi_free(d));
     OK(koi_free(d2));
     return;
   }
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev, NULL);
-  OK(koi_set_command_encoder(enc)); /* submits the pending upload first */
-  CHECK(koi_get_command_encoder() == enc);
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_set_command_encoder(enc));
+  OK(koiw_set_command_encoder(enc)); /* submits the pending upload first */
+  CHECK(koiw_get_command_encoder() == enc);
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_set_command_encoder(enc));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_submit());
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_memcpy(h, d, sizeof h));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_memcpy_async(h, d, sizeof h, &e));
@@ -141,14 +141,14 @@ void test_encoders_program(void) {
   OK(koi_launch(enc_add, koi_dim3_make(N / 64, 1, 1), d, 10u, N)); /* i + 10 */
   WGPUBuffer sb, db;
   uint64_t so, dof;
-  OK(koi_get_buffer(d + 8, &sb, &so));
-  OK(koi_get_buffer(d2, &db, &dof));
+  OK(koiw_get_buffer(d + 8, &sb, &so));
+  OK(koiw_get_buffer(d2, &db, &dof));
   CHECK(so == 32);
   CHECK(dof == 0);
   wgpuCommandEncoderCopyBufferToBuffer(enc, sb, so, db, dof, 16 * sizeof(unsigned));
   OK(koi_launch(enc_mul, koi_dim3_make(N / 64, 1, 1), d2, 2u, N));
-  OK(koi_set_command_encoder(NULL));
-  CHECK(koi_get_command_encoder() != enc);
+  OK(koiw_set_command_encoder(NULL));
+  CHECK(koiw_get_command_encoder() != enc);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
   wgpuQueueSubmit(wgpuDeviceGetQueue(dev), 1, &cb);
   wgpuCommandBufferRelease(cb);
@@ -158,7 +158,7 @@ void test_encoders_program(void) {
   for (int i = 16; i < N; ++i) TEST_ASSERT_EQUAL_UINT(0u, h[i]);
   WGPUBuffer b;
   uint64_t off;
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_get_buffer(h, &b, &off));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_get_buffer(h, &b, &off));
   OK(koi_free(d));
   OK(koi_free(d2));
 }
@@ -173,14 +173,14 @@ void test_encoders_koi_encoder(void) {
   OK(koi_memcpy(d, up, sizeof up));
   OK(koi_memset(d2, 0, sizeof h));
   OK(koi_launch(enc_add, koi_dim3_make(N / 64, 1, 1), d, 1u, N));
-  WGPUCommandEncoder enc = koi_get_command_encoder();
+  WGPUCommandEncoder enc = koiw_get_command_encoder();
   if (enc) {
     WGPUBuffer sb, db;
     uint64_t so, dof;
-    OK(koi_get_buffer(d, &sb, &so));
-    OK(koi_get_buffer(d2, &db, &dof));
+    OK(koiw_get_buffer(d, &sb, &so));
+    OK(koiw_get_buffer(d2, &db, &dof));
     wgpuCommandEncoderCopyBufferToBuffer(enc, sb, so, db, dof, sizeof h);
-    CHECK(koi_get_command_encoder() == enc); /* still pending */
+    CHECK(koiw_get_command_encoder() == enc); /* still pending */
   } else {
     CHECK(on_host());
     OK(koi_memcpy(d2, d, sizeof h));

@@ -81,7 +81,7 @@ const char *stageName(unsigned S) {
 // (koi_texture_type, koi_storage_texture_type, koi_sampler_type; see declHandle).
 // Dim is a WGPUTextureViewDimension.
 struct HandleInfo {
-  unsigned Kind; // PTexture, PStorageTexture, PSampler; 0: a type that needs an attribute (or the koi_texture struct)
+  unsigned Kind; // PTexture, PStorageTexture, PSampler; 0: a type that needs an attribute (or the koiw_texture struct)
   std::string Wgsl; // sampled: full type; storage: the stem (texture_storage_2d)
   unsigned Dim = 0, Sample = 0, Flags = 0;
   char Chan = 'f'; // storage: channel type of the texel format (f, i, u)
@@ -124,7 +124,7 @@ const std::map<std::string, HandleInfo> &handleMap() {
     R["koi_sampler_nonfiltering"] = {PSampler, "sampler", 0, 0, PFNonFiltering};
     R[RawTexture] = {0, RawTexture, 0, 0, 0};             // needs koi_texture_type or koi_storage_texture_type
     R[RawSampler] = {PSampler, "sampler", 0, 0, 0};       // filtering unless koi_sampler_type says otherwise
-    R["koi_texture"] = {0, "koi_texture", 0, 0, 0};         // the high-level struct: pass its .view
+    R["koiw_texture"] = {0, "koiw_texture", 0, 0, 0};         // the high-level struct: pass its .view
     return R;
   }();
   return M;
@@ -2509,11 +2509,11 @@ public:
       return "0i";
     }
     if (K == KVertex || K == KFragment) {
-      err(L, "shaders cannot be called; draw them with koi_draw");
+      err(L, "shaders cannot be called; draw them with koiw_draw");
       return "0i";
     }
     if (FD->getName() == "__koi_wgsl") {
-      err(L, "koi_wgsl is a statement");
+      err(L, "koiw_wgsl is a statement");
       return "0i";
     }
     if (FD->getName() == "printf" || FD->getName() == "__assert_fail" || FD->getName() == "__assert_rtn") {
@@ -3127,9 +3127,9 @@ public:
     }
   }
 
-  // ---- inline WGSL (koi_wgsl statements and koi_wgsl_file bodies)
+  // ---- inline WGSL (koiw_wgsl statements and koiw_wgsl_file bodies)
   std::map<std::string, const VarDecl *> CurLocals; // parameters and locals seen so far, by name ($name)
-  std::map<const VarDecl *, std::string> BoundNames; // parameters with koi_binding: b_x, u_x or h_x
+  std::map<const VarDecl *, std::string> BoundNames; // parameters with koiw_binding: b_x, u_x or h_x
   std::vector<std::string> IncludeDirs;              // -I directories, where .wgsl files are found
 
   // The WGSL meaning of $N.
@@ -3372,12 +3372,12 @@ public:
     return std::string::npos;
   }
 
-  // koi_wgsl("..."): the text, substituted, as statements here.
+  // koiw_wgsl("..."): the text, substituted, as statements here.
   void inlineWgsl(const CallExpr *C) {
     SourceLocation L = C->getExprLoc();
     const StringLiteral *SL = C->getNumArgs() == 1 ? strLit(C->getArg(0)) : nullptr;
     if (!SL) {
-      err(L, "koi_wgsl takes a string literal");
+      err(L, "koiw_wgsl takes a string literal");
       return;
     }
     std::string T = SL->getString().str(), Msg;
@@ -3397,7 +3397,7 @@ public:
     }
   }
 
-  // A koi_wgsl_file body: finds and reads the file, and splits it into the
+  // A koiw_wgsl_file body: finds and reads the file, and splits it into the
   // module-scope helpers and the body of `fn main`. Lines carry markers
   // into the file. Returns false after an error.
   bool wgslFile(const FunctionDecl *FD, std::string &Helpers, Lines &Body) {
@@ -3431,7 +3431,7 @@ public:
       }
     }
     if (!FE) {
-      err(L, "koi_wgsl_file: '" + Name + "' not found (searched next to the source file and in the -I directories)");
+      err(L, "koiw_wgsl_file: '" + Name + "' not found (searched next to the source file and in the -I directories)");
       return false;
     }
     llvm::SmallString<256> Abs(Path);
@@ -3909,8 +3909,8 @@ public:
     }
     const HandleInfo *H = declHandle(P);
     if (!H || !H->Kind) {
-      if (H && H->Wgsl == "koi_texture")
-        err(L, "a koi_texture cannot be a device parameter: declare a texture type, such as koi_texture2d, and pass the "
+      if (H && H->Wgsl == "koiw_texture")
+        err(L, "a koiw_texture cannot be a device parameter: declare a texture type, such as koi_texture2d, and pass the "
                "texture's .view");
       else if (H && H->Wgsl == RawTexture)
         err(L, "texture parameter '" + PN + "' needs its type, for example koi_texture_type(2d, f32) WGPUTextureView " +
@@ -3968,9 +3968,9 @@ public:
   void deviceFn(const FunctionDecl *FD) {
     beginFn(FD);
     if (hasAnnotation(FD, NWgslFile))
-      err(FD->getLocation(), "koi_wgsl_file applies to kernels and shaders; device functions can use koi_wgsl statements");
+      err(FD->getLocation(), "koiw_wgsl_file applies to kernels and shaders; device functions can use koiw_wgsl statements");
     for (auto *P : FD->parameters())
-      if (hasOwnAnnotation(P, NBinding)) err(P->getLocation(), "koi_binding applies to kernel and shader parameters");
+      if (hasOwnAnnotation(P, NBinding)) err(P->getLocation(), "koiw_binding applies to kernel and shader parameters");
     std::string N = fnName(FD), Params, Prologue;
     if (FD->isVariadic()) err(FD->getLocation(), "variadic functions are not supported in device code");
     unsigned NPtr = 0;
@@ -4370,11 +4370,11 @@ public:
       std::string BindS;
       bool Bound = hasOwnAnnotation(P, NBinding, &BindS);
       if (Bound && IsAttr) {
-        err(PL, "vertex attribute parameters have no binding (remove koi_binding)");
+        err(PL, "vertex attribute parameters have no binding (remove koiw_binding)");
         Bound = false;
       }
       if (Bound && !FromFile) {
-        err(PL, "koi_binding is for kernels and shaders with a koi_wgsl_file body; elsewhere the compiler binds "
+        err(PL, "koiw_binding is for kernels and shaders with a koiw_wgsl_file body; elsewhere the compiler binds "
                 "parameters (inline WGSL indexes a pointer parameter as $p[i])");
         Bound = false;
       }
@@ -4383,8 +4383,8 @@ public:
         PI.Flags |= PFExplicit;
         BoundParams.push_back({PI.Group, PI.Binding, PL});
       } else if (!IsAttr && FromFile) {
-        err(PL, "parameter '" + PI.Name + "' needs koi_binding(group, binding): every parameter of a " +
-                    What.substr(0, What.size() - 1) + " with a koi_wgsl_file body is bound by hand");
+        err(PL, "parameter '" + PI.Name + "' needs koiw_binding(group, binding): every parameter of a " +
+                    What.substr(0, What.size() - 1) + " with a koiw_wgsl_file body is bound by hand");
       }
       std::string GB = "@group(" + std::to_string(PI.Group) + ") @binding(" + std::to_string(PI.Binding) + ") ";
       if (IsAttr) {
@@ -4426,7 +4426,7 @@ public:
         // (low, high) in the argument block. An allocator adds its state.
         bool Alloc = isAllocatorType(T);
         if (Bound) {
-          err(PL, "arenas and arena allocators cannot have explicit bindings (remove koi_binding)");
+          err(PL, "arenas and arena allocators cannot have explicit bindings (remove koiw_binding)");
           continue;
         }
         if (Stage != StageCompute) {
@@ -4546,7 +4546,7 @@ public:
       MaxA = std::max<uint64_t>(MaxA, Q.Align);
     }
     if (End) K.ArgsSize = (unsigned)roundUp(16, roundUp(MaxA, End));
-    // Explicit bindings (koi_wgsl_file bodies, where every parameter has one)
+    // Explicit bindings (koiw_wgsl_file bodies, where every parameter has one)
     // are distinct. The body has no printf, so there is no print buffer.
     std::set<std::pair<unsigned, unsigned>> SeenB;
     for (auto &R : BoundParams)
@@ -5094,7 +5094,7 @@ public:
       QualType PT = FD->getParamDecl(i)->getType();
       if (!PT->isPointerType() || isHandleType(PT)) continue;
       if (auto *DR = dyn_cast<DeclRefExpr>(A->IgnoreParenImpCasts()); DR && DR->getDecl()->getName() == "koi_vout_")
-        continue; // koi_draw's vertex output
+        continue; // koiw_draw's vertex output
       const Expr *In = A->IgnoreParenImpCasts();
       if (isDptr(In->getType()) || A->isNullPointerConstant(E.Ctx, Expr::NPC_ValueDependentIsNotNull)) continue;
       E.err(A->getExprLoc(), "argument " + std::to_string(i + 1) + " of '" + Name.str() + "' is a host pointer ('" +
@@ -5123,13 +5123,13 @@ public:
       if (K == KCompute)
         E.err(C->getExprLoc(), "kernels cannot be called directly; use koi_launch(kernel, groups, ...)");
       else if (K == KVertex || K == KFragment)
-        E.err(C->getExprLoc(), "shaders cannot be called directly; draw them with koi_draw");
+        E.err(C->getExprLoc(), "shaders cannot be called directly; draw them with koiw_draw");
       else if (!onHost(K))
         E.err(C->getExprLoc(), "cannot call __device__ function '" + FD->getName().str() + "' from host code");
     }
     return true;
   }
-  // __typeof__(vs (args)) in koi_draw names the vertex shader's output type
+  // __typeof__(vs (args)) in koiw_draw names the vertex shader's output type
   // without calling it.
   bool TraverseTypeOfExprTypeLoc(TypeOfExprTypeLoc) { return true; }
   bool TraverseTypeOfExprType(TypeOfExprType *) { return true; }
@@ -5218,7 +5218,7 @@ public:
   }
 };
 
-// Finds koi_draw expansions (KOI__DRAW in koi.h): a statement expression
+// Finds koiw_draw expansions (KOI__DRAW in koi.h): a statement expression
 // calling __koi_stub_<vertex> and then __koi_stub_<fragment>(koi_vout_, ...).
 class DrawFinder : public RecursiveASTVisitor<DrawFinder> {
   Emitter &Em;
@@ -5276,7 +5276,7 @@ public:
         if (K == KCompute) Em.entry(FD, StageCompute);
         else if (K == KVertex) Em.entry(FD, StageVertex);
         else if (K == KFragment) Em.entry(FD, StageFragment);
-        else Em.err(FD->getLocation(), "koi_wgsl_file applies to kernels and shaders");
+        else Em.err(FD->getLocation(), "koiw_wgsl_file applies to kernels and shaders");
       }
       if (!FD || !FD->doesThisDeclarationHaveABody()) continue;
       Kind K = kindOf(FD);

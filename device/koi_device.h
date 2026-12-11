@@ -65,7 +65,7 @@ struct ParamInfo {
   std::string CType;    // C type used for the parameter in the launch stub
   unsigned Size = 0, Align = 0, Offset = 0;
   unsigned Flags = 0, Dim = 0, Sample = 0;
-  unsigned Group = 0, Binding = 0; // PFExplicit: koi_binding(group, binding)
+  unsigned Group = 0, Binding = 0; // PFExplicit: koiw_binding(group, binding)
   std::string Format;
   std::vector<AttrInfo> Attrs;
   std::string PtrExpr; // stub: the pointer passed for this parameter, if not Name (alloc.state)
@@ -82,7 +82,7 @@ struct KernelInfo {
   std::string InputCType; // fragment: C type of the input parameter (stub signature only)
   std::string RetCType;   // shaders: C return type in the stub ("" for void)
   unsigned ArgsSize = 0, Flags = 0;
-  bool NoCBody = false; // koi_wgsl_file without a C body: nothing for CPU contexts
+  bool NoCBody = false; // koiw_wgsl_file without a C body: nothing for CPU contexts
   std::string IoSig; // shaders: the varyings (locations, types, interpolation), for link-time checks
   clang::SourceLocation Loc;
   const clang::FunctionDecl *FD = nullptr;
@@ -113,10 +113,10 @@ struct TuOutput {
   //   I name hash loc                item (struct, function, constant)
   //   C caller callee loc declloc    call between device functions
   //   S stage name iotype iosig loc  shader
-  //   W vertex fragment loc          shaders drawn together (koi_draw)
+  //   W vertex fragment loc          shaders drawn together (koiw_draw)
   std::vector<std::string> Note;
   std::string StubTypes; // C definitions of struct types used by launch stubs
-  std::set<std::string> WgslDeps; // .wgsl files read (koi_wgsl_file), for dependency files
+  std::set<std::string> WgslDeps; // .wgsl files read (koiw_wgsl_file), for dependency files
 };
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);

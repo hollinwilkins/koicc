@@ -487,7 +487,7 @@ struct TempDir {
 };
 
 // Compiles one C source to `out` (pipeline steps 1-4).
-// .wgsl files read by the device pass (koi_wgsl_file), listed in the stub as
+// .wgsl files read by the device pass (koiw_wgsl_file), listed in the stub as
 // "// KOI-DEP <path>", join the host pass's dependency file, so make
 // rebuilds the object when one changes.
 void addWgslDeps(const Invocation &inv, const std::string &stub, const std::string &out) {

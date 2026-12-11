@@ -23,7 +23,7 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NSample[] = "koi_sample", NInvariant[] = "koi_invariant", NFragDepth[] = "koi_frag_depth",
            NSampleMask[] = "koi_sample_mask", NTextureFormat[] = "koi_texture_format",
            NVertexFormat[] = "koi_vertex_format", NArena[] = "koi_arena",
-           NWgslFile[] = "koi_wgsl_file", NBinding[] = "koi_binding", NTextureType[] = "koi_texture_type",
+           NWgslFile[] = "koiw_wgsl_file", NBinding[] = "koiw_binding", NTextureType[] = "koi_texture_type",
            NStorageTextureType[] = "koi_storage_texture_type", NSamplerType[] = "koi_sampler_type";
 
 bool hasAnnotation(const Decl *D, StringRef Pfx, std::string *Out) {
@@ -95,7 +95,7 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct KoiAt
         }
         Ann += (i ? "," : "") + std::to_string(V->getExtValue());
       }
-    } else if (Args == AInts2) { // koi_binding(group, binding)
+    } else if (Args == AInts2) { // koiw_binding(group, binding)
       Ann += ":";
       for (int i = 0; i < 2; ++i) {
         Expr *E = A.getArgAsExpr(i);
@@ -104,7 +104,7 @@ template <const char *Name, unsigned Targets, ArgKind Args = ANone> struct KoiAt
         if (!V || *V < 0 || *V > Max) {
           Se.Diag(A.getLoc(), Se.getDiagnostics().getCustomDiagID(
                                   DiagnosticsEngine::Error,
-                                  "koi_binding takes a group from 0 to 3 and a binding from 0 to 1000 (integer "
+                                  "koiw_binding takes a group from 0 to 3 and a binding from 0 to 1000 (integer "
                                   "constants)"));
           return AttributeNotApplied;
         }

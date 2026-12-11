@@ -286,15 +286,15 @@ def cmd_driver(a):
     sh([cc, "@" + rsp])
     sh([os.path.join(work, "a2")], env=adapter_env(dict(os.environ), a.adapter))
 
-    # koi_wgsl_file (M14): the .wgsl file is in the dependency file, so make
+    # koiw_wgsl_file (M14): the .wgsl file is in the dependency file, so make
     # rebuilds the object when it changes; WGSL errors point into the file.
     wsrc = os.path.join(work, "wgsl")
     os.makedirs(os.path.join(wsrc, "shaders"))
     with open(os.path.join(wsrc, "w.c"), "w") as f:
-        f.write('#include <koi.h>\nkoi_wgsl_file("fill.wgsl") __compute__ koi_workgroup_size(1, 1, 1)\n'
-                'void k_w(koi_binding(0, 0) int *p);\n'
-                'koi_wgsl_file("bad.wgsl") __compute__ koi_workgroup_size(1, 1, 1)\n'
-                'void k_bad(koi_binding(0, 0) int *p);\n')
+        f.write('#include <koi.h>\nkoiw_wgsl_file("fill.wgsl") __compute__ koi_workgroup_size(1, 1, 1)\n'
+                'void k_w(koiw_binding(0, 0) int *p);\n'
+                'koiw_wgsl_file("bad.wgsl") __compute__ koi_workgroup_size(1, 1, 1)\n'
+                'void k_bad(koiw_binding(0, 0) int *p);\n')
     with open(os.path.join(wsrc, "shaders", "fill.wgsl"), "w") as f:
         f.write("fn main() {\n  $p[0] = 7;\n}\n")
     bad = os.path.join(wsrc, "shaders", "bad.wgsl")
@@ -399,7 +399,7 @@ def cmd_linkcheck(a):
           "typedef struct { koi_f32_4 pos __position__; koi_f32_3 color; } VA;\n__vertex__ VA vs(void);\n"
           "\n__fragment__ koi_f32_4 fs(VA in) { return koi_f32_4_make(in.color.x, 0, 0, 1); }\n"
           "int main(void) {\n"
-          "  return koi_draw(vs, fs, koi_draw_config(.vertex_count = 3), (), ()) == KOI_SUCCESS;\n}\n")
+          "  return koiw_draw(vs, fs, koiw_draw_config(.vertex_count = 3), (), ()) == KOI_SUCCESS;\n}\n")
     link_fails([obj("v_vs.c"), obj("v_main.c")], "vertex shader 'vs' and fragment shader 'fs' are drawn together",
                "v_main.c:7:", "v_vs.c:3:", "v_main.c:5:")
     print("PASS")

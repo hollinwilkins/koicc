@@ -55,7 +55,7 @@ __fragment__ BadOut f_badout(V in) { BadOut o = {0}; return o; }
 __device__ void keep(koi_texture2d t) {
   koi_texture2d u = t; // expected-error {{texture and sampler variables are not supported}}
 }
-__compute__ koi_workgroup_size(1, 1, 1) void k_generic(koi_texture t) {} // expected-error {{a koi_texture cannot be a device parameter}}
+__compute__ koi_workgroup_size(1, 1, 1) void k_generic(koiw_texture t) {} // expected-error {{a koiw_texture cannot be a device parameter}}
 __compute__ koi_workgroup_size(1, 1, 1) void k_raw(WGPUTextureView t) {} // expected-error {{texture parameter 't' needs its type}}
 __compute__ koi_workgroup_size(1, 1, 1) void k_rawfmt(koi_storage_texture_type(2d, rgba8unorm) __texture_format__(rgba8unorm) WGPUTextureView t) {} // expected-error {{already gives the texel format}}
 __compute__ koi_workgroup_size(1, 1, 1) void k_baddim(koi_texture_type(4d, f32) WGPUTextureView t) {} // expected-error {{koi_texture_type takes a dimension}}

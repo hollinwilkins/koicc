@@ -263,12 +263,12 @@ w("""/*
  *   sampler, and as unfilterable float (which also takes formats such as
  *   r32float) when it is only loaded or sampled with a non-filtering one. A
  *   sampler used with a depth texture binds as non-filtering. In a
- *   koi_wgsl_file function, which can't be inspected, float textures are
+ *   koiw_wgsl_file function, which can't be inspected, float textures are
  *   filterable when the function has a filtering sampler.
  *
  *   The runtime can't check a raw view against its parameter: a mismatch is
  *   a WebGPU validation error (KOI_VALIDATE=1 names the parameter). Views
- *   of a koi_texture (koi.h) are checked, and the view of the shape the
+ *   of a koiw_texture (koi.h) are checked, and the view of the shape the
  *   parameter needs is bound for them.
  *
  * Functions are koi_<texture type>_<op>, with WGSL's semantics:

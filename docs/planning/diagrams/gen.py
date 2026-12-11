@@ -218,7 +218,7 @@ s.text(20, 280, "Asyncify does the same with a compile-time transform. Under JSP
 s.save("wasm-sync.svg")
 # ---------------------------------------------------------------- 7. draw path
 s = Svg(1000, 580)
-s.box("drawm", 20, 30, 300, 64, ["koi_draw(pass, vs, fs, config,", "(vs args), (fs args))"], kind="tool", bold_first=False)
+s.box("drawm", 20, 30, 300, 64, ["koiw_draw(pass, vs, fs, config,", "(vs args), (fs args))"], kind="tool", bold_first=False)
 s.box("vstub", 20, 140, 300, 64, ["__koi_stub_vs(vs args)", "converted, typed like vs"], kind="tool", bold_first=False)
 s.box("fstub", 20, 240, 300, 80, ["__koi_stub_fs(vout, fs args)", "vout: static __typeof__(vs(...))", "→ input type checked by C"],
       kind="tool", bold_first=False)

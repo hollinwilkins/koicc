@@ -93,7 +93,7 @@ __fragment__ void vf_fs(Out in, float *out) {
 
 void test_vformats(void) {
   WGPULimits lim = WGPU_LIMITS_INIT;
-  wgpuDeviceGetLimits(koi_context_get_device(koi_get_context()), &lim);
+  wgpuDeviceGetLimits(koiw_context_get_device(koi_get_context()), &lim);
   if (lim.maxVertexAttributes < 20) /* WebGPU guarantees 16 */
     TEST_IGNORE_MESSAGE("fewer than 20 vertex attributes");
   Vertex v;
@@ -152,11 +152,11 @@ void test_vformats(void) {
   OK(koi_memcpy(dv, &v, sizeof v));
   OK(koi_malloc(&out, sizeof got));
   OK(koi_memset(out, 0, sizeof got));
-  koi_texture t;
-  OK(koi_texture_create(&(koi_texture_desc){.width = 1, .height = 1, .format = WGPUTextureFormat_R8Unorm}, &t));
-  OK(koi_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));
-  OK(koi_draw(vf_vs, vf_fs,
-               koi_draw_config(.color = {{.view = t.view}}, .vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}), (dv),
+  koiw_texture t;
+  OK(koiw_texture_create(&(koiw_texture_desc){.width = 1, .height = 1, .format = WGPUTextureFormat_R8Unorm}, &t));
+  OK(koiw_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));
+  OK(koiw_draw(vf_vs, vf_fs,
+               koiw_draw_config(.color = {{.view = t.view}}, .vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}), (dv),
                (out)));
   OK(koi_memcpy(got, out, sizeof got));
   const float *w = &want[0].x;
@@ -176,9 +176,9 @@ void test_vformats(void) {
   OK(koi_malloc(&dv10, sizeof v10));
   OK(koi_memcpy(dv10, &v10, sizeof v10));
   OK(koi_memset(out, 0, sizeof got));
-  OK(koi_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));
-  koi_result r10 = koi_draw(vs10, fs10,
-                              koi_draw_config(.color = {{.view = t.view}}, .vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}),
+  OK(koiw_texture_clear(t.view, (WGPUColor){0, 0, 0, 0}));
+  koi_result r10 = koiw_draw(vs10, fs10,
+                              koiw_draw_config(.color = {{.view = t.view}}, .vertex_count = 1, .primitive = {.topology = WGPUPrimitiveTopology_PointList}),
                               (dv10), (out));
   if (r10 == KOI_ERROR_UNSUPPORTED) {
     CHECK(strstr(koi_get_error_string(), "snorm10_10_10_2"));

@@ -326,7 +326,7 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 
 **Goal:** vertex and fragment shaders written in Koi C, drawn into textures from host C, with textures and samplers usable from kernels too.
 
-**Scope:** `__vertex__` and `__fragment__` functions; varyings; hardware vertex attributes and vertex pulling; `koi_draw` with implicit, cached pipelines and the full WebGPU render state; render passes that Koi begins or that wrap the program's own encoder; every WebGPU texture format; textures, storage textures and samplers as parameters of kernels and shaders; `koi_wait_frame()` ([Graphics](#graphics)). Windowing and presentation stay with the program (Claude → User).
+**Scope:** `__vertex__` and `__fragment__` functions; varyings; hardware vertex attributes and vertex pulling; `koiw_draw` with implicit, cached pipelines and the full WebGPU render state; render passes that Koi begins or that wrap the program's own encoder; every WebGPU texture format; textures, storage textures and samplers as parameters of kernels and shaders; `koi_wait_frame()` ([Graphics](#graphics)). Windowing and presentation stay with the program (Claude → User).
 
 **Done when:** offscreen renders read back correctly on the RTX 2080, lavapipe and the three wasm configurations, covering attributes, instancing, indices, depth, stencil, multisampling, blending, several targets and textures in kernels (Claude → User: offscreen render and readback, no windowed tests).
 
@@ -395,7 +395,7 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 **Scope**
 
 - **A CPU context** (User: chosen at run time). The program picks it when it creates a context, through a `koi_init` option or `KOI_ADAPTER=host` (Claude → User; `cpu` already means lavapipe), and can hold a CPU context and a GPU context at once: compute kernels run on the CPU while graphics run on a real GPU context (User). Its device memory is host memory, so data moves to a GPU context with ordinary copies.
-- **Compute only** (User): kernels, not vertex or fragment shaders. `koi_draw` on a CPU context returns `KOI_ERROR_UNSUPPORTED`.
+- **Compute only** (User): kernels, not vertex or fragment shaders. `koiw_draw` on a CPU context returns `KOI_ERROR_UNSUPPORTED`.
 - **Kernels run as compiled C** (Claude, tentative): device bodies are already compiled into the host binary, and built-ins such as `koi_global_id` already exist on the host as `_Thread_local` variables ([Attributes and the plugin-free host pass](#attributes-and-the-plugin-free-host-pass)). A launch sets the built-ins and calls the kernel's host body once per invocation. Kernels can be stepped in an ordinary debugger.
 - **Workgroups run in parallel on a thread pool natively** (User), and one at a time on wasm.
 - **Barriers run on `ucontext` fibers** (User): each invocation of a workgroup that calls `koi_barrier()` runs on its own fiber, switching at each barrier. Workgroup memory is per workgroup.
@@ -454,10 +454,10 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 
 **Scope**
 
-- **Inline WGSL is a statement** (User), like inline assembly in C: `koi_wgsl("...");` can sit among the C statements of any device function, kernel or shader body, and its text is copied into the generated WGSL at that point.
+- **Inline WGSL is a statement** (User), like inline assembly in C: `koiw_wgsl("...");` can sit among the C statements of any device function, kernel or shader body, and its text is copied into the generated WGSL at that point.
 - **C names are written with a `$` prefix** (User): `$x` in the WGSL text means the C parameter or local `x`, and Koi replaces it with the generated name (`v_x`). Inline WGSL sees values (scalars, vectors, structs); pointer and texture arguments are reachable only through explicit bindings (Claude → User).
 - **A `.wgsl` file as a function's body** (User): a declaration names a `.wgsl` file instead of giving a C body. The file holds the body, plus optional module-scope helpers (functions, structs, constants) under unique names, so they can't collide with generated code (Claude → User). `koicc` finds the file like an `#include` and lists it in dependency files, so `make` rebuilds when it changes.
-- **Every argument of a function with a `.wgsl` body is bound by hand** (User), with a macro on each parameter, for example `koi_binding(1, 0) const float *in`. That includes scalar and struct arguments, which are bound as `var<uniform>` at their binding; the runtime assigns no bindings for such a function.
+- **Every argument of a function with a `.wgsl` body is bound by hand** (User), with a macro on each parameter, for example `koiw_binding(1, 0) const float *in`. That includes scalar and struct arguments, which are bound as `var<uniform>` at their binding; the runtime assigns no bindings for such a function.
 - **C kernels can use explicit bindings too** (Claude → User), with the same macro, for example to share bind groups with the program's own pipelines. Parameters without one are bound by the runtime as today ([Binding model and aliasing](#binding-model-and-aliasing)).
 - **Host side and the CPU runtime** (Claude → User): a function whose body is WGSL can have an optional C body, used by the CPU runtime (M11). Without one, launching it on a CPU context returns `KOI_ERROR_UNSUPPORTED`.
 - The device pass checks what it can (the WGSL text parses, every `$name` exists), and Tint validates the module. Errors point into the C source or the `.wgsl` file, with its line numbers.
@@ -515,30 +515,30 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
     - `koi_storage_texture_type(dim, format)` or `koi_storage_texture_type(dim, format, access)`. Without `access`, it is inferred from the uses, as today (Claude).
     - `koi_sampler_type(filtering | nonfiltering | comparison)`. A sampler parameter without the attribute is a filtering sampler.
   - A `WGPUTextureView` parameter without `koi_texture_type` or `koi_storage_texture_type` is a compile error (Claude → User), since Koi can't guess a texture's dimension.
-  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(koi_context_get_device(koi_get_context()), …)`) and releases them. Destroying the context doesn't touch them. `koi_texture_wrap`, `koi_texture_get_texture` and the context's texture list go.
-  - Copies take WebGPU's types: `koi_memcpy_to_texture(const WGPUTexelCopyTextureInfo *dst, const WGPUExtent3D *size, const void *src, …)` and `koi_memcpy_from_texture`. Koi still infers whether the pointer is host or device memory, and reads into host memory block, as with `koi_memcpy` (Claude).
-  - Render-pass attachments take a `WGPUTextureView` with its format and sample count (User). The `texture` field of `koi_color_attachment` goes.
+  - The program creates textures, views and samplers with WebGPU (`wgpuDeviceCreateTexture(koiw_context_get_device(koi_get_context()), …)`) and releases them. Destroying the context doesn't touch them. `koi_texture_wrap`, `koi_texture_get_texture` and the context's texture list go.
+  - Copies take WebGPU's types: `koiw_memcpy_to_texture(const WGPUTexelCopyTextureInfo *dst, const WGPUExtent3D *size, const void *src, …)` and `koiw_memcpy_from_texture`. Koi still infers whether the pointer is host or device memory, and reads into host memory block, as with `koi_memcpy` (Claude).
+  - Render-pass attachments take a `WGPUTextureView` with its format and sample count (User). The `texture` field of `koiw_color_attachment` goes.
 - **Layouts without queries** (Claude). WebGPU can't report a view's format or dimension, or a sampler's type, so bind group layouts come from the shader:
   - Depth, signed and unsigned textures come from the parameter's type.
   - A float texture is filterable when the shader samples it, and unfilterable when it only loads from it or samples it only with a `nonfiltering` sampler.
   - The sampler's binding type comes from its attribute. A filtering slot also accepts a sampler that doesn't filter.
 - **Errors for raw views** (Claude → User). Koi can't check a raw view against its parameter, so a mismatch is a WebGPU validation error, reported at the next synchronizing call. With `KOI_VALIDATE=1`, the runtime wraps bind-group creation in WebGPU error scopes and adds the kernel or shader and the parameter name to the message.
 - **High-level API, opt-in** (User; shape Claude → User):
-  - `koi_texture` is a value struct with public raw handles: `typedef struct koi_texture { WGPUTexture texture; WGPUTextureView view; } koi_texture;`. The program passes `tex.view` to kernels, shaders and render passes, and `tex.texture` to WebGPU.
-  - `koi_texture_create(&desc, &tex)` keeps today's defaults (usage flags, mip and layer counts, format features). `koi_texture_view` (mip levels, layers, format) returns another `koi_texture` sharing the storage. `koi_texture_destroy` releases both handles.
-  - Copies to and from a `koi_texture` stay as simple as before: `koi_texture_write` and `koi_texture_read` take an optional region relative to the texture's first mip level and layer (Claude).
+  - `koiw_texture` is a value struct with public raw handles: `typedef struct koiw_texture { WGPUTexture texture; WGPUTextureView view; } koiw_texture;`. The program passes `tex.view` to kernels, shaders and render passes, and `tex.texture` to WebGPU.
+  - `koiw_texture_create(&desc, &tex)` keeps today's defaults (usage flags, mip and layer counts, format features). `koiw_texture_view` (mip levels, layers, format) returns another `koiw_texture` sharing the storage. `koiw_texture_destroy` releases both handles.
+  - Copies to and from a `koiw_texture` stay as simple as before: `koiw_texture_write` and `koiw_texture_read` take an optional region relative to the texture's first mip level and layer (Claude).
   - Typedef shorthands name the WGSL type, as today: `koi_texture2d`, `koi_itexture2d`, `koi_depth_texture_cube`, `koi_storage_texture2d` with `__texture_format__`, `koi_sampler`, `koi_sampler_comparison`, plus a new `koi_sampler_nonfiltering` (User). Each is a `WGPUTextureView` or `WGPUSampler` with the matching attribute, so one kernel can mix both spellings (User).
-  - `koi_sampler_create` returns a `WGPUSampler` with Koi's defaults (a zero `lodMaxClamp` means 32, a zero `maxAnisotropy` means 1). Samplers need no other high-level object (Claude).
-- **The registry** (Claude → User) is how the high-level API works, and programs never see it. The runtime records every view that a `koi_texture` hands out, with its texture's metadata, and removes the record when it releases the view, so a reused pointer can't match a stale record. When a recorded view is an argument:
+  - `koiw_sampler_create` returns a `WGPUSampler` with Koi's defaults (a zero `lodMaxClamp` means 32, a zero `maxAnisotropy` means 1). Samplers need no other high-level object (Claude).
+- **The registry** (Claude → User) is how the high-level API works, and programs never see it. The runtime records every view that a `koiw_texture` hands out, with its texture's metadata, and removes the record when it releases the view, so a reused pointer can't match a stale record. When a recorded view is an argument:
   - Koi checks it against the parameter and names the parameter in errors, as today;
   - it binds a view of the shape the parameter needs from its cache instead, for example a cube view of a 6-layer texture or the depth-only view of a depth-stencil texture (User);
   - as a render attachment, its format and sample count can be left out (User).
   
   Views the program made itself are never recorded and pass through untouched.
 - **Builtins** such as `koi_texture_cube_sample` accept either spelling. The device pass checks the attribute, so calling a cube function on a parameter declared 2D is a compile error (Claude → User).
-- **Tests:** the texture, sampler, render-pass and copy tests run with raw WebGPU objects and with `koi_texture`, including mixed spellings, a cube and a depth-only view swapped in by the registry, a non-filtering sampler of an `r32float` texture, the compile errors (a missing attribute, a builtin of the wrong shape) and a `KOI_VALIDATE=1` error naming its parameter. `examples/basics/triangle.c` uses the high-level API, and a new example draws with raw WebGPU objects.
+- **Tests:** the texture, sampler, render-pass and copy tests run with raw WebGPU objects and with `koiw_texture`, including mixed spellings, a cube and a depth-only view swapped in by the registry, a non-filtering sampler of an `r32float` texture, the compile errors (a missing attribute, a builtin of the wrong shape) and a `KOI_VALIDATE=1` error naming its parameter. `examples/basics/triangle.c` uses the high-level API, and a new example draws with raw WebGPU objects.
 
-**Done when:** every texture and sampler feature works through raw WebGPU types and through `koi_texture`, on native, wasm and both browsers, and the tests above pass.
+**Done when:** every texture and sampler feature works through raw WebGPU types and through `koiw_texture`, on native, wasm and both browsers, and the tests above pass.
 
 **Depends on:** M16.
 
@@ -551,34 +551,34 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 - **A pending encoder per thread** (User): the first launch, upload, device copy, `koi_memset`, texture write or draw on a thread creates a Koi command encoder for that thread and the current context, and later calls record into it. There is no `koi_begin`, `koi_abort` or "end" call (User).
 - **Submitting** (User):
   - `koi_submit()` submits the calling thread's pending encoder.
-  - Calls that need submitted work submit it first, instead of failing: reads into host memory (`koi_memcpy`, `koi_memcpy_async`, `koi_texture_read`, `koi_memcpy_from_texture`, `koi_arena_allocator_used`), `koi_device_synchronize`, `koi_event_record`, `koi_event_wait` and `koi_wait_frame`. An unaligned upload or copy submits and then merges its edges through the host, as before.
+  - Calls that need submitted work submit it first, instead of failing: reads into host memory (`koi_memcpy`, `koi_memcpy_async`, `koiw_texture_read`, `koiw_memcpy_from_texture`, `koi_arena_allocator_used`), `koi_device_synchronize`, `koi_event_record`, `koi_event_wait` and `koi_wait_frame`. An unaligned upload or copy submits and then merges its edges through the host, as before.
   - An optional limit submits automatically after a number of recorded commands. It defaults to no limit (User). It is set with `koi_set_submit_limit(commands)` for the current context, or `KOI_SUBMIT_COMMANDS` (Claude). There is no byte limit: uploads submit the pending encoder and then do a queue write, so nothing is staged in it (User).
 - **Threads** (User): each thread's pending work is its own. Another thread sees it only after this thread submits it, by `koi_submit` or a call that submits, so threads that hand work to each other submit first. `koi_device_synchronize` waits for the work submitted so far, which includes the calling thread's pending encoder but not other threads'. A thread's pending encoder is submitted when the thread exits (Claude).
 - **Ordering:** device copies are recorded into the encoder. An upload from host memory (to a buffer or a texture) submits the pending encoder and then uses a queue write, so it lands after the work before it and the source can be reused at once (User). Into the program's encoder, which Koi can't submit, the data goes into a staging buffer by a queue write and a copy is recorded (Claude).
 - **Launches** (User): consecutive launches share one compute pass in Koi's encoder. In the program's encoder each launch gets its own compute pass, closed before `koi_launch` returns, so the program can record its own commands between Koi calls.
 - **Low-level encoders** (User):
-  - `koi_set_command_encoder(WGPUCommandEncoder)` makes the program's encoder current (NULL clears it), after submitting the thread's pending Koi encoder. Koi records into the program's encoder and never finishes, submits or releases it. While it is set, calls that need submitted work return an error.
-  - `koi_get_command_encoder()` returns the program's encoder, or Koi's pending one (created if there is none), so the program can record its own commands in order with Koi's (User). It is NULL on CPU contexts.
+  - `koiw_set_command_encoder(WGPUCommandEncoder)` makes the program's encoder current (NULL clears it), after submitting the thread's pending Koi encoder. Koi records into the program's encoder and never finishes, submits or releases it. While it is set, calls that need submitted work return an error.
+  - `koiw_get_command_encoder()` returns the program's encoder, or Koi's pending one (created if there is none), so the program can record its own commands in order with Koi's (User). It is NULL on CPU contexts.
   - The program calls `koi_submit()` before its own queue operations (`wgpuQueueSubmit`, `wgpuQueueWriteBuffer`, `wgpuSurfacePresent`) when they must come after Koi's pending work.
 - **Render passes are implicit** (User):
-  - `koi_draw(vs, fs, config, (vs args), (fs args))`, `koi_draw_prepare` and `koi_draw_depth_only` lose their pass argument. The config names the targets: `.color[i]` (`koi_color_attachment`: view, format, sample count, resolve view, depth slice, `discard`, and the target's `blend` and `write_mask`, which replace `koi_color_target`) and `.depth` (`koi_depth_stencil_attachment`: view, format, sample count, read-only flags, `discard`) (Claude → User).
+  - `koiw_draw(vs, fs, config, (vs args), (fs args))`, `koiw_draw_prepare` and `koiw_draw_depth_only` lose their pass argument. The config names the targets: `.color[i]` (`koiw_color_attachment`: view, format, sample count, resolve view, depth slice, `discard`, and the target's `blend` and `write_mask`, which replace `koi_color_target`) and `.depth` (`koiw_depth_stencil_attachment`: view, format, sample count, read-only flags, `discard`) (Claude → User).
   - Consecutive draws to the same targets (the same views, resolve views, depth slices and flags) share one render pass in the pending encoder. A draw to other targets, or anything else recorded or submitted, ends it (User, Claude).
-  - Draws load and store their targets. `koi_texture_clear(view, color)` and `koi_clear_depth(view, format, depth, stencil)` clear them: a pending clear becomes the next pass's load operation on that target, or gets a pass of its own (User). `koi_clear_depth` takes the format, which a `koi_texture`'s view can leave out, to know the aspects (Claude).
+  - Draws load and store their targets. `koiw_texture_clear(view, color)` and `koiw_clear_depth(view, format, depth, stencil)` clear them: a pending clear becomes the next pass's load operation on that target, or gets a pass of its own (User). `koiw_clear_depth` takes the format, which a `koiw_texture`'s view can leave out, to know the aspects (Claude).
   - The dynamic state moves into the config: `viewport`, `scissor`, `stencil_reference`, `blend_constant`, where zero means the default (User). A draw that goes back to a default viewport or scissor starts a new pass, since WebGPU resets them only per pass (Claude).
   - `koi_render_pass_begin`, `koi_render_pass_end`, `koi_render_pass_wrap`, the `koi_render_pass` type, `koi_render_pass_desc` and the `koi_render_pass_set_*` forwards go (User).
-  - The program's own render pass (for occlusion queries, timestamps or other load operations): `koi_set_render_pass(WGPURenderPassEncoder, const koi_render_targets *)` makes it current (NULL clears it), and draws whose config names no targets go into it. While it is current, launches, copies and calls that need submitted work return an error, since Koi can't end it (User). `koi_render_targets` gives the formats and sample count WebGPU can't report.
-  - `koi_get_render_pass()` returns the current `WGPURenderPassEncoder`: the program's, or Koi's for the latest draws (Claude).
-- **Device memory in WebGPU commands** (User): `koi_get_buffer(ptr, &buffer, &offset)` returns the WebGPU buffer and offset of a device pointer, for the program's own copies, bind groups and pipelines.
+  - The program's own render pass (for occlusion queries, timestamps or other load operations): `koiw_set_render_pass(WGPURenderPassEncoder, const koiw_render_targets *)` makes it current (NULL clears it), and draws whose config names no targets go into it. While it is current, launches, copies and calls that need submitted work return an error, since Koi can't end it (User). `koiw_render_targets` gives the formats and sample count WebGPU can't report.
+  - `koiw_get_render_pass()` returns the current `WGPURenderPassEncoder`: the program's, or Koi's for the latest draws (Claude).
+- **Device memory in WebGPU commands** (User): `koiw_get_buffer(ptr, &buffer, &offset)` returns the WebGPU buffer and offset of a device pointer, for the program's own copies, bind groups and pipelines.
 - **Errors** (Claude): calls return argument and pipeline errors at once, as now. Validation errors in Koi's encoder are collected when it is submitted and reported by the next synchronizing call. Errors in the program's encoder surface when the program finishes and submits it. Device `printf` and `assert` output is printed by the next synchronizing call.
 - **Contexts** (Claude): the pending encoder and render pass belong to the context current when they were made. A call on another context submits the pending encoder first (an error while a render pass is current). Destroying a context drops every thread's pending encoder for it.
-- **CPU contexts** (User: the compute API runs correctly on CPU and GPU): launches and copies run at once, so there is never pending work and `koi_submit` does nothing. The rules that can make a call fail on a GPU (the program's encoder set, a render pass current) can't arise there, since `koi_set_command_encoder` and the graphics API need a GPU (Claude).
+- **CPU contexts** (User: the compute API runs correctly on CPU and GPU): launches and copies run at once, so there is never pending work and `koi_submit` does nothing. The rules that can make a call fail on a GPU (the program's encoder set, a render pass current) can't arise there, since `koiw_set_command_encoder` and the graphics API need a GPU (Claude).
 - **Tests:**
   - one encoder holding a compute pass that writes a vertex buffer, a render pass that draws from it, and a second compute pass that reads the rendered texture, submitted once, with Koi's encoder and with the program's;
   - several launches with different arguments and uploads between them, landing in order before one submit, and a read that submits;
   - the submit limits;
   - the read and synchronize errors with the program's encoder or render pass current;
   - implicit passes: draws to the same targets sharing a pass, a launch ending it, clears folded into a pass or recorded on their own, dynamic state in the config;
-  - `koi_get_buffer` and `koi_get_command_encoder` used for the program's own commands;
+  - `koiw_get_buffer` and `koiw_get_command_encoder` used for the program's own commands;
   - `printf` from a launch in the pending encoder;
   - one thread's pending work, visible to another after `koi_submit`;
   - the compute tests on CPU contexts, unchanged.
@@ -629,20 +629,20 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 - **Errors in host code** (User: compile errors):
   - dereferencing a `koi_dptr`: `*d`, `d[i]`, `d->field`;
   - converting one to a host pointer implicitly: assigning it to a `float *` or `void *`, or passing it to a function that takes one (`memcpy`, `fwrite`, the program's own functions);
-  - passing a host pointer (a pointer that isn't a `koi_dptr`) to a kernel's or shader's pointer parameter through `koi_launch`, `koi_draw` or `koi_draw_prepare`. Arrays decay to host pointers, so `koi_launch(k, g, host_array)` is an error.
+  - passing a host pointer (a pointer that isn't a `koi_dptr`) to a kernel's or shader's pointer parameter through `koi_launch`, `koiw_draw` or `koiw_draw_prepare`. Arrays decay to host pointers, so `koi_launch(k, g, host_array)` is an error.
   - An explicit cast (`(float *)d`) is allowed: it is deliberate, and it is the way out for code that needs the address (Claude).
 - **Device code is exempt** (User): kernel, shader and device function bodies use `koi_dptr` values as ordinary pointers, including `koi_dptr` fields of shared structs. On CPU contexts, where kernels run on the host, the same holds, since the host pass has no checks.
 - **Kernels keep their signatures** (Claude): parameters stay `float *out`, `const float *in`. `koi_launch` passes `koi_dptr` arguments to them without an error, since that's the one place a device pointer meets a kernel. A kernel parameter declared as `koi_dptr(float)` is allowed and means the same.
 - **The API takes `koi_dptr`** (Claude):
   - `koi_malloc(&d, size)` where `d` is a `koi_dptr(T)`; the plugin requires the address of a `koi_dptr`, so an allocation can't land in a host pointer. The old `koi_malloc((void **)&d, size)` spelling still works when `d` is a `koi_dptr`.
-  - `koi_free`, `koi_memset`, `koi_get_buffer` and the device side of `koi_memcpy_to_texture` / `koi_memcpy_from_texture` take `koi_dptr(void)` or `koi_dptr(const void)`.
+  - `koi_free`, `koi_memset`, `koiw_get_buffer` and the device side of `koiw_memcpy_to_texture` / `koiw_memcpy_from_texture` take `koi_dptr(void)` or `koi_dptr(const void)`.
   - `koi_memcpy` and `koi_memcpy_async` take `koi_dptr(void)` and `koi_dptr(const void)` for both ends: a host pointer converts to a `koi_dptr` silently, so one function still infers the direction from the pointers. Passing a host pointer where a device pointer is required stays a runtime error ("is not a device pointer"), as now.
   - Public structs that hold device pointers use `koi_dptr`: `koi_arena_allocator` (`arena`, `state`), the draw config's index and indirect buffers.
 - **Arenas** (Claude): structs shared between host and device code declare their pointer fields as `koi_dptr(struct node) next`, so the host can write device pointers into them without a cast and can't follow them. Device code reads them as ordinary pointers.
 - **Other compilers** (Claude): `koi_dptr` is also defined for host-only translation units compiled without `koicc` (plain `T *`), so code that includes `koi.h` without Koi kernels still builds.
 - **Migration** (User: everything): every test and example declares its device pointers as `koi_dptr`, since the launch check rejects plain pointers. The README's examples and the API docs in `koi.h` use `koi_dptr`.
 - **Tests:**
-  - `-verify` diagnostic tests for each error above: dereference, `d[i]`, `d->field`, implicit conversion by assignment and by argument, a host pointer and a host array passed through `koi_launch` and `koi_draw`, `koi_malloc` into a host pointer;
+  - `-verify` diagnostic tests for each error above: dereference, `d[i]`, `d->field`, implicit conversion by assignment and by argument, a host pointer and a host array passed through `koi_launch` and `koiw_draw`, `koi_malloc` into a host pointer;
   - the allowed uses compile without diagnostics: arithmetic, comparisons, `NULL`, explicit casts, `koi_memcpy` in each direction, `koi_dptr` struct fields written on the host and read in a kernel, kernels with `koi_dptr` parameters;
   - the existing compute, graphics, arena and CPU-context tests, migrated, passing unchanged on native, wasm and both browsers.
 
@@ -1003,7 +1003,7 @@ typedef enum { KOI_SUCCESS = 0, KOI_NOT_READY, KOI_ERROR_OUT_OF_MEMORY,
 
 /* contexts */
 koi_result koi_init_default(koi_context **out);          /* instance, adapter, device; max limits */
-koi_result koi_context_create(WGPUDevice device, koi_context **out);
+koi_result koiw_context_create(WGPUDevice device, koi_context **out);
 void        koi_set_context(koi_context *ctx);            /* thread-local current context */
 void        koi_context_destroy(koi_context *ctx);
 
@@ -1226,7 +1226,7 @@ Device atomics use standard `<stdatomic.h>` (User). Clang represents every opera
 
 Shaders are C functions like kernels, and a draw is a host call like a launch. The program owns the window and swap chain; Koi draws into any texture or texture view (Claude → User).
 
-![Draw path: the koi_draw macro calls both shaders' stubs; the runtime resolves each stage, finds the modules and the render pipeline, and encodes the draw](diagrams/draw.svg)
+![Draw path: the koiw_draw macro calls both shaders' stubs; the runtime resolves each stage, finds the modules and the render pipeline, and encodes the draw](diagrams/draw.svg)
 
 #### Shaders and varyings
 
@@ -1250,24 +1250,24 @@ Both hardware vertex attributes and storage-buffer vertex pulling (User: attribu
 #### Draw calls
 
 ```c
-koi_draw(pass, vs, fs, koi_draw_config(.vertex_count = 3), (vs args), (fs args));
+koiw_draw(pass, vs, fs, koiw_draw_config(.vertex_count = 3), (vs args), (fs args));
 ```
 
 - Two argument groups in bare parentheses, one per shader (User). The fragment group leaves out the input parameter.
 - The macro calls both shaders' generated stubs, so each group is converted and type-checked as in `koi_launch`. The fragment stub's first argument is a `static __typeof__(vs(vs args))`, so passing a fragment shader whose input type differs from the vertex shader's output is a C type error (Claude).
-- `config` is a `const koi_draw_config *`: counts, first vertex and instance, an index buffer and format, base vertex, an indirect-arguments buffer, and the render state below.
-- `koi_draw_prepare` takes the same arguments and only creates the pipeline. `koi_draw_depth_only` draws without a fragment shader (Claude).
+- `config` is a `const koiw_draw_config *`: counts, first vertex and instance, an index buffer and format, base vertex, an indirect-arguments buffer, and the render state below.
+- `koiw_draw_prepare` takes the same arguments and only creates the pipeline. `koiw_draw_depth_only` draws without a fragment shader (Claude).
 
 #### Pipelines and render state
 
 - **Implicit and cached** (Claude → User). The key is both stages' modules (shader plus binding key), the pass's attachment formats and sample count, and the config's state.
-- **WebGPU's own types** carry the state (User): `WGPUPrimitiveState`, `WGPUDepthStencilState`, `WGPUMultisampleState`, `WGPUBlendState` and color write masks per target, with presets `koi_blend_alpha`, `koi_blend_additive` and `koi_blend_premultiplied`. Zero fields take WebGPU's defaults (Claude).
+- **WebGPU's own types** carry the state (User): `WGPUPrimitiveState`, `WGPUDepthStencilState`, `WGPUMultisampleState`, `WGPUBlendState` and color write masks per target, with presets `koiw_blend_alpha`, `koiw_blend_additive` and `koiw_blend_premultiplied`. Zero fields take WebGPU's defaults (Claude).
 - Dynamic state is set on the pass: viewport, scissor, blend constant, stencil reference (User: the program controls all render pass state).
 
 #### Render passes
 
 Both forms (Claude → User):
-- `koi_render_pass_begin(desc)` begins a pass on texture views (with their formats, which a `koi_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `koi_render_pass_end` submits it without waiting. (M18 makes passes implicit: the targets go in `koi_draw_config`, and clears are `koi_texture_clear` and `koi_clear_depth`.)
+- `koi_render_pass_begin(desc)` begins a pass on texture views (with their formats, which a `koiw_texture`'s view can leave out), with load and store operations, clear values, resolve targets, a depth/stencil attachment, occlusion queries and timestamps. `koi_render_pass_end` submits it without waiting. (M18 makes passes implicit: the targets go in `koiw_draw_config`, and clears are `koiw_texture_clear` and `koiw_clear_depth`.)
 - `koi_render_pass_wrap(encoder, desc)` draws into a render pass the program began itself.
 
 `koi_wait_frame()` lives in `koi.h` (Claude → User). On the web it waits for the next animation frame, so a render loop can be a plain loop in `main` under JSPI ([Frame loops](#frame-loops)). Natively it returns at once, because presenting already paces frames.
@@ -1278,7 +1278,7 @@ Both forms (Claude → User):
 - **Parameter types** (M17) are WebGPU's `WGPUTextureView` and `WGPUSampler`, with an attribute giving the WGSL type (`koi_texture_type`, `koi_storage_texture_type`, `koi_sampler_type`), or a shorthand that means the same: `koi_texture2d` and the other dimensions (`i`/`u` prefixes for integer textures), `koi_depth_texture*`, `koi_storage_texture*` with `__texture_format__(rgba8unorm)` on the parameter, `koi_sampler`, `koi_sampler_nonfiltering` and `koi_sampler_comparison`. Bind group layouts come from the shader, since WebGPU can't report a view's or sampler's type ([M17](#m17-raw-webgpu-textures-and-samplers)).
 - **Functions** are `koi_<type>_<op>` with WGSL's semantics (`koi_texture2d_sample`, `koi_storage_texture2d_store`). A storage texture's access is inferred from its uses (Claude). Passing a texture or sampler of another type is a compile error, since all the spellings are one C type.
 - **Handles cannot be stored or copied.** They are passed by name to kernels, shaders and device functions (Claude).
-- **Host API** (M17): the program creates and releases textures, views and samplers with WebGPU; `koi_memcpy_to_texture` and `koi_memcpy_from_texture` copy between a `WGPUTexelCopyTextureInfo` and host or device memory; `koi_sampler_create` makes a `WGPUSampler` with Koi's defaults. The opt-in `koi_texture` (`koi_texture_create`, `_view`, `_destroy`, `_write`, `_read`) is a `{texture, view}` pair whose views the runtime checks and reshapes per parameter.
+- **Host API** (M17): the program creates and releases textures, views and samplers with WebGPU; `koiw_memcpy_to_texture` and `koiw_memcpy_from_texture` copy between a `WGPUTexelCopyTextureInfo` and host or device memory; `koiw_sampler_create` makes a `WGPUSampler` with Koi's defaults. The opt-in `koiw_texture` (`koiw_texture_create`, `_view`, `_destroy`, `_write`, `_read`) is a `{texture, view}` pair whose views the runtime checks and reshapes per parameter.
 
 #### Graphics bindings
 

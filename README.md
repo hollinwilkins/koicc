@@ -102,11 +102,11 @@ What works:
   that the host prints at the next synchronizing call. A failed assert
   makes that call return `KOI_ERROR_DEVICE_ASSERT`, which stays until
   `koi_get_last_error()`. See "printf and assert" in `koi.h`.
-- Inline WGSL where C can't express it: `koi_wgsl("$r = countOneBits($x);");`
+- Inline WGSL where C can't express it: `koiw_wgsl("$r = countOneBits($x);");`
   as a statement in any device code (`$x` is the C name `x`), or a `.wgsl`
-  file as a kernel's or shader's body (`koi_wgsl_file("blur.wgsl")`, found
+  file as a kernel's or shader's body (`koiw_wgsl_file("blur.wgsl")`, found
   like an `#include` and listed in dependency files). With a file
-  body every parameter is bound by hand (`koi_binding(group, binding)`);
+  body every parameter is bound by hand (`koiw_binding(group, binding)`);
   inline WGSL reaches pointer parameters as `$p[i]`. See "inline WGSL" in `koi.h`.
 - Bytes and 16-bit data: reads through `unsigned char *`, `short *` etc.;
   writes through the packed types `koi_u8_4`, `koi_i8_4`,
@@ -136,13 +136,13 @@ What works:
   draws are recorded into the calling thread's pending command encoder, in
   program order, and submitted together by the next call that needs the
   results (a read, `koi_device_synchronize`, an event) or by `koi_submit()`.
-  `koi_set_command_encoder` records into your own encoder instead,
-  `koi_get_command_encoder` lets you record into Koi's, and `koi_get_buffer`
+  `koiw_set_command_encoder` records into your own encoder instead,
+  `koiw_get_command_encoder` lets you record into Koi's, and `koiw_get_buffer`
   gives the `WGPUBuffer` behind a device pointer. See "command encoders" in
   `koi.h`.
 
 - Graphics: `__vertex__` and `__fragment__` shaders, drawn into textures
-  with `koi_draw(vs, fs, config, (vs args), (fs args))`, where the config
+  with `koiw_draw(vs, fs, config, (vs args), (fs args))`, where the config
   names the targets (`.color = {{.view = target.view}}`). Each
   argument group is type-checked against its shader, and so is the fragment
   shader's input against the vertex shader's output. Covered:
@@ -154,8 +154,8 @@ What works:
   - the full render state as WebGPU's own structs (depth, stencil, blending,
     multisampling, several targets);
   - implicit render passes: consecutive draws to the same targets share one,
-    and `koi_texture_clear` / `koi_clear_depth` become its load operation;
-    your own render pass works too (`koi_set_render_pass`).
+    and `koiw_texture_clear` / `koiw_clear_depth` become its load operation;
+    your own render pass works too (`koiw_set_render_pass`).
 
   Windows and swap chains are the program's own; `koi_wait_frame()` paces a
   render loop on the web. See `examples/basics/triangle.c` and
@@ -168,7 +168,7 @@ What works:
   `koi_texture2d` or `koi_sampler` does. Copies between textures and host or
   device memory take `WGPUTexelCopyTextureInfo`. `KOI_VALIDATE=1` names
   the parameter a raw view or sampler doesn't fit.
-- `koi_texture`, an opt-in convenience layer: a `{texture, view}` pair that
+- `koiw_texture`, an opt-in convenience layer: a `{texture, view}` pair that
   Koi creates with sensible defaults. The runtime checks its views against
   each parameter and binds the view the parameter needs (cube, array,
   depth-only, single mip), and draw targets and clears don't need its format.
@@ -284,7 +284,7 @@ created it.
 Tested in Chrome and Firefox. Known gaps in Firefox: no immediates or
 `uniform_buffer_standard_layout`, so arguments travel in a uniform buffer,
 or a read-only storage buffer when they include structs or arrays; no
-`snorm10-10-10-2` vertex format (`koi_draw` returns
+`snorm10-10-10-2` vertex format (`koiw_draw` returns
 `KOI_ERROR_UNSUPPORTED`). Safari is untested.
 
 ## Runtime environment
@@ -309,7 +309,7 @@ by the next call that waits (a device-to-host copy,
 Contexts can be shared between threads, or each thread can have its own;
 the current context is per thread (`koi_set_context`). Dawn's `webgpu.h` is
 on the include path, so programs can mix Koi with their own WebGPU code
-(`koi_context_create`, `koi_context_get_device`).
+(`koiw_context_create`, `koiw_context_get_device`).
 
 ## Repository layout
 
