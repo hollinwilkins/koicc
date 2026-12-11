@@ -45,6 +45,7 @@ inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 // Must match enum koi__flags in koi.h (internal section).
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
                   FlagPrint = 32, FlagWgslBody = 64, FlagSubgroups = 128,
+                  FlagMemoryModel = 256 /* GLSL: acquire/release atomics, under the Vulkan memory model */,
                   FlagBroken = 1u << 30 /* GLSL: not translatable; the text is the reason */ };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
@@ -79,7 +80,8 @@ struct ParamInfo {
 struct KernelCode {
   std::string Deps, Body, Decls;
   unsigned Flags = 0, PushSize = 0, PrintOffset = 0;
-  std::vector<std::pair<std::string, unsigned>> Push; // parameter name: push-constant offset
+  unsigned ArgsBlock = 0; // nonzero: the arguments are in a block of this size whose address is pushed
+  std::vector<std::pair<std::string, unsigned>> Push; // parameter name: push-constant (or block) offset
 };
 
 // Must match koi__backend in koi.h (internal section).

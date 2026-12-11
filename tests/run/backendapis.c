@@ -3,6 +3,7 @@
  * for several backends, and the per-backend launch and memory calls, which
  * check the context's backend and the kernel's. */
 #include "koitest.h"
+#include <stdatomic.h>
 #include <string.h>
 
 /* WebGPU only: inline WGSL needs no #ifdef here. */
@@ -32,6 +33,28 @@ void kv_glsl(unsigned *out, GPair *pairs, unsigned k) {
             "$GPair q = $GPair($koi_global_id.x, 10u);\n"
             "$pairs[$i].m_b = q.m_a + q.m_b;");
   (void)i, (void)r, (void)k;
+}
+
+/* Memory orders beyond relaxed (Vulkan's memory model): invocation 0
+ * publishes data with a release store, the others read it after an acquire
+ * load that sees the flag (a bounded wait: no result is fine, stale data
+ * isn't). Plus seq_cst read-modify-writes and a fence. */
+__koiv_compute__ koi_workgroup_size(64, 1, 1)
+void kv_orders(int *data, _Atomic int *flag, int *seen, _Atomic int *count) {
+  unsigned i = koi_global_id.x;
+  if (i == 0) {
+    data[0] = 41;
+    data[1] = 42;
+    atomic_store_explicit(flag, 1, memory_order_release);
+  } else {
+    int ok = 0;
+    for (int n = 0; n < 100000 && !ok; ++n) ok = atomic_load_explicit(flag, memory_order_acquire);
+    seen[i] = ok ? data[0] + data[1] : -1;
+  }
+  atomic_thread_fence(memory_order_seq_cst);
+  atomic_fetch_add_explicit(count, 1, memory_order_seq_cst);
+  int e = 0;
+  atomic_compare_exchange_strong_explicit(count, &e, 0, memory_order_acq_rel, memory_order_acquire);
 }
 #endif
 /* Generic code keeps inline GLSL to Vulkan's translation. */
@@ -147,6 +170,43 @@ void test_backendapis_inline_glsl(void) {
   OK(koi_memcpy(&h, di, sizeof h));
   TEST_ASSERT_EQUAL_INT(21, h);
   OK(koi_free(di));
+#else
+  TEST_IGNORE_MESSAGE("no Vulkan on this target");
+#endif
+}
+
+void test_backendapis_memory_orders(void) {
+#ifdef KOI_VULKAN
+  if (!koitest_vulkan()) TEST_IGNORE_MESSAGE("needs Vulkan");
+  int data[2] = {0, 0}, flag = 0, seen[64], count = 0;
+  koi_dptr(void) dd, ds;
+  koi_dptr(void) df, dc;
+  OK(koi_malloc(&dd, sizeof data));
+  OK(koi_malloc(&df, sizeof flag));
+  OK(koi_malloc(&ds, sizeof seen));
+  OK(koi_malloc(&dc, sizeof count));
+  OK(koi_memcpy(dd, data, sizeof data));
+  OK(koi_memcpy(df, &flag, sizeof flag));
+  OK(koi_memcpy(dc, &count, sizeof count));
+  koi_result r = koiv_launch(kv_orders, koi_dim3_make(1, 1, 1), dd, df, ds, dc);
+  if (r == KOI_ERROR_UNSUPPORTED) {
+    koi_get_last_error();
+    TEST_IGNORE_MESSAGE("no vulkanMemoryModel");
+  }
+  OK(r);
+  OK(koi_memcpy(seen, ds, sizeof seen));
+  OK(koi_memcpy(&count, dc, sizeof count));
+  int published = 0;
+  for (int i = 1; i < 64; ++i) {
+    TEST_ASSERT_TRUE_MESSAGE(seen[i] == 83 || seen[i] == -1, "stale data after an acquire load");
+    published += seen[i] == 83;
+  }
+  TEST_ASSERT_EQUAL_INT(64, count);
+  (void)published;
+  OK(koi_free(dd));
+  OK(koi_free(df));
+  OK(koi_free(ds));
+  OK(koi_free(dc));
 #else
   TEST_IGNORE_MESSAGE("no Vulkan on this target");
 #endif

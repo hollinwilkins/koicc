@@ -193,8 +193,8 @@ What works:
 
 Not supported: pointers to struct fields, null pointers, pointer casts,
 pointers stored in memory or returned, except for arena pointers; atomics in
-arenas; orders other than relaxed for atomics; and textures or samplers
-stored in variables. Anything unsupported
+arenas; orders other than relaxed for atomics (Vulkan code has them); and
+textures or samplers stored in variables. Anything unsupported
 is a compile error, never silently mistranslated.
 
 Half precision (`koi_f16`) needs the GPU's shader-f16 feature, and host
@@ -325,6 +325,9 @@ On Vulkan a device pointer is the allocation's buffer device address, so
 device code can store pointers in memory, compare and subtract them, test
 them for NULL, and use `long long`, `double`, and byte and 16-bit stores; a
 list built by the host is walked by a kernel without arena declarations.
+`__koiv_` code may also use acquire, release and seq_cst atomics and
+`atomic_thread_fence`, as fences under the Vulkan memory model (seq_cst is
+acquire-release there; the device needs `vulkanMemoryModel`).
 Kernels are compiled at run time with glslang (linked in); the SPIR-V and
 Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
 device addresses, timeline semaphores, 8/16/64-bit integers and scalar
@@ -355,8 +358,10 @@ given `koiv_texture_handle(&tex)` and `koiv_sampler_handle(sampler)`.
 `koiv_glsl("...")` is inline GLSL for Vulkan code, as `koiw_wgsl` is WGSL
 for WebGPU code. Clip space is y-up and front faces are counter-clockwise,
 as on WebGPU. Koi's images stay in `VK_IMAGE_LAYOUT_GENERAL`; descriptors
-are pushed (`VK_KHR_push_descriptor`), and a vertex shader's arguments must
-fit in 128 bytes of push constants (the fragment shader's follow them).
+are pushed (`VK_KHR_push_descriptor`), and arguments go in push constants,
+or in an argument block in memory when a kernel's or shader's take more than
+its 128 bytes. `koiv_draw_config` also has stencil state, blend constants and
+indirect draws (`.indirect`, `.draw_count`).
 
 ## WebAssembly
 

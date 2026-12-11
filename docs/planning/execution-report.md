@@ -966,3 +966,17 @@ The second M23 graphics pull request: shaders, textures, samplers and `koiv_draw
 - `tests/runner.py` gives error tests the native headers koicc adds (Vulkan's), so `koiv_` types are visible there.
 - Tests: `tests/run/vkgraphics.c` (generic and `__koiv_` shaders and kernels, pulled and hardware vertices, instancing, indices, integer targets, depth, depth-only draws, two targets, blending, storage and sampled textures, built-ins, printf, raw attachments with a clear load op, a view without a format, the program's command buffer and rendering submitted through `koiv_queue_submit`), `tests/run/backendapis.c` (`koiv_glsl`), `tests/errors/backendapis_handles.c`, and additions to `tests/errors/backendapis.c` and `backendapis_vulkan.c`. Passing on the RTX 2080 and lavapipe.
 - **Still not built:** the push-constant overflow fallback, feature set 2, I23.5; stencil state and indirect draws on Vulkan.
+
+## M23: Vulkan limits, stencil, indirect draws and memory orders
+
+### Decisions
+
+- **Arguments beyond push constants go in an argument block** (Claude): when a kernel's or shader's arguments and the print buffer's address take more than its 128 bytes of push constants (bytes 0–127 for kernels and vertex shaders, 128–255 for fragment shaders), the device pass puts them in a `buffer_reference` block and the push constants hold its address. The runtime fills blocks in 64 KiB chunks of host-visible memory, freed when the work that used them has finished. 128 bytes is Vulkan's guaranteed minimum, so the layout doesn't depend on the device. With the program's command buffer current, such a launch is `KOI_ERROR_UNSUPPORTED`, since Koi can't tell when the program's work finishes. The vertex-shader argument limit is no longer a compile error.
+- **Stencil, blend constants and indirect draws in `koiv_draw_config`** (Claude): `stencil_test` with `VkStencilOpState` front and back state (the reference is dynamic), stencil load and store ops on the depth attachment, stencil-only formats, `blend_constant` (dynamic), and `indirect` with `draw_count` (records packed; more than one needs `multiDrawIndirect`, which `koiv_init` enables).
+- **I23.5: memory orders other than relaxed in Vulkan code** (Claude): fences under the Vulkan memory model around the relaxed atomics Koi already emits, with pointer blocks and shared variables marked `nonprivate` in those modules only (other kernels compile as before). seq_cst is acquire-release. `atomic_thread_fence` works too. A kernel using them on a device without `vulkanMemoryModel` reports `KOI_ERROR_UNSUPPORTED`. Before this, Vulkan code compiled every order as relaxed without a word.
+
+### Built
+
+- `device/glsl.cpp` (argument blocks, memory-order fences, `nonprivate` blocks), `device/stub.cpp`, `koi.h` (`koi__kcode.args_block`, the argument-block allocator, stencil, blend constants, indirect draws, the memory-model prelude and check).
+- Tests: `test_backends_big_args` (a 192-byte struct and ten pointers, on every backend), `test_vkgraphics_big_args` (both shaders past their push constants, with printf), `test_vkgraphics_stencil_blend_constant`, `test_vkgraphics_indirect`, `test_backendapis_memory_orders` (message passing, seq_cst read-modify-writes, a fence). Passing on the RTX 2080 and lavapipe.
+- **Still not built:** feature set 2 (mesh, task, geometry and tessellation shaders, cooperative matrices).

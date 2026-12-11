@@ -3144,8 +3144,10 @@ typedef struct koiv_color_attachment {
   VkImageLayout resolve_layout;
   const VkPipelineColorBlendAttachmentState *blend;
 } koiv_color_attachment;
-/* The depth (or depth-stencil) target, likewise. read_only keeps depth
- * unchanged; compare is the depth test (0: VK_COMPARE_OP_LESS). */
+/* The depth, depth-stencil or stencil target, likewise. read_only keeps
+ * depth unchanged; compare is the depth test (0: VK_COMPARE_OP_LESS); the
+ * stencil aspect has its own load and store ops (clear_value.depthStencil
+ * holds both clear values). */
 typedef struct koiv_depth_attachment {
   VkImageView view;
   VkFormat format;
@@ -3155,6 +3157,8 @@ typedef struct koiv_depth_attachment {
   VkClearValue clear_value;
   int read_only;
   VkCompareOp compare;
+  VkAttachmentLoadOp stencil_load_op;
+  VkAttachmentStoreOp stencil_store_op;
 } koiv_depth_attachment;
 /* What a draw into the program's rendering needs to know about it
  * (koiv_set_rendering). */
@@ -3175,7 +3179,14 @@ typedef struct koiv_render_targets {
  *   indices: a device pointer to index_count indices of index_type
  *     (VK_INDEX_TYPE_UINT16 is 0) makes the draw indexed; base_vertex is
  *     added to each
- *   viewport: y points up in clip space, as on WebGPU (Koi flips it) */
+ *   viewport: y points up in clip space, as on WebGPU (Koi flips it)
+ *   stencil_test: enables the stencil test with stencil_front and
+ *     stencil_back (VkStencilOpState; their reference is
+ *     stencil_reference), on a target with a stencil aspect
+ *   blend_constant: for VK_BLEND_FACTOR_CONSTANT_COLOR and friends
+ *   indirect: a device pointer to draw_count (0 means 1) packed
+ *     VkDrawIndirectCommand records, or VkDrawIndexedIndirectCommand ones
+ *     with indices (index_count, instance_count and the rest unused) */
 typedef struct koiv_draw_config {
   koiv_color_attachment color[KOIV_MAX_COLOR_ATTACHMENTS];
   koiv_depth_attachment depth;
@@ -3190,6 +3201,12 @@ typedef struct koiv_draw_config {
   VkFrontFace front_face;
   VkViewport viewport; /* zero width: the whole target */
   VkRect2D scissor;    /* zero width: the whole target */
+  int stencil_test;
+  VkStencilOpState stencil_front, stencil_back;
+  uint32_t stencil_reference;
+  float blend_constant[4];
+  koi_dptr(const void) indirect;
+  uint32_t draw_count;
 } koiv_draw_config;
 #define koiv_draw_config(...) (&(const koiv_draw_config){__VA_ARGS__})
 extern const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state, koiv_blend_additive_state,
@@ -3361,6 +3378,7 @@ enum koi__flags {
   KOI__PRINT = 32,           /* uses device printf or assert: the print buffer (below) */
   KOI__WGSL_BODY = 64,       /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
   KOI__SUBGROUPS = 128,      /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
+  KOI__MEMORY_MODEL = 256,   /* GLSL: acquire/release atomics: the Vulkan memory model */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
 
@@ -3524,7 +3542,8 @@ typedef struct koi__kernel {
 /* A kernel in GLSL (Vulkan). Pointers are 64-bit device addresses. The
  * arguments are push constants: parameter k at byte push[k] (~0u for none),
  * a pointer as its address, a value with its C layout; the print buffer's
- * address is at print_offset. decls holds the layout and push-constant
+ * address is at print_offset (arguments beyond the stage's push-constant
+ * range go in an argument block instead: args_block). decls holds the layout and push-constant
  * declarations, body the main function. With KOI__BROKEN, body is why the
  * kernel isn't available on Vulkan. */
 typedef struct koi__kcode {
@@ -3535,6 +3554,8 @@ typedef struct koi__kcode {
   unsigned push_size;
   unsigned print_offset;
   const unsigned *push;
+  unsigned args_block; /* nonzero: push[k] are offsets in an argument block of
+                          this size, whose address is pushed at print_offset - 8 */
 } koi__kcode;
 
 void koi__register_module(const koi__module *m);
@@ -11492,7 +11513,8 @@ koi_result koi_get_last_error(void) {
   X(vkCmdClearDepthStencilImage) X(vkGetPhysicalDeviceFormatProperties) X(vkCreateGraphicsPipelines)                   \
   X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindVertexBuffers)         \
   X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCreateDescriptorSetLayout)                              \
-  X(vkDestroyDescriptorSetLayout) X(vkGetDeviceProcAddr)
+  X(vkDestroyDescriptorSetLayout) X(vkGetDeviceProcAddr) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect)              \
+  X(vkCmdSetStencilReference) X(vkCmdSetBlendConstants)
 
 typedef struct koiv__fns {
 #define KOIV__DECL(n) PFN_##n n;
@@ -11549,7 +11571,7 @@ struct koiv__ctx {
   VkPhysicalDeviceMemoryProperties mp;
   uint32_t mt_device, mt_upload, mt_readback; /* memory types */
   int mapped;      /* allocations are host-visible and mapped (unified memory) */
-  int f64, i64_atomics, f32_atomics;
+  int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model;
   VkCommandPool pool;
   VkCommandBuffer cb; /* recording, or NULL */
   unsigned ncmds;     /* commands in cb */
@@ -11565,6 +11587,8 @@ struct koiv__ctx {
   koiv__buf null_page; /* lavapipe: what NULL loads read instead (see koiv__prelude_head) */
   struct koiv__stage { koiv__buf b; uint32_t mt; uint64_t value; } stages[8]; /* staging, reused */
   int nstages;
+  koiv__buf args; /* argument blocks (koi__kcode.args_block), filled from args_used */
+  size_t args_used;
   int koi_device;       /* made by koiv_init (Koi chose its extensions) */
   int push_descriptors; /* VK_KHR_push_descriptor is enabled */
   PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR;
@@ -12520,6 +12544,12 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
     free(set.items);
     return VK_NULL_HANDLE;
   }
+  if ((*flags & KOI__MEMORY_MODEL) && !v->memory_model) {
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses acquire or release atomics, which need the device's "
+                   "vulkanMemoryModel feature (Vulkan)", koi__what(k), k->name);
+    free(set.items);
+    return VK_NULL_HANDLE;
+  }
   if (k->glsl->push_size > v->props.limits.maxPushConstantsSize) {
     *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: its arguments take %u bytes; the device's push constants "
                    "hold %u (Vulkan)", koi__what(k), k->name, k->glsl->push_size, v->props.limits.maxPushConstantsSize);
@@ -12528,6 +12558,11 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
   }
   koi__sbuf b = {0};
   koi__sb_puts(&b, koiv__prelude_head);
+  if (*flags & KOI__MEMORY_MODEL)
+    koi__sb_puts(&b, "#pragma use_vulkan_memory_model\n#extension GL_KHR_memory_scope_semantics : require\n"
+                     "#define KOI_NONPRIVATE nonprivate\n");
+  else
+    koi__sb_puts(&b, "#define KOI_NONPRIVATE\n");
   if (v->null_page.addr) {
     char d[128];
     snprintf(d, sizeof d, "uint64_t koi_addr(uint64_t p) { return p >= 65536ul ? p : p + 0x%llxul; }\n",
@@ -12679,6 +12714,35 @@ static koi_result koiv__push(koi_context *c, const koi__kernel *k, void *const *
   return KOI_SUCCESS;
 }
 
+/* Writes k's arguments: into push constants pc, or into an argument block
+ * (host-visible memory, freed once the work recorded so far finishes) whose
+ * address goes in pc. */
+static koi_result koiv__push_args(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
+                                  unsigned char *pc) {
+  struct koiv__ctx *v = c->vk;
+  unsigned n = k->glsl->args_block;
+  if (!n) return koiv__push(c, k, ptrs, args_in, pc);
+  if (koiv__prog(v))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s: arguments beyond push constants need Koi's own command buffer "
+                     "(koiv_set_command_buffer is current)", koi__what(k), k->name);
+  if (!v->args.buf || v->args_used + n > v->args.size) {
+    if (v->args.buf) koiv__discard(v, v->args.buf, v->args.mem, 0, 0);
+    size_t size = n > 65536 ? n : 65536;
+    koi_result r = koiv__buffer(v, size, v->mt_upload, 1, &v->args);
+    if (r != KOI_SUCCESS) return r;
+    if (!v->args.map) return koi__fail(KOI_ERROR_INTERNAL, "Vulkan: argument memory is not host-visible");
+    v->args_used = 0;
+  }
+  unsigned char *blk = v->args.map + v->args_used;
+  memset(blk, 0, n);
+  koi_result r = koiv__push(c, k, ptrs, args_in, blk);
+  if (r != KOI_SUCCESS) return r;
+  uint64_t a = v->args.addr + v->args_used;
+  memcpy(pc + k->glsl->print_offset - 8, &a, 8);
+  v->args_used += (n + 15) & ~(size_t)15;
+  return KOI_SUCCESS;
+}
+
 struct koiv__tex;
 static koi_result koiv__handle_writes(const koi__kernel *k, void *const *handles, unsigned base,
                                       VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, unsigned *n) {
@@ -12726,7 +12790,7 @@ static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const
   koiv__pipe *p = koiv__pipeline(c, k, &r);
   if (!p) return r;
   unsigned char pc[256] = {0};
-  if ((r = koiv__push(c, k, ptrs, args_in, pc)) != KOI_SUCCESS) return r;
+  if ((r = koiv__push_args(c, k, ptrs, args_in, pc)) != KOI_SUCCESS) return r;
   VkWriteDescriptorSet w[KOI__MAX_HANDLES];
   VkDescriptorImageInfo ii[KOI__MAX_HANDLES];
   unsigned nw = 0;
@@ -12948,6 +13012,10 @@ static void koiv__destroy(koi_context *c) {
       v->f.vkDestroyBuffer(v->dev, v->null_page.buf, NULL);
       v->f.vkFreeMemory(v->dev, v->null_page.mem, NULL);
     }
+    if (v->args.buf) {
+      v->f.vkDestroyBuffer(v->dev, v->args.buf, NULL);
+      v->f.vkFreeMemory(v->dev, v->args.mem, NULL);
+    }
     koiv__cache_save(v);
     if (v->cache) v->f.vkDestroyPipelineCache(v->dev, v->cache, NULL);
     if (v->sem) v->f.vkDestroySemaphore(v->dev, v->sem, NULL);
@@ -13002,6 +13070,8 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
                       VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
                  !getenv("KOI_NO_SUBGROUPS");
   v->f64 = f2.features.shaderFloat64;
+  v->multi_draw_indirect = f2.features.multiDrawIndirect;
+  v->memory_model = f12.vulkanMemoryModel;
   v->i64_atomics = f12.shaderBufferInt64Atomics;
   v->f32_atomics = af.shaderBufferFloat32AtomicAdd;
   /* Memory: device-local for allocations; mapped when the largest
@@ -13232,6 +13302,7 @@ static koi_result koiv__init_locked(koi_context **out) {
   e2.features.imageCubeArray = h2.features.imageCubeArray;
   e2.features.shaderImageGatherExtended = h2.features.shaderImageGatherExtended;
   e2.features.sampleRateShading = h2.features.sampleRateShading;
+  e2.features.multiDrawIndirect = h2.features.multiDrawIndirect;
   const char *exts[2];
   VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
   if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
@@ -13689,7 +13760,8 @@ typedef struct koiv__gkey {
   VkCullModeFlags cull;
   VkFrontFace front;
   VkCompareOp depth_compare;
-  uint32_t depth_write;
+  uint32_t depth_write, stencil_test;
+  VkStencilOpState stencil_front, stencil_back; /* (reference 0: it is dynamic) */
   VkPipelineColorBlendAttachmentState blend[KOIV_MAX_COLOR_ATTACHMENTS];
 } koiv__gkey;
 typedef struct koiv__gpipe {
@@ -13804,15 +13876,21 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = key->samples;
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    ds.depthTestEnable = key->depth != VK_FORMAT_UNDEFINED;
-    ds.depthWriteEnable = key->depth != VK_FORMAT_UNDEFINED && key->depth_write;
+    int has_depth = (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_DEPTH_BIT) && key->depth != VK_FORMAT_UNDEFINED;
+    ds.depthTestEnable = has_depth;
+    ds.depthWriteEnable = has_depth && key->depth_write;
     ds.depthCompareOp = key->depth_compare;
+    ds.stencilTestEnable = key->stencil_test;
+    ds.front = key->stencil_front;
+    ds.back = key->stencil_back;
     VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0,
                                                VK_FALSE, VK_LOGIC_OP_COPY, key->ncolor, key->blend, {0, 0, 0, 0}};
-    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+                             VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 4, dyn};
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, key->ncolor,
-                                        key->color, key->depth, VK_FORMAT_UNDEFINED};
+                                        key->color, has_depth ? key->depth : VK_FORMAT_UNDEFINED,
+                                        VK_FORMAT_UNDEFINED};
     if (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.stencilAttachmentFormat = key->depth;
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ri;
@@ -13920,8 +13998,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     if (cfg->depth.view) {
       struct koiv__tex *t = koiv__tex_by_view(v, cfg->depth.view);
       key.depth = cfg->depth.format ? cfg->depth.format : t ? t->format : VK_FORMAT_UNDEFINED;
-      if (!key.depth || !(koiv__aspect(key.depth) & VK_IMAGE_ASPECT_DEPTH_BIT))
-        return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the depth target needs a depth format");
+      if (!key.depth || koiv__aspect(key.depth) == VK_IMAGE_ASPECT_COLOR_BIT)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the depth target needs a depth or stencil format");
       if (!key.ncolor) key.samples = t ? t->samples : VK_SAMPLE_COUNT_1_BIT;
       if (!ext.width && t) ext.width = t->width, ext.height = t->height;
     }
@@ -13946,6 +14024,14 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     key.depth_compare = cfg->depth.compare ? cfg->depth.compare : VK_COMPARE_OP_LESS;
     key.depth_write = !cfg->depth.read_only;
   }
+  if (cfg->stencil_test) {
+    if (!(koiv__aspect(key.depth) & VK_IMAGE_ASPECT_STENCIL_BIT))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: stencil_test needs a target with a stencil aspect");
+    key.stencil_test = 1;
+    key.stencil_front = cfg->stencil_front;
+    key.stencil_back = cfg->stencil_back;
+    key.stencil_front.reference = key.stencil_back.reference = 0;
+  }
   if (fs && fs->k->ntargets > key.ncolor)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: shader %s writes %u color targets but there are %u",
                      fs->k->name, fs->k->ntargets, key.ncolor);
@@ -13958,8 +14044,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   koiv__gpipe *p = koiv__gpipeline(c, &key, &r);
   if (!p || mode == 1) return r;
   unsigned char pc[256] = {0};
-  if ((r = koiv__push(c, vs->k, vs->ptrs, vs->args, pc)) != KOI_SUCCESS) return r;
-  if (fs && (r = koiv__push(c, fs->k, fs->ptrs, fs->args, pc)) != KOI_SUCCESS) return r;
+  if ((r = koiv__push_args(c, vs->k, vs->ptrs, vs->args, pc)) != KOI_SUCCESS) return r;
+  if (fs && (r = koiv__push_args(c, fs->k, fs->ptrs, fs->args, pc)) != KOI_SUCCESS) return r;
   VkWriteDescriptorSet wr[2 * KOI__MAX_HANDLES];
   VkDescriptorImageInfo ii[2 * KOI__MAX_HANDLES];
   unsigned nw = 0;
@@ -13994,10 +14080,23 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   size_t ioff = 0;
   if (cfg->indices && !(ib = koiv__lookup(v, (void *)cfg->indices, &ioff)))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indices is not a device pointer");
+  koiv__buf *indb = NULL;
+  size_t indoff = 0;
+  if (cfg->indirect) {
+    if (!(indb = koiv__lookup(v, (void *)cfg->indirect, &indoff)))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indirect is not a device pointer");
+    if (indoff % 4) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indirect is not 4-byte aligned");
+    uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
+    if (nd > 1 && !v->multi_draw_indirect)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw: the device has no multiDrawIndirect (draw_count %u)", nd);
+    size_t rec = ib ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
+    if (indoff + nd * rec > indb->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indirect holds fewer than %u records", nd);
+  }
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
   if (own) {
-    VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da;
+    VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da, sa;
     for (uint32_t i = 0; i < key.ncolor; ++i) {
       const koiv_color_attachment *a = &cfg->color[i];
       VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -14026,8 +14125,13 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       x.storeOp = cfg->depth.store_op;
       x.clearValue = cfg->depth.clear_value;
       da = x;
-      ri.pDepthAttachment = &da;
-      if (koiv__aspect(key.depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &da;
+      if (koiv__aspect(key.depth) & VK_IMAGE_ASPECT_DEPTH_BIT) ri.pDepthAttachment = &da;
+      if (koiv__aspect(key.depth) & VK_IMAGE_ASPECT_STENCIL_BIT) {
+        sa = x;
+        sa.loadOp = cfg->depth.stencil_load_op;
+        sa.storeOp = cfg->depth.stencil_store_op;
+        ri.pStencilAttachment = &sa;
+      }
     }
     v->f.vkCmdBeginRendering(cb, &ri);
   }
@@ -14051,6 +14155,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   }
   v->f.vkCmdSetScissor(cb, 0, 1, &sc);
   v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe);
+  v->f.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, cfg->stencil_reference);
+  v->f.vkCmdSetBlendConstants(cb, cfg->blend_constant);
   if (nw) v->vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, nw, wr);
   unsigned psize = vs->k->glsl->push_size;
   if (fs && fs->k->glsl->push_size > psize) psize = fs->k->glsl->push_size;
@@ -14059,10 +14165,15 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   for (uint32_t i = 0; i < nvb; ++i)
     if (vbuf[i]) v->f.vkCmdBindVertexBuffers(cb, i, 1, &vbuf[i], &voff[i]);
   uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
-  if (ib) {
-    v->f.vkCmdBindIndexBuffer(cb, ib->buf, ioff, cfg->index_type);
+  uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
+  if (ib) v->f.vkCmdBindIndexBuffer(cb, ib->buf, ioff, cfg->index_type);
+  if (indb && ib)
+    v->f.vkCmdDrawIndexedIndirect(cb, indb->buf, indoff, nd, sizeof(VkDrawIndexedIndirectCommand));
+  else if (indb)
+    v->f.vkCmdDrawIndirect(cb, indb->buf, indoff, nd, sizeof(VkDrawIndirectCommand));
+  else if (ib)
     v->f.vkCmdDrawIndexed(cb, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
-  } else
+  else
     v->f.vkCmdDraw(cb, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
   if (own) v->f.vkCmdEndRendering(cb);
   if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);

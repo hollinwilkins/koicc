@@ -158,3 +158,40 @@ void test_backends_pointers(void) {
   OK(koi_free(b));
   OK(koi_free(o));
 }
+
+/* Arguments beyond Vulkan's push constants (an argument block there): a
+ * 192-byte struct and ten pointers. */
+typedef struct { koi_f32_4x4 a, b, c; } BigArgs;
+__compute__ koi_workgroup_size(4, 1, 1)
+void k_big_args(BigArgs m, float *o0, float *o1, float *o2, float *o3, float *o4, float *o5, float *o6, float *o7,
+                float *o8, unsigned *count, float tail) {
+  unsigned i = koi_global_id.x;
+  float v = m.a.c[0].x + m.b.c[1].y + m.c.c[3].w + tail;
+  o0[i] = v, o1[i] = v + 1, o2[i] = v + 2, o3[i] = v + 3, o4[i] = v + 4;
+  o5[i] = v + 5, o6[i] = v + 6, o7[i] = v + 7, o8[i] = v + 8;
+  if (i == 0) count[0] = 4u;
+}
+
+void test_backends_big_args(void) {
+  BigArgs m;
+  memset(&m, 0, sizeof m);
+  m.a.c[0].x = 1.0f, m.b.c[1].y = 10.0f, m.c.c[3].w = 100.0f;
+  koi_dptr(float) d[9];
+  for (int j = 0; j < 9; ++j) OK(koi_malloc(&d[j], 4 * sizeof(float)));
+  koi_dptr(unsigned) dc;
+  OK(koi_malloc(&dc, sizeof(unsigned)));
+  for (int rep = 0; rep < 3; ++rep) /* several blocks in one submission */
+    OK(koi_launch(k_big_args, koi_dim3_make(1, 1, 1), m, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], dc,
+                  (float)(1000 * rep)));
+  OK(koi_device_synchronize());
+  for (int j = 0; j < 9; ++j) {
+    float h[4];
+    OK(koi_memcpy(h, d[j], sizeof h));
+    for (int i = 0; i < 4; ++i) TEST_ASSERT_EQUAL_FLOAT(2111.0f + (float)j, h[i]);
+    OK(koi_free(d[j]));
+  }
+  unsigned c = 0;
+  OK(koi_memcpy(&c, dc, sizeof c));
+  TEST_ASSERT_EQUAL_UINT(4, c);
+  OK(koi_free(dc));
+}
