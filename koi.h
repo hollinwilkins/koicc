@@ -2094,9 +2094,11 @@ extern "C" {
 #  define __compute__  __attribute__((unused))
 #  define koi_workgroup_size(x, y, z)
 /* The CPU runtime runs a workgroup on one thread and zeroes section koi_wg
- * before each workgroup. */
+ * (Mach-O: __DATA,__koi_wg, thread-local zero-fill) before each workgroup. */
 #  if defined(__ELF__) || defined(__EMSCRIPTEN__)
 #    define __workgroup__ static _Thread_local __attribute__((section("koi_wg")))
+#  elif defined(__APPLE__)
+#    define __workgroup__ static _Thread_local __attribute__((section("__DATA,__koi_wg,thread_local_zerofill")))
 #  else
 #    define __workgroup__ static _Thread_local
 #  endif
@@ -3056,185 +3058,29 @@ void koi__shader_args(const koi__kernel *k, void *const *ptrs, const void *args,
 #endif
 /*
  * ------------------------------------------------------------- math
- * Accurate math functions, koi_safe_<name>f, with the same
- * documented accuracy in host and device code.
- *
- * <math.h> itself works in device code and is fast: its float functions map
- * to WGSL built-ins with WGSL's accuracy (below), and the host uses libm as
- * usual. Use the koi_safe_ functions where that accuracy is not enough.
- *
- * <math.h> in device code (float versions only; the double ones are errors):
- *   exact     fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf ldexpf
- *             frexpf modff copysignf abs, roundf fmodf remainderf nextafterf
- *             fdimf, and isnan isinf isfinite isnormal signbit (bit tests:
- *             reliable for values loaded from memory)
- *   WGSL built-ins, with WGSL's bounds for f32:
- *     sqrtf                       2.5 ULP
- *     sinf, cosf                  absolute 2^-11 for x in [-pi, pi], no bound
- *                                 outside (reduce large arguments yourself)
- *     tanf                        from sin(x) / cos(x)
- *     asinf, acosf                absolute 6.8e-5 or the inherited bound
- *     atanf, atan2f               4096 ULP
- *     expf, exp2f                 3 + 2|x| ULP
- *     logf, log2f                 absolute 2^-21 in [0.5, 2], else 3 ULP
- *     powf                        from exp2(y * log2(x)); x > 0 only
- *     sinhf coshf tanhf asinhf acoshf atanhf   from their exp/log formulas
- *   no WGSL built-in: expm1f log10f log1pf cbrtf hypotf erff erfcf tgammaf
- *     lgammaf use the koi_safe_ functions below.
- *   fmaf is an error: WebGPU has no guaranteed fused multiply-add.
+ * <math.h> in device code runs with the accuracy of the device it runs on:
+ * Koi asks for no particular precision, and GPU compilers may use faster,
+ * less accurate math than WGSL's bounds (Dawn's Metal backend does). The
+ * host uses libm as usual. Float versions only; the double ones are errors.
+ *   exact          fabsf floorf ceilf truncf rintf nearbyintf fminf fmaxf
+ *                  ldexpf frexpf modff copysignf abs, roundf fmodf
+ *                  remainderf nextafterf fdimf, and isnan isinf isfinite
+ *                  isnormal signbit (bit tests: reliable for values loaded
+ *                  from memory)
+ *   WGSL built-ins sqrtf sinf cosf sincosf tanf asinf acosf atanf atan2f
+ *                  sinhf coshf tanhf asinhf acoshf atanhf expf exp2f logf
+ *                  log2f powf. WGSL bounds sinf and cosf only for x in
+ *                  [-pi, pi] (reduce large arguments yourself), and powf
+ *                  only for x > 0.
+ *   formulas       log10f = log2(x) log10(2), log1pf = log(1 + x),
+ *                  expm1f = exp(x) - 1, cbrtf = pow(|x|, 1/3) with x's sign,
+ *                  hypotf = sqrt(x x + y y): short and fast, with no care
+ *                  for cancellation (log1pf, expm1f near 0) or overflow.
+ *   errors         erff erfcf tgammaf lgammaf (no WGSL built-in or short
+ *                  formula), and fmaf (WebGPU has no guaranteed fused
+ *                  multiply-add).
  * C's '/' in device code is WGSL's division, accurate to 2.5 ULP.
- *
- * The koi_safe_ functions are __host__ __device__: one algorithm, written in
- * C using only operations that are exact or correctly rounded on both sides,
- * so the bound below holds on the CPU and on the GPU. They need no libm.
- *
- * Contract (both sides), following WebGPU's floating-point rules:
- *   - inputs are finite, normal floats, and so is the result; outside this
- *     domain (NaN, infinity, overflow, subnormal results) the result is
- *     unspecified, on the host too;
- *   - subnormal values may be flushed to zero;
- *   - errors are in ULP (units in the last place of the exact result):
- *       <= 1 ULP  koi_safe_sqrtf divf hypotf
- *       <= 2 ULP  koi_safe_expf exp2f expm1f logf log2f log10f log1pf powf
- *                 sinf cosf tanf sincosf (any finite argument)
- *       <= 4 ULP  all others (lgammaf: for x > 0)
- *
- * In device code they are a few times slower than the built-ins: they keep
- * the GPU compiler from reordering the operations whose rounding errors they
- * correct. Host code compiled with -ffast-math (or anything else that lets
- * the compiler reorder floating-point operations) loses these bounds.
  */
-
-#define KOI__UNUSED __attribute__((unused))
-/* ---- BEGIN GENERATED math-tables: tools/gen-math-tables.py writes this region; do not edit ---- */
-/* Tables for the math functions. */
-/* 2/pi in 24-bit pieces: 2/pi = sum c[j] * 2^(-24 (j + 1)). */
-#define KOI__TWO_OVER_PI_N 12
-static const float koi__two_over_pi[KOI__TWO_OVER_PI_N] KOI__UNUSED = {
-  10680707.0f, 7228996.0f, 1387004.0f, 2578385.0f,
-  16069853.0f, 12639074.0f, 9804092.0f, 4427841.0f,
-  16666979.0f, 11263675.0f, 12935607.0f, 2387514.0f,
-};
-
-/* erfc(x) = exp(-x^2) * g(x); g as Taylor polynomials in (x - mid) on
- * intervals of width 0.25 from 0.0, highest power first. */
-#define KOI__ERFC_LO 0.0f
-#define KOI__ERFC_W 0.25f
-#define KOI__ERFC_N 41
-#define KOI__ERFC_DEG 8
-static const float koi__erfc_g[KOI__ERFC_N * (KOI__ERFC_DEG + 1)] KOI__UNUSED = {
-  2.5062611e-02f, -5.3347908e-02f, 1.0691893e-01f, -2.0008254e-01f, 3.457671e-01f, -5.434272e-01f, 7.5946265e-01f, -9.100737e-01f, 8.732219e-01f,
-  9.472222e-03f, -2.1451779e-02f, 4.5933306e-02f, -9.230621e-02f, 1.7241475e-01f, -2.9542106e-01f, 4.556124e-01f, -6.1398625e-01f, 6.8585724e-01f,
-  3.7827562e-03f, -9.109415e-03f, 2.082441e-02f, -4.489821e-02f, 9.0534605e-02f, -1.6882965e-01f, 2.8658774e-01f, -4.323618e-01f, 5.568139e-01f,
-  1.5904828e-03f, -4.069538e-03f, 9.922776e-03f, -2.292581e-02f, 4.9828414e-02f, -1.0091439e-01f, 1.8795693e-01f, -3.158339e-01f, 4.6431157e-01f,
-  7.0161856e-04f, -1.9056265e-03f, 4.950304e-03f, -1.2238785e-02f, 2.8619545e-02f, -6.279395e-02f, 1.2788229e-01f, -2.3805849e-01f, 3.9569807e-01f,
-  3.2365078e-04f, -9.3208556e-04f, 2.5762208e-03f, -6.804603e-03f, 1.7084992e-02f, -4.050337e-02f, 8.9862116e-02f, -1.8431547e-01f, 3.432959e-01f,
-  1.556255e-04f, -4.746476e-04f, 1.3938043e-03f, -3.9261985e-03f, 1.0561486e-02f, -2.697791e-02f, 6.4962074e-02f, -1.4603023e-01f, 3.022612e-01f,
-  7.7770805e-05f, -2.5086867e-04f, 7.814620e-04f, -2.3432816e-03f, 6.738039e-03f, -1.8492028e-02f, 4.814863e-02f, -1.1801672e-01f, 2.6942998e-01f,
-  4.0278082e-05f, -1.3722586e-04f, 4.5271727e-04f, -1.4423147e-03f, 4.4230702e-03f, -1.30048115e-02f, 3.6481366e-02f, -9.703012e-02f, 2.4267036e-01f,
-  2.1562742e-05f, -7.747943e-05f, 2.7026463e-04f, -9.130565e-04f, 2.979303e-03f, -9.358486e-03f, 2.818501e-02f, -8.097713e-02f, 2.205057e-01f,
-  1.1903374e-05f, -4.5043773e-05f, 1.658534e-04f, -5.9301837e-04f, 2.0542333e-03f, -6.8749087e-03f, 2.2155102e-02f, -6.846950e-02f, 2.0188755e-01f,
-  6.760735e-06f, -2.6903208e-05f, 1.0438966e-04f, -3.942815e-04f, 1.4467282e-03f, -5.1450473e-03f, 1.7685467e-02f, -5.8563292e-02f, 1.8605493e-01f,
-  3.9425563e-06f, -1.6474014e-05f, 6.7251516e-05f, -2.6782005e-04f, 1.0386922e-03f, -3.915463e-03f, 1.4313207e-02f, -5.0601967e-02f, 1.7244436e-01f,
-  2.3561133e-06f, -1.0322921e-05f, 4.4264314e-05f, -1.8552228e-04f, 7.5893063e-04f, -3.0251967e-03f, 1.172790e-02f, -4.411946e-02f, 1.6063108e-01f,
-  1.4404229e-06f, -6.607948e-06f, 2.9715502e-05f, -1.3084651e-04f, 5.634651e-04f, -2.3696774e-03f, 9.717011e-03f, -3.8778678e-02f, 1.5028973e-01f,
-  8.9942165e-07f, -4.314296e-06f, 2.0315583e-05f, -9.382292e-05f, 4.2451057e-04f, -1.8795357e-03f, 8.132222e-03f, -3.4331664e-02f, 1.4116742e-01f,
-  5.727669e-07f, -2.8688728e-06f, 1.41251685e-05f, -6.8307374e-05f, 3.2414342e-04f, -1.507860e-03f, 6.8682097e-03f, -3.0593155e-02f, 1.3306497e-01f,
-  3.7149152e-07f, -1.9404583e-06f, 9.975472e-06f, -5.0434293e-05f, 2.5057644e-04f, -1.2223577e-03f, 5.848968e-03f, -2.742277e-02f, 1.2582359e-01f,
-  2.450983e-07f, -1.3334371e-06f, 7.147540e-06f, -3.7724403e-05f, 1.9591798e-04f, -1.0004317e-03f, 5.018832e-03f, -2.4712747e-02f, 1.1931529e-01f,
-  1.6430884e-07f, -9.299181e-07f, 5.190586e-06f, -2.855882e-05f, 1.5479601e-04f, -8.260276e-04f, 4.3364763e-03f, -2.2379365e-02f, 1.1343588e-01f,
-  1.1180475e-07f, -6.574922e-07f, 3.8168664e-06f, -2.1862663e-05f, 1.2349675e-04f, -6.8757747e-04f, 3.770828e-03f, -2.035686e-02f, 1.08099736e-01f,
-  7.714807e-08f, -4.7088741e-07f, 2.839612e-06f, -1.691102e-05f, 9.941558e-05f, -5.766363e-04f, 3.2982512e-03f, -1.8593054e-02f, 1.03235915e-01f,
-  5.393564e-08f, -3.4132222e-07f, 2.135680e-06f, -1.32078285e-05f, 8.070107e-05f, -4.869631e-04f, 2.9005697e-03f, -1.704615e-02f, 9.8785155e-02f,
-  3.817366e-08f, -2.5020944e-07f, 1.6226751e-06f, -1.04089495e-05f, 6.602060e-05f, -4.138934e-04f, 2.563665e-03f, -1.5682371e-02f, 9.469760e-02f,
-  2.7331792e-08f, -1.8536701e-07f, 1.2447001e-06f, -8.272573e-06f, 5.4403612e-05f, -3.5390354e-04f, 2.2764665e-03f, -1.4474212e-02f, 9.093101e-02f,
-  1.9783052e-08f, -1.386991e-07f, 9.633389e-07f, -6.626733e-06f, 4.513544e-05f, -3.0430526e-04f, 2.0302169e-03f, -1.3399091e-02f, 8.744942e-02f,
-  1.4466614e-08f, -1.0475441e-07f, 7.5186443e-07f, -5.3477424e-06f, 3.7684385e-05f, -2.630284e-04f, 1.817932e-03f, -1.2438342e-02f, 8.422195e-02f,
-  1.0681627e-08f, -7.9816715e-08f, 5.914664e-07f, -4.3456903e-06f, 3.165102e-05f, -2.2846498e-04f, 1.6339987e-03f, -1.1576439e-02f, 8.122202e-02f,
-  7.959256e-09f, -6.132279e-08f, 4.6876187e-07f, -3.554558e-06f, 2.6732512e-05f, -1.9935553e-04f, 1.4738733e-03f, -1.080038e-02f, 7.8426585e-02f,
-  5.9821463e-09f, -4.7485024e-08f, 3.7413065e-07f, -2.925411e-06f, 2.2697299e-05f, -1.747061e-04f, 1.3338522e-03f, -1.0099218e-02f, 7.581559e-02f,
-  4.5330633e-09f, -3.7043637e-08f, 3.005900e-07f, -2.4216515e-06f, 1.9366862e-05f, -1.5372645e-04f, 1.2108979e-03f, -9.4636865e-03f, 7.337151e-02f,
-  3.4617198e-09f, -2.9101932e-08f, 2.430246e-07f, -2.0156754e-06f, 1.6602518e-05f, -1.3578402e-04f, 1.1025042e-03f, -8.885897e-03f, 7.107894e-02f,
-  2.6630893e-09f, -2.3015625e-08f, 1.9765432e-07f, -1.6864959e-06f, 1.4295742e-05f, -1.2036915e-04f, 1.0065908e-03f, -8.359104e-03f, 6.8924315e-02f,
-  2.0630682e-09f, -1.8317634e-08f, 1.6166246e-07f, -1.4180348e-06f, 1.2361029e-05f, -1.0706871e-04f, 9.2142244e-04f, -7.877517e-03f, 6.689562e-02f,
-  1.6088917e-09f, -1.4666448e-08f, 1.3293368e-07f, -1.1978855e-06f, 1.0730563e-05f, -9.554582e-05f, 8.4554387e-04f, -7.4361344e-03f, 6.4982206e-02f,
-  1.2626611e-09f, -1.1810332e-08f, 1.09867344e-07f, -1.0164089e-06f, 9.350230e-06f, -8.552432e-05f, 7.777288e-04f, -7.0306296e-03f, 6.317457e-02f,
-  9.969290e-10f, -9.562299e-09f, 9.124370e-08f, -8.6606684e-07f, 8.176591e-06f, -7.677656e-05f, 7.169393e-04f, -6.657236e-03f, 6.1464217e-02f,
-  7.9165907e-10f, -7.7824245e-09f, 7.612687e-08f, -7.409279e-07f, 7.1745794e-06f, -6.911400e-05f, 6.6229294e-04f, -6.312667e-03f, 5.9843548e-02f,
-  6.321143e-10f, -6.365264e-09f, 6.379412e-08f, -6.362968e-07f, 6.3157395e-06f, -6.237973e-05f, 6.130364e-04f, -5.994045e-03f, 5.830572e-02f,
-  5.073768e-10f, -5.2308233e-09f, 5.3683888e-08f, -5.484363e-07f, 5.5768596e-06f, -5.6442583e-05f, 5.6852424e-04f, -5.6988406e-03f, 5.6844573e-02f,
-  4.0930198e-10f, -4.318026e-09f, 4.535722e-08f, -4.7435495e-07f, 4.9389155e-06f, -5.1192404e-05f, 5.2820094e-04f, -5.424823e-03f, 5.5454537e-02f,
-};
-
-/* tgamma(x) on [1, 2], in powers of (x - 1.5). Highest power first. */
-static const float koi__tgamma_1_2[13] KOI__UNUSED = {
-  7.4847164e-03f, -1.1218867e-02f, 1.0731902e-02f, -1.6036829e-02f,
-  2.596033e-02f, -3.8185973e-02f, 5.860119e-02f, -7.750938e-02f,
-  1.4464565e-01f, -1.0729524e-01f, 4.1481346e-01f, 3.2338403e-02f,
-  8.8622695e-01f,
-};
-
-/* lgamma(x) / ((x - 1)(x - 2)) on [0.5, 1], in powers of (x - 0.75). Highest power first. */
-static const float koi__lgr_05_1[13] KOI__UNUSED = {
-  1.6633953e+00f, -1.3452479e+00f, 7.5686187e-01f, -6.2421024e-01f,
-  5.4632336e-01f, -4.5976093e-01f, 3.9191842e-01f, -3.419568e-01f,
-  3.0726162e-01f, -2.8891137e-01f, 2.9408535e-01f, -3.523594e-01f,
-  6.5049905e-01f,
-};
-
-/* lgamma(x) / ((x - 1)(x - 2)) on [1, 2], in powers of (x - 1.5). Highest power first. */
-static const float koi__lgr_1_2[13] KOI__UNUSED = {
-  3.7721545e-04f, -6.071248e-04f, 6.762048e-04f, -1.1080558e-03f,
-  1.9283782e-03f, -3.2207884e-03f, 5.446053e-03f, -9.424976e-03f,
-  1.6797112e-02f, -3.130851e-02f, 6.291140e-02f, -1.459599e-01f,
-  4.8312896e-01f,
-};
-
-/* lgamma(x) / ((x - 1)(x - 2)) on [2, 3], in powers of (x - 2.5). Highest power first. */
-static const float koi__lgr_2_3[11] KOI__UNUSED = {
-  4.328513e-06f, -1.1748575e-05f, 2.9197803e-05f, -8.103041e-05f,
-  2.2906484e-04f, -6.5866974e-04f, 1.949057e-03f, -6.018767e-03f,
-  1.9905154e-02f, -7.466357e-02f, 3.7957716e-01f,
-};
-
-/* tanh(x) = x * P(x^2) for |x| < 0.55: coefficients of P. Highest power first. */
-static const float koi__tanh_series[13] KOI__UNUSED = {
-  1.5918906e-05f, -3.9278322e-05f, 9.691538e-05f, -2.3912912e-04f,
-  5.900274e-04f, -1.4558344e-03f, 3.592128e-03f, -8.863236e-03f,
-  2.1869488e-02f, -5.3968254e-02f, 1.3333334e-01f, -3.3333334e-01f,
-  1.000000e+00f,
-};
-
-/* asin(x) = x + x^3 * P(x^2) for |x| <= 0.5: coefficients of P. Highest power first. */
-static const float koi__asin_series[13] KOI__UNUSED = {
-  5.7400377e-03f, 6.4472104e-03f, 7.312526e-03f, 8.390335e-03f,
-  9.761609e-03f, 1.1551801e-02f, 1.3964844e-02f, 1.7352764e-02f,
-  2.2372158e-02f, 3.0381944e-02f, 4.464286e-02f, 7.500000e-02f,
-  1.6666667e-01f,
-};
-
-/* Constants: _H is the nearest float, _L the rest. */
-#define KOI__PI_H 3.1415927e+00f
-#define KOI__PI_L -8.742278e-08f
-#define KOI__PIO2_H 1.5707964e+00f
-#define KOI__PIO2_L -4.371139e-08f
-#define KOI__LN2_H 6.931472e-01f
-#define KOI__LN2_L -1.9046542e-09f
-#define KOI__INVLN2_H 1.442695e+00f
-#define KOI__INVLN2_L 1.925963e-08f
-#define KOI__INVLN10_H 4.342945e-01f
-#define KOI__INVLN10_L -1.010305e-08f
-#define KOI__TWO_THIRDS_H 6.666667e-01f
-#define KOI__TWO_THIRDS_L -1.9868216e-08f
-#define KOI__LN_SQRT_2PI_H 9.189385e-01f
-#define KOI__LN_SQRT_2PI_L 1.5634177e-08f
-#define KOI__LNPI_H 1.1447299e+00f
-#define KOI__LNPI_L 3.317301e-08f
-#define KOI__INVSQRTPI2_H 1.1283792e+00f
-#define KOI__INVSQRTPI2_L -5.8635383e-08f
-#define KOI__LN2_EXP_H 6.9314575e-01f /* 15 bits: k * this is exact */
-#define KOI__LN2_EXP_L 1.4286068e-06f
-/* ---- END GENERATED math-tables ---- */
 
 /* Device code: the classification macros as Clang built-ins, which the
  * device pass translates to bit tests (some C libraries define them with
@@ -3253,8 +3099,12 @@ static const float koi__asin_series[13] KOI__UNUSED = {
 #define signbit(x) __builtin_signbit(x)
 #endif
 
+/* macOS has sincosf as __sincosf (<math.h>, an inline function). */
+#if defined(__APPLE__) && !defined(sincosf)
+#define sincosf __sincosf
+#endif
+
 #define KOI__F static inline __host__ __device__
-#define KOI__O(x) koi__opaque(x)
 
 /* ------------------------------------------------------------- exact helpers */
 /* WGSL built-ins in device code; exact bit-level C on the host. */
@@ -3264,18 +3114,8 @@ KOI__INTRINSIC("trunc($0)") float koi__truncf(float x);
 KOI__INTRINSIC("floor($0)") float koi__floorf(float x);
 KOI__INTRINSIC("round($0)") float koi__rintf(float x);
 KOI__INTRINSIC("ldexp($0, $1)") float koi__ldexpf(float x, int n);
-KOI__INTRINSIC("frexp($0).fract") float koi__frexp_m(float x);
 KOI__INTRINSIC("frexp($0).exp") int koi__frexp_e(float x);
-KOI__INTRINSIC("sqrt($0)") float koi__sqrt_approx(float x);
-/* x, in a form the GPU compiler cannot see through. GPU drivers simplify
- * floating-point algebra ((a + b) - a becomes b), which WebGPU allows; the
- * float-float arithmetic below depends on exact rounding errors, so values
- * whose rounding matters pass through this. num_workgroups.x is below 2^31
- * (WebGPU allows at most 65535), so the OR adds nothing, but the compiler
- * cannot know that. */
-KOI__INTRINSIC("bitcast<f32>(bitcast<u32>($0) | (koi_num_workgroups.x >> 31u))") float koi__opaque(float x);
 #else
-static inline float koi__opaque(float x) { return x; } /* C compilers keep the order (without -ffast-math) */
 static inline float koi__fabsf(float x) { return koi_u32_as_f32(koi_f32_as_u32(x) & 0x7fffffffu); }
 static inline float koi__truncf(float x) {
   unsigned u = koi_f32_as_u32(x);
@@ -3310,81 +3150,12 @@ static inline int koi__frexp_e(float x) {
   }
   return e - 126;
 }
-static inline float koi__frexp_m(float x) {
-  if (x == 0.0f) return x;
-  return koi__ldexpf(x, -koi__frexp_e(x));
-}
-static inline float koi__sqrt_approx(float x) { /* within a few ULP; refined by the caller */
-  if (!(x > 0.0f)) return x == 0.0f ? x : (x - x) / (x - x);
-  float y = koi_u32_as_f32(0x1fbd1df5u + (koi_f32_as_u32(x) >> 1));
-  for (int i = 0; i < 4; ++i) y = 0.5f * (y + x / y);
-  return y;
-}
 #endif
-
-/* ------------------------------------------------------------- float-float */
-/* A value hi + lo with |lo| <= ulp(hi) / 2: about 48 bits. The splits use bit
- * masks rather than Veltkamp's multiply, so a compiler fusing a multiply and
- * an add (which WGSL allows) cannot break them. */
-typedef struct koi__ff { float hi, lo; } koi__ff;
-
-KOI__F koi__ff koi__ff_make(float hi, float lo) {
-  koi__ff r;
-  r.hi = hi;
-  r.lo = lo;
-  return r;
-}
-KOI__F float koi__split(float a) { return koi_u32_as_f32(koi_f32_as_u32(a) & 0xfffff000u); }
-/* a * b exactly. */
-KOI__F koi__ff koi__two_prod(float a, float b) {
-  float p = koi__opaque(a * b);
-  float ah = koi__split(a), al = a - ah, bh = koi__split(b), bl = b - bh;
-  float e = KOI__O(KOI__O(KOI__O(ah * bh - p) + ah * bl) + al * bh) + al * bl;
-  return koi__ff_make(p, e);
-}
-/* a + b exactly. */
-KOI__F koi__ff koi__two_sum(float a, float b) {
-  float s = koi__opaque(a + b);
-  float bb = koi__opaque(s - a);
-  return koi__ff_make(s, KOI__O(a - KOI__O(s - bb)) + (b - bb));
-}
-/* a + b exactly, given |a| >= |b|. */
-KOI__F koi__ff koi__fast_two_sum(float a, float b) {
-  float s = koi__opaque(a + b);
-  return koi__ff_make(s, b - KOI__O(s - a));
-}
-KOI__F koi__ff koi__ff_add(koi__ff a, koi__ff b) {
-  koi__ff s = koi__two_sum(a.hi, b.hi);
-  return koi__fast_two_sum(s.hi, s.lo + (a.lo + b.lo));
-}
-KOI__F koi__ff koi__ff_mul(koi__ff a, koi__ff b) {
-  koi__ff p = koi__two_prod(a.hi, b.hi);
-  return koi__fast_two_sum(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi));
-}
-KOI__F koi__ff koi__ff_mulf(koi__ff a, float b) {
-  koi__ff p = koi__two_prod(a.hi, b);
-  return koi__fast_two_sum(p.hi, p.lo + a.lo * b);
-}
-/* (a.hi + a.lo) / (b.hi + b.lo), rounded to float. */
-KOI__F float koi__ff_div(koi__ff a, koi__ff b) {
-  float q = koi__opaque(a.hi / b.hi);
-  koi__ff p = koi__two_prod(q, b.hi);
-  float r = KOI__O(KOI__O(KOI__O(a.hi - p.hi) - p.lo) + a.lo) - q * b.lo;
-  return q + r / b.hi;
-}
-KOI__F float koi__horner(const float *c, int n, float x) { /* c[0] x^(n-1) + ... + c[n-1] */
-  float p = c[0];
-  for (int i = 1; i < n; ++i) p = p * x + c[i];
-  return p;
-}
 
 /* ------------------------------------------------------------- classification */
 /* Bit tests: reliable for values loaded from memory; for computed values
  * WebGPU's finite-math rules apply. */
-KOI__F int koi__isnanf(float x) { return (koi_f32_as_u32(x) & 0x7fffffffu) > 0x7f800000u; }
-KOI__F int koi__isinff(float x) { return (koi_f32_as_u32(x) & 0x7fffffffu) == 0x7f800000u; }
 KOI__F int koi__isfinitef(float x) { return (koi_f32_as_u32(x) & 0x7fffffffu) < 0x7f800000u; }
-KOI__F int koi__signbitf(float x) { return (int)(koi_f32_as_u32(x) >> 31); }
 
 /* ------------------------------------------------------------- exact functions */
 /* Rounds half-way cases away from zero, as C's roundf. */
@@ -3426,537 +3197,17 @@ KOI__F float koi__remainderf(float x, float y) {
   return x < 0.0f ? -r : r;
 }
 
-/* ------------------------------------------------------------- sqrt, div, hypot */
-KOI__F float koi_safe_divf(float a, float b) {
-  float q = koi__opaque(a / b);
-  koi__ff p = koi__two_prod(q, b);
-  return q + KOI__O(KOI__O(a - p.hi) - p.lo) / b;
-}
-KOI__F float koi_safe_sqrtf(float x) {
-  if (!(x > 0.0f)) return koi__sqrt_approx(x);
-  float scale = 1.0f;
-  if (x > 8.507059e+37f) { x *= 0.25f; scale = 2.0f; }
-  else if (x < 7.888609e-31f) { x *= 1.6777216e+07f; scale = 2.4414062e-04f; }
-  float s = koi__opaque(koi__sqrt_approx(x));
-  koi__ff p = koi__two_prod(s, s);
-  return (s + KOI__O(KOI__O(x - p.hi) - p.lo) * (0.5f / s)) * scale;
-}
-KOI__F float koi_safe_hypotf(float x, float y) {
-  float a = koi__fabsf(x), b = koi__fabsf(y);
-  if (a < b) { float t = a; a = b; b = t; }
-  if (b == 0.0f || !koi__isfinitef(a)) return a;
-  int e = koi__frexp_e(a);
-  a = koi__ldexpf(a, -e);
-  b = koi__ldexpf(b, -e);
-  koi__ff s = koi__ff_add(koi__two_prod(a, a), koi__two_prod(b, b));
-  float r = koi__opaque(koi__sqrt_approx(s.hi));
-  koi__ff p = koi__two_prod(r, r);
-  r += KOI__O(KOI__O(KOI__O(s.hi - p.hi) - p.lo) + s.lo) * (0.5f / r);
-  return koi__ldexpf(r, e);
-}
-KOI__F float koi_safe_cbrtf(float x) {
-  float ax = koi__fabsf(x);
-  if (ax == 0.0f || !koi__isfinitef(x)) return x;
-  float m = koi__frexp_m(ax);
-  int e = koi__frexp_e(ax);
-  int q = (e >= 0 ? e : e - 2) / 3, r = e - 3 * q;
-  m = koi__ldexpf(m, r); /* m in [0.5, 4) */
-  float y = 0.7f + 0.24f * m;
-  for (int i = 0; i < 4; ++i) y = (y + y + m / (y * y)) * (1.0f / 3.0f);
-  y = koi__opaque(y);
-  koi__ff y2 = koi__two_prod(y, y);
-  koi__ff y3 = koi__two_prod(y2.hi, y);
-  y3.lo += y2.lo * y;
-  y += KOI__O(KOI__O(m - y3.hi) - y3.lo) / (3.0f * y * y);
-  y = koi__ldexpf(y, q);
-  return x < 0.0f ? -y : y;
-}
-
-/* ------------------------------------------------------------- exp */
-/* exp(r) - 1 - r for |r| <= 0.35 (Taylor to r^9). */
-KOI__F float koi__expm1_tail(float r) {
-  float z = r * r;
-  return z * (0.5f + r * (1.6666667e-01f + r * (4.1666668e-02f + r * (8.333334e-03f + r * (1.3888889e-03f +
-              r * (1.984127e-04f + r * (2.4801588e-05f + r * 2.7557319e-06f)))))));
-}
-/* 2^k * exp(rh + rl), |rh| <= 0.35, as float-float. */
-KOI__F koi__ff koi__exp_core(float rh, float rl, int k) {
-  float p = rh + koi__expm1_tail(rh);
-  koi__ff y = koi__fast_two_sum(1.0f, p + rl * (1.0f + p));
-  return koi__ff_make(koi__ldexpf(y.hi, k), koi__ldexpf(y.lo, k));
-}
-/* exp(xh + xl). */
-KOI__F koi__ff koi__exp_ff(float xh, float xl, int kadj) {
-  if (xh < -104.0f) return koi__ff_make(0.0f, 0.0f);
-  if (xh > 89.0f) xh = 89.0f; /* overflows: unspecified */
-  float k = koi__rintf(xh * KOI__INVLN2_H);
-  float hi = xh - k * KOI__LN2_EXP_H; /* exact */
-  float lo = k * KOI__LN2_EXP_L - xl;
-  float rh = koi__opaque(hi - lo);
-  return koi__exp_core(rh, KOI__O(hi - rh) - lo, (int)k + kadj);
-}
-/* 2^(zh + zl). */
-KOI__F float koi__exp2_ff(float zh, float zl) {
-  if (zh < -151.0f) return 0.0f;
-  if (zh > 129.0f) zh = 129.0f;
-  float k = koi__rintf(zh);
-  koi__ff f = koi__fast_two_sum(zh - k, zl);
-  koi__ff t = koi__two_prod(f.hi, KOI__LN2_H);
-  t = koi__fast_two_sum(t.hi, t.lo + (f.hi * KOI__LN2_L + f.lo * KOI__LN2_H));
-  koi__ff y = koi__exp_core(t.hi, t.lo, (int)k);
-  return y.hi + y.lo;
-}
-KOI__F float koi_safe_expf(float x) {
-  koi__ff y = koi__exp_ff(x, 0.0f, 0);
-  return y.hi + y.lo;
-}
-KOI__F float koi_safe_exp2f(float x) { return koi__exp2_ff(x, 0.0f); }
-KOI__F float koi_safe_expm1f(float x) {
-  float ax = koi__fabsf(x);
-  if (ax < 0.3465736f) return x + koi__expm1_tail(x);
-  if (x < -17.4f) return -1.0f;
-  if (x > 88.8f) x = 88.8f;
-  float k = koi__rintf(x * KOI__INVLN2_H);
-  float hi = x - k * KOI__LN2_EXP_H, lo = k * KOI__LN2_EXP_L;
-  float rh = koi__opaque(hi - lo), rl = KOI__O(hi - rh) - lo;
-  float p = rh + koi__expm1_tail(rh);
-  float em = p + rl * (1.0f + p); /* exp(r) - 1 */
-  int n = (int)k;
-  float t = koi__ldexpf(1.0f, n);
-  if (n > 24) return t * (1.0f + em) - 1.0f;
-  return (t - 1.0f) + t * em; /* t - 1 and t * em are exact */
-}
-
-/* ------------------------------------------------------------- log */
-/* log(x) for finite x > 0, as float-float accurate to about 2^-40. */
-KOI__F koi__ff koi__log_ff(float x) {
-  float m = koi__frexp_m(x);
-  int e = koi__frexp_e(x);
-  if (m < 0.70710677f) {
-    m += m;
-    e -= 1;
-  }
-  float f = m - 1.0f; /* exact; log(x) = e log 2 + log1p(f) */
-  /* s = f / (2 + f) as float-float; log1p(f) = 2s + 2s^3/3 + 2s^5/5 + ... */
-  float dh = koi__opaque(2.0f + f), dl = KOI__O(2.0f - dh) + f;
-  float sh = koi__opaque(f / dh);
-  koi__ff p = koi__two_prod(sh, dh);
-  float sl = KOI__O(KOI__O(KOI__O(f - p.hi) - p.lo) - sh * dl) / dh;
-  koi__ff s2 = koi__two_prod(sh, sh);
-  s2.lo += 2.0f * sh * sl;
-  float z = s2.hi;
-  koi__ff s3 = koi__two_prod(s2.hi, sh);
-  s3.lo += s2.hi * sl + s2.lo * sh;
-  koi__ff t = koi__ff_mul(s3, koi__ff_make(KOI__TWO_THIRDS_H, KOI__TWO_THIRDS_L)); /* 2s^3/3 */
-  float tail = s3.hi * z * (0.4f + z * (2.857143e-01f + z * (2.2222222e-01f + z * (1.8181819e-01f +
-               z * (1.5384616e-01f + z * 1.3333334e-01f)))));
-  koi__ff h = koi__two_sum(sh + sh, t.hi);
-  h = koi__fast_two_sum(h.hi, h.lo + ((sl + sl) + t.lo + tail));
-  float fe = (float)e;
-  koi__ff r = koi__two_sum(fe * KOI__LN2_EXP_H, h.hi);
-  return koi__fast_two_sum(r.hi, r.lo + (h.lo + fe * KOI__LN2_EXP_L));
-}
-KOI__F float koi_safe_logf(float x) {
-  koi__ff l = koi__log_ff(x);
-  return l.hi + l.lo;
-}
-KOI__F float koi_safe_log2f(float x) {
-  koi__ff l = koi__ff_mul(koi__log_ff(x), koi__ff_make(KOI__INVLN2_H, KOI__INVLN2_L));
-  return l.hi + l.lo;
-}
-KOI__F float koi_safe_log10f(float x) {
-  koi__ff l = koi__ff_mul(koi__log_ff(x), koi__ff_make(KOI__INVLN10_H, KOI__INVLN10_L));
-  return l.hi + l.lo;
-}
-KOI__F float koi_safe_log1pf(float x) {
-  float u = koi__opaque(1.0f + x);
-  if (u == 1.0f) return x;
-  float c = u > 2.0f ? 1.0f - KOI__O(u - x) : x - KOI__O(u - 1.0f); /* 1 + x = u + c exactly */
-  koi__ff l = koi__log_ff(u);
-  return l.hi + (l.lo + c / u);
-}
-/* x^y. For x < 0, y must be an integer. */
-KOI__F float koi_safe_powf(float x, float y) {
-  if (y == 0.0f || x == 1.0f) return 1.0f;
-  float ax = koi__fabsf(x);
-  int neg = x < 0.0f && koi__fabsf(y) < 16777216.0f && ((int)y & 1);
-  if (ax == 0.0f) return y > 0.0f ? (neg ? x : 0.0f) : 1.0f / ax;
-  koi__ff l = koi__ff_mul(koi__log_ff(ax), koi__ff_make(KOI__INVLN2_H, KOI__INVLN2_L));
-  koi__ff z = koi__ff_mulf(l, y);
-  float r = koi__exp2_ff(z.hi, z.lo);
-  return neg ? -r : r;
-}
-
-/* ------------------------------------------------------------- trig */
-typedef struct koi__red { float hi, lo; int q; } koi__red;
-
-/* x = (4n + q) pi/2 + r with |r| <= pi/4 (plus rounding): r as float-float.
- * Exact for every finite x: x is multiplied by 2/pi in 24-bit pieces, each
- * product exact as float-float, removing whole quadrants as they appear. */
-KOI__F koi__red koi__rem_pio2(float x) {
-  koi__red R;
-  float ax = koi__fabsf(x);
-  if (ax <= 0.7853982f) {
-    R.hi = x;
-    R.lo = 0.0f;
-    R.q = 0;
-    return R;
-  }
-  int E = koi__frexp_e(ax) - 24; /* ax = M 2^E, M a 24-bit integer */
-  int j0 = E <= 1 ? 0 : (E - 1 + 23) / 24 - 1;
-  float sh = 0.0f, sl = 0.0f, q = 0.0f;
-  for (int j = j0; j < j0 + 5; ++j) {
-    koi__ff p = koi__two_prod(koi__ldexpf(ax, -24 * (j + 1)), koi__two_over_pi[j]);
-    float ih = koi__rintf(p.hi), il = koi__rintf(p.lo);
-    p.hi -= ih;
-    p.lo -= il;
-    q += (ih - 4.0f * koi__floorf(ih * 0.25f)) + (il - 4.0f * koi__floorf(il * 0.25f));
-    koi__ff s = koi__two_sum(sh, p.hi);
-    s = koi__fast_two_sum(s.hi, s.lo + (sl + p.lo));
-    float is = koi__rintf(s.hi);
-    q += is;
-    s = koi__fast_two_sum(s.hi - is, s.lo);
-    sh = s.hi;
-    sl = s.lo;
-  }
-  koi__ff r = koi__ff_mul(koi__ff_make(sh, sl), koi__ff_make(KOI__PIO2_H, KOI__PIO2_L));
-  int qi = (int)(q - 4.0f * koi__floorf(q * 0.25f));
-  if (x < 0.0f) {
-    R.hi = -r.hi;
-    R.lo = -r.lo;
-    R.q = (4 - qi) & 3;
-  } else {
-    R.hi = r.hi;
-    R.lo = r.lo;
-    R.q = qi & 3;
-  }
-  return R;
-}
-/* sin(rh + rl) and cos(rh + rl) for |rh| <= pi/4, as float-float. */
-KOI__F koi__ff koi__sin_k(float rh, float rl) {
-  float z = rh * rh;
-  float p = z * rh * (-1.6666667e-01f + z * (8.333334e-03f + z * (-1.984127e-04f + z * (2.7557319e-06f +
-            z * (-2.5052108e-08f + z * 1.6059044e-10f)))));
-  return koi__fast_two_sum(rh, p + rl * (1.0f - 0.5f * z));
-}
-KOI__F koi__ff koi__cos_k(float rh, float rl) {
-  koi__ff z = koi__two_prod(rh, rh);
-  float hh = 0.5f * z.hi, hl = 0.5f * z.lo;
-  float w = koi__opaque(1.0f - hh);
-  float zz = z.hi;
-  float q = zz * zz * (4.1666668e-02f + zz * (-1.3888889e-03f + zz * (2.4801588e-05f + zz * (-2.7557319e-07f +
-            zz * 2.0876756e-09f))));
-  return koi__fast_two_sum(w, KOI__O(KOI__O(KOI__O(1.0f - w) - hh) - hl) + (q - rh * rl));
-}
-KOI__F float koi_safe_sinf(float x) {
-  koi__red r = koi__rem_pio2(x);
-  koi__ff v = (r.q & 1) ? koi__cos_k(r.hi, r.lo) : koi__sin_k(r.hi, r.lo);
-  float s = v.hi + v.lo;
-  return (r.q & 2) ? -s : s;
-}
-KOI__F float koi_safe_cosf(float x) {
-  koi__red r = koi__rem_pio2(x);
-  koi__ff v = (r.q & 1) ? koi__sin_k(r.hi, r.lo) : koi__cos_k(r.hi, r.lo);
-  float c = v.hi + v.lo;
-  return ((r.q + 1) & 2) ? -c : c;
-}
-KOI__F void koi_safe_sincosf(float x, float *s, float *c) {
-  koi__red r = koi__rem_pio2(x);
-  koi__ff sv = koi__sin_k(r.hi, r.lo), cv = koi__cos_k(r.hi, r.lo);
-  float sn = sv.hi + sv.lo, cs = cv.hi + cv.lo;
-  float S = (r.q & 1) ? cs : sn, C = (r.q & 1) ? sn : cs;
-  *s = (r.q & 2) ? -S : S;
-  *c = ((r.q + 1) & 2) ? -C : C;
-}
-KOI__F float koi_safe_tanf(float x) {
-  koi__red r = koi__rem_pio2(x);
-  koi__ff sv = koi__sin_k(r.hi, r.lo), cv = koi__cos_k(r.hi, r.lo);
-  if (r.q & 1) return -koi__ff_div(cv, sv);
-  return koi__ff_div(sv, cv);
-}
-/* sin(pi x), cos(pi x): exact reduction, as x - n/2 is exact. */
-KOI__F float koi__sinpi(float x) {
-  float k = koi__rintf(x + x);
-  float f = x - 0.5f * k; /* |f| <= 1/4 */
-  koi__ff a = koi__ff_mulf(koi__ff_make(KOI__PI_H, KOI__PI_L), f);
-  int q = (int)(k - 4.0f * koi__floorf(k * 0.25f));
-  koi__ff v = (q & 1) ? koi__cos_k(a.hi, a.lo) : koi__sin_k(a.hi, a.lo);
-  float s = v.hi + v.lo;
-  return (q & 2) ? -s : s;
-}
-
-/* ------------------------------------------------------------- inverse trig */
-/* atan(t) for 0 <= t <= 1, as float-float. */
-KOI__F koi__ff koi__atan01(float t) {
-  float base_h = 0.0f, base_l = 0.0f, u = t;
-  if (t > 0.41421357f) { /* atan(t) = pi/4 + atan((t - 1) / (t + 1)) */
-    u = koi_safe_divf(t - 1.0f, t + 1.0f);
-    base_h = 0.5f * KOI__PIO2_H;
-    base_l = 0.5f * KOI__PIO2_L;
-  }
-  float z = u * u;
-  float p = u * z * (-3.3333334e-01f + z * (0.2f + z * (-1.4285715e-01f + z * (1.1111111e-01f + z * (-9.090909e-02f +
-            z * (7.692308e-02f + z * (-6.6666670e-02f + z * (5.882353e-02f + z * (-5.263158e-02f +
-            z * (4.7619049e-02f + z * -4.347826e-02f))))))))));
-  koi__ff a = koi__fast_two_sum(u, p);
-  if (base_h == 0.0f) return a;
-  koi__ff s = koi__two_sum(base_h, a.hi);
-  return koi__fast_two_sum(s.hi, s.lo + (a.lo + base_l));
-}
-KOI__F float koi_safe_atanf(float x) {
-  float ax = koi__fabsf(x);
-  koi__ff a;
-  if (ax > 1.0f) {
-    koi__ff b = koi__atan01(koi_safe_divf(1.0f, ax));
-    koi__ff s = koi__two_sum(KOI__PIO2_H, -b.hi);
-    a = koi__fast_two_sum(s.hi, s.lo + (KOI__PIO2_L - b.lo));
-  } else {
-    a = koi__atan01(ax);
-  }
-  float r = a.hi + a.lo;
+/* ------------------------------------------------------------- formulas */
+/* <math.h> functions with no WGSL built-in, in device code (see "math"). */
+KOI__F float koi__log10f(float x) { return log2f(x) * 0.30102999566398120f; }
+KOI__F float koi__log1pf(float x) { return logf(1.0f + x); }
+KOI__F float koi__expm1f(float x) { return expf(x) - 1.0f; }
+KOI__F float koi__cbrtf(float x) {
+  if (x == 0.0f) return x;
+  float r = powf(koi__fabsf(x), 1.0f / 3.0f);
   return x < 0.0f ? -r : r;
 }
-KOI__F float koi_safe_atan2f(float y, float x) {
-  float ax = koi__fabsf(x), ay = koi__fabsf(y);
-  koi__ff a;
-  if (ay == 0.0f && ax == 0.0f) {
-    a = koi__ff_make(0.0f, 0.0f);
-  } else if (ay <= ax) {
-    a = koi__atan01(koi_safe_divf(ay, ax));
-  } else {
-    koi__ff b = koi__atan01(koi_safe_divf(ax, ay));
-    koi__ff s = koi__two_sum(KOI__PIO2_H, -b.hi);
-    a = koi__fast_two_sum(s.hi, s.lo + (KOI__PIO2_L - b.lo));
-  }
-  if (x < 0.0f) {
-    koi__ff s = koi__two_sum(KOI__PI_H, -a.hi);
-    a = koi__fast_two_sum(s.hi, s.lo + (KOI__PI_L - a.lo));
-  }
-  float r = a.hi + a.lo;
-  return y < 0.0f ? -r : r;
-}
-/* asin(s) - s for |s| <= 0.5, given z = s * s. */
-KOI__F float koi__asin_tail(float s, float z) {
-  return s * z * koi__horner(koi__asin_series, 13, z);
-}
-/* 2 asin(sqrt(z)) for 0 <= z <= 0.25, as float-float. */
-KOI__F koi__ff koi__two_asin_sqrt(float z) {
-  float sh = koi_safe_sqrtf(z);
-  koi__ff p = koi__two_prod(sh, sh);
-  float sl = KOI__O(KOI__O(z - p.hi) - p.lo) * (0.5f / sh);
-  koi__ff a = koi__fast_two_sum(sh, sl + koi__asin_tail(sh, z));
-  return koi__ff_make(2.0f * a.hi, 2.0f * a.lo);
-}
-KOI__F float koi_safe_asinf(float x) {
-  float ax = koi__fabsf(x), r;
-  if (ax <= 0.5f) {
-    r = ax + koi__asin_tail(ax, ax * ax);
-  } else { /* asin(x) = pi/2 - 2 asin(sqrt((1 - x) / 2)) */
-    koi__ff b = koi__two_asin_sqrt((1.0f - ax) * 0.5f);
-    koi__ff s = koi__two_sum(KOI__PIO2_H, -b.hi);
-    r = s.hi + (s.lo + (KOI__PIO2_L - b.lo));
-  }
-  return x < 0.0f ? -r : r;
-}
-KOI__F float koi_safe_acosf(float x) {
-  float ax = koi__fabsf(x);
-  if (ax <= 0.5f) { /* pi/2 - asin(x) */
-    float a = x + koi__asin_tail(x, x * x);
-    koi__ff s = koi__two_sum(KOI__PIO2_H, -a);
-    return s.hi + (s.lo + KOI__PIO2_L);
-  }
-  koi__ff b = koi__two_asin_sqrt((1.0f - ax) * 0.5f);
-  if (x > 0.0f) return b.hi + b.lo;
-  koi__ff s = koi__two_sum(KOI__PI_H, -b.hi); /* pi - 2 asin(sqrt((1 + x) / 2)) */
-  return s.hi + (s.lo + (KOI__PI_L - b.lo));
-}
-
-/* ------------------------------------------------------------- hyperbolic */
-KOI__F float koi_safe_sinhf(float x) {
-  float ax = koi__fabsf(x), r;
-  if (ax < 1.0f) {
-    float z = ax * ax;
-    r = ax + ax * z * (1.6666667e-01f + z * (8.333334e-03f + z * (1.984127e-04f + z * (2.7557319e-06f +
-                       z * (2.5052108e-08f + z * (1.6059044e-10f + z * 7.6471636e-13f))))));
-  } else if (ax < 9.0f) {
-    koi__ff e = koi__exp_ff(ax, 0.0f, -1); /* e^x / 2 */
-    float inv = 0.25f / (e.hi + e.lo);        /* e^-x / 2 */
-    r = e.hi + (e.lo - inv);
-  } else {
-    koi__ff e = koi__exp_ff(ax, 0.0f, -1);
-    r = e.hi + e.lo;
-  }
-  return x < 0.0f ? -r : r;
-}
-KOI__F float koi_safe_coshf(float x) {
-  float ax = koi__fabsf(x);
-  koi__ff e = koi__exp_ff(ax, 0.0f, -1); /* e^x / 2 */
-  if (ax >= 9.0f) return e.hi + e.lo;
-  float inv = koi_safe_divf(0.25f, e.hi + e.lo);
-  koi__ff s = koi__fast_two_sum(e.hi, inv);
-  return s.hi + (s.lo + e.lo);
-}
-KOI__F float koi_safe_tanhf(float x) {
-  float ax = koi__fabsf(x), r;
-  if (ax < 0.55f) {
-    r = ax * koi__horner(koi__tanh_series, 13, ax * ax);
-  } else if (ax < 9.1f) { /* 1 - 2 / (e^2x + 1) */
-    koi__ff e = koi__exp_ff(ax + ax, 0.0f, 0);
-    koi__ff d = koi__two_sum(e.hi, 1.0f);
-    d = koi__fast_two_sum(d.hi, d.lo + e.lo);
-    float t = koi__ff_div(koi__ff_make(2.0f, 0.0f), d);
-    r = 1.0f - t;
-  } else {
-    r = 1.0f;
-  }
-  return x < 0.0f ? -r : r;
-}
-KOI__F float koi_safe_asinhf(float x) {
-  float ax = koi__fabsf(x), r;
-  if (ax < 2.4414062e-04f) {
-    r = ax;
-  } else if (ax < 2.0f) { /* log1p(x + x^2 / (1 + sqrt(1 + x^2))) */
-    float z = ax * ax;
-    r = koi_safe_log1pf(ax + koi_safe_divf(z, 1.0f + koi_safe_sqrtf(1.0f + z)));
-  } else if (ax < 4096.0f) {
-    r = koi_safe_logf(ax + koi_safe_sqrtf(ax * ax + 1.0f));
-  } else {
-    koi__ff l = koi__log_ff(ax);
-    r = l.hi + (l.lo + KOI__LN2_H);
-  }
-  return x < 0.0f ? -r : r;
-}
-KOI__F float koi_safe_acoshf(float x) {
-  if (x < 2.0f) { /* log1p(t + sqrt(2t + t^2)), t = x - 1 */
-    float t = x - 1.0f;
-    return koi_safe_log1pf(t + koi_safe_sqrtf(t + t + t * t));
-  }
-  if (x < 4096.0f) return koi_safe_logf(x + koi_safe_sqrtf(x * x - 1.0f));
-  koi__ff l = koi__log_ff(x);
-  return l.hi + (l.lo + KOI__LN2_H);
-}
-KOI__F float koi_safe_atanhf(float x) {
-  float ax = koi__fabsf(x), r;
-  if (ax < 0.5f) r = 0.5f * koi_safe_log1pf(ax + ax + koi_safe_divf(2.0f * ax * ax, 1.0f - ax));
-  else r = 0.5f * koi_safe_log1pf(koi_safe_divf(ax + ax, 1.0f - ax));
-  return x < 0.0f ? -r : r;
-}
-
-/* ------------------------------------------------------------- erf, erfc */
-/* erfc(x) for x >= 0: exp(-x^2) * g(x), g tabulated. */
-KOI__F float koi__erfc_pos(float x) {
-  if (x >= 10.0f) return 0.0f;
-  int i = (int)(x * (1.0f / KOI__ERFC_W));
-  float t = x - (KOI__ERFC_LO + KOI__ERFC_W * ((float)i + 0.5f));
-  float g = koi__horner(&koi__erfc_g[i * (KOI__ERFC_DEG + 1)], KOI__ERFC_DEG + 1, t);
-  koi__ff x2 = koi__two_prod(x, x);
-  koi__ff e = koi__exp_ff(-x2.hi, -x2.lo, 0);
-  return (e.hi + e.lo) * g;
-}
-KOI__F float koi_safe_erff(float x) {
-  float ax = koi__fabsf(x), r;
-  if (ax < 1.0f) { /* 2/sqrt(pi) * sum (-1)^n x^(2n+1) / (n! (2n+1)) */
-    float z = ax * ax;
-    float p = z * (-3.3333334e-01f + z * (1.0e-01f + z * (-2.3809524e-02f + z * (4.6296297e-03f +
-              z * (-7.5757578e-04f + z * (1.0683761e-04f + z * (-1.3227513e-05f + z * (1.4589169e-06f +
-              z * (-1.4503853e-07f + z * (1.3122532e-08f + z * -1.0892725e-09f))))))))));
-    koi__ff k = koi__ff_mulf(koi__ff_make(KOI__INVSQRTPI2_H, KOI__INVSQRTPI2_L), ax);
-    r = k.hi + (k.lo + k.hi * p);
-  } else {
-    r = 1.0f - koi__erfc_pos(ax);
-  }
-  return x < 0.0f ? -r : r;
-}
-KOI__F float koi_safe_erfcf(float x) {
-  if (x >= 0.0f) return koi__erfc_pos(x);
-  return 2.0f - koi__erfc_pos(-x);
-}
-
-/* ------------------------------------------------------------- gamma */
-/* lgamma(x) = (x - 1)(x - 2) r(x) for 0.5 <= x <= 3. */
-KOI__F float koi__lgamma_05_3(float x) {
-  float r;
-  if (x < 1.0f) r = koi__horner(koi__lgr_05_1, 13, x - 0.75f);
-  else if (x < 2.0f) r = koi__horner(koi__lgr_1_2, 13, x - 1.5f);
-  else r = koi__horner(koi__lgr_2_3, 11, x - 2.5f);
-  return ((x - 1.0f) * (x - 2.0f)) * r;
-}
-/* (x - 0.5) log x - x + log sqrt(2 pi) + 1/(12x) - ..., for x >= 8. */
-KOI__F koi__ff koi__stirling(float x) {
-  koi__ff l = koi__log_ff(x);
-  koi__ff a = koi__ff_mulf(l, x - 0.5f);
-  a = koi__ff_add(a, koi__ff_make(-x, 0.0f));
-  a = koi__ff_add(a, koi__ff_make(KOI__LN_SQRT_2PI_H, KOI__LN_SQRT_2PI_L));
-  float w = 1.0f / x, w2 = w * w;
-  float s = w * (8.3333336e-02f + w2 * (-2.7777778e-03f + w2 * (7.936508e-04f + w2 * -5.952381e-04f)));
-  return koi__fast_two_sum(a.hi, a.lo + s);
-}
-KOI__F float koi__lgamma_pos(float x) {
-  if (x >= 8.0f) {
-    koi__ff s = koi__stirling(x);
-    return s.hi + s.lo;
-  }
-  if (x >= 3.0f) { /* lgamma(t) + log((t)(t+1)...(x-1)), t in [2, 3) */
-    float t = x;
-    koi__ff p = koi__ff_make(1.0f, 0.0f);
-    while (t >= 3.0f) {
-      t -= 1.0f;
-      p = koi__ff_mulf(p, t);
-    }
-    koi__ff l = koi__log_ff(p.hi);
-    return koi__lgamma_05_3(t) + (l.hi + (l.lo + p.lo / p.hi));
-  }
-  if (x >= 0.5f) return koi__lgamma_05_3(x);
-  /* lgamma(x + 1) - log(x) */
-  float r = koi__horner(koi__lgr_1_2, 13, x - 0.5f);
-  koi__ff l = koi__log_ff(x);
-  return (x * (x - 1.0f)) * r - l.hi - l.lo;
-}
-KOI__F float koi_safe_lgammaf(float x) {
-  if (x > 0.0f) return koi__lgamma_pos(x);
-  /* reflection: log(pi / |sin(pi x)|) - lgamma(1 - x), with
-   * lgamma(1 - x) = log(-x) + lgamma(-x) for x <= -0.5 */
-  float s = koi__fabsf(koi__sinpi(x));
-  koi__ff l = koi__log_ff(s);
-  float g;
-  if (x > -0.5f) {
-    g = koi__lgamma_pos(1.0f - x);
-  } else {
-    koi__ff lx = koi__log_ff(-x);
-    g = koi__lgamma_pos(-x) + (lx.hi + lx.lo);
-  }
-  return (KOI__LNPI_H - l.hi) + (KOI__LNPI_L - l.lo) - g;
-}
-/* Gamma(x) for x >= 0.5. */
-KOI__F float koi__tgamma_pos(float x) {
-  if (x >= 10.0f) {
-    if (x > 35.5f) x = 35.5f; /* overflows: unspecified */
-    koi__ff s = koi__stirling(x);
-    koi__ff e = koi__exp_ff(s.hi, s.lo, 0);
-    return e.hi + e.lo;
-  }
-  if (x < 1.0f) return koi_safe_divf(koi__horner(koi__tgamma_1_2, 13, x - 0.5f), x);
-  float t = x;
-  koi__ff p = koi__ff_make(1.0f, 0.0f);
-  while (t >= 2.0f) {
-    t -= 1.0f;
-    p = koi__ff_mulf(p, t);
-  }
-  float g = koi__horner(koi__tgamma_1_2, 13, t - 1.5f);
-  koi__ff r = koi__ff_mulf(p, g);
-  return r.hi + r.lo;
-}
-KOI__F float koi_safe_tgammaf(float x) {
-  if (x >= 0.5f) return koi__tgamma_pos(x);
-  if (x > 0.0f) return koi_safe_divf(koi__horner(koi__tgamma_1_2, 13, x - 0.5f), x); /* Gamma(x + 1) / x */
-  /* reflection: pi / (sin(pi x) Gamma(1 - x)), with Gamma(1 - x) = -x Gamma(-x)
-   * for x <= -0.5, as 1 - x is not exact */
-  koi__ff d;
-  if (x > -0.5f) d = koi__ff_make(koi__tgamma_pos(1.0f - x), 0.0f);
-  else d = koi__ff_mulf(koi__two_prod(-x, koi__tgamma_pos(-x)), 1.0f);
-  d = koi__ff_mulf(d, koi__sinpi(x));
-  return koi__ff_div(koi__ff_make(KOI__PI_H, KOI__PI_L), d);
-}
+KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 
 #endif /* KOI_H */
 
@@ -3986,9 +3237,14 @@ KOI__F float koi_safe_tgammaf(float x) {
 #include <emscripten/fiber.h>
 #include <emscripten/heap.h>
 #else
+#ifdef __ELF__
 #include <link.h>
+#endif
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <mach-o/getsect.h>
+#endif
 #include <sys/mman.h>
-#include <ucontext.h>
 #endif
 
 /* ------------------------------------------------------------- runtime
@@ -4264,7 +3520,26 @@ typedef struct koi__cmd_state {
   uint64_t commands;            /* recorded since the last submit */
   struct koi__cmd_state *next;   /* in ctx->cmd_states while enc is set */
 } koi__cmd_state;
-static _Thread_local koi__cmd_state koi__cmd;
+/* This thread's state is on the heap, found through a thread-local
+ * pointer and a pthread key: the key's destructor submits the pending work
+ * when the thread exits, and on macOS thread-locals are already cleared by
+ * then. */
+static _Thread_local koi__cmd_state *koi__cmd_tls;
+static pthread_key_t koi__cmd_key;
+static pthread_once_t koi__cmd_once = PTHREAD_ONCE_INIT;
+static void koi__cmd_thread_exit(void *p);
+static void koi__cmd_make_key(void) { pthread_key_create(&koi__cmd_key, koi__cmd_thread_exit); }
+static koi__cmd_state *koi__cmd_new(void) {
+  koi__cmd_tls = calloc(1, sizeof *koi__cmd_tls);
+  if (!koi__cmd_tls) {
+    fputs("koi: out of host memory\n", stderr);
+    abort();
+  }
+  pthread_once(&koi__cmd_once, koi__cmd_make_key);
+  pthread_setspecific(koi__cmd_key, koi__cmd_tls);
+  return koi__cmd_tls;
+}
+#define koi__cmd (*(koi__cmd_tls ? koi__cmd_tls : koi__cmd_new()))
 enum { KOI__CMD_USE, KOI__CMD_RECORD, KOI__CMD_SYNC };
 /* Before a call on c (caller holds c's lock). A pending encoder of another
  * context is submitted first. KOI__CMD_RECORD: the call records commands, an
@@ -4542,8 +3817,8 @@ static void koi__on_device(WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringVi
  * chose Vulkan drivers, their choice stands. Returns 0 if neither applies. */
 static int koi__cpu_by_env;
 static void koi__choose_lavapipe(void) {
-#ifdef __EMSCRIPTEN__
-  return; /* the browser (or node) chooses its own drivers */
+#if defined(__EMSCRIPTEN__) || defined(__APPLE__)
+  return; /* the browser (or node) chooses its own drivers; macOS has no Vulkan */
 #endif
   if (getenv("VK_ICD_FILENAMES") || getenv("VK_DRIVER_FILES")) {
     koi__cpu_by_env = 1;
@@ -4823,8 +4098,6 @@ koi_result koi_wait_frame(void) {
 }
 
 /* ------------------------------------------------------------- command encoders */
-static pthread_key_t koi__cmd_key;
-static pthread_once_t koi__cmd_once = PTHREAD_ONCE_INIT;
 
 static void koi__cmd_unlink(koi__cmd_state *st) {
   for (koi__cmd_state **p = &st->ctx->cmd_states; *p; p = &(*p)->next)
@@ -4863,13 +4136,16 @@ static void koi__cmd_release(koi__cmd_state *st) {
 static void koi__cmd_thread_exit(void *p) {
   koi__cmd_state *st = p;
   koi_context *c = st->ctx;
-  if (!c) return;
-  pthread_mutex_lock(&c->lock);
-  if (st == &koi__cmd && !c->lost) koi__cmd_submit(c); /* runs on the exiting thread */
-  koi__cmd_release(st);
-  pthread_mutex_unlock(&c->lock);
+  if (c) {
+    koi__cmd_tls = st; /* for koi__cmd_submit; it may be cleared already */
+    pthread_mutex_lock(&c->lock);
+    if (!c->lost) koi__cmd_submit(c); /* runs on the exiting thread */
+    koi__cmd_release(st);
+    pthread_mutex_unlock(&c->lock);
+  }
+  koi__cmd_tls = NULL;
+  free(st);
 }
-static void koi__cmd_make_key(void) { pthread_key_create(&koi__cmd_key, koi__cmd_thread_exit); }
 
 void koi__submit_limit_from_env(koi_context *c) {
   const char *n = getenv("KOI_SUBMIT_COMMANDS");
@@ -4950,8 +4226,6 @@ WGPUCommandEncoder koi__cmd_raw_encoder(koi_context *c) {
     koi__cmd.ctx = c;
     koi__cmd.next = c->cmd_states;
     c->cmd_states = &koi__cmd;
-    pthread_once(&koi__cmd_once, koi__cmd_make_key);
-    pthread_setspecific(koi__cmd_key, &koi__cmd);
   }
   return koi__cmd.enc;
 }
@@ -5047,8 +4321,6 @@ koi_result koi_set_command_encoder(WGPUCommandEncoder enc) {
     koi__cmd.ctx = c;
     koi__cmd.next = c->cmd_states;
     c->cmd_states = &koi__cmd;
-    pthread_once(&koi__cmd_once, koi__cmd_make_key);
-    pthread_setspecific(koi__cmd_key, &koi__cmd); /* released if the thread exits */
   }
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -8460,7 +7732,8 @@ void *koi_arena_alloc(koi_arena_allocator a, unsigned size) {
  * __workgroup__ variables are thread-local in the host pass, all in the
  * section koi_wg (koi.h), so a workgroup starts them at zero as on a GPU by
  * clearing that section: directly on wasm, and natively in this thread's
- * copy of the TLS block, found with dl_iterate_phdr. */
+ * copy of the TLS block, found with dl_iterate_phdr (ELF) or from an anchor
+ * variable in the section (Mach-O). */
 
 void koi__set_invocation(const unsigned wg[3], const unsigned wid[3], const unsigned nwg[3], unsigned lidx);
 
@@ -8474,6 +7747,1810 @@ typedef struct koi__job {
 } koi__job;
 
 /* ------------------------------------------------------------- fibers */
+#ifndef __EMSCRIPTEN__
+/* ---- BEGIN GENERATED minicoro: tools/gen-minicoro.py writes this region; do not edit ---- */
+/* minicoro, https://github.com/edubart/minicoro at 02dad0f8b7cb
+ * (Eduardo Bart; public domain or MIT No Attribution, below), with its
+ * names prefixed koi__. */
+#define KOI__MCO_API static __attribute__((unused))
+#define KOI__MCO_NO_DEBUG
+#define KOI__MINICORO_IMPL
+#ifndef KOI__MINICORO_H
+#define KOI__MINICORO_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Public API qualifier. */
+#ifndef KOI__MCO_API
+#define KOI__MCO_API extern
+#endif
+
+/* Size of coroutine storage buffer. */
+#ifndef KOI__MCO_DEFAULT_STORAGE_SIZE
+#define KOI__MCO_DEFAULT_STORAGE_SIZE 1024
+#endif
+
+#include <stddef.h> /* for size_t */
+
+/* ---------------------------------------------------------------------------------------------- */
+
+/* Coroutine states. */
+typedef enum koi__mco_state {
+  KOI__MCO_DEAD = 0,  /* The coroutine has finished normally or was uninitialized before finishing. */
+  KOI__MCO_NORMAL,    /* The coroutine is active but not running (that is, it has resumed another coroutine). */
+  KOI__MCO_RUNNING,   /* The coroutine is active and running. */
+  KOI__MCO_SUSPENDED  /* The coroutine is suspended (in a call to yield, or it has not started running yet). */
+} koi__mco_state;
+
+/* Coroutine result codes. */
+typedef enum koi__mco_result {
+  KOI__MCO_SUCCESS = 0,
+  KOI__MCO_GENERIC_ERROR,
+  KOI__MCO_INVALID_POINTER,
+  KOI__MCO_INVALID_COROUTINE,
+  KOI__MCO_NOT_SUSPENDED,
+  KOI__MCO_NOT_RUNNING,
+  KOI__MCO_MAKE_CONTEXT_ERROR,
+  KOI__MCO_SWITCH_CONTEXT_ERROR,
+  KOI__MCO_NOT_ENOUGH_SPACE,
+  KOI__MCO_OUT_OF_MEMORY,
+  KOI__MCO_INVALID_ARGUMENTS,
+  KOI__MCO_INVALID_OPERATION,
+  KOI__MCO_STACK_OVERFLOW
+} koi__mco_result;
+
+/* Coroutine structure. */
+typedef struct koi__mco_coro koi__mco_coro;
+struct koi__mco_coro {
+  void* context;
+  koi__mco_state state;
+  void (*func)(koi__mco_coro* co);
+  koi__mco_coro* prev_co;
+  void* user_data;
+  size_t coro_size;
+  void* allocator_data;
+  void (*dealloc_cb)(void* ptr, size_t size, void* allocator_data);
+  void* stack_base; /* Stack base address, can be used to scan memory in a garbage collector. */
+  size_t stack_size;
+  unsigned char* storage;
+  size_t bytes_stored;
+  size_t storage_size;
+  void* asan_prev_stack; /* Used by address sanitizer. */
+  void* tsan_prev_fiber; /* Used by thread sanitizer. */
+  void* tsan_fiber; /* Used by thread sanitizer. */
+  size_t magic_number; /* Used to check stack overflow. */
+};
+
+/* Structure used to initialize a coroutine. */
+typedef struct koi__mco_desc {
+  void (*func)(koi__mco_coro* co); /* Entry point function for the coroutine. */
+  void* user_data;            /* Coroutine user data, can be get with `koi__mco_get_user_data`. */
+  /* Custom allocation interface. */
+  void* (*alloc_cb)(size_t size, void* allocator_data); /* Custom allocation function. */
+  void  (*dealloc_cb)(void* ptr, size_t size, void* allocator_data);     /* Custom deallocation function. */
+  void* allocator_data;       /* User data pointer passed to `alloc`/`dealloc` allocation functions. */
+  size_t storage_size;        /* Coroutine storage size, to be used with the storage APIs. */
+  /* These must be initialized only through `koi__mco_init_desc`. */
+  size_t coro_size;           /* Coroutine structure size. */
+  size_t stack_size;          /* Coroutine stack size. */
+} koi__mco_desc;
+
+/* Coroutine functions. */
+KOI__MCO_API koi__mco_desc koi__mco_desc_init(void (*func)(koi__mco_coro* co), size_t stack_size);  /* Initialize description of a coroutine. When stack size is 0 then KOI__MCO_DEFAULT_STACK_SIZE is used. */
+KOI__MCO_API koi__mco_result koi__mco_init(koi__mco_coro* co, koi__mco_desc* desc);                      /* Initialize the coroutine. */
+KOI__MCO_API koi__mco_result koi__mco_uninit(koi__mco_coro* co);                                    /* Uninitialize the coroutine, may fail if it's not dead or suspended. */
+KOI__MCO_API koi__mco_result koi__mco_create(koi__mco_coro** out_co, koi__mco_desc* desc);               /* Allocates and initializes a new coroutine. */
+KOI__MCO_API koi__mco_result koi__mco_destroy(koi__mco_coro* co);                                   /* Uninitialize and deallocate the coroutine, may fail if it's not dead or suspended. */
+KOI__MCO_API koi__mco_result koi__mco_resume(koi__mco_coro* co);                                    /* Starts or continues the execution of the coroutine. */
+KOI__MCO_API koi__mco_result koi__mco_yield(koi__mco_coro* co);                                     /* Suspends the execution of a coroutine. */
+KOI__MCO_API koi__mco_state koi__mco_status(koi__mco_coro* co);                                     /* Returns the status of the coroutine. */
+KOI__MCO_API void* koi__mco_get_user_data(koi__mco_coro* co);                                  /* Get coroutine user data supplied on coroutine creation. */
+
+/* Storage interface functions, used to pass values between yield and resume. */
+KOI__MCO_API koi__mco_result koi__mco_push(koi__mco_coro* co, const void* src, size_t len); /* Push bytes to the coroutine storage. Use to send values between yield and resume. */
+KOI__MCO_API koi__mco_result koi__mco_pop(koi__mco_coro* co, void* dest, size_t len);       /* Pop bytes from the coroutine storage. Use to get values between yield and resume. */
+KOI__MCO_API koi__mco_result koi__mco_peek(koi__mco_coro* co, void* dest, size_t len);      /* Like `koi__mco_pop` but it does not consumes the storage. */
+KOI__MCO_API size_t koi__mco_get_bytes_stored(koi__mco_coro* co);                      /* Get the available bytes that can be retrieved with a `koi__mco_pop`. */
+KOI__MCO_API size_t koi__mco_get_storage_size(koi__mco_coro* co);                      /* Get the total storage size. */
+
+/* Misc functions. */
+KOI__MCO_API koi__mco_coro* koi__mco_running(void);                        /* Returns the running coroutine for the current thread. */
+KOI__MCO_API const char* koi__mco_result_description(koi__mco_result res); /* Get the description of a result. */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* KOI__MINICORO_H */
+
+#ifdef KOI__MINICORO_IMPL
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------------------------------------- */
+
+/* Minimum stack size when creating a coroutine. */
+#ifndef KOI__MCO_MIN_STACK_SIZE
+#define KOI__MCO_MIN_STACK_SIZE 32768
+#endif
+
+/* Default stack size when creating a coroutine. */
+#ifndef KOI__MCO_DEFAULT_STACK_SIZE
+/* Use multiples of 64KB minus 8KB, because 8KB is reserved for coroutine internal structures. */
+#ifdef KOI__MCO_USE_VMEM_ALLOCATOR
+#define KOI__MCO_DEFAULT_STACK_SIZE 2040*1024 /* 2040KB, nearly the same stack size of a thread in x86_64 Linux. */
+#else
+#define KOI__MCO_DEFAULT_STACK_SIZE 56*1024 /* 56KB */
+#endif
+#endif
+
+/* Number used only to assist checking for stack overflows. */
+#define KOI__MCO_MAGIC_NUMBER 0x7E3CB1A9
+
+/* Detect implementation based on OS, arch and compiler. */
+#if !defined(KOI__MCO_USE_UCONTEXT) && !defined(KOI__MCO_USE_FIBERS) && !defined(KOI__MCO_USE_ASM) && !defined(KOI__MCO_USE_ASYNCIFY)
+  #if defined(_WIN32)
+    #if (defined(__GNUC__) && defined(__x86_64__)) || (defined(_MSC_VER) && defined(_M_X64))
+      #define KOI__MCO_USE_ASM
+    #else
+      #define KOI__MCO_USE_FIBERS
+    #endif
+  #elif defined(__CYGWIN__) /* MSYS */
+    #define KOI__MCO_USE_UCONTEXT
+  #elif defined(__EMSCRIPTEN__)
+    #define KOI__MCO_USE_FIBERS
+  #elif defined(__wasm__)
+    #define KOI__MCO_USE_ASYNCIFY
+  #else
+    #if __GNUC__ >= 3 /* Assembly extension supported. */
+      #if defined(__x86_64__) || \
+          defined(__i386) || defined(__i386__) || \
+          defined(__ARM_EABI__) || defined(__aarch64__) || \
+          defined(__riscv)
+        #define KOI__MCO_USE_ASM
+      #else
+        #define KOI__MCO_USE_UCONTEXT
+      #endif
+    #else
+      #define KOI__MCO_USE_UCONTEXT
+    #endif
+  #endif
+#endif
+
+#define KOI__MCO__UNUSED(x) (void)(x)
+
+#if !defined(KOI__MCO_NO_DEBUG) && !defined(NDEBUG) && !defined(KOI__MCO_DEBUG)
+#define KOI__MCO_DEBUG
+#endif
+
+#ifndef KOI__MCO_LOG
+  #ifdef KOI__MCO_DEBUG
+    #include <stdio.h>
+    #define KOI__MCO_LOG(s) puts(s)
+  #else
+    #define KOI__MCO_LOG(s)
+  #endif
+#endif
+
+#ifndef KOI__MCO_ASSERT
+  #ifdef KOI__MCO_DEBUG
+    #include <assert.h>
+    #define KOI__MCO_ASSERT(c) assert(c)
+  #else
+    #define KOI__MCO_ASSERT(c)
+  #endif
+#endif
+
+#ifndef KOI__MCO_THREAD_LOCAL
+  #ifdef KOI__MCO_NO_MULTITHREAD
+    #define KOI__MCO_THREAD_LOCAL
+  #else
+    #ifdef thread_local
+      #define KOI__MCO_THREAD_LOCAL thread_local
+    #elif __STDC_VERSION__ >= 201112 && !defined(__STDC_NO_THREADS__)
+      #define KOI__MCO_THREAD_LOCAL _Thread_local
+    #elif defined(_WIN32) && (defined(_MSC_VER) || defined(__ICL) ||  defined(__DMC__) ||  defined(__BORLANDC__))
+      #define KOI__MCO_THREAD_LOCAL __declspec(thread)
+    #elif defined(__GNUC__) || defined(__SUNPRO_C) || defined(__xlC__)
+      #define KOI__MCO_THREAD_LOCAL __thread
+    #else /* No thread local support, `koi__mco_running` will be thread unsafe. */
+      #define KOI__MCO_THREAD_LOCAL
+      #define KOI__MCO_NO_MULTITHREAD
+    #endif
+  #endif
+#endif
+
+#ifndef KOI__MCO_FORCE_INLINE
+  #ifdef _MSC_VER
+    #define KOI__MCO_FORCE_INLINE __forceinline
+  #elif defined(__GNUC__)
+    #if defined(__STRICT_ANSI__)
+      #define KOI__MCO_FORCE_INLINE __inline__ __attribute__((always_inline))
+    #else
+      #define KOI__MCO_FORCE_INLINE inline __attribute__((always_inline))
+    #endif
+  #elif defined(__BORLANDC__) || defined(__DMC__) || defined(__SC__) || defined(__WATCOMC__) || defined(__LCC__) ||  defined(__DECC)
+    #define KOI__MCO_FORCE_INLINE __inline
+  #else /* No inline support. */
+    #define KOI__MCO_FORCE_INLINE
+  #endif
+#endif
+
+#ifndef KOI__MCO_NO_INLINE
+  #ifdef __GNUC__
+    #define KOI__MCO_NO_INLINE __attribute__((noinline))
+  #elif defined(_MSC_VER)
+    #define KOI__MCO_NO_INLINE __declspec(noinline)
+  #else
+    #define KOI__MCO_NO_INLINE
+  #endif
+#endif
+
+#if defined(_WIN32) && (defined(KOI__MCO_USE_FIBERS) || defined(KOI__MCO_USE_VMEM_ALLOCATOR))
+  #ifndef _WIN32_WINNT
+    #define _WIN32_WINNT 0x0400
+  #endif
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+#endif
+
+#ifndef KOI__MCO_NO_DEFAULT_ALLOCATOR
+  #if defined(KOI__MCO_USE_VMEM_ALLOCATOR) && defined(_WIN32)
+    static void* koi__mco_alloc(size_t size, void* allocator_data) {
+      KOI__MCO__UNUSED(allocator_data);
+      return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    static void koi__mco_dealloc(void* ptr, size_t size, void* allocator_data) {
+      KOI__MCO__UNUSED(allocator_data);
+      KOI__MCO__UNUSED(size);
+      int res = VirtualFree(ptr, 0, MEM_RELEASE);
+      KOI__MCO__UNUSED(res);
+      KOI__MCO_ASSERT(res != 0);
+    }
+  #elif defined(KOI__MCO_USE_VMEM_ALLOCATOR) /* POSIX virtual memory allocator */
+    #include <sys/mman.h>
+    static void* koi__mco_alloc(size_t size, void* allocator_data) {
+      KOI__MCO__UNUSED(allocator_data);
+      void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      return ptr != MAP_FAILED ? ptr : NULL;
+    }
+    static void koi__mco_dealloc(void* ptr, size_t size, void* allocator_data) {
+      KOI__MCO__UNUSED(allocator_data);
+      int res = munmap(ptr, size);
+      KOI__MCO__UNUSED(res);
+      KOI__MCO_ASSERT(res == 0);
+    }
+  #else /* C allocator */
+    #ifndef KOI__MCO_ALLOC
+      #include <stdlib.h>
+      /* We use calloc() so we give a chance for the OS to reserve virtual memory without really using physical memory,
+         calloc() also has the nice property of initializing the stack to zeros. */
+      #define KOI__MCO_ALLOC(size) calloc(1, size)
+      #define KOI__MCO_DEALLOC(ptr, size) free(ptr)
+    #endif
+    static void* koi__mco_alloc(size_t size, void* allocator_data) {
+      KOI__MCO__UNUSED(allocator_data);
+      return KOI__MCO_ALLOC(size);
+    }
+    static void koi__mco_dealloc(void* ptr, size_t size, void* allocator_data) {
+      KOI__MCO__UNUSED(size);
+      KOI__MCO__UNUSED(allocator_data);
+      KOI__MCO_DEALLOC(ptr, size);
+    }
+  #endif /* KOI__MCO_USE_VMEM_ALLOCATOR */
+#endif /* KOI__MCO_NO_DEFAULT_ALLOCATOR */
+
+#if defined(__has_feature)
+  #if __has_feature(address_sanitizer)
+    #define KOI__MCO__USE_ASAN
+  #endif
+  #if __has_feature(thread_sanitizer)
+    #define KOI__MCO__USE_TSAN
+  #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+  #define KOI__MCO__USE_ASAN
+#endif
+#if defined(__SANITIZE_THREAD__)
+  #define KOI__MCO__USE_TSAN
+#endif
+#ifdef KOI__MCO__USE_ASAN
+void __sanitizer_start_switch_fiber(void** fake_stack_save, const void *bottom, size_t size);
+void __sanitizer_finish_switch_fiber(void* fake_stack_save, const void **bottom_old, size_t *size_old);
+#endif
+#ifdef KOI__MCO__USE_TSAN
+void* __tsan_get_current_fiber(void);
+void* __tsan_create_fiber(unsigned flags);
+void __tsan_destroy_fiber(void* fiber);
+void __tsan_switch_to_fiber(void* fiber, unsigned flags);
+#endif
+
+#include <string.h> /* For memcpy and memset. */
+
+/* Utility for aligning addresses. */
+static KOI__MCO_FORCE_INLINE size_t koi__mco__align_forward(size_t addr, size_t align) {
+  return (addr + (align-1)) & ~(align-1);
+}
+
+/* Variable holding the current running coroutine per thread. */
+static KOI__MCO_THREAD_LOCAL koi__mco_coro* koi__mco_current_co = NULL;
+
+static KOI__MCO_FORCE_INLINE void koi__mco__prepare_jumpin(koi__mco_coro* co) {
+  /* Set the old coroutine to normal state and update it. */
+  koi__mco_coro* prev_co = koi__mco_running(); /* Must access through `koi__mco_running`. */
+  KOI__MCO_ASSERT(co->prev_co == NULL);
+  co->prev_co = prev_co;
+  if(prev_co) {
+    KOI__MCO_ASSERT(prev_co->state == KOI__MCO_RUNNING);
+    prev_co->state = KOI__MCO_NORMAL;
+  }
+  koi__mco_current_co = co;
+#ifdef KOI__MCO__USE_ASAN
+  if(prev_co) {
+    void* bottom_old = NULL;
+    size_t size_old = 0;
+    __sanitizer_finish_switch_fiber(prev_co->asan_prev_stack, (const void**)&bottom_old, &size_old);
+    prev_co->asan_prev_stack = NULL;
+  }
+  __sanitizer_start_switch_fiber(&co->asan_prev_stack, co->stack_base, co->stack_size);
+#endif
+#ifdef KOI__MCO__USE_TSAN
+  co->tsan_prev_fiber = __tsan_get_current_fiber();
+  __tsan_switch_to_fiber(co->tsan_fiber, 0);
+#endif
+}
+
+static KOI__MCO_FORCE_INLINE void koi__mco__prepare_jumpout(koi__mco_coro* co) {
+  /* Switch back to the previous running coroutine. */
+  /* KOI__MCO_ASSERT(koi__mco_running() == co); */
+  koi__mco_coro* prev_co = co->prev_co;
+  co->prev_co = NULL;
+  if(prev_co) {
+    /* KOI__MCO_ASSERT(prev_co->state == KOI__MCO_NORMAL); */
+    prev_co->state = KOI__MCO_RUNNING;
+  }
+  koi__mco_current_co = prev_co;
+#ifdef KOI__MCO__USE_ASAN
+  void* bottom_old = NULL;
+  size_t size_old = 0;
+  __sanitizer_finish_switch_fiber(co->asan_prev_stack, (const void**)&bottom_old, &size_old);
+  co->asan_prev_stack = NULL;
+  if(prev_co) {
+    __sanitizer_start_switch_fiber(&prev_co->asan_prev_stack, bottom_old, size_old);
+  }
+#endif
+#ifdef KOI__MCO__USE_TSAN
+  void* tsan_prev_fiber = co->tsan_prev_fiber;
+  co->tsan_prev_fiber = NULL;
+  __tsan_switch_to_fiber(tsan_prev_fiber, 0);
+#endif
+}
+
+static void koi__mco__jumpin(koi__mco_coro* co);
+static void koi__mco__jumpout(koi__mco_coro* co);
+
+static KOI__MCO_NO_INLINE void koi__mco__main(koi__mco_coro* co) {
+  co->func(co); /* Run the coroutine function. */
+  co->state = KOI__MCO_DEAD; /* Coroutine finished successfully, set state to dead. */
+  koi__mco__jumpout(co); /* Jump back to the old context .*/
+}
+
+/* ---------------------------------------------------------------------------------------------- */
+
+#if defined(KOI__MCO_USE_UCONTEXT) || defined(KOI__MCO_USE_ASM)
+
+/*
+Some of the following assembly code is taken from LuaCoco by Mike Pall.
+See https://coco.luajit.org/index.html
+
+MIT license
+
+Copyright (C) 2004-2016 Mike Pall. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
+
+#ifdef KOI__MCO_USE_ASM
+
+#if defined(__x86_64__) || defined(_M_X64)
+
+#ifdef _WIN32
+
+typedef struct koi__mco__ctxbuf {
+  void *rip, *rsp, *rbp, *rbx, *r12, *r13, *r14, *r15, *rdi, *rsi;
+  void* xmm[20]; /* xmm6, xmm7, xmm8, xmm9, xmm10, xmm11, xmm12, xmm13, xmm14, xmm15 */
+  void* fiber_storage;
+  void* dealloc_stack;
+  void* stack_limit;
+  void* stack_base;
+} koi__mco__ctxbuf;
+
+#if defined(__GNUC__)
+#define KOI__MCO__ASM_BLOB __attribute__((section(".text")))
+#elif defined(_MSC_VER)
+#define KOI__MCO__ASM_BLOB __declspec(allocate(".text"))
+#pragma section(".text")
+#endif
+
+KOI__MCO__ASM_BLOB static unsigned char koi__mco__wrap_main_code[] = {
+  0x4c, 0x89, 0xe9,                                       /* mov    %r13,%rcx */
+  0x41, 0xff, 0xe4,                                       /* jmpq   *%r12 */
+  0xc3,                                                   /* retq */
+  0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90    /* nop */
+};
+
+KOI__MCO__ASM_BLOB static unsigned char koi__mco__switch_code[] = {
+  0x48, 0x8d, 0x05, 0x3e, 0x01, 0x00, 0x00,              /* lea    0x13e(%rip),%rax    */
+  0x48, 0x89, 0x01,                                      /* mov    %rax,(%rcx)         */
+  0x48, 0x89, 0x61, 0x08,                                /* mov    %rsp,0x8(%rcx)      */
+  0x48, 0x89, 0x69, 0x10,                                /* mov    %rbp,0x10(%rcx)     */
+  0x48, 0x89, 0x59, 0x18,                                /* mov    %rbx,0x18(%rcx)     */
+  0x4c, 0x89, 0x61, 0x20,                                /* mov    %r12,0x20(%rcx)     */
+  0x4c, 0x89, 0x69, 0x28,                                /* mov    %r13,0x28(%rcx)     */
+  0x4c, 0x89, 0x71, 0x30,                                /* mov    %r14,0x30(%rcx)     */
+  0x4c, 0x89, 0x79, 0x38,                                /* mov    %r15,0x38(%rcx)     */
+  0x48, 0x89, 0x79, 0x40,                                /* mov    %rdi,0x40(%rcx)     */
+  0x48, 0x89, 0x71, 0x48,                                /* mov    %rsi,0x48(%rcx)     */
+  0x0f, 0x11, 0x71, 0x50,                                /* movups %xmm6,0x50(%rcx)    */
+  0x0f, 0x11, 0x79, 0x60,                                /* movups %xmm7,0x60(%rcx)    */
+  0x44, 0x0f, 0x11, 0x41, 0x70,                          /* movups %xmm8,0x70(%rcx)    */
+  0x44, 0x0f, 0x11, 0x89, 0x80, 0x00, 0x00, 0x00,        /* movups %xmm9,0x80(%rcx)    */
+  0x44, 0x0f, 0x11, 0x91, 0x90, 0x00, 0x00, 0x00,        /* movups %xmm10,0x90(%rcx)   */
+  0x44, 0x0f, 0x11, 0x99, 0xa0, 0x00, 0x00, 0x00,        /* movups %xmm11,0xa0(%rcx)   */
+  0x44, 0x0f, 0x11, 0xa1, 0xb0, 0x00, 0x00, 0x00,        /* movups %xmm12,0xb0(%rcx)   */
+  0x44, 0x0f, 0x11, 0xa9, 0xc0, 0x00, 0x00, 0x00,        /* movups %xmm13,0xc0(%rcx)   */
+  0x44, 0x0f, 0x11, 0xb1, 0xd0, 0x00, 0x00, 0x00,        /* movups %xmm14,0xd0(%rcx)   */
+  0x44, 0x0f, 0x11, 0xb9, 0xe0, 0x00, 0x00, 0x00,        /* movups %xmm15,0xe0(%rcx)   */
+  0x65, 0x4c, 0x8b, 0x14, 0x25, 0x30, 0x00, 0x00, 0x00,  /* mov    %gs:0x30,%r10       */
+  0x49, 0x8b, 0x42, 0x20,                                /* mov    0x20(%r10),%rax     */
+  0x48, 0x89, 0x81, 0xf0, 0x00, 0x00, 0x00,              /* mov    %rax,0xf0(%rcx)     */
+  0x49, 0x8b, 0x82, 0x78, 0x14, 0x00, 0x00,              /* mov    0x1478(%r10),%rax   */
+  0x48, 0x89, 0x81, 0xf8, 0x00, 0x00, 0x00,              /* mov    %rax,0xf8(%rcx)     */
+  0x49, 0x8b, 0x42, 0x10,                                /* mov    0x10(%r10),%rax     */
+  0x48, 0x89, 0x81, 0x00, 0x01, 0x00, 0x00,              /* mov    %rax,0x100(%rcx)    */
+  0x49, 0x8b, 0x42, 0x08,                                /* mov    0x8(%r10),%rax      */
+  0x48, 0x89, 0x81, 0x08, 0x01, 0x00, 0x00,              /* mov    %rax,0x108(%rcx)    */
+  0x48, 0x8b, 0x82, 0x08, 0x01, 0x00, 0x00,              /* mov    0x108(%rdx),%rax    */
+  0x49, 0x89, 0x42, 0x08,                                /* mov    %rax,0x8(%r10)      */
+  0x48, 0x8b, 0x82, 0x00, 0x01, 0x00, 0x00,              /* mov    0x100(%rdx),%rax    */
+  0x49, 0x89, 0x42, 0x10,                                /* mov    %rax,0x10(%r10)     */
+  0x48, 0x8b, 0x82, 0xf8, 0x00, 0x00, 0x00,              /* mov    0xf8(%rdx),%rax     */
+  0x49, 0x89, 0x82, 0x78, 0x14, 0x00, 0x00,              /* mov    %rax,0x1478(%r10)   */
+  0x48, 0x8b, 0x82, 0xf0, 0x00, 0x00, 0x00,              /* mov    0xf0(%rdx),%rax     */
+  0x49, 0x89, 0x42, 0x20,                                /* mov    %rax,0x20(%r10)     */
+  0x44, 0x0f, 0x10, 0xba, 0xe0, 0x00, 0x00, 0x00,        /* movups 0xe0(%rdx),%xmm15   */
+  0x44, 0x0f, 0x10, 0xb2, 0xd0, 0x00, 0x00, 0x00,        /* movups 0xd0(%rdx),%xmm14   */
+  0x44, 0x0f, 0x10, 0xaa, 0xc0, 0x00, 0x00, 0x00,        /* movups 0xc0(%rdx),%xmm13   */
+  0x44, 0x0f, 0x10, 0xa2, 0xb0, 0x00, 0x00, 0x00,        /* movups 0xb0(%rdx),%xmm12   */
+  0x44, 0x0f, 0x10, 0x9a, 0xa0, 0x00, 0x00, 0x00,        /* movups 0xa0(%rdx),%xmm11   */
+  0x44, 0x0f, 0x10, 0x92, 0x90, 0x00, 0x00, 0x00,        /* movups 0x90(%rdx),%xmm10   */
+  0x44, 0x0f, 0x10, 0x8a, 0x80, 0x00, 0x00, 0x00,        /* movups 0x80(%rdx),%xmm9    */
+  0x44, 0x0f, 0x10, 0x42, 0x70,                          /* movups 0x70(%rdx),%xmm8    */
+  0x0f, 0x10, 0x7a, 0x60,                                /* movups 0x60(%rdx),%xmm7    */
+  0x0f, 0x10, 0x72, 0x50,                                /* movups 0x50(%rdx),%xmm6    */
+  0x48, 0x8b, 0x72, 0x48,                                /* mov    0x48(%rdx),%rsi     */
+  0x48, 0x8b, 0x7a, 0x40,                                /* mov    0x40(%rdx),%rdi     */
+  0x4c, 0x8b, 0x7a, 0x38,                                /* mov    0x38(%rdx),%r15     */
+  0x4c, 0x8b, 0x72, 0x30,                                /* mov    0x30(%rdx),%r14     */
+  0x4c, 0x8b, 0x6a, 0x28,                                /* mov    0x28(%rdx),%r13     */
+  0x4c, 0x8b, 0x62, 0x20,                                /* mov    0x20(%rdx),%r12     */
+  0x48, 0x8b, 0x5a, 0x18,                                /* mov    0x18(%rdx),%rbx     */
+  0x48, 0x8b, 0x6a, 0x10,                                /* mov    0x10(%rdx),%rbp     */
+  0x48, 0x8b, 0x62, 0x08,                                /* mov    0x8(%rdx),%rsp      */
+  0xff, 0x22,                                            /* jmpq   *(%rdx)             */
+  0xc3,                                                  /* retq                       */
+  0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,        /* nop                        */
+  0x90, 0x90,                                            /* nop                        */
+};
+
+void (*koi__mco__wrap_main)(void) = (void(*)(void))(void*)koi__mco__wrap_main_code;
+void (*koi__mco__switch)(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to) = (void(*)(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to))(void*)koi__mco__switch_code;
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  stack_size = stack_size - 32; /* Reserve 32 bytes for the shadow space. */
+  void** stack_high_ptr = (void**)((size_t)stack_base + stack_size - sizeof(size_t));
+  stack_high_ptr[0] = (void*)(0xdeaddeaddeaddead);  /* Dummy return address. */
+  ctx->rip = (void*)(koi__mco__wrap_main);
+  ctx->rsp = (void*)(stack_high_ptr);
+  ctx->r12 = (void*)(koi__mco__main);
+  ctx->r13 = (void*)(co);
+  void* stack_top = (void*)((size_t)stack_base + stack_size);
+  ctx->stack_base = stack_top;
+  ctx->stack_limit = stack_base;
+  ctx->dealloc_stack = stack_base;
+  return KOI__MCO_SUCCESS;
+}
+
+#else /* not _WIN32 */
+
+typedef struct koi__mco__ctxbuf {
+  void *rip, *rsp, *rbp, *rbx, *r12, *r13, *r14, *r15;
+} koi__mco__ctxbuf;
+
+void koi__mco__wrap_main(void);
+int koi__mco__switch(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to);
+
+__asm__(
+  ".text\n"
+#ifdef __MACH__ /* Mac OS X assembler */
+  ".globl _koi__mco__wrap_main\n"
+  "_koi__mco__wrap_main:\n"
+#else /* Linux assembler */
+  ".globl koi__mco__wrap_main\n"
+  ".type koi__mco__wrap_main @function\n"
+  ".hidden koi__mco__wrap_main\n"
+  "koi__mco__wrap_main:\n"
+#endif
+  "  movq %r13, %rdi\n"
+  "  jmpq *%r12\n"
+#ifndef __MACH__
+  ".size koi__mco__wrap_main, .-koi__mco__wrap_main\n"
+#endif
+);
+
+__asm__(
+  ".text\n"
+#ifdef __MACH__ /* Mac OS assembler */
+  ".globl _koi__mco__switch\n"
+  "_koi__mco__switch:\n"
+#else /* Linux assembler */
+  ".globl koi__mco__switch\n"
+  ".type koi__mco__switch @function\n"
+  ".hidden koi__mco__switch\n"
+  "koi__mco__switch:\n"
+#endif
+  "  leaq 0x3d(%rip), %rax\n"
+  "  movq %rax, (%rdi)\n"
+  "  movq %rsp, 8(%rdi)\n"
+  "  movq %rbp, 16(%rdi)\n"
+  "  movq %rbx, 24(%rdi)\n"
+  "  movq %r12, 32(%rdi)\n"
+  "  movq %r13, 40(%rdi)\n"
+  "  movq %r14, 48(%rdi)\n"
+  "  movq %r15, 56(%rdi)\n"
+  "  movq 56(%rsi), %r15\n"
+  "  movq 48(%rsi), %r14\n"
+  "  movq 40(%rsi), %r13\n"
+  "  movq 32(%rsi), %r12\n"
+  "  movq 24(%rsi), %rbx\n"
+  "  movq 16(%rsi), %rbp\n"
+  "  movq 8(%rsi), %rsp\n"
+  "  jmpq *(%rsi)\n"
+  "  ret\n"
+#ifndef __MACH__
+  ".size koi__mco__switch, .-koi__mco__switch\n"
+#endif
+);
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  stack_size = stack_size - 128; /* Reserve 128 bytes for the Red Zone space (System V AMD64 ABI). */
+  void** stack_high_ptr = (void**)((size_t)stack_base + stack_size - sizeof(size_t));
+  stack_high_ptr[0] = (void*)(0xdeaddeaddeaddead);  /* Dummy return address. */
+  ctx->rip = (void*)(koi__mco__wrap_main);
+  ctx->rsp = (void*)(stack_high_ptr);
+  ctx->r12 = (void*)(koi__mco__main);
+  ctx->r13 = (void*)(co);
+  return KOI__MCO_SUCCESS;
+}
+
+#endif /* not _WIN32 */
+
+#elif defined(__riscv)
+
+typedef struct koi__mco__ctxbuf {
+  void* s[12]; /* s0-s11 */
+  void* ra;
+  void* pc;
+  void* sp;
+#ifdef __riscv_flen
+#if __riscv_flen == 64
+  double fs[12]; /* fs0-fs11 */
+#elif __riscv_flen == 32
+  float fs[12]; /* fs0-fs11 */
+#endif
+#endif /* __riscv_flen */
+} koi__mco__ctxbuf;
+
+void koi__mco__wrap_main(void);
+int koi__mco__switch(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to);
+
+__asm__(
+  ".text\n"
+  ".globl koi__mco__wrap_main\n"
+  ".type koi__mco__wrap_main @function\n"
+  ".hidden koi__mco__wrap_main\n"
+  "koi__mco__wrap_main:\n"
+  "  mv a0, s0\n"
+  "  jr s1\n"
+  ".size koi__mco__wrap_main, .-koi__mco__wrap_main\n"
+);
+
+__asm__(
+  ".text\n"
+  ".globl koi__mco__switch\n"
+  ".type koi__mco__switch @function\n"
+  ".hidden koi__mco__switch\n"
+  "koi__mco__switch:\n"
+  #if __riscv_xlen == 64
+    "  sd s0, 0x00(a0)\n"
+    "  sd s1, 0x08(a0)\n"
+    "  sd s2, 0x10(a0)\n"
+    "  sd s3, 0x18(a0)\n"
+    "  sd s4, 0x20(a0)\n"
+    "  sd s5, 0x28(a0)\n"
+    "  sd s6, 0x30(a0)\n"
+    "  sd s7, 0x38(a0)\n"
+    "  sd s8, 0x40(a0)\n"
+    "  sd s9, 0x48(a0)\n"
+    "  sd s10, 0x50(a0)\n"
+    "  sd s11, 0x58(a0)\n"
+    "  sd ra, 0x60(a0)\n"
+    "  sd ra, 0x68(a0)\n" /* pc */
+    "  sd sp, 0x70(a0)\n"
+    #ifdef __riscv_flen
+    #if __riscv_flen == 64
+    "  fsd fs0, 0x78(a0)\n"
+    "  fsd fs1, 0x80(a0)\n"
+    "  fsd fs2, 0x88(a0)\n"
+    "  fsd fs3, 0x90(a0)\n"
+    "  fsd fs4, 0x98(a0)\n"
+    "  fsd fs5, 0xa0(a0)\n"
+    "  fsd fs6, 0xa8(a0)\n"
+    "  fsd fs7, 0xb0(a0)\n"
+    "  fsd fs8, 0xb8(a0)\n"
+    "  fsd fs9, 0xc0(a0)\n"
+    "  fsd fs10, 0xc8(a0)\n"
+    "  fsd fs11, 0xd0(a0)\n"
+    "  fld fs0, 0x78(a1)\n"
+    "  fld fs1, 0x80(a1)\n"
+    "  fld fs2, 0x88(a1)\n"
+    "  fld fs3, 0x90(a1)\n"
+    "  fld fs4, 0x98(a1)\n"
+    "  fld fs5, 0xa0(a1)\n"
+    "  fld fs6, 0xa8(a1)\n"
+    "  fld fs7, 0xb0(a1)\n"
+    "  fld fs8, 0xb8(a1)\n"
+    "  fld fs9, 0xc0(a1)\n"
+    "  fld fs10, 0xc8(a1)\n"
+    "  fld fs11, 0xd0(a1)\n"
+    #else
+    #error "Unsupported RISC-V FLEN"
+    #endif
+    #endif /* __riscv_flen */
+    "  ld s0, 0x00(a1)\n"
+    "  ld s1, 0x08(a1)\n"
+    "  ld s2, 0x10(a1)\n"
+    "  ld s3, 0x18(a1)\n"
+    "  ld s4, 0x20(a1)\n"
+    "  ld s5, 0x28(a1)\n"
+    "  ld s6, 0x30(a1)\n"
+    "  ld s7, 0x38(a1)\n"
+    "  ld s8, 0x40(a1)\n"
+    "  ld s9, 0x48(a1)\n"
+    "  ld s10, 0x50(a1)\n"
+    "  ld s11, 0x58(a1)\n"
+    "  ld ra, 0x60(a1)\n"
+    "  ld a2, 0x68(a1)\n" /* pc */
+    "  ld sp, 0x70(a1)\n"
+    "  jr a2\n"
+  #elif __riscv_xlen == 32
+    "  sw s0, 0x00(a0)\n"
+    "  sw s1, 0x04(a0)\n"
+    "  sw s2, 0x08(a0)\n"
+    "  sw s3, 0x0c(a0)\n"
+    "  sw s4, 0x10(a0)\n"
+    "  sw s5, 0x14(a0)\n"
+    "  sw s6, 0x18(a0)\n"
+    "  sw s7, 0x1c(a0)\n"
+    "  sw s8, 0x20(a0)\n"
+    "  sw s9, 0x24(a0)\n"
+    "  sw s10, 0x28(a0)\n"
+    "  sw s11, 0x2c(a0)\n"
+    "  sw ra, 0x30(a0)\n"
+    "  sw ra, 0x34(a0)\n" /* pc */
+    "  sw sp, 0x38(a0)\n"
+    #ifdef __riscv_flen
+    #if __riscv_flen == 64
+    "  fsd fs0, 0x3c(a0)\n"
+    "  fsd fs1, 0x44(a0)\n"
+    "  fsd fs2, 0x4c(a0)\n"
+    "  fsd fs3, 0x54(a0)\n"
+    "  fsd fs4, 0x5c(a0)\n"
+    "  fsd fs5, 0x64(a0)\n"
+    "  fsd fs6, 0x6c(a0)\n"
+    "  fsd fs7, 0x74(a0)\n"
+    "  fsd fs8, 0x7c(a0)\n"
+    "  fsd fs9, 0x84(a0)\n"
+    "  fsd fs10, 0x8c(a0)\n"
+    "  fsd fs11, 0x94(a0)\n"
+    "  fld fs0, 0x3c(a1)\n"
+    "  fld fs1, 0x44(a1)\n"
+    "  fld fs2, 0x4c(a1)\n"
+    "  fld fs3, 0x54(a1)\n"
+    "  fld fs4, 0x5c(a1)\n"
+    "  fld fs5, 0x64(a1)\n"
+    "  fld fs6, 0x6c(a1)\n"
+    "  fld fs7, 0x74(a1)\n"
+    "  fld fs8, 0x7c(a1)\n"
+    "  fld fs9, 0x84(a1)\n"
+    "  fld fs10, 0x8c(a1)\n"
+    "  fld fs11, 0x94(a1)\n"
+    #elif __riscv_flen == 32
+    "  fsw fs0, 0x3c(a0)\n"
+    "  fsw fs1, 0x40(a0)\n"
+    "  fsw fs2, 0x44(a0)\n"
+    "  fsw fs3, 0x48(a0)\n"
+    "  fsw fs4, 0x4c(a0)\n"
+    "  fsw fs5, 0x50(a0)\n"
+    "  fsw fs6, 0x54(a0)\n"
+    "  fsw fs7, 0x58(a0)\n"
+    "  fsw fs8, 0x5c(a0)\n"
+    "  fsw fs9, 0x60(a0)\n"
+    "  fsw fs10, 0x64(a0)\n"
+    "  fsw fs11, 0x68(a0)\n"
+    "  flw fs0, 0x3c(a1)\n"
+    "  flw fs1, 0x40(a1)\n"
+    "  flw fs2, 0x44(a1)\n"
+    "  flw fs3, 0x48(a1)\n"
+    "  flw fs4, 0x4c(a1)\n"
+    "  flw fs5, 0x50(a1)\n"
+    "  flw fs6, 0x54(a1)\n"
+    "  flw fs7, 0x58(a1)\n"
+    "  flw fs8, 0x5c(a1)\n"
+    "  flw fs9, 0x60(a1)\n"
+    "  flw fs10, 0x64(a1)\n"
+    "  flw fs11, 0x68(a1)\n"
+    #else
+    #error "Unsupported RISC-V FLEN"
+    #endif
+    #endif /* __riscv_flen */
+    "  lw s0, 0x00(a1)\n"
+    "  lw s1, 0x04(a1)\n"
+    "  lw s2, 0x08(a1)\n"
+    "  lw s3, 0x0c(a1)\n"
+    "  lw s4, 0x10(a1)\n"
+    "  lw s5, 0x14(a1)\n"
+    "  lw s6, 0x18(a1)\n"
+    "  lw s7, 0x1c(a1)\n"
+    "  lw s8, 0x20(a1)\n"
+    "  lw s9, 0x24(a1)\n"
+    "  lw s10, 0x28(a1)\n"
+    "  lw s11, 0x2c(a1)\n"
+    "  lw ra, 0x30(a1)\n"
+    "  lw a2, 0x34(a1)\n" /* pc */
+    "  lw sp, 0x38(a1)\n"
+    "  jr a2\n"
+  #else
+    #error "Unsupported RISC-V XLEN"
+  #endif /* __riscv_xlen */
+  ".size koi__mco__switch, .-koi__mco__switch\n"
+);
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  ctx->s[0] = (void*)(co);
+  ctx->s[1] = (void*)(koi__mco__main);
+  ctx->pc = (void*)(koi__mco__wrap_main);
+#if __riscv_xlen == 64
+  ctx->ra = (void*)(0xdeaddeaddeaddead);
+#elif __riscv_xlen == 32
+  ctx->ra = (void*)(0xdeaddead);
+#endif
+  ctx->sp = (void*)((size_t)stack_base + stack_size);
+  return KOI__MCO_SUCCESS;
+}
+
+#elif defined(__i386) || defined(__i386__)
+
+typedef struct koi__mco__ctxbuf {
+  void *eip, *esp, *ebp, *ebx, *esi, *edi;
+} koi__mco__ctxbuf;
+
+void koi__mco__switch(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to);
+
+__asm__(
+#ifdef __DJGPP__ /* DOS compiler */
+  "_koi__mco__switch:\n"
+#else
+  ".text\n"
+  ".globl koi__mco__switch\n"
+  ".type koi__mco__switch @function\n"
+  ".hidden koi__mco__switch\n"
+  "koi__mco__switch:\n"
+#endif
+  "  call 1f\n"
+  "  1:\n"
+  "  popl %ecx\n"
+  "  addl $(2f-1b), %ecx\n"
+  "  movl 4(%esp), %eax\n"
+  "  movl 8(%esp), %edx\n"
+  "  movl %ecx, (%eax)\n"
+  "  movl %esp, 4(%eax)\n"
+  "  movl %ebp, 8(%eax)\n"
+  "  movl %ebx, 12(%eax)\n"
+  "  movl %esi, 16(%eax)\n"
+  "  movl %edi, 20(%eax)\n"
+  "  movl 20(%edx), %edi\n"
+  "  movl 16(%edx), %esi\n"
+  "  movl 12(%edx), %ebx\n"
+  "  movl 8(%edx), %ebp\n"
+  "  movl 4(%edx), %esp\n"
+  "  jmp *(%edx)\n"
+  "  2:\n"
+  "  ret\n"
+#ifndef __DJGPP__
+  ".size koi__mco__switch, .-koi__mco__switch\n"
+#endif
+);
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  void** stack_high_ptr = (void**)((size_t)stack_base + stack_size - 16 - 1*sizeof(size_t));
+  stack_high_ptr[0] = (void*)(0xdeaddead);  /* Dummy return address. */
+  stack_high_ptr[1] = (void*)(co);
+  ctx->eip = (void*)(koi__mco__main);
+  ctx->esp = (void*)(stack_high_ptr);
+  return KOI__MCO_SUCCESS;
+}
+
+#elif defined(__ARM_EABI__)
+
+typedef struct koi__mco__ctxbuf {
+#ifndef __SOFTFP__
+  void* f[16];
+#endif
+  void *d[4]; /* d8-d15 */
+  void *r[4]; /* r4-r11 */
+  void *lr;
+  void *sp;
+} koi__mco__ctxbuf;
+
+void koi__mco__wrap_main(void);
+int koi__mco__switch(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to);
+
+__asm__(
+  ".text\n"
+#ifdef __APPLE__
+  ".globl _koi__mco__switch\n"
+  "_koi__mco__switch:\n"
+#else
+  ".globl koi__mco__switch\n"
+  ".type koi__mco__switch #function\n"
+  ".hidden koi__mco__switch\n"
+  "koi__mco__switch:\n"
+#endif
+#ifndef __SOFTFP__
+  "  vstmia r0!, {d8-d15}\n"
+#endif
+  "  stmia r0, {r4-r11, lr}\n"
+  "  str sp, [r0, #9*4]\n"
+#ifndef __SOFTFP__
+  "  vldmia r1!, {d8-d15}\n"
+#endif
+  "  ldr sp, [r1, #9*4]\n"
+  "  ldmia r1, {r4-r11, pc}\n"
+#ifndef __APPLE__
+  ".size koi__mco__switch, .-koi__mco__switch\n"
+#endif
+);
+
+__asm__(
+  ".text\n"
+#ifdef __APPLE__
+  ".globl _koi__mco__wrap_main\n"
+  "_koi__mco__wrap_main:\n"
+#else
+  ".globl koi__mco__wrap_main\n"
+  ".type koi__mco__wrap_main #function\n"
+  ".hidden koi__mco__wrap_main\n"
+  "koi__mco__wrap_main:\n"
+#endif
+  "  mov r0, r4\n"
+  "  mov ip, r5\n"
+  "  mov lr, r6\n"
+  "  bx ip\n"
+#ifndef __APPLE__
+  ".size koi__mco__wrap_main, .-koi__mco__wrap_main\n"
+#endif
+);
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  ctx->d[0] = (void*)(co);
+  ctx->d[1] = (void*)(koi__mco__main);
+  ctx->d[2] = (void*)(0xdeaddead); /* Dummy return address. */
+  ctx->lr = (void*)(koi__mco__wrap_main);
+  ctx->sp = (void*)((size_t)stack_base + stack_size);
+  return KOI__MCO_SUCCESS;
+}
+
+#elif defined(__aarch64__)
+
+typedef struct koi__mco__ctxbuf {
+  void *x[12]; /* x19-x30 */
+  void *sp;
+  void *lr;
+  void *d[8]; /* d8-d15 */
+} koi__mco__ctxbuf;
+
+void koi__mco__wrap_main(void);
+int koi__mco__switch(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to);
+
+__asm__(
+  ".text\n"
+#ifdef __APPLE__
+  ".globl _koi__mco__switch\n"
+  "_koi__mco__switch:\n"
+#else
+  ".globl koi__mco__switch\n"
+  ".type koi__mco__switch #function\n"
+  ".hidden koi__mco__switch\n"
+  "koi__mco__switch:\n"
+#endif
+
+  "  mov x10, sp\n"
+  "  mov x11, x30\n"
+  "  stp x19, x20, [x0, #(0*16)]\n"
+  "  stp x21, x22, [x0, #(1*16)]\n"
+  "  stp d8, d9, [x0, #(7*16)]\n"
+  "  stp x23, x24, [x0, #(2*16)]\n"
+  "  stp d10, d11, [x0, #(8*16)]\n"
+  "  stp x25, x26, [x0, #(3*16)]\n"
+  "  stp d12, d13, [x0, #(9*16)]\n"
+  "  stp x27, x28, [x0, #(4*16)]\n"
+  "  stp d14, d15, [x0, #(10*16)]\n"
+  "  stp x29, x30, [x0, #(5*16)]\n"
+  "  stp x10, x11, [x0, #(6*16)]\n"
+  "  ldp x19, x20, [x1, #(0*16)]\n"
+  "  ldp x21, x22, [x1, #(1*16)]\n"
+  "  ldp d8, d9, [x1, #(7*16)]\n"
+  "  ldp x23, x24, [x1, #(2*16)]\n"
+  "  ldp d10, d11, [x1, #(8*16)]\n"
+  "  ldp x25, x26, [x1, #(3*16)]\n"
+  "  ldp d12, d13, [x1, #(9*16)]\n"
+  "  ldp x27, x28, [x1, #(4*16)]\n"
+  "  ldp d14, d15, [x1, #(10*16)]\n"
+  "  ldp x29, x30, [x1, #(5*16)]\n"
+  "  ldp x10, x11, [x1, #(6*16)]\n"
+  "  mov sp, x10\n"
+  "  br x11\n"
+#ifndef __APPLE__
+  ".size koi__mco__switch, .-koi__mco__switch\n"
+#endif
+);
+
+__asm__(
+  ".text\n"
+#ifdef __APPLE__
+  ".globl _koi__mco__wrap_main\n"
+  "_koi__mco__wrap_main:\n"
+#else
+  ".globl koi__mco__wrap_main\n"
+  ".type koi__mco__wrap_main #function\n"
+  ".hidden koi__mco__wrap_main\n"
+  "koi__mco__wrap_main:\n"
+#endif
+  "  mov x0, x19\n"
+  "  mov x30, x21\n"
+  "  br x20\n"
+#ifndef __APPLE__
+  ".size koi__mco__wrap_main, .-koi__mco__wrap_main\n"
+#endif
+);
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  ctx->x[0] = (void*)(co);
+  ctx->x[1] = (void*)(koi__mco__main);
+  ctx->x[2] = (void*)(0xdeaddeaddeaddead); /* Dummy return address. */
+  ctx->sp = (void*)((size_t)stack_base + stack_size);
+  ctx->lr = (void*)(koi__mco__wrap_main);
+  return KOI__MCO_SUCCESS;
+}
+
+#else
+
+#error "Unsupported architecture for assembly method."
+
+#endif /* ARCH */
+
+#elif defined(KOI__MCO_USE_UCONTEXT)
+
+#include <ucontext.h>
+
+typedef ucontext_t koi__mco__ctxbuf;
+
+#if defined(_LP64) || defined(__LP64__)
+static void koi__mco__wrap_main(unsigned int lo, unsigned int hi) {
+  koi__mco_coro* co = (koi__mco_coro*)(((size_t)lo) | (((size_t)hi) << 32)); /* Extract coroutine pointer. */
+  koi__mco__main(co);
+}
+#else
+static void koi__mco__wrap_main(unsigned int lo) {
+  koi__mco_coro* co = (koi__mco_coro*)((size_t)lo); /* Extract coroutine pointer. */
+  koi__mco__main(co);
+}
+#endif
+
+static KOI__MCO_FORCE_INLINE void koi__mco__switch(koi__mco__ctxbuf* from, koi__mco__ctxbuf* to) {
+  int res = swapcontext(from, to);
+  KOI__MCO__UNUSED(res);
+  KOI__MCO_ASSERT(res == 0);
+}
+
+static koi__mco_result koi__mco__makectx(koi__mco_coro* co, koi__mco__ctxbuf* ctx, void* stack_base, size_t stack_size) {
+  /* Initialize ucontext. */
+  if(getcontext(ctx) != 0) {
+    KOI__MCO_LOG("failed to get ucontext");
+    return KOI__MCO_MAKE_CONTEXT_ERROR;
+  }
+  ctx->uc_link = NULL;  /* We never exit from koi__mco__wrap_main. */
+  ctx->uc_stack.ss_sp = stack_base;
+  ctx->uc_stack.ss_size = stack_size;
+  unsigned int lo = (unsigned int)((size_t)co);
+#if defined(_LP64) || defined(__LP64__)
+  unsigned int hi = (unsigned int)(((size_t)co)>>32);
+  makecontext(ctx, (void (*)(void))koi__mco__wrap_main, 2, lo, hi);
+#else
+  makecontext(ctx, (void (*)(void))koi__mco__wrap_main, 1, lo);
+#endif
+  return KOI__MCO_SUCCESS;
+}
+
+#endif /* defined(KOI__MCO_USE_UCONTEXT) */
+
+#ifdef KOI__MCO_USE_VALGRIND
+#include <valgrind/valgrind.h>
+#endif
+
+typedef struct koi__mco__context {
+#ifdef KOI__MCO_USE_VALGRIND
+  unsigned int valgrind_stack_id;
+#endif
+  koi__mco__ctxbuf ctx;
+  koi__mco__ctxbuf back_ctx;
+} koi__mco__context;
+
+static void koi__mco__jumpin(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  koi__mco__prepare_jumpin(co);
+  koi__mco__switch(&context->back_ctx, &context->ctx); /* Do the context switch. */
+}
+
+static void koi__mco__jumpout(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  koi__mco__prepare_jumpout(co);
+  koi__mco__switch(&context->ctx, &context->back_ctx); /* Do the context switch. */
+}
+
+static koi__mco_result koi__mco__create_context(koi__mco_coro* co, koi__mco_desc* desc) {
+  /* Determine the context and stack address. */
+  size_t co_addr = (size_t)co;
+  size_t context_addr = koi__mco__align_forward(co_addr + sizeof(koi__mco_coro), 16);
+  size_t storage_addr = koi__mco__align_forward(context_addr + sizeof(koi__mco__context), 16);
+  size_t stack_addr = koi__mco__align_forward(storage_addr + desc->storage_size, 16);
+  /* Initialize context. */
+  koi__mco__context* context = (koi__mco__context*)context_addr;
+  memset(context, 0, sizeof(koi__mco__context));
+  /* Initialize storage. */
+  unsigned char* storage = (unsigned char*)storage_addr;
+  /* Initialize stack. */
+  void *stack_base = (void*)stack_addr;
+  size_t stack_size = desc->stack_size;
+  /* Make the context. */
+  koi__mco_result res = koi__mco__makectx(co, &context->ctx, stack_base, stack_size);
+  if(res != KOI__MCO_SUCCESS) {
+    return res;
+  }
+#ifdef KOI__MCO_USE_VALGRIND
+  context->valgrind_stack_id = VALGRIND_STACK_REGISTER(stack_addr, stack_addr + stack_size);
+#endif
+  co->context = context;
+  co->stack_base = stack_base;
+  co->stack_size = stack_size;
+  co->storage = storage;
+  co->storage_size = desc->storage_size;
+  return KOI__MCO_SUCCESS;
+}
+
+static void koi__mco__destroy_context(koi__mco_coro* co) {
+#ifdef KOI__MCO_USE_VALGRIND
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  if(context && context->valgrind_stack_id != 0) {
+    VALGRIND_STACK_DEREGISTER(context->valgrind_stack_id);
+    context->valgrind_stack_id = 0;
+  }
+#else
+  KOI__MCO__UNUSED(co);
+#endif
+}
+
+static KOI__MCO_FORCE_INLINE void koi__mco__init_desc_sizes(koi__mco_desc* desc, size_t stack_size) {
+  desc->coro_size = koi__mco__align_forward(sizeof(koi__mco_coro), 16) +
+                    koi__mco__align_forward(sizeof(koi__mco__context), 16) +
+                    koi__mco__align_forward(desc->storage_size, 16) +
+                    stack_size + 16;
+  desc->stack_size = stack_size; /* This is just a hint, it won't be the real one. */
+}
+
+#endif /* defined(KOI__MCO_USE_UCONTEXT) || defined(KOI__MCO_USE_ASM) */
+
+/* ---------------------------------------------------------------------------------------------- */
+
+#ifdef KOI__MCO_USE_FIBERS
+
+#ifdef _WIN32
+
+typedef struct koi__mco__context {
+  void* fib;
+  void* back_fib;
+} koi__mco__context;
+
+static void koi__mco__jumpin(koi__mco_coro* co) {
+  void *cur_fib = GetCurrentFiber();
+  if(!cur_fib || cur_fib == (void*)0x1e00) { /* See http://blogs.msdn.com/oldnewthing/archive/2004/12/31/344799.aspx */
+    cur_fib = ConvertThreadToFiber(NULL);
+  }
+  KOI__MCO_ASSERT(cur_fib != NULL);
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  context->back_fib = cur_fib;
+  koi__mco__prepare_jumpin(co);
+  SwitchToFiber(context->fib);
+}
+
+static void CALLBACK koi__mco__wrap_main(void* co) {
+  koi__mco__main((koi__mco_coro*)co);
+}
+
+static void koi__mco__jumpout(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  void* back_fib = context->back_fib;
+  KOI__MCO_ASSERT(back_fib != NULL);
+  context->back_fib = NULL;
+  koi__mco__prepare_jumpout(co);
+  SwitchToFiber(back_fib);
+}
+
+/* Reverse engineered Fiber struct, used to get stack base. */
+typedef struct koi__mco__fiber {
+  LPVOID param;                /* fiber param */
+  void* except;                /* saved exception handlers list */
+  void* stack_base;            /* top of fiber stack */
+  void* stack_limit;           /* fiber stack low-water mark */
+  void* stack_allocation;      /* base of the fiber stack allocation */
+  CONTEXT context;             /* fiber context */
+  DWORD flags;                 /* fiber flags */
+  LPFIBER_START_ROUTINE start; /* start routine */
+  void **fls_slots;            /* fiber storage slots */
+} koi__mco__fiber;
+
+static koi__mco_result koi__mco__create_context(koi__mco_coro* co, koi__mco_desc* desc) {
+  /* Determine the context address. */
+  size_t co_addr = (size_t)co;
+  size_t context_addr = koi__mco__align_forward(co_addr + sizeof(koi__mco_coro), 16);
+  size_t storage_addr = koi__mco__align_forward(context_addr + sizeof(koi__mco__context), 16);
+  /* Initialize context. */
+  koi__mco__context* context = (koi__mco__context*)context_addr;
+  memset(context, 0, sizeof(koi__mco__context));
+  /* Initialize storage. */
+  unsigned char* storage = (unsigned char*)storage_addr;
+  /* Create the fiber. */
+  koi__mco__fiber* fib = (koi__mco__fiber*)CreateFiberEx(desc->stack_size, desc->stack_size, FIBER_FLAG_FLOAT_SWITCH, koi__mco__wrap_main, co);
+  if(!fib) {
+    KOI__MCO_LOG("failed to create fiber");
+    return KOI__MCO_MAKE_CONTEXT_ERROR;
+  }
+  context->fib = fib;
+  co->context = context;
+  co->stack_base = (void*)((size_t)fib->stack_base - desc->stack_size);
+  co->stack_size = desc->stack_size;
+  co->storage = storage;
+  co->storage_size = desc->storage_size;
+  return KOI__MCO_SUCCESS;
+}
+
+static void koi__mco__destroy_context(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  if(context && context->fib) {
+    DeleteFiber(context->fib);
+    context->fib = NULL;
+  }
+}
+
+static KOI__MCO_FORCE_INLINE void koi__mco__init_desc_sizes(koi__mco_desc* desc, size_t stack_size) {
+  desc->coro_size = koi__mco__align_forward(sizeof(koi__mco_coro), 16) +
+                    koi__mco__align_forward(sizeof(koi__mco__context), 16) +
+                    koi__mco__align_forward(desc->storage_size, 16) +
+                    16;
+  desc->stack_size = stack_size;
+}
+
+#elif defined(__EMSCRIPTEN__)
+
+#include <emscripten/fiber.h>
+
+#ifndef KOI__MCO_ASYNCFY_STACK_SIZE
+#define KOI__MCO_ASYNCFY_STACK_SIZE 16384
+#endif
+
+typedef struct koi__mco__context {
+  emscripten_fiber_t fib;
+  emscripten_fiber_t* back_fib;
+} koi__mco__context;
+
+static emscripten_fiber_t* running_fib = NULL;
+static unsigned char main_asyncify_stack[KOI__MCO_ASYNCFY_STACK_SIZE];
+static emscripten_fiber_t main_fib;
+
+static void koi__mco__wrap_main(void* co) {
+  koi__mco__main((koi__mco_coro*)co);
+}
+
+static void koi__mco__jumpin(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  emscripten_fiber_t* back_fib = running_fib;
+  if(!back_fib) {
+    back_fib = &main_fib;
+    emscripten_fiber_init_from_current_context(back_fib, main_asyncify_stack, KOI__MCO_ASYNCFY_STACK_SIZE);
+  }
+  running_fib = &context->fib;
+  context->back_fib = back_fib;
+  koi__mco__prepare_jumpin(co);
+  emscripten_fiber_swap(back_fib, &context->fib); /* Do the context switch. */
+}
+
+static void koi__mco__jumpout(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  running_fib = context->back_fib;
+  koi__mco__prepare_jumpout(co);
+  emscripten_fiber_swap(&context->fib, context->back_fib); /* Do the context switch. */
+}
+
+static koi__mco_result koi__mco__create_context(koi__mco_coro* co, koi__mco_desc* desc) {
+  if(emscripten_has_asyncify() != 1) {
+    KOI__MCO_LOG("failed to create fiber because ASYNCIFY is not enabled");
+    return KOI__MCO_MAKE_CONTEXT_ERROR;
+  }
+  /* Determine the context address. */
+  size_t co_addr = (size_t)co;
+  size_t context_addr = koi__mco__align_forward(co_addr + sizeof(koi__mco_coro), 16);
+  size_t storage_addr = koi__mco__align_forward(context_addr + sizeof(koi__mco__context), 16);
+  size_t stack_addr = koi__mco__align_forward(storage_addr + desc->storage_size, 16);
+  size_t asyncify_stack_addr = koi__mco__align_forward(stack_addr + desc->stack_size, 16);
+  /* Initialize context. */
+  koi__mco__context* context = (koi__mco__context*)context_addr;
+  memset(context, 0, sizeof(koi__mco__context));
+  /* Initialize storage. */
+  unsigned char* storage = (unsigned char*)storage_addr;
+  /* Initialize stack. */
+  void *stack_base = (void*)stack_addr;
+  size_t stack_size = asyncify_stack_addr - stack_addr;
+  void *asyncify_stack_base = (void*)asyncify_stack_addr;
+  size_t asyncify_stack_size = co_addr + desc->coro_size - asyncify_stack_addr;
+  /* Create the fiber. */
+  emscripten_fiber_init(&context->fib, koi__mco__wrap_main, co, stack_base, stack_size, asyncify_stack_base, asyncify_stack_size);
+  co->context = context;
+  co->stack_base = stack_base;
+  co->stack_size = stack_size;
+  co->storage = storage;
+  co->storage_size = desc->storage_size;
+  return KOI__MCO_SUCCESS;
+}
+
+static void koi__mco__destroy_context(koi__mco_coro* co) {
+  /* Nothing to do. */
+  KOI__MCO__UNUSED(co);
+}
+
+static KOI__MCO_FORCE_INLINE void koi__mco__init_desc_sizes(koi__mco_desc* desc, size_t stack_size) {
+  desc->coro_size = koi__mco__align_forward(sizeof(koi__mco_coro), 16) +
+                    koi__mco__align_forward(sizeof(koi__mco__context), 16) +
+                    koi__mco__align_forward(desc->storage_size, 16) +
+                    koi__mco__align_forward(stack_size, 16) +
+                    koi__mco__align_forward(KOI__MCO_ASYNCFY_STACK_SIZE, 16) +
+                    16;
+  desc->stack_size = stack_size; /* This is just a hint, it won't be the real one. */
+}
+
+#else
+
+#error "Unsupported architecture for fibers method."
+
+#endif
+
+#endif /* KOI__MCO_USE_FIBERS */
+
+/* ---------------------------------------------------------------------------------------------- */
+
+#ifdef KOI__MCO_USE_ASYNCIFY
+
+typedef struct _asyncify_stack_region {
+  void* start;
+  void* limit;
+} _asyncify_stack_region;
+
+typedef struct koi__mco__context {
+  int rewind_id;
+  _asyncify_stack_region stack_region;
+} koi__mco__context;
+
+__attribute__((import_module("asyncify"), import_name("start_unwind"))) void _asyncify_start_unwind(void*);
+__attribute__((import_module("asyncify"), import_name("stop_unwind")))  void _asyncify_stop_unwind();
+__attribute__((import_module("asyncify"), import_name("start_rewind"))) void _asyncify_start_rewind(void*);
+__attribute__((import_module("asyncify"), import_name("stop_rewind")))  void _asyncify_stop_rewind();
+
+KOI__MCO_NO_INLINE void koi__mco__jumpin(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  koi__mco__prepare_jumpin(co);
+  if(context->rewind_id > 0) { /* Begin rewinding until last yield point. */
+    _asyncify_start_rewind(&context->stack_region);
+  }
+  koi__mco__main(co); /* Run the coroutine function. */
+  _asyncify_stop_unwind(); /* Stop saving coroutine stack. */
+}
+
+static KOI__MCO_NO_INLINE void koi__mco__finish_jumpout(koi__mco_coro* co, volatile int rewind_id) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  int next_rewind_id = context->rewind_id + 1;
+  if(rewind_id == next_rewind_id) { /* Begins unwinding the stack (save locals and call stack to rewind later) */
+    koi__mco__prepare_jumpout(co);
+    context->rewind_id = next_rewind_id;
+    _asyncify_start_unwind(&context->stack_region);
+  } else if(rewind_id == context->rewind_id) { /* Continue from yield point. */
+    _asyncify_stop_rewind();
+  }
+  /* Otherwise, we should be rewinding, let it continue... */
+}
+
+KOI__MCO_NO_INLINE void koi__mco__jumpout(koi__mco_coro* co) {
+  koi__mco__context* context = (koi__mco__context*)co->context;
+  /*
+  Save rewind point into a local, that should be restored when rewinding.
+  That is "rewind_id != co->rewind_id + 1" may be true when rewinding.
+  Use volatile here just to be safe from compiler optimizing this out.
+  */
+  volatile int rewind_id = context->rewind_id + 1;
+  koi__mco__finish_jumpout(co, rewind_id);
+}
+
+static koi__mco_result koi__mco__create_context(koi__mco_coro* co, koi__mco_desc* desc) {
+  /* Determine the context address. */
+  size_t co_addr = (size_t)co;
+  size_t context_addr = koi__mco__align_forward(co_addr + sizeof(koi__mco_coro), 16);
+  size_t storage_addr = koi__mco__align_forward(context_addr + sizeof(koi__mco__context), 16);
+  size_t stack_addr = koi__mco__align_forward(storage_addr + desc->storage_size, 16);
+  /* Initialize context. */
+  koi__mco__context* context = (koi__mco__context*)context_addr;
+  memset(context, 0, sizeof(koi__mco__context));
+  /* Initialize storage. */
+  unsigned char* storage = (unsigned char*)storage_addr;
+  /* Initialize stack. */
+  void *stack_base = (void*)stack_addr;
+  size_t stack_size = desc->stack_size;
+  context->stack_region.start = stack_base;
+  context->stack_region.limit = (void*)((size_t)stack_base + stack_size);
+  co->context = context;
+  co->stack_base = stack_base;
+  co->stack_size = stack_size;
+  co->storage = storage;
+  co->storage_size = desc->storage_size;
+  return KOI__MCO_SUCCESS;
+}
+
+static void koi__mco__destroy_context(koi__mco_coro* co) {
+  /* Nothing to do. */
+  KOI__MCO__UNUSED(co);
+}
+
+static KOI__MCO_FORCE_INLINE void koi__mco__init_desc_sizes(koi__mco_desc* desc, size_t stack_size) {
+  desc->coro_size = koi__mco__align_forward(sizeof(koi__mco_coro), 16) +
+                    koi__mco__align_forward(sizeof(koi__mco__context), 16) +
+                    koi__mco__align_forward(desc->storage_size, 16) +
+                    koi__mco__align_forward(stack_size, 16) +
+                    16;
+  desc->stack_size = stack_size; /* This is just a hint, it won't be the real one. */
+}
+
+#endif /* KOI__MCO_USE_ASYNCIFY */
+
+/* ---------------------------------------------------------------------------------------------- */
+
+koi__mco_desc koi__mco_desc_init(void (*func)(koi__mco_coro* co), size_t stack_size) {
+  if(stack_size != 0) {
+    /* Stack size should be at least `KOI__MCO_MIN_STACK_SIZE`. */
+    if(stack_size < KOI__MCO_MIN_STACK_SIZE) {
+      stack_size = KOI__MCO_MIN_STACK_SIZE;
+    }
+  } else {
+    stack_size = KOI__MCO_DEFAULT_STACK_SIZE;
+  }
+  stack_size = koi__mco__align_forward(stack_size, 16); /* Stack size should be aligned to 16 bytes. */
+  koi__mco_desc desc;
+  memset(&desc, 0, sizeof(koi__mco_desc));
+#ifndef KOI__MCO_NO_DEFAULT_ALLOCATOR
+  /* Set default allocators. */
+  desc.alloc_cb = koi__mco_alloc;
+  desc.dealloc_cb = koi__mco_dealloc;
+#endif
+  desc.func = func;
+  desc.storage_size = KOI__MCO_DEFAULT_STORAGE_SIZE;
+  koi__mco__init_desc_sizes(&desc, stack_size);
+  return desc;
+}
+
+static koi__mco_result koi__mco__validate_desc(koi__mco_desc* desc) {
+  if(!desc) {
+    KOI__MCO_LOG("coroutine description is NULL");
+    return KOI__MCO_INVALID_ARGUMENTS;
+  }
+  if(!desc->func) {
+    KOI__MCO_LOG("coroutine function in invalid");
+    return KOI__MCO_INVALID_ARGUMENTS;
+  }
+  if(desc->stack_size < KOI__MCO_MIN_STACK_SIZE) {
+    KOI__MCO_LOG("coroutine stack size is too small");
+    return KOI__MCO_INVALID_ARGUMENTS;
+  }
+  if(desc->coro_size < sizeof(koi__mco_coro)) {
+    KOI__MCO_LOG("coroutine size is invalid");
+    return KOI__MCO_INVALID_ARGUMENTS;
+  }
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_init(koi__mco_coro* co, koi__mco_desc* desc) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to initialize an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  }
+  memset(co, 0, sizeof(koi__mco_coro));
+  /* Validate coroutine description. */
+  koi__mco_result res = koi__mco__validate_desc(desc);
+  if(res != KOI__MCO_SUCCESS)
+    return res;
+  /* Create the coroutine. */
+  res = koi__mco__create_context(co, desc);
+  if(res != KOI__MCO_SUCCESS)
+    return res;
+  co->state = KOI__MCO_SUSPENDED; /* We initialize in suspended state. */
+  co->dealloc_cb = desc->dealloc_cb;
+  co->coro_size = desc->coro_size;
+  co->allocator_data = desc->allocator_data;
+  co->func = desc->func;
+  co->user_data = desc->user_data;
+#ifdef KOI__MCO__USE_TSAN
+  co->tsan_fiber = __tsan_create_fiber(0);
+#endif
+  co->magic_number = KOI__MCO_MAGIC_NUMBER;
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_uninit(koi__mco_coro* co) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to uninitialize an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  }
+  /* Cannot uninitialize while running. */
+  if(!(co->state == KOI__MCO_SUSPENDED || co->state == KOI__MCO_DEAD)) {
+    KOI__MCO_LOG("attempt to uninitialize a coroutine that is not dead or suspended");
+    return KOI__MCO_INVALID_OPERATION;
+  }
+  /* The coroutine is now dead and cannot be used anymore. */
+  co->state = KOI__MCO_DEAD;
+#ifdef KOI__MCO__USE_TSAN
+  if(co->tsan_fiber != NULL) {
+    __tsan_destroy_fiber(co->tsan_fiber);
+    co->tsan_fiber = NULL;
+  }
+#endif
+  koi__mco__destroy_context(co);
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_create(koi__mco_coro** out_co, koi__mco_desc* desc) {
+  /* Validate input. */
+  if(!out_co) {
+    KOI__MCO_LOG("coroutine output pointer is NULL");
+    return KOI__MCO_INVALID_POINTER;
+  }
+  if(!desc || !desc->alloc_cb || !desc->dealloc_cb) {
+    *out_co = NULL;
+    KOI__MCO_LOG("coroutine allocator description is not set");
+    return KOI__MCO_INVALID_ARGUMENTS;
+  }
+  /* Allocate the coroutine. */
+  koi__mco_coro* co = (koi__mco_coro*)desc->alloc_cb(desc->coro_size, desc->allocator_data);
+  if(!co) {
+    KOI__MCO_LOG("coroutine allocation failed");
+    *out_co = NULL;
+    return KOI__MCO_OUT_OF_MEMORY;
+  }
+  /* Initialize the coroutine. */
+  koi__mco_result res = koi__mco_init(co, desc);
+  if(res != KOI__MCO_SUCCESS) {
+    desc->dealloc_cb(co, desc->coro_size, desc->allocator_data);
+    *out_co = NULL;
+    return res;
+  }
+  *out_co = co;
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_destroy(koi__mco_coro* co) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to destroy an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  }
+  /* Uninitialize the coroutine first. */
+  koi__mco_result res = koi__mco_uninit(co);
+  if(res != KOI__MCO_SUCCESS)
+    return res;
+  /* Free the coroutine. */
+  if(!co->dealloc_cb) {
+    KOI__MCO_LOG("attempt destroy a coroutine that has no free callback");
+    return KOI__MCO_INVALID_POINTER;
+  }
+  co->dealloc_cb(co, co->coro_size, co->allocator_data);
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_resume(koi__mco_coro* co) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to resume an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  }
+  if(co->state != KOI__MCO_SUSPENDED) { /* Can only resume coroutines that are suspended. */
+    KOI__MCO_LOG("attempt to resume a coroutine that is not suspended");
+    return KOI__MCO_NOT_SUSPENDED;
+  }
+  co->state = KOI__MCO_RUNNING; /* The coroutine is now running. */
+  koi__mco__jumpin(co);
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_yield(koi__mco_coro* co) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to yield an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  }
+#ifdef KOI__MCO_USE_ASYNCIFY
+  /* Asyncify already checks for stack overflow. */
+#else
+  /* This check happens when the stack overflow already happened, but better later than never. */
+  volatile size_t dummy;
+  size_t stack_addr = (size_t)&dummy;
+  size_t stack_min = (size_t)co->stack_base;
+  size_t stack_max = stack_min + co->stack_size;
+  if(co->magic_number != KOI__MCO_MAGIC_NUMBER || stack_addr < stack_min || stack_addr > stack_max) { /* Stack overflow. */
+    KOI__MCO_LOG("coroutine stack overflow, try increasing the stack size");
+    return KOI__MCO_STACK_OVERFLOW;
+  }
+#endif
+  if(co->state != KOI__MCO_RUNNING) {  /* Can only yield coroutines that are running. */
+    KOI__MCO_LOG("attempt to yield a coroutine that is not running");
+    return KOI__MCO_NOT_RUNNING;
+  }
+  co->state = KOI__MCO_SUSPENDED; /* The coroutine is now suspended. */
+  koi__mco__jumpout(co);
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_state koi__mco_status(koi__mco_coro* co) {
+  if(co != NULL) {
+    return co->state;
+  }
+  return KOI__MCO_DEAD;
+}
+
+void* koi__mco_get_user_data(koi__mco_coro* co) {
+  if(co != NULL) {
+    return co->user_data;
+  }
+  return NULL;
+}
+
+koi__mco_result koi__mco_push(koi__mco_coro* co, const void* src, size_t len) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to use an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  } else if(len > 0) {
+    size_t bytes_stored = co->bytes_stored + len;
+    if(bytes_stored > co->storage_size) {
+      KOI__MCO_LOG("attempt to push too many bytes into coroutine storage");
+      return KOI__MCO_NOT_ENOUGH_SPACE;
+    }
+    if(!src) {
+      KOI__MCO_LOG("attempt push a null pointer into coroutine storage");
+      return KOI__MCO_INVALID_POINTER;
+    }
+    memcpy(&co->storage[co->bytes_stored], src, len);
+    co->bytes_stored = bytes_stored;
+  }
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_pop(koi__mco_coro* co, void* dest, size_t len) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to use an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  } else if(len > 0) {
+    if(len > co->bytes_stored) {
+      KOI__MCO_LOG("attempt to pop too many bytes from coroutine storage");
+      return KOI__MCO_NOT_ENOUGH_SPACE;
+    }
+    size_t bytes_stored = co->bytes_stored - len;
+    if(dest) {
+      memcpy(dest, &co->storage[bytes_stored], len);
+    }
+    co->bytes_stored = bytes_stored;
+#ifdef KOI__MCO_ZERO_MEMORY
+    /* Clear garbage in the discarded storage. */
+    memset(&co->storage[bytes_stored], 0, len);
+#endif
+  }
+  return KOI__MCO_SUCCESS;
+}
+
+koi__mco_result koi__mco_peek(koi__mco_coro* co, void* dest, size_t len) {
+  if(!co) {
+    KOI__MCO_LOG("attempt to use an invalid coroutine");
+    return KOI__MCO_INVALID_COROUTINE;
+  } else if(len > 0) {
+    if(len > co->bytes_stored) {
+      KOI__MCO_LOG("attempt to peek too many bytes from coroutine storage");
+      return KOI__MCO_NOT_ENOUGH_SPACE;
+    }
+    if(!dest) {
+      KOI__MCO_LOG("attempt peek into a null pointer");
+      return KOI__MCO_INVALID_POINTER;
+    }
+    memcpy(dest, &co->storage[co->bytes_stored - len], len);
+  }
+  return KOI__MCO_SUCCESS;
+}
+
+size_t koi__mco_get_bytes_stored(koi__mco_coro* co) {
+  if(co == NULL) {
+    return 0;
+  }
+  return co->bytes_stored;
+}
+
+size_t koi__mco_get_storage_size(koi__mco_coro* co) {
+  if(co == NULL) {
+    return 0;
+  }
+  return co->storage_size;
+}
+
+#ifdef KOI__MCO_NO_MULTITHREAD
+koi__mco_coro* koi__mco_running(void) {
+  return koi__mco_current_co;
+}
+#else
+static KOI__MCO_NO_INLINE koi__mco_coro* koi__mco__running(void) {
+  return koi__mco_current_co;
+}
+koi__mco_coro* koi__mco_running(void) {
+  /*
+  Compilers aggressively optimize the use of TLS by caching loads.
+  Since fiber code can migrate between threads it’s possible for the load to be stale.
+  To prevent this from happening we avoid inline functions.
+  */
+  koi__mco_coro* (*volatile func)(void) = koi__mco__running;
+  return func();
+}
+#endif
+
+const char* koi__mco_result_description(koi__mco_result res) {
+  switch(res) {
+    case KOI__MCO_SUCCESS:
+      return "No error";
+    case KOI__MCO_GENERIC_ERROR:
+      return "Generic error";
+    case KOI__MCO_INVALID_POINTER:
+      return "Invalid pointer";
+    case KOI__MCO_INVALID_COROUTINE:
+      return "Invalid coroutine";
+    case KOI__MCO_NOT_SUSPENDED:
+      return "Coroutine not suspended";
+    case KOI__MCO_NOT_RUNNING:
+      return "Coroutine not running";
+    case KOI__MCO_MAKE_CONTEXT_ERROR:
+      return "Make context error";
+    case KOI__MCO_SWITCH_CONTEXT_ERROR:
+      return "Switch context error";
+    case KOI__MCO_NOT_ENOUGH_SPACE:
+      return "Not enough space";
+    case KOI__MCO_OUT_OF_MEMORY:
+      return "Out of memory";
+    case KOI__MCO_INVALID_ARGUMENTS:
+      return "Invalid arguments";
+    case KOI__MCO_INVALID_OPERATION:
+      return "Invalid operation";
+    case KOI__MCO_STACK_OVERFLOW:
+      return "Stack overflow";
+  }
+  return "Unknown error";
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* KOI__MINICORO_IMPL */
+
+/*
+This software is available as a choice of the following licenses. Choose
+whichever you prefer.
+
+===============================================================================
+ALTERNATIVE 1 - Public Domain (www.unlicense.org)
+===============================================================================
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
+software, either in source code form or as a compiled binary, for any purpose,
+commercial or non-commercial, and by any means.
+
+In jurisdictions that recognize copyright laws, the author or authors of this
+software dedicate any and all copyright interest in the software to the public
+domain. We make this dedication for the benefit of the public at large and to
+the detriment of our heirs and successors. We intend this dedication to be an
+overt act of relinquishment in perpetuity of all present and future rights to
+this software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+
+===============================================================================
+ALTERNATIVE 2 - MIT No Attribution
+===============================================================================
+Copyright (c) 2021-2023 Eduardo Bart (https://github.com/edubart/minicoro)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+/* ---- END GENERATED minicoro ---- */
+#endif
+
 typedef struct koi__sched {
   const koi__job *job;
   unsigned wid[3], n, cur;
@@ -8485,7 +9562,8 @@ typedef struct koi__sched {
   char *astacks; /* Asyncify stacks */
   char main_astack[16384];
 #else
-  ucontext_t main, *f;
+  char *coros; /* n minicoro coroutines of coro_size bytes, stacks included */
+  size_t coro_size;
 #endif
 } koi__sched;
 
@@ -8496,31 +9574,34 @@ static void koi__jspi_barrier(void);
 
 static int koi__sched_reserve(koi__sched *s, unsigned n) {
   if (n <= s->cap) return 1;
-  free(s->stacks);
-  free(s->f);
   free(s->finished);
-#ifdef __EMSCRIPTEN__
-  free(s->astacks);
-  s->astacks = malloc((size_t)n * 16384);
-#endif
-  s->stacks = malloc((size_t)n * KOI__FIBER_STACK);
-  s->f = calloc(n, sizeof *s->f);
   s->finished = calloc(n, 1);
   s->cap = n;
 #ifdef __EMSCRIPTEN__
-  if (!s->astacks) s->cap = 0;
+  free(s->astacks);
+  s->astacks = malloc((size_t)n * 16384);
+  s->stacks = malloc((size_t)n * KOI__FIBER_STACK);
+  s->f = calloc(n, sizeof *s->f);
+  if (!s->astacks || !s->stacks || !s->f) s->cap = 0;
+#else
+  free(s->coros);
+  s->coro_size = koi__mco_desc_init(NULL, KOI__FIBER_STACK).coro_size;
+  s->coros = malloc((size_t)n * s->coro_size);
+  if (!s->coros) s->cap = 0;
 #endif
-  if (!s->stacks || !s->f || !s->finished) s->cap = 0;
+  if (!s->finished) s->cap = 0;
   return s->cap != 0;
 }
 
 static __attribute__((unused)) void koi__sched_free(koi__sched *s) {
   if (!s) return;
-  free(s->stacks);
-  free(s->f);
   free(s->finished);
 #ifdef __EMSCRIPTEN__
+  free(s->stacks);
+  free(s->f);
   free(s->astacks);
+#else
+  free(s->coros);
 #endif
   free(s);
 }
@@ -8534,11 +9615,13 @@ static void koi__fiber_entry(void *arg) {
   emscripten_fiber_swap(&s->f[me], &s->main); /* never resumed */
 }
 #else
-static void koi__fiber_entry(void) {
-  koi__sched *s = koi__cur_sched;
+static koi__mco_coro *koi__fiber(koi__sched *s, unsigned i) { return (koi__mco_coro *)(s->coros + (size_t)i * s->coro_size); }
+
+static void koi__fiber_entry(koi__mco_coro *co) {
+  koi__sched *s = co->user_data;
   unsigned me = s->cur;
   s->job->k->host(s->job->frame);
-  s->finished[me] = 1; /* returns to s->main through uc_link */
+  s->finished[me] = 1; /* returns to koi__mco_resume */
 }
 #endif
 
@@ -8548,11 +9631,10 @@ void koi__host_barrier(void) {
   if (!s) return koi__jspi_barrier();
 #endif
   if (!s) return; /* not in a fiber: plain host code */
-  unsigned me = s->cur;
 #ifdef __EMSCRIPTEN__
-  emscripten_fiber_swap(&s->f[me], &s->main);
+  emscripten_fiber_swap(&s->f[s->cur], &s->main);
 #else
-  swapcontext(&s->f[me], &s->main);
+  koi__mco_yield(koi__fiber(s, s->cur));
 #endif
 }
 
@@ -8574,11 +9656,12 @@ static koi_result koi__run_fibers(koi__sched **sp, const koi__job *j, const unsi
     emscripten_fiber_init(&s->f[i], koi__fiber_entry, s, s->stacks + (size_t)i * KOI__FIBER_STACK, KOI__FIBER_STACK,
                           s->astacks + (size_t)i * 16384, 16384);
 #else
-    getcontext(&s->f[i]);
-    s->f[i].uc_stack.ss_sp = s->stacks + (size_t)i * KOI__FIBER_STACK;
-    s->f[i].uc_stack.ss_size = KOI__FIBER_STACK;
-    s->f[i].uc_link = &s->main;
-    makecontext(&s->f[i], koi__fiber_entry, 0);
+    koi__mco_desc d = koi__mco_desc_init(koi__fiber_entry, KOI__FIBER_STACK);
+    d.user_data = s;
+    if (koi__mco_init(koi__fiber(s, i), &d) != KOI__MCO_SUCCESS) {
+      while (i--) koi__mco_uninit(koi__fiber(s, i));
+      return koi__fail(KOI_ERROR_INTERNAL, "cannot create a fiber");
+    }
 #endif
   }
   koi__sched *prev = koi__cur_sched;
@@ -8591,11 +9674,14 @@ static koi_result koi__run_fibers(koi__sched **sp, const koi__job *j, const unsi
 #ifdef __EMSCRIPTEN__
       emscripten_fiber_swap(&s->main, &s->f[i]);
 #else
-      swapcontext(&s->main, &s->f[i]);
+      koi__mco_resume(koi__fiber(s, i));
 #endif
       if (s->finished[i]) --alive;
     }
   }
+#ifndef __EMSCRIPTEN__
+  for (unsigned i = 0; i < n; ++i) koi__mco_uninit(koi__fiber(s, i));
+#endif
   koi__cur_sched = prev;
   return KOI_SUCCESS;
 }
@@ -8748,6 +9834,29 @@ static void koi__wg_clear(void) {
   if (koi__wg_mem) memset(koi__wg_mem, 0, (size_t)(__stop_koi_wg - __start_koi_wg));
 }
 #endif
+#elif defined(__APPLE__)
+/* Mach-O keeps a thread-local section's template (getsectiondata) and gives
+ * each thread a copy laid out the same way. The anchor's address on this
+ * thread, minus its offset in the template ($tlv$init is its template
+ * symbol), is this thread's copy of the section. */
+_Thread_local __attribute__((section("__DATA,__koi_wg,thread_local_zerofill"), used, visibility("hidden"))) char koi__wg_anchor;
+extern char koi__wg_anchor_init __asm__("_koi__wg_anchor$tlv$init") __attribute__((visibility("hidden")));
+static _Thread_local char *koi__wg_mem; /* this thread's copy of __koi_wg */
+static _Thread_local size_t koi__wg_size;
+
+static void koi__wg_clear(void) {
+  if (!koi__wg_mem) {
+    Dl_info di;
+    unsigned long n = 0;
+    char *tmpl = dladdr(&koi__wg_anchor_init, &di)
+                     ? (char *)getsectiondata((const struct mach_header_64 *)di.dli_fbase, "__DATA", "__koi_wg", &n)
+                     : NULL;
+    if (!tmpl) return;
+    koi__wg_mem = &koi__wg_anchor - (&koi__wg_anchor_init - tmpl);
+    koi__wg_size = n;
+  }
+  memset(koi__wg_mem, 0, koi__wg_size);
+}
 #else
 static void koi__wg_clear(void) {} /* other object formats: not cleared */
 #endif

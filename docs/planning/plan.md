@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M20 are planned and built. M21 is planned. M22 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M21 are planned and built. M22 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -304,6 +304,8 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 **Goal:** `<koi/math.h>`, with the same documented semantics and bounds on CPU and GPU.
 
 **Scope:** the accurate functions, the `koi_fast_*` variants, errors for disallowed `<math.h>` calls in device code, and a suite that measures ULP error on the CPU and the GPU ([Math library](#math-library)).
+
+M21 removed the accurate functions (User); see [Math library](#math-library).
 
 **Done when:** measured bounds meet the targets (User) on the CPU and on the available GPUs (RTX 2080 and lavapipe), on native and wasm.
 
@@ -658,18 +660,19 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
   - gives the device pass the SDK (`SDKROOT`, or `xcrun --show-sdk-path` once, cached);
   - asks Apple's linker for its map with `-Wl,-map,<file>`; the link-time checks read it unchanged, since it names archive members the same way;
   - links Dawn with its frameworks (`Metal`, `QuartzCore`, `Foundation`, `IOKit`, `IOSurface`, `CoreFoundation`) and libc++, without `-ldl` and `-lrt`;
-  - compiles the runtime with `_DARWIN_C_SOURCE` where Linux has `_GNU_SOURCE`.
+  - points `EMSDK_PYTHON` at emsdk's own Python when it has one (macOS's `python3` is too old for Emscripten).
 - **Fibers use minicoro** (User): the CPU runtime's barrier fibers switch with [minicoro](https://github.com/edubart/minicoro), on Linux and macOS, instead of `ucontext`, which macOS deprecates. It is copied into `koi.h`'s implementation part from a pinned release by a generator, with its names given the `koi__` prefix so a program can use its own minicoro (Claude). It is public domain or MIT-0, listed in `THIRD_PARTY_NOTICES.md`. wasm keeps Emscripten fibers under Asyncify and one call per invocation under JSPI.
 - **Workgroup memory** (Claude, tried): `__workgroup__` variables go in the Mach-O section `__DATA,__koi_wg` as thread-local zero-fill data, so each thread's copies stay together as they do in ELF's `koi_wg`. The runtime finds this thread's copy from a thread-local anchor in the section: its address on this thread, minus its offset in the section's template (the anchor's `$tlv$init` symbol and `getsectiondata`).
 - **Device code under Apple's headers** (Claude): `assert` expands to `__builtin_expect` and `__assert_rtn` instead of glibc's `__assert_fail`, and `<math.h>` spells `sincosf` as `__sincosf`. The device pass recognizes both, so device `assert` and the math library work unchanged.
-- **Adapters** (Claude): there is no lavapipe on macOS. The `gpu` tests run on Metal; the `cpu` and `uniform` tests, which need lavapipe, are not registered; the `host` tests run the CPU runtime. Dawn's Metal backend is the default adapter.
+- **Adapters** (Claude): there is no lavapipe on macOS. The `gpu` tests run on Metal, and so do the `uniform` ones (argument blocks in uniform buffers); the `cpu` tests, which need lavapipe, are not registered; the `host` tests run the CPU runtime. `KOI_ADAPTER=cpu` asks Dawn for a fallback adapter, which macOS doesn't have.
 - **Tests** (Claude):
   - `tests/run/threads.c` uses a small barrier of its own instead of `pthread_barrier_t`, which macOS lacks.
   - The SIMD comparison runs natively for AArch64 NEON on the Mac, instead of under qemu; the x86 variants and the gcc build are Linux-only.
-  - wasm runs under node, as on Linux. Chrome and Firefox run the browser tests on macOS too, with WebGPU on Metal, by hand (`fetch-deps.sh browsers` fetches the macOS builds).
+  - wasm runs under node, as on Linux. The browser tests stay Linux-only for now.
+- **Device math has the device's accuracy** (User, during M21): the `koi_safe_` functions are removed. Dawn compiles Metal shaders with relaxed math, which broke their exact float-float steps, and strict math would slow every kernel. `<math.h>` in device code uses WGSL built-ins, short formulas for `log10f`, `log1pf`, `expm1f`, `cbrtf` and `hypotf`, and the exact functions; `erff`, `erfcf`, `tgammaf` and `lgammaf` become compile errors ([Math library](#math-library)). The math test checks results loosely (1e-3 relative) on ordinary inputs, and the exact functions bit for bit.
 - **Docs:** the README's build steps cover macOS; the plan's platform notes say which tests run where.
 
-**Done when:** on the MacBook, a fresh clone builds with `tools/fetch-deps.sh` and CMake, and the native (Metal and CPU runtime), wasm (node) and browser (Chrome and Firefox) tests pass; Linux CI passes, including the CPU runtime on minicoro.
+**Done when:** on the MacBook, a fresh clone builds with `tools/fetch-deps.sh` and CMake, and the native (Metal and CPU runtime) and wasm (node) tests pass; Linux CI passes, including the CPU runtime on minicoro. Browser tests on macOS wait for the macOS runner (Claude: they need macOS builds of both browsers and Metal launch flags in the runner).
 
 **Depends on:** M20.
 
@@ -1008,16 +1011,14 @@ Device atomics use standard `<stdatomic.h>` (User). Clang represents every opera
 
 ### Math library
 
-(Decisions: User. Details: R5.)
+(Decisions: User. Details: R5.) M6 built accurate `koi_safe_` functions with the same bounds on the CPU and the GPU; M21 removed them (User: no slower math by default), after Dawn's relaxed math on Metal broke them. The design now:
 
-- **C names stay only where semantics match exactly** for finite values: `fabsf`, `floorf`, `ceilf`, `truncf`, `rintf`, `nearbyintf`, `ldexpf`, `frexpf`, `modff`, `copysignf`, and `fminf`/`fmaxf` (finite arguments).
-- **Every other `<math.h>` call in device code is a compile error** that names the `koi_*` replacement (User).
-- **`<koi/math.h>`** functions are `__host__ __device__`: one algorithm, the same documented bound on both sides.
-  - Targets (User): ≤ 1 ULP for `koi_sqrtf` and `koi_divf`; ≤ 2 ULP for exp/log/pow and full-range trig; ≤ 4 ULP for the rest.
-  - The contract covers finite, normal inputs with finite results, and allows flush-to-zero, **on the host too**. This follows WGSL's finite-math assumption.
-- **`koi_fast_*` variants** (User) map to WGSL builtins with WGSL's documented bounds. Their CPU versions meet the same contract, for example by calling the more accurate libm function.
-- **Operators:** C's `/` is 2.5 ULP on the GPU and correctly rounded on the CPU. That is documented, and `koi_divf` is offered for matching results.
-- **Risk:** WGSL allows implementations to reassociate operations, so bounds are measured on hardware, not only derived on paper (I6.1).
+- **Device math has the device's accuracy** (User): Koi asks for no particular precision, and GPU compilers may use faster math than WGSL's bounds (Dawn's Metal backend does). The host uses libm.
+- **WGSL built-ins** for the `<math.h>` float functions WGSL has (`sinf`, `expf`, `powf`, ...).
+- **Short formulas** in `koi.h` for a few it lacks (User): `log10f`, `log1pf`, `expm1f`, `cbrtf`, `hypotf`.
+- **Exact functions** in `koi.h`, the same bits on both sides: `roundf`, `fmodf`, `remainderf`, `nextafterf`, `fdimf`, plus the WGSL built-ins that are exact (`floorf`, `rintf`, `ldexpf`, ...).
+- **Compile errors** for double versions, `fmaf` (no guaranteed fused multiply-add), and `erff`, `erfcf`, `tgammaf` and `lgammaf` (no built-in or short formula) (User).
+- **Operators:** C's `/` is 2.5 ULP on the GPU and correctly rounded on the CPU.
 
 ### Graphics
 

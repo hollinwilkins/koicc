@@ -88,7 +88,26 @@ void test_threads_shared_context(void) {
 /* Each thread's pending work is its own: another thread sees it once it is
  * submitted (koi_submit, the submit limits, or the thread's exit). */
 static koi_dptr(unsigned) hand;
-static pthread_barrier_t step;
+/* A two-thread barrier (macOS has no POSIX barriers). */
+typedef struct {
+  pthread_mutex_t m;
+  pthread_cond_t c;
+  unsigned arrived, round;
+} step_barrier;
+static step_barrier step = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0};
+
+static void step_wait(step_barrier *b) {
+  pthread_mutex_lock(&b->m);
+  unsigned round = b->round;
+  if (++b->arrived == 2) {
+    b->arrived = 0;
+    ++b->round;
+    pthread_cond_broadcast(&b->c);
+  } else {
+    while (round == b->round) pthread_cond_wait(&b->c, &b->m);
+  }
+  pthread_mutex_unlock(&b->m);
+}
 static int hand_mode; /* 0: koi_submit, 1: exit, 2: submit limits */
 
 __compute__ koi_workgroup_size(64, 1, 1)
@@ -99,10 +118,10 @@ static void hand_work(void) {
   if (hand_mode == 2) W_OK(koi_set_submit_limit(1));
   W_OK(koi_launch(put, koi_dim3_make(1, 1, 1), hand, 7u));
   if (hand_mode == 1) return; /* submitted as the thread exits */
-  pthread_barrier_wait(&step);     /* recorded */
-  pthread_barrier_wait(&step);     /* checked by the main thread */
+  step_wait(&step);     /* recorded */
+  step_wait(&step);     /* checked by the main thread */
   if (hand_mode == 0) W_OK(koi_submit());
-  pthread_barrier_wait(&step); /* submitted */
+  step_wait(&step); /* submitted */
   W_OK(koi_set_submit_limit(0));
 }
 static void *hand_worker(void *arg) {
@@ -120,23 +139,21 @@ static void hand_off(int mode) {
   OK(koi_malloc(&hand, sizeof h));
   OK(koi_memset(hand, 0, sizeof h));
   OK(koi_device_synchronize());
-  pthread_barrier_init(&step, NULL, 2);
   CHECK(pthread_create(&t, NULL, hand_worker, NULL) == 0);
   if (mode != 1) {
-    pthread_barrier_wait(&step);
+    step_wait(&step);
     OK(koi_memcpy(h, hand, sizeof h));
     /* Not submitted yet, unless the limits did it (or it's a CPU context,
      * where the work runs at once). */
     int ran = mode == 2 || koi_context_get_device(shared) == NULL;
     TEST_ASSERT_EQUAL_UINT(ran ? 7u : 0u, h[0]);
-    pthread_barrier_wait(&step);
-    pthread_barrier_wait(&step);
+    step_wait(&step);
+    step_wait(&step);
   }
   pthread_join(t, NULL);
   TEST_ASSERT_FALSE_MESSAGE(failed, failure);
   OK(koi_memcpy(h, hand, sizeof h));
   for (int i = 0; i < 64; ++i) TEST_ASSERT_EQUAL_UINT(7u, h[i]);
-  pthread_barrier_destroy(&step);
   OK(koi_free(hand));
   koi_context_destroy(shared);
 }

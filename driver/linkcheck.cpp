@@ -227,9 +227,13 @@ int explainMissing(const std::string &LinkerOutput, const std::vector<std::strin
   static const std::regex Re(R"(__koi_devfn_([A-Za-z_][A-Za-z0-9_]*))");
   std::set<std::string> Missing;
   std::istringstream In(LinkerOutput);
-  for (std::string Ln; std::getline(In, Ln);)
-    if (Ln.find("undefined") != std::string::npos)
+  bool AppleList = false; // Apple's linker: "Undefined symbols ...:", then one quoted name per line
+  for (std::string Ln; std::getline(In, Ln);) {
+    if (Ln.compare(0, 17, "Undefined symbols") == 0) AppleList = true;
+    else if (Ln.compare(0, 3, "ld:") == 0) AppleList = false;
+    if (AppleList || Ln.find("undefined") != std::string::npos)
       for (std::sregex_iterator It(Ln.begin(), Ln.end(), Re), E; It != E; ++It) Missing.insert((*It)[1]);
+  }
   if (Missing.empty()) return 0;
   std::vector<Line> L = collect(Objects, {}, true, Archives);
   for (auto &N : Missing) {

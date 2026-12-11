@@ -691,7 +691,8 @@ public:
       return "i32";
     }
     if (RD->hasAttr<PackedAttr>()) err(L, "packed structs are not supported in device code");
-    std::vector<FieldDecl *> Fs(RD->field_begin(), RD->field_end());
+    std::vector<FieldDecl *> Fs; // not (field_begin(), field_end()): libc++ rejects the iterator
+    for (FieldDecl *F : RD->fields()) Fs.push_back(F);
     if (Fs.empty()) {
       err(L, "empty structs are not supported in device code");
       return "i32";
@@ -2515,7 +2516,7 @@ public:
       err(L, "koi_wgsl is a statement");
       return "0i";
     }
-    if (FD->getName() == "printf" || FD->getName() == "__assert_fail") {
+    if (FD->getName() == "printf" || FD->getName() == "__assert_fail" || FD->getName() == "__assert_rtn") {
       err(L, FD->getName() == "printf" ? "printf's result is not available in device code; call it as a statement"
                                        : "assert must be used as a statement in device code");
       return "0i";
@@ -2692,6 +2693,7 @@ public:
     SourceLocation L = C->getExprLoc();
     std::string N = FD->getName().str();
     if (N.compare(0, 10, "__builtin_") == 0) N = N.substr(10);
+    if (N == "__sincosf") N = "sincosf"; // macOS (koi.h maps sincosf to it there)
     static const std::map<std::string, std::string> Builtin = {
         {"fabsf", "abs"},   {"floorf", "floor"}, {"ceilf", "ceil"},   {"truncf", "trunc"},  {"rintf", "round"},
         {"nearbyintf", "round"}, {"fminf", "min"}, {"fmaxf", "max"},  {"ldexpf", "ldexp"},  {"abs", "abs"},
@@ -2701,14 +2703,15 @@ public:
         {"exp2f", "exp2"},  {"logf", "log"},     {"log2f", "log2"},   {"powf", "pow"},
         {"frexpf", ""},     {"modff", ""},       {"copysignf", ""},   {"sincosf", ""},
     };
-    // No WGSL built-in: the koi.h implementation.
+    // No WGSL built-in: the koi.h implementation (a formula or an exact function).
     static const std::map<std::string, std::string> Impl = {
-        {"expm1f", "koi_safe_expm1f"}, {"log10f", "koi_safe_log10f"}, {"log1pf", "koi_safe_log1pf"},
-        {"cbrtf", "koi_safe_cbrtf"},   {"hypotf", "koi_safe_hypotf"}, {"erff", "koi_safe_erff"},
-        {"erfcf", "koi_safe_erfcf"},   {"tgammaf", "koi_safe_tgammaf"}, {"lgammaf", "koi_safe_lgammaf"},
-        {"roundf", "koi__roundf"},     {"fmodf", "koi__fmodf"},       {"remainderf", "koi__remainderf"},
-        {"nextafterf", "koi__nextafterf"}, {"fdimf", "koi__fdimf"},
+        {"expm1f", "koi__expm1f"},     {"log10f", "koi__log10f"},     {"log1pf", "koi__log1pf"},
+        {"cbrtf", "koi__cbrtf"},       {"hypotf", "koi__hypotf"},     {"roundf", "koi__roundf"},
+        {"fmodf", "koi__fmodf"},       {"remainderf", "koi__remainderf"}, {"nextafterf", "koi__nextafterf"},
+        {"fdimf", "koi__fdimf"},
     };
+    // Neither a WGSL built-in nor a short formula.
+    static const std::set<std::string> Unsupported = {"erff", "erfcf", "tgammaf", "lgammaf"};
     static const std::set<std::string> Classify = {"isnan", "isinf", "isinf_sign", "isfinite", "isnormal",
                                                    "signbit", "signbitf"};
     std::vector<std::string> A;
@@ -2800,13 +2803,18 @@ public:
       R = Name + "(" + Args + ")";
       return true;
     }
+    if (Unsupported.count(N)) {
+      err(L, "'" + N + "' is not supported in device code: WGSL has no built-in for it");
+      R = "0.0f";
+      return true;
+    }
     std::string Base = N;
     if (Base == "fma" || Base == "fmaf") {
       err(L, "'" + N + "' is not supported in device code: WebGPU has no guaranteed fused multiply-add");
       R = "0.0f";
       return true;
     }
-    if (Builtin.count(Base + "f") || Impl.count(Base + "f")) {
+    if (Builtin.count(Base + "f") || Impl.count(Base + "f") || Unsupported.count(Base + "f")) {
       err(L, "'" + N + "' operates on double, which is not supported in device code; use '" + Base + "f'");
       R = "0.0f";
       return true;
@@ -2997,13 +3005,20 @@ public:
     auto *CE = dyn_cast<CastExpr>(skipParens(E));
     return CE && CE->getCastKind() == CK_ToVoid && isa<UnaryExprOrTypeTraitExpr>(skipParens(CE->getSubExpr()));
   }
-  // If E is an expansion of assert(cond) (glibc's or musl's), emits the
-  // check and returns true.
+  // If E is an expansion of assert(cond) (glibc's, musl's or macOS's),
+  // emits the check and returns true.
   bool deviceAssert(const Expr *E) {
     const CallExpr *Fail = findCall(E, "__assert_fail");
+    bool Apple = !Fail && (Fail = findCall(E, "__assert_rtn"));
     if (!Fail) return false;
     const Expr *Cond = nullptr, *X = skipParens(E);
-    if (auto *BO = dyn_cast<BinaryOperator>(X); BO && BO->getOpcode() == BO_Comma && isVoidSizeof(BO->getLHS())) {
+    if (Apple) { // __builtin_expect(!(cond), 0) ? __assert_rtn(func, file, line, "cond") : (void)0
+      auto *CO = dyn_cast<ConditionalOperator>(X);
+      auto *BE = CO ? dyn_cast<CallExpr>(CO->getCond()->IgnoreParenImpCasts()) : nullptr;
+      if (BE && BE->getBuiltinCallee() == Builtin::BI__builtin_expect && BE->getNumArgs() == 2)
+        if (auto *Not = dyn_cast<UnaryOperator>(BE->getArg(0)->IgnoreParenImpCasts()); Not && Not->getOpcode() == UO_LNot)
+          Cond = Not->getSubExpr();
+    } else if (auto *BO = dyn_cast<BinaryOperator>(X); BO && BO->getOpcode() == BO_Comma && isVoidSizeof(BO->getLHS())) {
       const Expr *R = skipParens(BO->getRHS());
       if (auto *UO = dyn_cast<UnaryOperator>(R); UO && UO->getOpcode() == UO_Extension) R = skipParens(UO->getSubExpr());
       auto *SE = dyn_cast<StmtExpr>(R); // glibc (GNU C)
@@ -3023,11 +3038,12 @@ public:
       err(E->getExprLoc(), "this form of assert is not supported in device code");
       return true;
     }
-    const StringLiteral *Text = strLit(Fail->getArg(0)), *File = strLit(Fail->getArg(1));
+    // glibc: (text, file, line, func); macOS: (func, file, line, text).
+    const StringLiteral *Text = strLit(Fail->getArg(Apple ? 3 : 0)), *File = strLit(Fail->getArg(1));
     Expr::EvalResult LineV;
     unsigned Line = Fail->getArg(2)->EvaluateAsInt(LineV, Ctx) ? (unsigned)LineV.Val.getInt().getZExtValue() : 0;
     std::string Func;
-    const Expr *FE = Fail->getArg(3)->IgnoreParenImpCasts();
+    const Expr *FE = Fail->getArg(Apple ? 0 : 3)->IgnoreParenImpCasts();
     if (auto *UO = dyn_cast<UnaryOperator>(FE); UO && UO->getOpcode() == UO_Extension) FE = UO->getSubExpr()->IgnoreParenImpCasts();
     if (auto *PE = dyn_cast<PredefinedExpr>(FE); PE && PE->getFunctionName()) Func = PE->getFunctionName()->getString().str();
     else if (auto *SL = strLit(FE)) Func = SL->getString().str();
@@ -3099,7 +3115,10 @@ public:
     }
     if (auto *C = dyn_cast<CallExpr>(E)) {
       std::string S = call(C);
-      pre(C->getCallReturnType(Ctx)->isVoidType() ? S + ";" : "_ = " + S + ";");
+      // A void call done in pre-statements (sincosf) leaves only a placeholder.
+      if (C->getCallReturnType(Ctx)->isVoidType()) {
+        if (!S.empty() && S != "0i") pre(S + ";");
+      } else pre("_ = " + S + ";");
       return;
     }
     if (E->HasSideEffects(Ctx)) {

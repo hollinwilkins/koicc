@@ -31,11 +31,16 @@
 #include <sstream>
 #include <string>
 #include <fcntl.h>
+#include <glob.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+#ifdef __APPLE__
+#include <climits>
+#include <mach-o/dyld.h>
+#endif
 #include "linkcheck.h"
 
 using Args = std::vector<std::string>;
@@ -202,11 +207,18 @@ struct Config {
 };
 
 std::string selfPath() {
+#ifdef __APPLE__
+  char buf[PATH_MAX], real[PATH_MAX];
+  uint32_t size = sizeof buf;
+  if (_NSGetExecutablePath(buf, &size) != 0 || !realpath(buf, real)) die("cannot locate the koicc executable");
+  return real;
+#else
   char buf[4096];
   ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
   if (n <= 0) die("cannot locate the koicc executable");
   buf[n] = 0;
   return buf;
+#endif
 }
 
 Config loadConfig() {
@@ -393,6 +405,14 @@ struct Toolchain {
   Args deviceTarget; // target flags for the device pass (from emcc --cflags)
 };
 
+// The program PATH finds for name, or "".
+std::string which(const std::string &name) {
+  std::stringstream path(env("PATH"));
+  for (std::string d; std::getline(path, d, ':');)
+    if (!d.empty() && access((d + "/" + name).c_str(), X_OK) == 0) return d + "/" + name;
+  return "";
+}
+
 Toolchain hostToolchain() {
   Toolchain t;
   t.cc = env("KOI_HOSTCC", "cc");
@@ -410,6 +430,15 @@ Toolchain hostToolchain() {
     else die("cannot derive a C++ driver from KOI_HOSTCC=" + t.cc + "; set KOI_HOSTCXX");
     t.cxx = dir + cxx;
   }
+  if (t.emcc && env("EMSDK_PYTHON").empty()) {
+    // emsdk's own Python where it has one (macOS, whose python3 is too old
+    // for Emscripten), as emsdk_env.sh would set it.
+    std::string emsdk = dirName(dirName(dirName(t.cc.find('/') == std::string::npos ? which(t.cc) : t.cc)));
+    glob_t g;
+    if (glob((emsdk + "/python/*/bin/python3").c_str(), 0, nullptr, &g) == 0 && g.gl_pathc)
+      setenv("EMSDK_PYTHON", g.gl_pathv[g.gl_pathc - 1], 1);
+    globfree(&g);
+  }
   if (t.emcc) {
     // The device pass must see the same target as emcc: sizes, alignment,
     // predefined macros and sysroot headers. Backend-only flags are dropped.
@@ -423,6 +452,19 @@ Toolchain hostToolchain() {
       t.deviceTarget.push_back(f[i]);
     }
   }
+#ifdef __APPLE__
+  // The device pass's Clang doesn't search for the macOS SDK the way Apple's
+  // cc does: give it SDKROOT, or the SDK xcrun names. A -isysroot on the
+  // command line comes after this one and wins.
+  if (!t.emcc) {
+    std::string sdk = env("SDKROOT");
+    if (sdk.empty()) {
+      sdk = runCapture({"xcrun", "--show-sdk-path"});
+      while (!sdk.empty() && (sdk.back() == '\n' || sdk.back() == '\r')) sdk.pop_back();
+    }
+    if (!sdk.empty()) t.deviceTarget.insert(t.deviceTarget.end(), {"-isysroot", sdk});
+  }
+#endif
   return t;
 }
 
@@ -760,6 +802,10 @@ int main(int argc, char **argv) {
       userMap = true;
       if (a.compare(m, 5, "-Map=") == 0) map = a.substr(m + 5, a.find(',', m) == std::string::npos ? std::string::npos : a.find(',', m) - m - 5);
     }
+    if (startsWith(a, "-Wl,-map,")) { // Apple's linker
+      userMap = true;
+      map = a.substr(9, a.find(',', 9) == std::string::npos ? std::string::npos : a.find(',', 9) - 9);
+    }
   }
   for (auto &l : libs) // for naming the callers of missing device functions
     for (auto &d : libDirs)
@@ -769,7 +815,11 @@ int main(int argc, char **argv) {
       }
   if (!userMap) {
     map = tmp.path + "/link.map";
+#ifdef __APPLE__
+    link.push_back(tc.emcc ? "-Wl,-Map=" + map : "-Wl,-map," + map); // Apple's linker
+#else
     link.push_back("-Wl,-Map=" + map);
+#endif
   }
   std::string err;
   int rc = runStderr(link, tmp.path + "/link.err", err);

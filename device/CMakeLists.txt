@@ -28,10 +28,14 @@ target_include_directories(koi-device SYSTEM PRIVATE "${KOI_DAWN_DIR}/include/sr
 target_compile_definitions(koi-device PRIVATE TINT_BUILD_WGSL_READER=1)
 target_compile_definitions(koi-device PRIVATE KOI_DEFAULT_RESOURCE_DIR="${KOI_LLVM_DIR}/lib/clang/21")
 # The LTO bitcode in LLVM's static libraries needs the matching lld.
-target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld.lld")
+if(APPLE)
+  target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld64.lld")
+else()
+  target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld.lld")
+endif()
 target_link_libraries(koi-device PRIVATE clangFrontend clangDriver clangSerialization
   clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic
-  "${KOI_DAWN_DIR}/lib64/libwebgpu_dawn.a" dl)
+  "${KOI_DAWN_LIB}" ${KOI_DAWN_SYSLIBS})
 install(TARGETS koi-device RUNTIME DESTINATION bin)
 install(DIRECTORY "${KOI_LLVM_DIR}/lib/clang/21/include/" DESTINATION lib/koi/clang/21/include)
 
@@ -40,5 +44,9 @@ if(KOI_BUILD_PLUGIN)
   add_library(koi-plugin MODULE ${KOI_DEVICE_SOURCES} plugin.cpp)
   koi_device_flags(koi-plugin)
   set_target_properties(koi-plugin PROPERTIES PREFIX "" OUTPUT_NAME koi-plugin)
+  if(APPLE) # Clang's symbols come from the clang that loads it
+    set_target_properties(koi-plugin PROPERTIES SUFFIX ".dylib")
+    target_link_options(koi-plugin PRIVATE -undefined dynamic_lookup)
+  endif()
   install(TARGETS koi-plugin LIBRARY DESTINATION lib)
 endif()

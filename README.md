@@ -46,9 +46,10 @@ M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 (CPU runtime), M12 (device `printf` and `assert`), M13 (link-time
 checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
 (single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
-(command encoders on the thread), M19 (the rename to Koi) and M20 (the
-device pointer type).
-Linux x86_64 hosts; native and WebAssembly targets.
+(command encoders on the thread), M19 (the rename to Koi), M20 (the
+device pointer type) and M21 (macOS).
+Linux x86_64 and macOS (Apple Silicon) hosts; native and WebAssembly
+targets.
 What works:
 
 - `koicc` as a `cc` replacement: compile, link, multiple sources,
@@ -116,13 +117,11 @@ What works:
   stores.
 - Workgroup memory (`__workgroup__`) and barriers.
 - `<math.h>` in device code: the float functions (`sinf`, `expf`, `powf`,
-  ...) compile to the GPU's built-ins, with WebGPU's accuracy; functions
-  WGSL lacks (`erff`, `tgammaf`, `roundf`, ...) come from `koi.h`.
-  The host uses libm as usual.
-- Accurate versions, `koi_safe_sinf`, `koi_safe_expf`,
-  ..., with the same documented error bounds on CPU and GPU (≤ 1 ULP for
-  sqrt and division, ≤ 2 ULP for exp, log, pow and trig over the full range,
-  ≤ 4 ULP for the others), measured on every test configuration.
+  ...) compile to the GPU's built-ins, with whatever accuracy the GPU
+  gives; a few WGSL lacks come from short formulas in `koi.h` (`log10f`,
+  `log1pf`, `expm1f`, `cbrtf`, `hypotf`), and `roundf`, `fmodf` and the
+  like are exact. `erff`, `erfcf`, `tgammaf` and `lgammaf` are errors in
+  device code. The host uses libm as usual.
 - Errors in the generated WGSL (for example a barrier in non-uniform
   control flow) are found at build time and reported at the C line.
 - The runtime: contexts (your own `WGPUDevice` or `koi_init_default`),
@@ -186,14 +185,27 @@ arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.
 
 ## Building Koi
 
-Requirements: CMake 3.20+, Python 3, a Vulkan driver (a GPU's, or Mesa's
-lavapipe for CPU-only machines), and about 12 GB of disk for LLVM.
+Requirements on Linux (x86_64): CMake 3.20+, Python 3, a Vulkan driver (a
+GPU's, or Mesa's lavapipe for CPU-only machines), and about 12 GB of disk
+for LLVM.
 
 ```sh
 tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, emsdk, node webgpu, Unity into ~/.cache/koi-deps
 cmake -S . -B build
 cmake --build build -j               # also builds the test binaries
 cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as wasm in node
+```
+
+On macOS (Apple Silicon), with Xcode or its Command Line Tools installed,
+`fetch-deps.sh` also fetches a pinned CMake, and the GPU is Metal (there
+is no lavapipe, so the CPU-adapter tests are not registered):
+
+```sh
+tools/fetch-deps.sh                  # as above, macOS builds, plus CMake
+C=~/.cache/koi-deps/cmake-4.2.3/bin
+$C/cmake -S . -B build
+$C/cmake --build build -j
+cd build && $C/ctest -j6
 ```
 
 Editors using clangd (such as VS Code with the clangd extension) find

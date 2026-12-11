@@ -38,7 +38,15 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
 find_package(Threads REQUIRED)
-find_package(Dawn REQUIRED CONFIG PATHS "${KOI_DAWN_DIR}/lib64/cmake/Dawn" NO_DEFAULT_PATH)
+find_package(Dawn REQUIRED CONFIG PATHS "${KOI_DAWN_DIR}/lib64/cmake/Dawn" "${KOI_DAWN_DIR}/lib/cmake/Dawn" NO_DEFAULT_PATH)
+get_target_property(KOI_DAWN_LIB dawn::webgpu_dawn IMPORTED_LOCATION_RELEASE)
+# What a program that links Dawn's static library also needs.
+if(APPLE)
+  set(KOI_DAWN_SYSLIBS "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework IOKit"
+      "-framework IOSurface" "-framework CoreFoundation")
+else()
+  set(KOI_DAWN_SYSLIBS -lpthread -ldl -lrt -lm)
+endif()
 
 # koi.h is the whole C side: API, definitions and (with KOI_IMPLEMENTATION)
 # the runtime, which koicc compiles itself. The build tree's include/ holds

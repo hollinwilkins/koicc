@@ -834,3 +834,27 @@ macOS support is planned as M21, and the release moves to M22 (User: "compile fo
 - **Fibers use minicoro** (User), on Linux too, so both systems share one fiber path.
 - **A trial build came first** (Claude), with throwaway patches on the Mac: `koicc`, `koi-device` and the plugin build with the pinned LLVM's macOS release, and the compute examples (`vecadd`, `reduce`, `matmul`, `inplace`) run on Metal. It found every item in the plan's scope that is marked "tried", and the device-code and test problems listed there.
 - **Workgroup memory on Mach-O** (Claude, tried): a custom thread-local zero-fill section, found per thread from an anchor variable and its `$tlv$init` template symbol, clears file-scope and function-local `__workgroup__` variables on each thread separately.
+
+## M21: macOS
+
+The full scope is in the [plan](plan.md#m21-macos).
+
+### Decisions
+
+- **The accurate math functions are gone** (User: "abandon the safe math module, and just allow for whatever math the code is executing on. I don't want to slow things down by default."). On Metal, `koi_safe_sinf` and friends were off by up to whole quadrants for large arguments. Dawn compiles Metal shaders with relaxed math (`#pragma METAL fp math_mode(relaxed)`) unless a shader module asks for strict math (`WGPUShaderModuleCompilationOptions`, behind the `ShaderModuleCompilationOptions` feature), and Apple's compiler then rewrites the float-float steps even through the opaque zero. Strict math would have fixed them but slowed every kernel. Removed: the `koi_safe_` functions, the float-float helpers, the opaque zero, the `math-tables` region and `tools/gen-math-tables.py`, about 900 lines of `koi.h`.
+- **What replaced them** (User, from Claude's suggestions): short formulas for `log10f`, `log1pf`, `expm1f`, `cbrtf` and `hypotf`; compile errors for `erff`, `erfcf`, `tgammaf` and `lgammaf`; a math test that checks the built-ins and formulas within 1e-3 (relative, or absolute below 1) on ordinary inputs, and the exact functions bit for bit. Metal's `tanf` near its poles and `asinhf` beyond about 100 miss even that, so the inputs stay away from them.
+- **A void call done in pre-statements left a placeholder statement** (Claude): `sincosf(x, &s, &c);` as a statement emitted `0i;`, which WGSL rejects. Nothing called `sincosf` directly in device code before the new math test. The statement is now dropped.
+- **Each thread's command state lives on the heap** (Claude): on macOS, thread-locals are already cleared when pthread key destructors run, so the destructor that submits an exiting thread's pending encoder found an empty state, and `test_threads_pending_exit` failed. The state is now allocated per thread and found through a thread-local pointer; the key's destructor gets the allocation itself.
+- **`uniform` tests run on Metal** (Claude): they only need argument blocks in uniform buffers, not lavapipe, so macOS keeps them. `run.storage-args` too. `KOI_ADAPTER=cpu` on macOS asks Dawn for a fallback adapter, which fails with `KOI_ERROR_NO_DEVICE`.
+- **`_GNU_SOURCE` stays** (Claude): macOS ignores it, and with ucontext gone nothing needs `_XOPEN_SOURCE` or `_DARWIN_C_SOURCE`.
+- **emsdk's Python** (Claude): emsdk ships Python 3.13 on macOS, whose own `python3` (3.9) is too old for Emscripten. `fetch-deps.sh` bootstraps emsdk with any Python 3.10+ it finds, `koicc` sets `EMSDK_PYTHON` to emsdk's when unset, and the tests pass it to the scripts that run emcc directly.
+- **minicoro is pinned at its last commit** (Claude), 02dad0f (December 2024), three small commits after v0.1.3; the only addition, a virtual-memory stack allocator, stays off. `tools/gen-minicoro.py` checks the file's hash.
+- **Browser tests on macOS wait** (Claude) for the macOS runner: they need macOS builds of Chrome and Firefox in `fetch-deps.sh` and Metal launch flags in the runner. `fetch-deps.sh browsers` says it is Linux-only for now.
+- **Linker output** (Claude): Apple's `ld` lists undefined symbols under "Undefined symbols for architecture arm64:", one quoted name per line, which the missing-device-function explanation now reads too. Its link map (`-map`) names archive members as GNU's does.
+- **SIMD on Apple Silicon** (Claude): the NEON comparison runs natively. Apple's default CPU has FP16 arithmetic, so the plain `neon` variant builds for `-march=armv8-a`.
+
+### Built
+
+- macOS arm64: `tools/fetch-deps.sh` picks LLVM, Dawn and CMake per system; `koi-device` links with `ld64.lld`; `koi-plugin.dylib`; `koicc` ports (executable path, SDK for the device pass, `-map`, frameworks, emsdk's Python); workgroup memory in a Mach-O thread-local section; Apple's `assert` and `__sincosf` in the device pass; a libc++ fix in the emitter.
+- minicoro fibers on Linux and macOS (`tools/gen-minicoro.py`, region `minicoro` in `koi.h`), replacing ucontext.
+- On the MacBook (M2, macOS 26.7, Xcode 26.3) all 63 registered tests pass: native on Metal, the CPU runtime, wasm in node, errors, driver, link checks, NEON and wasm SIMD. On Linux all 91 pass, including both browsers.
