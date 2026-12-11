@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M21 are planned and built. M22 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M21 are planned and built. M22–M25 are planned, M26 in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -34,7 +34,12 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M19: Rename to Koi](#m19-rename-to-koi)
   - [M20: Device pointer type](#m20-device-pointer-type)
   - [M21: macOS](#m21-macos)
-  - [M22: Release packaging and public documentation](#m22-release-packaging-and-public-documentation)
+  - [M22: Native WebGPU features](#m22-native-webgpu-features)
+  - [M23: Vulkan backend](#m23-vulkan-backend)
+  - [M24: Metal backend](#m24-metal-backend)
+  - [M25: OpenGL ES 2.0 backend](#m25-opengl-es-20-backend)
+  - [M26: Unified API](#m26-unified-api)
+  - [M27: Release packaging and public documentation](#m27-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -95,7 +100,7 @@ Koi is a programming model and toolchain for C programs that run partly on the C
 - **Host code** is ordinary C that runs on the CPU.
 - **Device code** runs on the GPU. Functions are marked `__device__` (callable from GPU code), `__host__ __device__` (compiled for both), or `__compute__` (a kernel launched from the host). `__vertex__` and `__fragment__` mark shaders, drawn from the host ([Graphics](#graphics)).
 
-The GPU side targets **WebGPU**, a portable GPU API available natively through Google's **Dawn** library and in web browsers. Device code is translated to **WGSL**, WebGPU's shading language. One program builds for native Linux (and later other desktops) and, through Emscripten, for WebAssembly in the browser.
+The GPU side targets **WebGPU**, a portable GPU API available natively through Google's **Dawn** library and in web browsers. Device code is translated to **WGSL**, WebGPU's shading language. One program builds for native Linux and macOS and, through Emscripten, for WebAssembly in the browser. From [M23](#m23-vulkan-backend), Vulkan, Metal and OpenGL ES 2.0 backends join WebGPU, chosen when the program is compiled.
 
 A minimal program:
 
@@ -129,7 +134,7 @@ int main(void) {
 
 **Non-goals for now**
 
-- Full C in device code. Recursion, function pointers, `double`, 64-bit integers, `goto`, mutable globals, and pointers whose target buffer depends on runtime conditions are rejected. (User)
+- Full C in device code. Recursion, function pointers, `double`, 64-bit integers, `goto`, mutable globals, and pointers whose target buffer depends on runtime conditions are rejected. (User) Vulkan and Metal lift several of these ([M23](#m23-vulkan-backend), [M24](#m24-metal-backend)); recursion, function pointers, `goto` and mutable globals stay rejected everywhere.
 - Bit-identical results between CPU and GPU. "Consistent" means the same documented semantics and error bounds. (User)
 - A `void *` arena memory model. That is [M10](#m10-void--arena-buffers).
 
@@ -174,9 +179,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M22 in order](diagrams/phases.svg)
+![Milestones M1 to M27 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M22 are the former backlog, in the order agreed (User); M14–M21 were added after (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M27 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -676,7 +681,204 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 
 **Depends on:** M20.
 
-### M22: Release packaging and public documentation
+### M22: Native WebGPU features
+
+**Goal:** Koi uses the native-only Dawn features that make programs faster without leaving WebGPU: zero-copy memory where the device allows it, and subgroups. WebGPU-specific API moves to its own prefix, ready for the other backends (User). Research: [R22](../research/r22-webgpu-native-features.md).
+
+**Scope**
+
+- **WebGPU-specific API becomes `koiw_*`** (User). Each backend gets its own prefix for the API that is specific to it: `koiw_` WebGPU, `koiv_` Vulkan, `koim_` Metal, `koigles20_` OpenGL ES 2.0. The backend-neutral API keeps `koi_` ([R26](../research/r26-unified-api.md#what-is-backend-specific-today)). Renamed in M22, before any other backend adds its prefix (Claude → User):
+  - contexts: `koiw_context_create(WGPUDevice)`, `koiw_context_get_device`;
+  - interop: `koiw_get_buffer`, `koiw_set_command_encoder`, `koiw_get_command_encoder`, `koiw_set_render_pass`, `koiw_get_render_pass`, `koiw_render_targets`;
+  - graphics: `koiw_draw`, `koiw_draw_prepare`, `koiw_draw_depth_only`, `koiw_draw_config` and its attachment, viewport and scissor types, `koiw_texture_clear`, `koiw_clear_depth`, the `koiw_blend_*` presets;
+  - textures and samplers: `koiw_texture` and its functions, `koiw_sampler_create`, `koiw_memcpy_to_texture`, `koiw_memcpy_from_texture`;
+  - inline WGSL: `koiw_wgsl`, `koiw_wgsl_file`, `koiw_binding`.
+  - Unchanged: `koi_init_default`, `koi_init_host`, contexts, memory, launches, events, errors, `printf`, arenas, `koi_submit` and `koi_wait_frame`.
+  - The old names are removed, not kept as aliases, since Koi has no release yet (Claude). Every test, example, the README and the API docs in `koi.h` move to the new names.
+- **Feature query** (Claude → User): `koi_device_has(KOI_FEATURE_F16)`, and likewise for `KOI_FEATURE_SUBGROUPS`, on the current context.
+- **Kernel support check** (User): helpers that say whether a kernel, or a vertex and fragment shader pair, will run on the current context, before launching it. A sketch: `koi_kernel_supported(kernel)` returns `KOI_SUCCESS`, or the error and message a launch would give (a missing feature now; a backend the program wasn't compiled for from M23). Names are settled during M22 (Claude).
+- **Subgroups** (User: runtime error, not a compile-time requirement):
+  - device built-ins with Koi names, such as `koi_subgroup_add`, `koi_subgroup_broadcast`, `koi_subgroup_shuffle`, `koi_subgroup_ballot`, `koi_subgroup_size` and `koi_subgroup_id`, translated to WGSL's `subgroups` built-ins (Claude);
+  - the device pass records which kernels use them, as it does for f16, and launching one on a device without subgroups returns `KOI_ERROR_UNSUPPORTED` naming the kernel and the feature;
+  - on the CPU runtime a subgroup is one invocation (size 1), so the built-ins have trivial host bodies (Claude);
+  - subgroup sizes differ (8 on lavapipe, 32 on the RTX 2080 and the M2), so the docs say never to assume one.
+- **Subgroup matrices** come later (User).
+- **Dawn's `allow_unsafe_apis` toggle is on by default** (Claude → User): the memory features need it. Dawn is pinned, so their experimental APIs change only when Koi upgrades Dawn.
+- **Zero-copy memory tiers** (Claude → User), chosen per device when the context is created, with `koi_malloc`, `koi_memcpy`, `koi_memset` and `koi_free` unchanged:
+
+  | Device | Tier | What changes |
+  |---|---|---|
+  | One heap that is device-local and host-visible (the M2) | Wrapped host memory (`HostMappedPointer`) | `koi_malloc` commits real pages at the address it reserved and wraps them as the GPU buffer; copies are one `memcpy` after waiting for GPU work |
+  | `BufferMapExtendedUsages` without the above | Direct mapping | Read backs map the allocation itself instead of a staging buffer |
+  | Discrete GPUs, lavapipe, the browser | Today's copy path | Nothing |
+
+  - Wrapped host memory on a discrete GPU only on request, through an allocation flag, because kernels then read system RAM over PCIe (Claude → User).
+  - `KOI_MEMORY=copy` (or `map`) forces a lower tier, so CI tests every path on the RTX 2080, which has `HostMappedPointer` (Claude).
+- **Host access** (User: one call that works whether a copy is needed or not; Claude → User: as a pair):
+
+  ```c
+  koi_result koi_host_acquire(koi_dptr(const void) src, size_t len, unsigned flags,
+                              void *buf, size_t buf_len, void **out, size_t *required);
+  koi_result koi_host_release(koi_dptr(void) src, const void *out, size_t len, unsigned flags);
+  ```
+
+  - Where the device memory is host-accessible, `*out = src` and nothing is copied. Otherwise acquire copies into `buf` (unless `flags` is write-only) and release copies back (if `flags` includes `KOI_HOST_WRITE`).
+  - If `buf_len < len` where a copy is needed, acquire fails with the new `KOI_ERROR_BUFFER_TOO_SMALL` and sets `*required` (User). `buf = NULL` asks for the size.
+  - Acquire always waits for GPU work on the range. Launching a kernel that uses an acquired range is a race; debug builds report it (Claude).
+  - It works on every context: the CPU runtime returns the memory itself.
+- **Tests:**
+  - every test and example on the new names;
+  - subgroup kernels on the RTX 2080 and lavapipe, and on the CPU runtime; `KOI_ERROR_UNSUPPORTED` and the support check on a device without subgroups (forced off in a test);
+  - the memory tests under each tier (forced with `KOI_MEMORY` on the RTX 2080), and natively on the M2;
+  - host access: in-place and copied, the size query, `KOI_ERROR_BUFFER_TOO_SMALL`, write-only and read-only flags;
+  - wasm and both browsers on the copy path.
+
+**Done when:** the suite passes on Linux (RTX 2080 and lavapipe), wasm and both browsers, and on the Mac; programs use the `koiw_` names; a kernel using subgroups runs where they exist and fails clearly where they don't; and on the M2, `koi_memcpy` and host access no longer go through staging.
+
+**Depends on:** M21.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I22.1 | `hostMappedPointerAlignment` on each GPU, and wrapping pages inside Koi's address reservation |
+| I22.2 | Speed of each tier on the M2 against today's path, 1 MiB to 1 GiB |
+| I22.3 | Kernel speed on wrapped memory on the RTX 2080, to confirm it stays opt-in on discrete GPUs |
+| I22.4 | Whether direct mapping costs more than it saves for small read backs |
+| I22.5 | Subgroups in Chrome and Firefox through emdawnwebgpu |
+
+### M23: Vulkan backend
+
+**Goal:** device code runs on Vulkan directly, without WGSL or Dawn, and uses the Vulkan features WebGPU can't express, starting with real pointers (User). Research: [R23](../research/r23-vulkan.md).
+
+**Scope**
+
+- **Choosing backends at compile time** (User): the device pass is told which backends to compile for, and compiles device code once per backend. Code that a selected backend can't run is a compile error, as on WebGPU today. Code that must differ per backend uses `#ifdef` with one macro per backend, such as `__KOI_BACKEND_WEBGPU__` and `__KOI_BACKEND_VULKAN__` (User). Details (Claude, tentative):
+  - `koicc --koi-backends=webgpu,vulkan,cpu`; the default is every backend the platform supports (Claude → User): WebGPU, Vulkan, OpenGL ES 2.0 and CPU on Linux; WebGPU, Metal, OpenGL ES 2.0 and CPU on macOS; WebGPU, OpenGL ES 2.0 and CPU on the web. Backends arrive with their milestones.
+  - The CPU runtime runs kernels compiled by the host pass, which also compiles host code, so how `__KOI_BACKEND_CPU__` is defined there needs care (I23.7).
+  - Launching on a backend the program wasn't compiled for returns `KOI_ERROR_UNSUPPORTED`, naming the kernel and the backend (Claude → User). The support check from M22 reports it too (User).
+- **The emitter is split** (Claude): `device/emitter.cpp` writes WGSL directly while it walks the AST. Its analysis (checks, layouts, pointer provenance, kernel metadata) is separated from the output, so WGSL, GLSL, MSL and GLSL ES share it. M23 does this because lavapipe tests every Vulkan feature in CI (Claude → User: Vulkan before Metal).
+- **GLSL output** (User: GLSL, since LLVM's SPIR-V target produces invalid Vulkan modules from C): GLSL 4.60 with `GL_EXT_buffer_reference`, the explicit arithmetic types (`int8`, `int16`, `int64`, `float16`), 8- and 16-bit storage, subgroups and 64-bit and float atomics.
+- **Compiled at run time** (User): object files register GLSL fragments as they register WGSL today; a kernel's module is assembled on first launch and compiled with glslang, linked into the program. Vulkan's pipeline cache is saved to disk so later runs skip compiling (Claude).
+- **Pointers are GPU addresses** (Claude, verified in R23): a Koi device pointer on Vulkan is the allocation's buffer device address. Kernel arguments, pointers included, go in push constants (256 bytes). On Vulkan this lifts ([R23](../research/r23-vulkan.md#restrictions-that-go-away)):
+  - the rule that a pointer's buffer is known at compile time, per-buffer specialization and alias patterns;
+  - the bans on stored pointers, pointer comparison, subtraction, NULL checks and casts;
+  - the bans on byte and 16-bit stores, `long` and `double`;
+  - relaxed-only 32-bit atomics (64-bit and float atomics are allowed; other memory orders depend on I23.5);
+  - arenas become ordinary memory.
+  - Recursion, function pointers, `goto` and mutable globals stay banned.
+- **Address collisions** (Claude): each allocation's GPU address range is also reserved in the host's address space, so `koi_memcpy` can't mistake a host pointer for a device pointer (I23.4).
+- **Memory** (Claude): device-local memory with staging by default; on devices where all memory is device-local and host-visible (integrated GPUs, lavapipe), allocations are mapped and copies become one `memcpy`. `koi_host_acquire` returns the mapped memory where it can.
+- **Features, in order** (Claude → User):
+  1. pointers, 64-bit types, byte and 16-bit stores, atomics, subgroups;
+  2. mesh, task, geometry and tessellation shaders, and cooperative matrices (as backend-specific built-ins, with shapes from a query);
+  3. ray queries: after the release.
+- **Vulkan API** (User: backend-specific, prefix `koiv_`), mirroring `koiw_`: `koiv_init`, `koiv_context_create(VkInstance, VkPhysicalDevice, VkDevice, queue family, queue)`, `koiv_get_buffer` (`VkBuffer` and offset), `koiv_set_command_buffer`, `VkImageView` and `VkSampler` kernel and shader parameters, `koiv_draw` with a `koiv_draw_config` of Vulkan state, and `koiv_texture`. `koi_init_default` picks the backend from `KOI_BACKEND` (Claude, tentative).
+- **Graphics:** `__vertex__` and `__fragment__` shaders as GLSL; render passes with dynamic rendering, so Vulkan 1.3 is required (Claude). Presenting stays the program's job.
+- **Platforms** (User): Linux. No MoltenVK on macOS.
+- **Dependencies** (Claude): Vulkan headers and glslang in `tools/fetch-deps.sh`; programs load `libvulkan.so.1` at run time (I23.6).
+- **Tests:** the runtime and graphics suites on Vulkan, on the RTX 2080 and on lavapipe in CI; diagnostic tests for code a selected backend can't run, and for `#ifdef` per backend; pointer tests for what Vulkan allows (stored pointers, NULL checks, byte stores, `long`, `double`); feature-set 2 tests on both devices.
+
+**Done when:** the runtime and graphics suites pass on Vulkan on both Linux devices; a program compiled for WebGPU and Vulkan runs on either; a host-built linked list is walked by a Vulkan kernel without arena declarations; and the emitter produces WGSL unchanged (the existing tests pass).
+
+**Depends on:** M22.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I23.1 | Launch overhead and small-kernel throughput on Vulkan against Dawn |
+| I23.2 | Size added by glslang, and its compile time per kernel |
+| I23.3 | The on-disk pipeline cache's effect on startup |
+| I23.4 | Reserving GPU address ranges in the host's address space on NVIDIA, Mesa and lavapipe |
+| I23.5 | C11 memory orders other than relaxed under the Vulkan memory model |
+| I23.6 | Loading `libvulkan` at run time against linking it |
+| I23.7 | The CPU backend's macro, given that the host pass compiles both host code and CPU kernels |
+
+### M24: Metal backend
+
+**Goal:** device code runs on Metal directly, as MSL emitted the way WGSL is, with Metal's own features (User). Research: [R24](../research/r24-metal.md).
+
+**Scope**
+
+- **MSL output** (User), from the emitter split in M23. MSL is C++-based, so pointers, structs holding pointers, byte stores and 64-bit integers are native; there is no `double`.
+- **Compiled at run time** by Metal (`newLibraryWithSource`), with no toolchain needed, and cached across runs with binary archives (Claude, I24.2).
+- **Pointers are GPU addresses** (Claude, verified in R24): `MTLBuffer.gpuAddress` in the argument block, cast to pointers in MSL. The pass declares the allocations it uses with `useResource` (I24.1). The same restrictions lift as on Vulkan, except `double`; the address reservation from M23 applies.
+- **Shared memory by default** (Claude → User): allocations are `MTLStorageModeShared`, so copies are one `memcpy` after waiting for GPU work, and `koi_host_acquire` returns the memory itself. Koi supports only Apple silicon, which always has unified memory.
+- **Metal 3 (MSL 3.0) as the base**, with Metal 4 features as extras where the device has them (Claude → User).
+- **Features, in order** (Claude → User):
+  1. pointers, 64-bit integers, byte stores, subgroups (SIMD-groups), unified memory;
+  2. mesh and object shaders, SIMD-group matrices, tile memory (imageblocks, tile shaders and framebuffer reads on Apple GPUs);
+  3. ray tracing: after the release.
+- **The runtime's Metal part is Objective-C** (Claude → User), compiled by `koicc` on Apple. Public handles in the C API are opaque pointers holding the Objective-C objects.
+- **Metal API** (User: prefix `koim_`): `koim_init`, `koim_context_create(id<MTLDevice>, id<MTLCommandQueue>)`, `koim_get_buffer`, `koim_set_command_buffer`, `id<MTLTexture>` and `id<MTLSamplerState>` parameters, `koim_draw` with a `koim_draw_config`, and `koim_texture`.
+- **Graphics:** `vertex` and `fragment` functions in MSL, with Koi's implicit passes as render command encoders. Presenting (`CAMetalLayer`) stays the program's job.
+- **A macOS CI runner on the MacBook** (User), which runs only for PRs labeled `metal` (User). The Linux runner stays the default.
+- **Tests:** the runtime and graphics suites on Metal, on the runner; a program compiled for WebGPU and Metal running on either on the Mac; feature-set 2 tests.
+
+**Done when:** the runtime and graphics suites pass on Metal on the M2, through the `metal` runner, and Linux CI still passes.
+
+**Depends on:** M23 (the emitter split, backend selection and the pointer model).
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I24.1 | Declaring every allocation with `useResource` (or Metal 4 residency sets) against tracking what a kernel can reach |
+| I24.2 | Run-time MSL compile time, and binary archives |
+| I24.3 | Where MSL struct layout differs from the host's (`float3`, `half`) |
+| I24.4 | Launch overhead on Metal against Dawn's Metal backend |
+| I24.5 | Metal 4's command model and shader tensors |
+
+### M25: OpenGL ES 2.0 backend
+
+**Goal:** Koi's graphics API runs on OpenGL ES 2.0, which is much harder to use directly, with compute kernels on the CPU (User). Research: [R25](../research/r25-gles2.md).
+
+**Scope**
+
+- **One combined context** (User): an OpenGL ES 2.0 context is the CPU runtime for compute plus OpenGL ES 2.0 for graphics. `koi_launch` runs kernels on the CPU; `koigles20_draw` draws with GLES. The program creates the window and EGL context (or the canvas on the web) and makes it current; `koigles20_init` wraps it (Claude).
+- **Memory** (Claude): device memory is host memory, as on the CPU runtime. Each allocation gets a GL buffer the first time a draw uses it; launches and copies that write an allocation mark it dirty, and a draw uploads dirty allocations it uses.
+- **Shaders in strict GLSL ES 1.00** (Claude → User). When compiling for OpenGL ES 2.0, a shader that needs more (unsigned integers, bitwise operators, `while` loops, dynamic indexing outside the cases below, writable pointers) is a compile error, and `#ifdef __KOI_BACKEND_GLES20__` gives it a GLES 2.0 version (User, from M23).
+- **Shader parameters** (Claude, from R25):
+  - `__vertex__` and `__instance__` attribute records become vertex attributes (instancing needs `EXT_instanced_arrays`);
+  - by-value parameters, and pointers read as one element, become uniforms, filled from host memory at each draw;
+  - pointers that are indexed (`lights[i]`) become float data textures that the shader reads with `texture2D` (User); this needs `OES_texture_float`;
+  - textures and samplers become `sampler2D` and `samplerCube`, with sampler state set on the texture.
+- **Targets** (Claude → User: the window is in scope): the current EGL surface's framebuffer, and textures through framebuffer objects (several targets with `EXT_draw_buffers`).
+- **API** (User: prefix `koigles20_`): `koigles20_init`, `koigles20_draw`, `koigles20_draw_config`, `koigles20_texture` (holding a `GLuint`).
+- **Platforms** (User: all of them):
+  - Linux: the system's EGL and GLES (Mesa, NVIDIA);
+  - the web: WebGL 1 through Emscripten;
+  - macOS: ANGLE on Metal, shipped by Koi (User). ANGLE has no official binaries, so `fetch-deps.sh` builds or downloads a pinned build (I25.2).
+- **Not available:** compute shaders (kernels run on the CPU), multisampled render-to-texture, 3D and array textures, storage textures, indirect draws.
+- **Tests** (Claude): the graphics tests that strict GLSL ES 1.00 allows, on llvmpipe (headless EGL) in CI and in both browsers under WebGL 1, which is the only strict GLES 2.0 implementation in CI (desktop drivers hand back GLES 3.x contexts); a program whose CPU kernel writes vertex data that the next draw uses; diagnostic tests for shaders GLES 2.0 can't run.
+
+**Done when:** the GLES 2.0 graphics tests pass on llvmpipe, in Chrome and Firefox under WebGL 1, and on the Mac through ANGLE; and an example draws to a window on Linux.
+
+**Depends on:** M23 (backend selection and the emitter split), M11 (the CPU runtime).
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I25.1 | Strict GLES 2.0 contexts through ANGLE (backward-compatible contexts off), on macOS and possibly Linux CI |
+| I25.2 | Building ANGLE in `fetch-deps.sh`, or taking it from a pinned Chromium build |
+| I25.3 | Cost of re-uploading dirty allocations per draw |
+| I25.4 | Which existing graphics tests strict GLSL ES 1.00 allows |
+
+### M26: Unified API
+
+**Goal:** one API over the backends, close to WebGPU, that still lets programs specialize per backend (User). Research: [R26](../research/r26-unified-api.md).
+
+Not planned in detail yet. Decided so far:
+- **Koi's own descriptors and enums**, not `webgpu.h` types (User).
+- The unified API uses `koi_` names; the backend APIs keep `koiw_`, `koiv_`, `koim_` and `koigles20_` (User).
+- Device code specializes with the per-backend macros from M23 (User).
+- Escape hatches between unified objects and each backend's native handles, and queries for the backend, features and limits (Claude, tentative).
+
+**Depends on:** M25.
+
+### M27: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
