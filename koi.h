@@ -2314,7 +2314,8 @@ typedef enum koi_result {
   KOI_ERROR_VALIDATION,       /* WebGPU reported a validation error */
   KOI_ERROR_DEVICE_LOST,      /* the device was lost */
   KOI_ERROR_INTERNAL,         /* anything else */
-  KOI_ERROR_DEVICE_ASSERT     /* an assert failed in device code (sticky: see koi_get_last_error) */
+  KOI_ERROR_DEVICE_ASSERT,    /* an assert failed in device code (sticky: see koi_get_last_error) */
+  KOI_ERROR_BUFFER_TOO_SMALL  /* koi_host_acquire: buf is too small (or NULL); see *required */
 } koi_result;
 
 /* Message describing the most recent failure on the calling thread ("" if none). */
@@ -2509,6 +2510,14 @@ koi_result koi__kernel_supported(const struct koi__kernel *k);
  * koi_dptr. */
 koi_result koi_malloc(koi_dptr(void) *dptr, size_t size);
 #define koi_malloc(dptr, size) koi_malloc((koi_dptr(void) *)(dptr), (size))
+/* koi_malloc with flags. KOI_MALLOC_HOST asks for device memory the host
+ * can reach directly (see "Memory tiers" below) even where Koi wouldn't
+ * choose it: on a discrete GPU, kernels then read and write system RAM over
+ * PCIe, which is slower for them but makes host access free. It is a hint:
+ * without the HostMappedPointer feature the allocation is an ordinary one. */
+enum { KOI_MALLOC_HOST = 1 };
+koi_result koi_malloc_flags(koi_dptr(void) *dptr, size_t size, unsigned flags);
+#define koi_malloc_flags(dptr, size, flags) koi_malloc_flags((koi_dptr(void) *)(dptr), (size), (flags))
 koi_result koi_free(koi_dptr(void) dptr);
 /* Copies n bytes. The direction (host to device, device to host, device to
  * device) is inferred from the pointers. Device-to-host copies block until
@@ -2520,6 +2529,50 @@ koi_result koi_memset(koi_dptr(void) dptr, int value, size_t n);
  * buffers). The buffer stays Koi's: don't destroy it. KOI_ERROR_UNSUPPORTED
  * on CPU contexts. */
 koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_t *offset);
+
+/* Memory tiers. How device memory reaches the host is chosen per context,
+ * when it is created; koi_malloc, koi_memcpy, koi_memset and koi_free work
+ * the same on every tier:
+ *
+ *   wrap  Device memory is host memory (Dawn's HostMappedPointer): koi_malloc
+ *         commits pages at the device address and the GPU uses them in place.
+ *         Copies to and from the host are one memcpy, after waiting for the
+ *         GPU work submitted so far. Chosen on devices whose memory is one
+ *         heap the host can see, such as Apple silicon.
+ *   map   Device-to-host copies map the allocation itself instead of copying
+ *         it into a staging buffer (BufferMapExtendedUsages).
+ *   copy  Copies go through staging buffers and queue writes. Discrete GPUs,
+ *         software adapters (lavapipe) and the browser.
+ *
+ * KOI_MEMORY=copy, map or wrap forces a tier (KOI_ERROR_UNSUPPORTED from
+ * context creation if the device can't); KOI_DEBUG=1 prints the one chosen.
+ * CPU contexts need none of this: their device memory is host memory. */
+
+/* Host access to device memory, without a copy where none is needed:
+ *
+ *   size_t need;
+ *   void *p;
+ *   koi_result r = koi_host_acquire(d, n, KOI_HOST_READ | KOI_HOST_WRITE, NULL, 0, &p, &need);
+ *   void *tmp = NULL;
+ *   if (r == KOI_ERROR_BUFFER_TOO_SMALL)
+ *     r = koi_host_acquire(d, n, KOI_HOST_READ | KOI_HOST_WRITE, tmp = malloc(need), need, &p, &need);
+ *   ... read and write n bytes at p ...
+ *   koi_host_release(d, p, n, KOI_HOST_READ | KOI_HOST_WRITE);
+ *   free(tmp);
+ *
+ * Where the host can reach the memory (CPU contexts, the wrap tier and
+ * KOI_MALLOC_HOST allocations), acquire waits for the GPU work submitted so
+ * far and sets *out = src and *required = 0. Elsewhere it sets *required =
+ * len and, if buf holds at least len bytes, copies the range into buf
+ * (unless flags lacks KOI_HOST_READ) and sets *out = buf; if not (buf NULL
+ * asks for the size), it fails with KOI_ERROR_BUFFER_TOO_SMALL. Release
+ * copies buf back if KOI_HOST_WRITE is set. Between the two, don't launch
+ * kernels or draw with the range: that is a race, which KOI_VALIDATE=1
+ * reports at the launch. */
+enum { KOI_HOST_READ = 1, KOI_HOST_WRITE = 2 };
+koi_result koi_host_acquire(koi_dptr(const void) src, size_t len, unsigned flags, void *buf, size_t buf_len, void **out,
+                            size_t *required);
+koi_result koi_host_release(koi_dptr(void) src, const void *out, size_t len, unsigned flags);
 
 /* ------------------------------------------------------------- arenas */
 /* An arena is an ordinary device allocation (koi_malloc) that device code
@@ -3375,9 +3428,14 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 /* One device allocation: a fake address range backed by one GPU buffer. */
 typedef struct koi__alloc {
   uintptr_t addr;
-  size_t size;      /* requested size */
-  WGPUBuffer buf;   /* size rounded up to a multiple of 4 */
+  size_t size;       /* requested size */
+  WGPUBuffer buf;    /* size rounded up to a multiple of 4 */
+  size_t wrapped;    /* wrapped host memory: the length committed at addr (0: none) */
+  unsigned acquired; /* koi_host_acquire calls not yet released */
 } koi__alloc;
+
+/* Memory tiers (koi_context.memory; see "Memory tiers" in the API). */
+enum { KOI__MEM_COPY, KOI__MEM_MAP, KOI__MEM_WRAP };
 
 struct koi_context {
   int host;              /* a CPU context (the cpu section): no WebGPU objects */
@@ -3427,6 +3485,15 @@ struct koi_context {
   char assert_msg[1024];
 
   int float32_filterable; /* r32float etc. can be filtered */
+  int memory;        /* KOI__MEM_*: the memory tier */
+  int can_wrap;      /* HostMappedPointer: allocations can wrap host memory */
+  size_t wrap_align; /* address and size alignment of wrapped memory */
+  int busy;          /* work was submitted since the last wait for the queue */
+  /* Freed wrapped ranges, decommitted after a wait shows the GPU is done
+   * with them. (Dawn's Vulkan backend calls the dispose callback only when
+   * the device is destroyed, so it can't be what releases them.) */
+  struct { uintptr_t addr; size_t len; } *zombies;
+  size_t nzombies, cap_zombies;
   WGPUBindGroupLayout empty_bgl; /* for unused bind groups of render pipelines */
   WGPUBindGroup empty_bg;
   struct koi__texture *textures; /* every koiw_texture, freed with the context */
@@ -3694,6 +3761,16 @@ static inline int koi__cmd_pending(koi_context *c) {
 void koi__cmd_drop_all(koi_context *c);
 void koi__submit_limit_from_env(koi_context *c);
 
+/* Submits one command buffer, noting that the queue has work. */
+static inline void koi__queue_submit(koi_context *c, WGPUCommandBuffer cb) {
+  wgpuQueueSubmit(c->queue, 1, &cb);
+  c->busy = 1;
+}
+/* Waits until submitted work is done if any may be pending; then frees
+ * wrapped memory freed before. Caller holds the lock and has submitted its
+ * work (koi__cmd_prep(KOI__CMD_SYNC)). */
+koi_result koi__queue_idle(koi_context *c);
+
 /* For APIs that need a GPU context. */
 #define KOI__NEED_GPU(c, what)                                                                              \
   do {                                                                                                     \
@@ -3732,6 +3809,7 @@ const char *koi_result_name(koi_result r) {
   case KOI_ERROR_DEVICE_LOST: return "KOI_ERROR_DEVICE_LOST";
   case KOI_ERROR_INTERNAL: return "KOI_ERROR_INTERNAL";
   case KOI_ERROR_DEVICE_ASSERT: return "KOI_ERROR_DEVICE_ASSERT";
+  case KOI_ERROR_BUFFER_TOO_SMALL: return "KOI_ERROR_BUFFER_TOO_SMALL";
   }
   return "KOI_ERROR_UNKNOWN";
 }
@@ -3885,7 +3963,59 @@ static int koi__reserve_va(koi_context *c) {
 static void koi__release_va(koi_context *c) { munmap((void *)c->va_base, KOI__VA_SIZE); }
 #endif
 
+#ifndef __EMSCRIPTEN__
+/* Chooses the memory tier (see "Memory tiers" in the API). */
+static koi_result koi__choose_memory(koi_context *c) {
+  int map = wgpuDeviceHasFeature(c->device, WGPUFeatureName_BufferMapExtendedUsages);
+  int wrap = wgpuDeviceHasFeature(c->device, WGPUFeatureName_HostMappedPointer);
+  if (wrap) { /* addresses and sizes: multiples of the page size and the device's alignment */
+    WGPUDawnHostMappedPointerLimits hl = WGPU_DAWN_HOST_MAPPED_POINTER_LIMITS_INIT;
+    WGPULimits l = WGPU_LIMITS_INIT;
+    l.nextInChain = &hl.chain;
+    wgpuDeviceGetLimits(c->device, &l);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), a = hl.hostMappedPointerAlignment;
+    wrap = a && a != WGPU_LIMIT_U32_UNDEFINED && !(a & (a - 1)) && page && !(page & (page - 1));
+    c->wrap_align = a > page ? a : page;
+  }
+  c->can_wrap = wrap;
+  int unified = 0, cpu = 0;
+  if (c->adapter) { /* one memory heap, device-local and host-visible */
+    WGPUAdapterPropertiesMemoryHeaps mh = WGPU_ADAPTER_PROPERTIES_MEMORY_HEAPS_INIT;
+    int heaps = wgpuAdapterHasFeature(c->adapter, WGPUFeatureName_AdapterPropertiesMemoryHeaps);
+    WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+    if (heaps) info.nextInChain = &mh.chain;
+    if (wgpuAdapterGetInfo(c->adapter, &info) == WGPUStatus_Success) {
+      WGPUHeapProperty both = WGPUHeapProperty_DeviceLocal | WGPUHeapProperty_HostVisible;
+      unified = heaps && mh.heapCount == 1 && (mh.heapInfo[0].properties & both) == both;
+      cpu = info.adapterType == WGPUAdapterType_CPU;
+      if (heaps) wgpuAdapterPropertiesMemoryHeapsFreeMembers(mh);
+      wgpuAdapterInfoFreeMembers(info);
+    }
+  }
+  /* Software adapters stay on the copy path unless asked: they gain little,
+   * and it is the path the browser takes. */
+  c->memory = wrap && unified && !cpu ? KOI__MEM_WRAP : map && !cpu ? KOI__MEM_MAP : KOI__MEM_COPY;
+  const char *e = getenv("KOI_MEMORY");
+  if (e && *e) {
+    if (!strcmp(e, "copy")) c->memory = KOI__MEM_COPY;
+    else if (!strcmp(e, "map") && map) c->memory = KOI__MEM_MAP;
+    else if (!strcmp(e, "wrap") && wrap) c->memory = KOI__MEM_WRAP;
+    else if (!strcmp(e, "map") || !strcmp(e, "wrap"))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "KOI_MEMORY=%s: the device lacks %s", e,
+                     !strcmp(e, "map") ? "BufferMapExtendedUsages" : "HostMappedPointer");
+    else return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_MEMORY=%s: expected copy, map or wrap", e);
+  }
+  if (getenv("KOI_DEBUG"))
+    fprintf(stderr, "koi: memory tier: %s\n", c->memory == KOI__MEM_WRAP ? "wrap" : c->memory == KOI__MEM_MAP ? "map" : "copy");
+  return KOI_SUCCESS;
+}
+#endif
+
 static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
+#ifndef __EMSCRIPTEN__
+  koi_result mr = koi__choose_memory(c);
+  if (mr != KOI_SUCCESS) return mr;
+#endif
   if (!koi__reserve_va(c))
     return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "cannot reserve address space for device pointers"
 #ifdef __EMSCRIPTEN__
@@ -3972,6 +4102,13 @@ static int koi__select_lavapipe(void) {
 static pthread_mutex_t koi__device_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static koi_result koi__init_default(koi_context **out);
+#ifndef __EMSCRIPTEN__
+/* Dawn's allow_unsafe_apis toggle, for its native memory features
+ * (HostMappedPointer, BufferMapExtendedUsages). Dawn is pinned, so these
+ * experimental APIs change only when Koi upgrades it. */
+static const char *const koi__toggles[] = {"allow_unsafe_apis"};
+#endif
+
 koi_result koi_init_default(koi_context **out) {
   pthread_mutex_lock(&koi__device_lock);
   koi_result r = koi__init_default(out);
@@ -3982,6 +4119,12 @@ koi_result koi_init_default(koi_context **out) {
 static koi_result koi__init_default(koi_context **out) {
   WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   ao.powerPreference = WGPUPowerPreference_HighPerformance;
+#ifndef __EMSCRIPTEN__
+  WGPUDawnTogglesDescriptor atog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
+  atog.enabledToggleCount = 1;
+  atog.enabledToggles = koi__toggles;
+  ao.nextInChain = &atog.chain;
+#endif
   const char *sel = getenv("KOI_ADAPTER");
   if (sel && *sel) {
     if (!strcasecmp(sel, "low-power")) ao.powerPreference = WGPUPowerPreference_LowPower;
@@ -4047,13 +4190,23 @@ static koi_result koi__init_default(koi_context **out) {
       WGPUFeatureName_Float32Blendable,   WGPUFeatureName_TextureFormatsTier1,
       WGPUFeatureName_TextureFormatsTier2, WGPUFeatureName_Unorm16TextureFormats,
       WGPUFeatureName_DepthClipControl,   WGPUFeatureName_IndirectFirstInstance,
-      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances, WGPUFeatureName_Subgroups};
+      WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances, WGPUFeatureName_Subgroups,
+#ifndef __EMSCRIPTEN__
+      WGPUFeatureName_HostMappedPointer,  WGPUFeatureName_BufferMapExtendedUsages,
+#endif
+  };
   WGPUFeatureName dfeats[sizeof want / sizeof *want];
   size_t nfeats = 0;
   for (size_t i = 0; i < sizeof want / sizeof *want; ++i)
     if (wgpuAdapterHasFeature(c->adapter, want[i])) dfeats[nfeats++] = want[i];
   dd.requiredFeatureCount = nfeats;
   dd.requiredFeatures = dfeats;
+#ifndef __EMSCRIPTEN__
+  WGPUDawnTogglesDescriptor dtog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
+  dtog.enabledToggleCount = 1;
+  dtog.enabledToggles = koi__toggles;
+  dd.nextInChain = &dtog.chain;
+#endif
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback = koi__on_lost;
   dd.deviceLostCallbackInfo.userdata1 = c;
@@ -4149,7 +4302,8 @@ void koi_context_destroy(koi_context *c) {
   wgpuDeviceRelease(c->device);
   if (c->adapter) wgpuAdapterRelease(c->adapter);
   wgpuInstanceRelease(c->instance);
-  koi__release_va(c);
+  koi__release_va(c); /* and with it every wrapped page */
+  free(c->zombies);
   pthread_mutex_unlock(&c->lock);
   pthread_mutex_unlock(&koi__device_lock);
   pthread_mutex_destroy(&c->lock);
@@ -4159,6 +4313,21 @@ void koi_context_destroy(koi_context *c) {
 /* ------------------------------------------------------------- sync */
 static void koi__on_done(WGPUQueueWorkDoneStatus s, WGPUStringView m, void *u1, void *u2) {
   (void)s; (void)m; (void)u1; (void)u2;
+}
+
+static void koi__reap(koi_context *c, size_t n);
+koi_result koi__queue_idle(koi_context *c) {
+  if (!c->busy && c->owns_device) return KOI_SUCCESS; /* (a program's device may have its own work) */
+  int reap = !koi__cmd_pending(c); /* no recorded command can use a freed buffer */
+  size_t nz = c->nzombies;
+  WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.callback = koi__on_done;
+  koi_result r = koi__wait(c, wgpuQueueOnSubmittedWorkDone(c->queue, ci));
+  if (r != KOI_SUCCESS) return r;
+  c->busy = 0;
+  if (reap && nz) koi__reap(c, nz);
+  return KOI_SUCCESS;
 }
 
 koi_result koi_device_synchronize(void) {
@@ -4175,10 +4344,8 @@ koi_result koi_device_synchronize(void) {
     pthread_mutex_unlock(&c->lock);
     return r;
   }
-  WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
-  ci.callback = koi__on_done;
-  r = koi__wait(c, wgpuQueueOnSubmittedWorkDone(c->queue, ci));
+  c->busy = 1; /* always waits: work may come from outside Koi */
+  r = koi__queue_idle(c);
   if (r == KOI_SUCCESS) r = koi__flush_errors(c);
   koi_result pr = koi__print_drain(c); /* printed even after an error */
   if (r == KOI_SUCCESS) r = pr;
@@ -4301,7 +4468,7 @@ void koi__cmd_submit(koi_context *c) {
   koi__cmd_end_compute();
   koi__push_scope(c);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(koi__cmd.enc, NULL);
-  wgpuQueueSubmit(c->queue, 1, &cb);
+  koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
   koi__pop_scope_async(c);
   koi__cmd_unlink(&koi__cmd);
@@ -5033,15 +5200,62 @@ void koi__free_all(koi_context *c) {
   c->nallocs = c->cap_allocs = 0;
 }
 
-koi_result (koi_malloc)(void **dptr, size_t size) {
+#ifndef __EMSCRIPTEN__
+static void koi__on_dispose(void *u) { (void)u; } /* see koi_context.zombies */
+
+/* Commits len bytes of pages at addr, inside the address reservation, and
+ * wraps them as a buffer; NULL if the device refuses. Caller holds the lock. */
+static WGPUBuffer koi__wrap(koi_context *c, uintptr_t addr, size_t len) {
+  void *p = mmap((void *)addr, len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) return NULL;
+  WGPUBufferHostMappedPointer hp = {{NULL, WGPUSType_BufferHostMappedPointer}, p, koi__on_dispose, NULL};
+  WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+  d.nextInChain = &hp.chain;
+  d.size = len;
+  d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
+            WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
+  koi__push_scope(c);
+  WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
+  if (koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, "koi_malloc") != KOI_SUCCESS || !b) {
+    if (b) wgpuBufferRelease(b);
+    mmap(p, len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    koi__tls_msg[0] = 0; /* not an error: the caller falls back to an ordinary buffer */
+    return NULL;
+  }
+  return b;
+}
+
+/* Decommits the first n freed wrapped ranges. Caller holds the lock. */
+static void koi__reap(koi_context *c, size_t n) {
+  for (size_t i = 0; i < n; ++i)
+    mmap((void *)c->zombies[i].addr, c->zombies[i].len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+         -1, 0);
+  memmove(c->zombies, c->zombies + n, (c->nzombies - n) * sizeof *c->zombies);
+  c->nzombies -= n;
+}
+#else
+static void koi__reap(koi_context *c, size_t n) { (void)c; (void)n; }
+#endif
+
+static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const char *what);
+koi_result (koi_malloc)(void **dptr, size_t size) { return koi__malloc(dptr, size, 0, "koi_malloc"); }
+koi_result (koi_malloc_flags)(void **dptr, size_t size, unsigned flags) {
+  if (flags & ~(unsigned)KOI_MALLOC_HOST)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_malloc_flags: unknown flags 0x%x", flags & ~(unsigned)KOI_MALLOC_HOST);
+  return koi__malloc(dptr, size, flags, "koi_malloc_flags");
+}
+
+static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const char *what) {
   koi_result r = KOI_SUCCESS;
-  if (!dptr) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_malloc: dptr is NULL");
+  if (!dptr) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: dptr is NULL", what);
   *dptr = NULL;
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (size == 0) size = 1;
   if (c->host) return koi__host_malloc(c, dptr, size);
   uint64_t bytes = KOI__ROUND_UP((uint64_t)size, 4);
+  int wrap = c->can_wrap && (c->memory == KOI__MEM_WRAP || (flags & KOI_MALLOC_HOST));
+  if (wrap && KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align) > c->limits.maxBufferSize) wrap = 0;
   if (bytes > c->limits.maxBufferSize)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_malloc: %zu bytes exceeds the device's maximum buffer size (%llu)",
                    size, (unsigned long long)c->limits.maxBufferSize);
@@ -5051,7 +5265,12 @@ koi_result (koi_malloc)(void **dptr, size_t size) {
     return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   }
   uintptr_t addr = c->va_next;
-  uintptr_t next = KOI__ROUND_UP(addr + size + KOI__GAP, KOI__ALIGN);
+  size_t wlen = 0;
+  if (wrap) {
+    addr = KOI__ROUND_UP(addr, (uintptr_t)c->wrap_align);
+    wlen = (size_t)KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align);
+  }
+  uintptr_t next = KOI__ROUND_UP(addr + (wlen ? wlen : size) + KOI__GAP, KOI__ALIGN);
   if (next > c->va_end || next < addr) {
     pthread_mutex_unlock(&c->lock);
     return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "koi_malloc: device address space exhausted");
@@ -5066,19 +5285,26 @@ koi_result (koi_malloc)(void **dptr, size_t size) {
     c->allocs = p;
     c->cap_allocs = n;
   }
-  WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
-  d.size = bytes;
-  d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
-            WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
-  koi__push_scope(c);
-  WGPUBuffer b = wgpuDeviceCreateBuffer(c->device, &d);
-  r = koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, "koi_malloc");
-  if (r != KOI_SUCCESS || !b) {
-    if (b) wgpuBufferRelease(b);
-    pthread_mutex_unlock(&c->lock);
-    return r != KOI_SUCCESS ? r : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "koi_malloc: buffer creation failed");
+  WGPUBuffer b = NULL;
+#ifndef __EMSCRIPTEN__
+  if (wrap && !(b = koi__wrap(c, addr, wlen))) wlen = 0;
+#endif
+  if (!b) {
+    WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+    d.size = bytes;
+    d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
+              WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
+    if (c->memory == KOI__MEM_MAP) d.usage |= WGPUBufferUsage_MapRead; /* read backs map it directly */
+    koi__push_scope(c);
+    b = wgpuDeviceCreateBuffer(c->device, &d);
+    r = koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, what);
+    if (r != KOI_SUCCESS || !b) {
+      if (b) wgpuBufferRelease(b);
+      pthread_mutex_unlock(&c->lock);
+      return r != KOI_SUCCESS ? r : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "%s: buffer creation failed", what);
+    }
   }
-  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b};
+  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b, wlen, 0};
   c->va_next = next;
   pthread_mutex_unlock(&c->lock);
   *dptr = (void *)addr;
@@ -5102,6 +5328,17 @@ koi_result koi_free(void *dptr) {
   } else { /* WebGPU keeps the buffer alive until queued work using it has finished. */
     if (!koi__cmd_pending(c)) wgpuBufferDestroy(a->buf); /* not while recorded commands may use it */
     wgpuBufferRelease(a->buf);
+    if (a->wrapped) { /* its pages are decommitted once the GPU is done with them */
+      if (c->nzombies == c->cap_zombies) {
+        size_t n = c->cap_zombies ? 2 * c->cap_zombies : 16;
+        void *z = realloc(c->zombies, n * sizeof *c->zombies);
+        if (z) c->zombies = z, c->cap_zombies = n;
+      }
+      if (c->nzombies < c->cap_zombies) { /* (else they stay committed until the context goes) */
+        c->zombies[c->nzombies].addr = a->addr;
+        c->zombies[c->nzombies++].len = a->wrapped;
+      }
+    }
   }
   size_t i = (size_t)(a - c->allocs);
   memmove(a, a + 1, (c->nallocs - i - 1) * sizeof *a);
@@ -5169,7 +5406,7 @@ WGPUFuture koi__start_read(koi_context *c, WGPUBuffer src, uint64_t off, size_t 
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
   wgpuCommandEncoderCopyBufferToBuffer(e, src, lo, st, 0, hi - lo);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-  wgpuQueueSubmit(c->queue, 1, &cb);
+  koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
   wgpuCommandEncoderRelease(e);
   *staging = st;
@@ -5203,6 +5440,27 @@ koi_result koi__read_bytes(koi_context *c, WGPUBuffer src, uint64_t off, void *d
   return r;
 }
 
+/* The map tier's read back: maps the allocation's own buffer (MapRead) and
+ * copies out of it. Caller holds the lock, after koi__cmd_prep(KOI__CMD_SYNC). */
+static koi_result koi__read_mapped(koi_context *c, WGPUBuffer src, uint64_t off, void *dst, size_t n) {
+  uint64_t lo = off & ~(uint64_t)7, hi = KOI__ROUND_UP(off + n, 4);
+  WGPUMapAsyncStatus ms = 0;
+  WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.callback = koi__on_map;
+  ci.userdata1 = &ms;
+  koi__push_scope(c);
+  koi_result r = koi__wait(c, wgpuBufferMapAsync(src, WGPUMapMode_Read, lo, hi - lo, ci));
+  koi_result r2 = koi__pop_scope_now(c, KOI_ERROR_VALIDATION, "device to host copy");
+  if (r == KOI_SUCCESS) r = r2;
+  if (r == KOI_SUCCESS && ms != WGPUMapAsyncStatus_Success)
+    r = koi__fail(c->lost ? KOI_ERROR_DEVICE_LOST : KOI_ERROR_INTERNAL, "device to host copy: mapping failed (%d)",
+                (int)ms);
+  if (r == KOI_SUCCESS) memcpy(dst, (const unsigned char *)wgpuBufferGetConstMappedRange(src, lo, hi - lo) + (off - lo), n);
+  if (wgpuBufferGetMapState(src) != WGPUBufferMapState_Unmapped) wgpuBufferUnmap(src);
+  return r;
+}
+
 /* Writes n bytes at off (4-byte aligned), in order with the work recorded
  * before: a queue write after submitting the pending encoder, or, into the
  * program's encoder (which Koi can't submit), a copy from a staging buffer
@@ -5217,6 +5475,7 @@ static void koi__record_write(koi_context *c, WGPUBuffer dst, uint64_t off, cons
   } else {
     koi__cmd_submit(c);
     wgpuQueueWriteBuffer(c->queue, dst, off, src, n);
+    c->busy = 1;
   }
   koi__pop_scope_async(c);
 }
@@ -5271,12 +5530,26 @@ koi_result koi_memcpy(void *dst, const void *src, size_t n) {
       (r = koi__cmd_prep(c, da ? KOI__CMD_RECORD : KOI__CMD_SYNC, da ? "koi_memcpy" : "koi_memcpy (device to host)")) !=
           KOI_SUCCESS)
     goto out;
-  if ((!da && !sa) || c->host) { /* CPU contexts: device memory is host memory */
+  /* Wrapped memory is copied by the host once the GPU is done with it,
+   * unless the program's encoder is current (its work can't be waited for). */
+  int direct = !c->host && !(koi__cmd.program && koi__cmd.ctx == c) && (!da || da->wrapped) && (!sa || sa->wrapped) &&
+               !(da && sa && doff % 4 == 0 && soff % 4 == 0 && n % 4 == 0); /* (aligned: the GPU copies) */
+  if (direct && (da || sa)) {
+    koi__cmd_submit(c);
+    r = koi__queue_idle(c);
+    if (r == KOI_SUCCESS) memmove(dst, src, n);
+    if (r == KOI_SUCCESS && sa) r = koi__flush_errors(c); /* a synchronizing call */
+    if (sa) {
+      koi_result pr = koi__print_drain(c);
+      if (r == KOI_SUCCESS) r = pr;
+    }
+  } else if ((!da && !sa) || c->host) { /* CPU contexts: device memory is host memory */
     memmove(dst, src, n);
   } else if (da && !sa) {
     r = koi__write_bytes(c, da->buf, doff, src, n);
   } else if (!da && sa) {
-    r = koi__read_bytes(c, sa->buf, soff, dst, n);
+    r = c->memory == KOI__MEM_MAP && !sa->wrapped ? koi__read_mapped(c, sa->buf, soff, dst, n)
+                                                  : koi__read_bytes(c, sa->buf, soff, dst, n);
     if (r == KOI_SUCCESS) r = koi__flush_errors(c); /* a synchronizing call */
     koi_result pr = koi__print_drain(c);
     if (r == KOI_SUCCESS) r = pr;
@@ -5316,7 +5589,10 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
   } else if ((r = koi__check_range(a, off, n, "koi_memset")) == KOI_SUCCESS) {
     if (c->host)
       memset(dptr, value, n);
-    else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
+    else if (((value & 0xff) || off % 4 || n % 4) && a->wrapped && !(koi__cmd.program && koi__cmd.ctx == c)) {
+      koi__cmd_submit(c); /* wrapped memory: set by the host once the GPU is done with it */
+      if ((r = koi__queue_idle(c)) == KOI_SUCCESS) memset(dptr, value, n);
+    } else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
       koi__push_scope(c);
       WGPUCommandEncoder e = koi__cmd_encoder(c);
       wgpuCommandEncoderClearBuffer(e, a->buf, off, n);
@@ -5333,6 +5609,71 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
     }
   }
   pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ------------------------------------------------------------- host access */
+static koi_result koi__host_flags(unsigned flags, const char *what) {
+  if (!flags || (flags & ~(unsigned)(KOI_HOST_READ | KOI_HOST_WRITE)))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: flags must be KOI_HOST_READ, KOI_HOST_WRITE or both (got 0x%x)", what,
+                   flags);
+  return KOI_SUCCESS;
+}
+
+koi_result koi_host_acquire(const void *src, size_t len, unsigned flags, void *buf, size_t buf_len, void **out,
+                            size_t *required) {
+  koi_result r = KOI_SUCCESS;
+  if (required) *required = 0;
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_acquire: out is NULL");
+  *out = NULL;
+  if ((r = koi__host_flags(flags, "koi_host_acquire")) != KOI_SUCCESS) return r;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koi__alloc *a = koi__lookup(c, src, &off);
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_acquire: %p is not a device pointer", src);
+  else if ((r = koi__check_range(a, off, len, "koi_host_acquire")) != KOI_SUCCESS) {
+  } else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if (c->host || a->wrapped) { /* in place */
+    if (!c->host && (r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_host_acquire")) == KOI_SUCCESS) r = koi__queue_idle(c);
+    if (r == KOI_SUCCESS) {
+      a->acquired++;
+      *out = (void *)src;
+    }
+  } else {
+    if (required) *required = len;
+    if (!buf || buf_len < len)
+      r = koi__fail(KOI_ERROR_BUFFER_TOO_SMALL, "koi_host_acquire: a copy is needed, and buf %s (%zu bytes needed)",
+                  buf ? "is too small" : "is NULL", len);
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (r != KOI_SUCCESS || *out) return r;
+  if ((flags & KOI_HOST_READ) && (r = koi_memcpy(buf, src, len)) != KOI_SUCCESS) return r;
+  pthread_mutex_lock(&c->lock);
+  if ((a = koi__lookup(c, src, &off))) a->acquired++;
+  pthread_mutex_unlock(&c->lock);
+  *out = buf;
+  return KOI_SUCCESS;
+}
+
+koi_result koi_host_release(void *src, const void *out, size_t len, unsigned flags) {
+  koi_result r = KOI_SUCCESS;
+  if ((r = koi__host_flags(flags, "koi_host_release")) != KOI_SUCCESS) return r;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koi__alloc *a = koi__lookup(c, src, &off);
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not a device pointer", src);
+  else if ((r = koi__check_range(a, off, len, "koi_host_release")) != KOI_SUCCESS) {
+  } else if (!a->acquired) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not acquired", src);
+  else a->acquired--;
+  pthread_mutex_unlock(&c->lock);
+  if (r == KOI_SUCCESS && out != src && (flags & KOI_HOST_WRITE)) {
+    if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: out is NULL");
+    r = koi_memcpy(src, out, len);
+  }
   return r;
 }
 
@@ -5571,6 +5912,9 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
     if (off % p->size)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type", koi__what(k),
                      k->name, p->name, p->size);
+    if (c->validate && a->acquired)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' points into memory acquired with koi_host_acquire and "
+                                              "not released (a race)", koi__what(k), k->name, p->name);
     unsigned j = 0;
     while (j < s->nbind && s->bound[j] != a) ++j;
     if (j == s->nbind) {
@@ -6913,7 +7257,7 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
   wgpuCommandEncoderCopyTextureToBuffer(e, &cp.tex, &bi, &cp.size);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
-  wgpuQueueSubmit(c->queue, 1, &cb);
+  koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
   wgpuCommandEncoderRelease(e);
   WGPUMapAsyncStatus ms = 0;
@@ -10280,7 +10624,7 @@ koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size) {
   size_t i = c->nallocs;
   while (i && c->allocs[i - 1].addr > (uintptr_t)p) --i;
   memmove(c->allocs + i + 1, c->allocs + i, (c->nallocs - i) * sizeof *c->allocs);
-  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL};
+  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL, 0, 0};
   c->nallocs++;
   pthread_mutex_unlock(&c->lock);
   *dptr = p;

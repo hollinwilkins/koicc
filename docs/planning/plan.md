@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M21 are planned and built. M22–M25 are planned, M26 in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M22 are planned and built. M23–M25 are planned, M26 in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -713,7 +713,10 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
   | Discrete GPUs, lavapipe, the browser | Today's copy path | Nothing |
 
   - Wrapped host memory on a discrete GPU only on request, through an allocation flag, because kernels then read system RAM over PCIe (Claude → User).
-  - `KOI_MEMORY=copy` (or `map`) forces a lower tier, so CI tests every path on the RTX 2080, which has `HostMappedPointer` (Claude).
+  - `KOI_MEMORY=copy`, `map` or `wrap` forces a tier, so CI tests every path on Linux: wrap on the RTX 2080, which has `HostMappedPointer`, and map on lavapipe, which also has `BufferMapExtendedUsages` (Claude, during M22). Forcing a tier the device lacks fails context creation with `KOI_ERROR_UNSUPPORTED`.
+  - Software adapters (lavapipe) stay on the copy path unless forced (Claude, during M22): lavapipe reports one heap that is device-local and host-visible, but the browser takes the copy path, and lavapipe is how CI tests it.
+  - The allocation flag is `koi_malloc_flags(&d, size, KOI_MALLOC_HOST)`, a hint that falls back to an ordinary allocation without `HostMappedPointer` (Claude, during M22).
+  - Freed wrapped memory is decommitted after a wait shows the GPU is done with it (Claude, during M22). Dawn's Vulkan backend calls the dispose callback only when the device is destroyed, so the callback can't release it.
 - **Host access** (User: one call that works whether a copy is needed or not; Claude → User: as a pair):
 
   ```c
@@ -724,7 +727,7 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 
   - Where the device memory is host-accessible, `*out = src` and nothing is copied. Otherwise acquire copies into `buf` (unless `flags` is write-only) and release copies back (if `flags` includes `KOI_HOST_WRITE`).
   - If `buf_len < len` where a copy is needed, acquire fails with the new `KOI_ERROR_BUFFER_TOO_SMALL` and sets `*required` (User). `buf = NULL` asks for the size.
-  - Acquire always waits for GPU work on the range. Launching a kernel that uses an acquired range is a race; debug builds report it (Claude).
+  - Acquire always waits for GPU work on the range. Launching a kernel that uses an acquired range is a race; `KOI_VALIDATE=1` reports it at the launch (Claude).
   - It works on every context: the CPU runtime returns the memory itself.
 - **Tests:**
   - every test and example on the new names;
@@ -735,17 +738,19 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
 
 **Done when:** the suite passes on Linux (RTX 2080 and lavapipe), wasm and both browsers, and on the Mac; programs use the `koiw_` names; a kernel using subgroups runs where they exist and fails clearly where they don't; and on the M2, `koi_memcpy` and host access no longer go through staging.
 
+Tests and CI run on the MacBook only while Metal features are developed, plus one cleanup pass at the end of M22–M26 that fixes any Mac issues (User, during M22).
+
 **Depends on:** M21.
 
 **Investigations**
 
 | ID | Investigation |
 |---|---|
-| I22.1 | `hostMappedPointerAlignment` on each GPU, and wrapping pages inside Koi's address reservation |
-| I22.2 | Speed of each tier on the M2 against today's path, 1 MiB to 1 GiB |
-| I22.3 | Kernel speed on wrapped memory on the RTX 2080, to confirm it stays opt-in on discrete GPUs |
-| I22.4 | Whether direct mapping costs more than it saves for small read backs |
-| I22.5 | Subgroups in Chrome and Firefox through emdawnwebgpu |
+| I22.1 | ~~`hostMappedPointerAlignment` on each GPU, and wrapping pages inside Koi's address reservation.~~ **Done:** 4096 on the RTX 2080, lavapipe and the M2, whose pages are 16 KiB. Koi aligns wrapped allocations to the larger of the two and commits them with `mmap(MAP_FIXED)` inside its reservation. Wrapped buffers take every usage Koi gives device buffers. |
+| I22.2 | Speed of each tier on the M2 against today's path, 1 MiB to 1 GiB. Waits for M24 or the Mac cleanup pass (User: no Mac runs before then). |
+| I22.3 | ~~Kernel speed on wrapped memory on the RTX 2080, to confirm it stays opt-in on discrete GPUs.~~ **Done:** saxpy on 16 MiB takes 2.6 ms on wrapped memory against 0.125 ms in device memory, about 20 times slower, while uploads and read backs get 7–10 times faster. It stays opt-in. |
+| I22.4 | ~~Whether direct mapping costs more than it saves for small read backs.~~ **Done** on lavapipe, the only Linux device with `BufferMapExtendedUsages`: a 1 MiB read back takes 0.08 ms mapped against 0.81 ms through staging, and 16 MiB takes 1.6 ms against 23 ms. Not measured on a GPU. |
+| I22.5 | Subgroups in Chrome and Firefox through emdawnwebgpu. In node's `webgpu` package they work on both Linux devices. |
 
 ### M23: Vulkan backend
 

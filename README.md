@@ -47,7 +47,7 @@ M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
 (single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
 (command encoders on the thread), M19 (the rename to Koi), M20 (the
-device pointer type) and M21 (macOS).
+device pointer type), M21 (macOS) and M22 (native WebGPU features).
 Linux x86_64 and macOS (Apple Silicon) hosts; native and WebAssembly
 targets.
 What works:
@@ -172,6 +172,21 @@ What works:
   Koi creates with sensible defaults. The runtime checks its views against
   each parameter and binds the view the parameter needs (cube, array,
   depth-only, single mip), and draw targets and clears don't need its format.
+- Subgroups in kernels: `koi_subgroup_add`, `koi_subgroup_inclusive_add`,
+  `koi_subgroup_shuffle`, `koi_subgroup_ballot`, `koi_subgroup_size` and the
+  rest, on WGSL's `subgroups` feature. Sizes differ between GPUs (8 on
+  lavapipe, 32 on the RTX 2080 and the M2), so never assume one. Where a
+  device lacks subgroups, launching such a kernel returns
+  `KOI_ERROR_UNSUPPORTED`; on CPU contexts a subgroup is one invocation.
+  `koi_device_has(KOI_FEATURE_SUBGROUPS)` and `koi_kernel_supported(kernel)`
+  check before launching. See "subgroups" in `koi.h`.
+- Zero-copy memory where the device allows it, with the same `koi_malloc`
+  and `koi_memcpy`: on GPUs whose memory the host can see (Apple silicon),
+  allocations are host pages the GPU uses in place, and copies are a
+  `memcpy`. `koi_host_acquire` / `koi_host_release` give the host a pointer
+  to device memory, without a copy where none is needed.
+  `koi_malloc_flags(&d, n, KOI_MALLOC_HOST)` asks for such memory on a
+  discrete GPU. See "Memory tiers" in `koi.h`.
 - WebAssembly through Emscripten and emdawnwebgpu: set `KOI_HOSTCC=emcc`.
 
 Not supported: pointers to struct fields, null pointers, pointer casts,
@@ -293,9 +308,11 @@ or a read-only storage buffer when they include structs or arrays; no
 |---|---|
 | `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe), or `host` (the CPU runtime, `koi_init_host`) |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
-| `KOI_DEBUG=1` | Print the selected adapter |
+| `KOI_DEBUG=1` | Print the selected adapter and memory tier |
+| `KOI_MEMORY` | Force a memory tier: `copy`, `map` or `wrap` (see "Memory tiers" in `koi.h`) |
+| `KOI_NO_SUBGROUPS=1` | Act as if the device lacks subgroups |
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
-| `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter |
+| `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
