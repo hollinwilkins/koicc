@@ -20,3 +20,8 @@ __koim_compute__ koi_workgroup_size(1, 1, 1)
 void km(int *p) { p[0] = 1; } // expected-error {{__koim_ code needs the Metal backend, which arrives in M24}}
 
 __koigles20_fragment__ koi_f32_4 fg(koi_f32_4 pos) { return pos; } // expected-error {{__koigles20_ code needs the OpenGL ES 2.0 backend, which arrives in M25}}
+
+__koiw_compute__ koi_workgroup_size(1, 1, 1)
+void kw_glsl(int *p) {
+  koiv_glsl("$p[0] = 1;"); // expected-error {{koiv_glsl is Vulkan-only: use it in __koiv_ code or under #ifdef __KOI_BACKEND_VULKAN__}}
+}

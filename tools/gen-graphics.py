@@ -308,6 +308,13 @@ w("""/*
  */
 /* ------------------------------------------------------------- handles */
 typedef WGPUSampler koi_sampler, koi_sampler_nonfiltering, koi_sampler_comparison;
+/* The host versions of the texture functions take any backend's handle
+ * (WebGPU's, or the Vulkan API's VkImageView and VkSampler); only the
+ * device versions read them. */
+#ifndef __KOI_DEVICE__
+typedef union { WGPUTextureView w; struct VkImageView_T *v; } koi__texture_arg __attribute__((transparent_union));
+typedef union { WGPUSampler w; struct VkSampler_T *v; } koi__sampler_arg __attribute__((transparent_union));
+#endif
 """)
 kinds = []
 for pfx in ["", "i", "u"]:
@@ -317,6 +324,13 @@ for pfx in ["", "i", "u"]:
     kinds += [f"koi_{pfx}{k}" for k in STORAGE]
 for i in range(0, len(kinds), 4):
     w("typedef WGPUTextureView " + ", ".join(kinds[i:i + 4]) + ";")
+w("""/* The same types in the WebGPU API's namespace, for __koiw_ code (the koi_
+ * ones become the generic API's own handles in M26). */
+typedef WGPUSampler koiw_sampler, koiw_sampler_nonfiltering, koiw_sampler_comparison;
+""")
+wkinds = ["koiw_" + k[4:] for k in kinds]
+for i in range(0, len(wkinds), 4):
+    w("typedef WGPUTextureView " + ", ".join(wkinds[i:i + 4]) + ";")
 
 w("""
 /* ------------------------------------------------------------- texture functions */""")
@@ -330,6 +344,14 @@ def zero(t):
     return f"{t} r = {{0}}; return r;"
 
 
+def host_type(t):
+    if t in kinds:
+        return "koi__texture_arg"
+    if t.startswith("koi_sampler"):
+        return "koi__sampler_arg"
+    return t
+
+
 def emit_fns(lst):
     w("#ifdef __KOI_DEVICE__")
     for ret, name, params, wgsl in lst:
@@ -337,7 +359,7 @@ def emit_fns(lst):
         w(f'KOI__INTRINSIC("{wgsl}") {ret} {name}({ps});')
     w("#else")
     for ret, name, params, wgsl in lst:
-        ps = ", ".join(f"{t} {n}" for t, n in params)
+        ps = ", ".join(f"{host_type(t)} {n}" for t, n in params)
         z = zero(ret)
         unused = "".join(f"(void){n}; " for t, n in params)  # host stubs: quiet under -Wextra
         if ret == "void":

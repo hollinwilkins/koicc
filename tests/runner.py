@@ -236,8 +236,16 @@ def cmd_errors(a):
     # --koi-backends would (strict: every listed backend must translate).
     m = re.search(r"^// koi-backends: (\S+)$", open(a.src).read(), re.M)
     backends = ["-koi-backends=" + m.group(1)] if m else []
+    # The native headers koicc adds (Vulkan's, for the koiv_ types).
+    vk = []
+    cfg = os.path.join(a.bin, "koicc.cfg")
+    if os.path.exists(cfg):
+        for ln in open(cfg):
+            if ln.startswith("extra_include="):
+                for d in ln.split("=", 1)[1].split():
+                    vk += ["-idirafter", d if os.path.isabs(d) else os.path.join(a.bin, d)]
     sh([os.path.join(a.bin, "koi-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include,
-        "-idirafter", a.webgpu_include] + backends + ["-x", "c", a.src])
+        "-idirafter", a.webgpu_include] + vk + backends + ["-x", "c", a.src])
     print("PASS")
 
 

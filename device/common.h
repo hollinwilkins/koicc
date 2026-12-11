@@ -25,13 +25,21 @@ struct HandleInfo {
   char Chan = 'f'; // storage: channel type of the texel format (f, i, u)
   std::string Format; // storage texture declared with koi_storage_texture_type: its texel format
   unsigned Access = 0; // ... and its declared access (PFRead | PFWrite), 0 if inferred
+  unsigned Api = 0;    // the backend API the type belongs to (BkWebgpu: koiw_ and WGPU types, BkVulkan: koiv_
+                       // and Vk types); 0: generic (koi_)
 };
-extern const char *const RawTexture, *const RawSampler;
+extern const char *const RawTexture, *const RawSampler, *const VkRawTexture, *const VkRawSampler;
+// "'koiv_texture2d' is a Vulkan type; WebGPU code can't use it", or "" if code for backend Bit may.
+std::string foreignHandle(const clang::ValueDecl *D, unsigned Bit);
 const HandleInfo *handleInfo(clang::QualType T);
 bool isHandleType(clang::QualType T);
 bool isRawHandle(clang::QualType T);
 const HandleInfo *declHandle(const clang::ValueDecl *D);
 std::string handleFormat(const clang::ValueDecl *D);
+
+// Vertex formats (emitter.cpp): the WGSL type a format reads as ("" if
+// unknown).
+std::string vertexFormatRead(const std::string &F);
 
 // Koi's vector and matrix types (koi.h).
 struct VecInfo {
