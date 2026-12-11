@@ -1011,3 +1011,20 @@ The first of feature set 2's three pull requests ([plan](plan.md#m23-vulkan-back
 - `__koiv_tess_control__`, `__koiv_tess_eval__` and `__koiv_geometry__`; `koiv_geometry_output`, `koiv_tess_layout`, `koiv_emit_vertex`, `koiv_end_primitive`, `koiv_set_tess_levels`, `koiv_invocation_id`, `koiv_primitive_id` and `koiv_tess_coord`; `koiv_draw_tess`, `koiv_draw_geometry` and `koiv_draw_tess_geometry`.
 - Tests: `test_vkgraphics_geometry` (points to squares, with a pointer and a value argument and `koiv_primitive_id`) and `test_vkgraphics_tessellation` (a subdivided patch, a culled one, and tessellation with a geometry shader), on the RTX 2080 and lavapipe; compile errors in `tests/errors/backendapis_vulkan.c`.
 
+## M23: Task and mesh shaders
+
+The second of feature set 2's three pull requests.
+
+### Decisions
+
+- **Leading parameters, as for geometry** (Claude): a mesh shader's parameters start with its vertex and index arrays (the index type gives the primitive: `unsigned` points, `koi_u32_2` lines, `koi_u32_3` triangles), after a `__koiv_payload__` pointer when a task shader feeds it; a task shader's first parameter is its payload. The draw macros pass null for them, and the rest are ordinary arguments.
+- **Outputs staged in workgroup memory** (Claude): the arrays are `shared` in GLSL, so C code indexes and writes them like any memory, and the end of the shader copies them, strided over the workgroup, to the mesh outputs after a barrier. So every invocation must reach the end of a mesh shader. `koiv_set_mesh_outputs` records the counts the copy uses.
+- **`koiv_draw_mesh(ms, vout, fs, groups, ...)` and `koiv_draw_mesh_tasks(ts, ms, vout, fs, groups, ...)`** (Claude): the grid is an argument, and `vout`, the vertex type, is named for the fragment shader's stub call, as for geometry. Mesh draws take no indices or indirect records.
+- **Arguments** (Claude): a mesh shader's are push constants, as a vertex shader's; a task shader's are in a storage buffer (binding 123), as the middle stages'.
+- **`VK_EXT_mesh_shader` on Koi's own devices** (Claude): enabled with `meshShader` and `taskShader` where present; for a program's device (`koiv_context_create`) mesh draws are `KOI_ERROR_UNSUPPORTED`, since Koi can't see which extensions it enabled. Per-primitive outputs, mesh draws through the program's indirect records and multiview are left out.
+
+### Built
+
+- `__koiv_task__`, `__koiv_mesh__`, `__koiv_payload__`, `koiv_mesh_output`, `koiv_set_mesh_outputs`, `koiv_emit_mesh_tasks`, `koiv_draw_mesh` and `koiv_draw_mesh_tasks`.
+- Tests: `test_vkgraphics_mesh` (two mesh workgroups, then two task workgroups with payloads) on the RTX 2080 and lavapipe; compile errors in `tests/errors/backendapis_vulkan.c`.
+

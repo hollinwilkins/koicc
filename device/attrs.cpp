@@ -27,7 +27,8 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NStorageTextureType[] = "koi_storage_texture_type", NSamplerType[] = "koi_sampler_type",
            NBackend[] = "koi_backend", NGeometry[] = "koi_geometry", NTessControl[] = "koi_tess_control",
            NTessEval[] = "koi_tess_eval", NGeometryOutput[] = "koiv_geometry_output",
-           NTessLayout[] = "koiv_tess_layout";
+           NTessLayout[] = "koiv_tess_layout", NTask[] = "koi_task", NMesh[] = "koi_mesh",
+           NMeshOutput[] = "koiv_mesh_output", NPayload[] = "koiv_payload";
 
 unsigned backendBit(llvm::StringRef Name) {
   return Name == "webgpu" ? BkWebgpu : Name == "vulkan" ? BkVulkan : Name == "metal" ? BkMetal
@@ -94,6 +95,8 @@ Kind kindOf(const FunctionDecl *FD) {
   if (hasAnnotation(FD, NGeometry)) return KGeometry;
   if (hasAnnotation(FD, NTessControl)) return KTessControl;
   if (hasAnnotation(FD, NTessEval)) return KTessEval;
+  if (hasAnnotation(FD, NTask)) return KTask;
+  if (hasAnnotation(FD, NMesh)) return KMesh;
   bool D = hasAnnotation(FD, NDevice), H = hasAnnotation(FD, NHost);
   if (D && H) return KHostDevice;
   if (D) return KDevice;
@@ -214,5 +217,11 @@ ParsedAttrInfoRegistry::Add<KoiAttr<NTessControl, TFn>> A28(NTessControl, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NTessEval, TFn>> A29(NTessEval, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NGeometryOutput, TFn, AString>> A30(NGeometryOutput, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NTessLayout, TFn, AString>> A31(NTessLayout, "");
+// Vulkan's task and mesh shaders: koiv_mesh_output(max_vertices, max_primitives)
+// as "v,p", and the payload parameter.
+ParsedAttrInfoRegistry::Add<KoiAttr<NTask, TFn>> A32(NTask, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NMesh, TFn>> A33(NMesh, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NMeshOutput, TFn, AString>> A34(NMeshOutput, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NPayload, TParam>> A35(NPayload, "");
 } // namespace
 } // namespace koi

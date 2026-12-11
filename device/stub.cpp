@@ -182,6 +182,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     std::string Sig, Ptrs, Handles;
     unsigned NPtr = 0, NHandle = 0;
     if (!K.InputCType.empty()) Sig = K.InputCType + " koi_in_";
+    for (unsigned i = 0; i < K.NLead; ++i) Sig += (Sig.empty() ? "" : ", ") + std::string("void *koi_lead") + std::to_string(i);
     for (auto &Q : K.Params) {
       if (!Q.NoSig) Sig += (Sig.empty() ? "" : ", ") + Q.CType + (Q.CType.back() == '*' ? "" : " ") + Q.Name;
       if (Q.isPtr()) Ptrs += (NPtr++ ? ", " : "") + (Q.PtrExpr.empty() ? Q.Name : "(void *)" + Q.PtrExpr);
@@ -190,6 +191,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     std::string Ret = K.RetCType.empty() ? "void" : K.RetCType;
     OS << Ret << " __koi_stub_" << K.Name << "(" << (Sig.empty() ? "void" : Sig) << ") {\n";
     if (!K.InputCType.empty()) OS << "  (void)koi_in_;\n";
+    for (unsigned i = 0; i < K.NLead; ++i) OS << "  (void)koi_lead" << i << ";\n";
     OS << "  void *const ptrs[" << (NPtr ? NPtr : 1) << "] = {" << (NPtr ? Ptrs : "0") << "};\n";
     OS << "  void *const handles[" << (NHandle ? NHandle : 1) << "] = {" << (NHandle ? Handles : "0") << "};\n";
     OS << "  unsigned char args[" << (K.ArgsSize ? K.ArgsSize : 1) << "] = {0};\n";

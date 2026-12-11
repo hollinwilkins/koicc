@@ -2173,6 +2173,8 @@ extern "C" {
 #define __koiv_tess_control__ KOI__BK_ATTR(koi_tess_control, "vulkan")
 #define __koiv_tess_eval__    KOI__BK_ATTR(koi_tess_eval, "vulkan")
 #define __koiv_geometry__     KOI__BK_ATTR(koi_geometry, "vulkan")
+#define __koiv_task__         KOI__BK_ATTR(koi_task, "vulkan")
+#define __koiv_mesh__         KOI__BK_ATTR(koi_mesh, "vulkan")
 #define __koim_compute__  KOI__BK_ATTR(koi_compute, "metal")
 #define __koim_vertex__   KOI__BK_ATTR(koi_vertex, "metal")
 #define __koim_fragment__ KOI__BK_ATTR(koi_fragment, "metal")
@@ -2296,6 +2298,25 @@ KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
  * koiv_primitive_id is the input primitive's (or patch's) index. A draw
  * needs the device's tessellationShader or geometryShader feature, else it
  * returns KOI_ERROR_UNSUPPORTED. */
+/* Task and mesh shaders (Vulkan, VK_EXT_mesh_shader) run in workgroups, as
+ * kernels do (koi_workgroup_size, koi_local_index, __workgroup__ memory,
+ * barriers), drawn over a grid with koiv_draw_mesh or koiv_draw_mesh_tasks.
+ *
+ *   __koiv_mesh__ koi_workgroup_size(32, 1, 1) koiv_mesh_output(64, 32)
+ *   void ms(vout *verts, koi_u32_3 *tris, const float *data)
+ *     writes up to 64 vertices into verts and 32 triangles (indices into
+ *     verts) into tris, after koiv_set_mesh_outputs(nverts, ntris); the
+ *     workgroup's invocations share both arrays. Indices of koi_u32_2 make
+ *     lines, of unsigned points. Every invocation must reach the end.
+ *   __koiv_task__ koi_workgroup_size(32, 1, 1)
+ *   void ts(Payload *payload, ...)
+ *     fills the payload its mesh workgroups read and ends with
+ *     koiv_emit_mesh_tasks(x, y, z), the grid of mesh workgroups to run;
+ *     the mesh shader then takes __koiv_payload__ const Payload *payload
+ *     before its outputs.
+ *
+ * Drawing needs the device's meshShader (and taskShader) features, else
+ * KOI_ERROR_UNSUPPORTED. */
 KOI__BUILTIN unsigned __koi_builtin_invocation_id;
 KOI__BUILTIN unsigned __koi_builtin_primitive_id;
 KOI__BUILTIN koi_f32_3 __koi_builtin_tess_coord;
@@ -2312,7 +2333,16 @@ __attribute__((koi_device, koi_host)) void __koiv_emit_vertex(int, ...);
 #  define koiv_emit_vertex(v) __koiv_emit_vertex(0, v)
 KOI__INTRINSIC("EndPrimitive()") void koiv_end_primitive(void);
 KOI__INTRINSIC("koi_set_tess_levels($0, $1)") void koiv_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner);
+#  define koiv_mesh_output(max_vertices, max_primitives) \
+    __attribute__((koiv_mesh_output(KOI__ATTR_STR(max_vertices) "," KOI__ATTR_STR(max_primitives))))
+#  define __koiv_payload__ __attribute__((koiv_payload))
+KOI__INTRINSIC("koi_set_mesh_outputs($0, $1)") void koiv_set_mesh_outputs(unsigned vertices, unsigned primitives);
+KOI__INTRINSIC("EmitMeshTasksEXT($0, $1, $2)") void koiv_emit_mesh_tasks(unsigned x, unsigned y, unsigned z);
 #else
+#  define koiv_mesh_output(max_vertices, max_primitives)
+#  define __koiv_payload__
+static inline void koiv_set_mesh_outputs(unsigned vertices, unsigned primitives) { (void)vertices; (void)primitives; }
+static inline void koiv_emit_mesh_tasks(unsigned x, unsigned y, unsigned z) { (void)x; (void)y; (void)z; }
 #  define koiv_geometry_output(primitive, max_vertices)
 #  define koiv_tess_layout(domain, spacing, winding)
 #  define koiv_emit_vertex(v) ((void)(v))
@@ -3290,6 +3320,7 @@ koi_result koiv_set_command_buffer(VkCommandBuffer command_buffer);
 koi_result koiv_set_rendering(const koiv_render_targets *targets);
 
 void koiv__draw_start(const koiv_draw_config *config, int mode);
+void koiv__draw_mesh_start(const koiv_draw_config *config, koi_dim3 groups);
 #define KOIV__DRAW(mode, vs, fs, config, vargs, fargs)             \
   (__extension__({                                                 \
     extern __typeof__(vs) __koi_stub_##vs;                        \
@@ -3329,6 +3360,37 @@ void koiv__draw_start(const koiv_draw_config *config, int mode);
     koiv__draw_start((config), 0);                                \
     __koi_stub_##vs vargs;                                        \
     KOIV__MID(gs, gargs);                                         \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+/* Mesh shading over a grid of mesh workgroups (a koi_dim3), or of task
+ * workgroups that choose the mesh grids. vout is the mesh shader's vertex
+ * type, which the fragment shader takes; the config's targets and
+ * pipeline state apply, its vertex, index and indirect fields don't. See
+ * "Task and mesh shaders". */
+#define KOIV__LEAD2(f, args) KOIV__LEAD2_(f, KOI__UNPAREN args)
+#define KOIV__LEAD2_(f, ...) f(0, 0 __VA_OPT__(,) __VA_ARGS__)
+#define KOIV__LEAD3(f, args) KOIV__LEAD3_(f, KOI__UNPAREN args)
+#define KOIV__LEAD3_(f, ...) f(0, 0, 0 __VA_OPT__(,) __VA_ARGS__)
+#define koiv_draw_mesh(ms, vout, fs, groups, config, margs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(ms) __koi_stub_##ms;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static vout koi_vout_;                                        \
+    koiv__draw_mesh_start((config), (groups));                    \
+    KOIV__LEAD2(__koi_stub_##ms, margs);                          \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koiv_draw_mesh_tasks(ts, ms, vout, fs, groups, config, targs, margs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(ts) __koi_stub_##ts;                        \
+    extern __typeof__(ms) __koi_stub_##ms;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static vout koi_vout_;                                        \
+    koiv__draw_mesh_start((config), (groups));                    \
+    KOIV__MID(ts, targs);                                         \
+    KOIV__LEAD3(__koi_stub_##ms, margs);                          \
     KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
     koi__draw_finish();                                           \
   }))
@@ -3606,7 +3668,8 @@ typedef struct koi__param {
 } koi__param;
 
 enum koi__stage { KOI__STAGE_COMPUTE = 0, KOI__STAGE_VERTEX = 1, KOI__STAGE_FRAGMENT = 2,
-                  KOI__STAGE_TESS_CONTROL = 3, KOI__STAGE_TESS_EVAL = 4, KOI__STAGE_GEOMETRY = 5 /* Vulkan */ };
+                  KOI__STAGE_TESS_CONTROL = 3, KOI__STAGE_TESS_EVAL = 4, KOI__STAGE_GEOMETRY = 5,
+                  KOI__STAGE_TASK = 6, KOI__STAGE_MESH = 7 /* Vulkan */ };
 
 /* A kernel or shader. Bind groups: compute uses group 0 (buffers, then the
  * argument block) and group 1 (handles); vertex shaders groups 0 and 1, and
@@ -8608,10 +8671,20 @@ void koi__draw_start(const koiw_draw_config *config, int mode) {
   koi__tls_draw.err = KOI_SUCCESS;
 }
 #ifdef KOI_VULKAN
+static _Thread_local struct {
+  int on; /* the draw is koiv_draw_mesh's */
+  koi_dim3 groups;
+} koiv__tls_mesh;
 void koiv__draw_start(const koiv_draw_config *config, int mode) {
   koi__draw_start(NULL, mode);
   koi__tls_draw.vk = 1;
   koi__tls_draw.vcfg = config;
+  koiv__tls_mesh.on = 0;
+}
+void koiv__draw_mesh_start(const koiv_draw_config *config, koi_dim3 groups) {
+  koiv__draw_start(config, 0);
+  koiv__tls_mesh.on = 1;
+  koiv__tls_mesh.groups = groups;
 }
 #endif
 
@@ -11680,7 +11753,9 @@ struct koiv__ctx {
   VkPhysicalDeviceMemoryProperties mp;
   uint32_t mt_device, mt_upload, mt_readback; /* memory types */
   int mapped;      /* allocations are host-visible and mapped (unified memory) */
-  int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry;
+  int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry, mesh_shader, task_shader;
+  PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
+  int mesh_ext; /* VK_EXT_mesh_shader is enabled (Koi's devices; assumed for the program's if it has it) */
   VkCommandPool pool;
   VkCommandBuffer cb; /* recording, or NULL */
   unsigned ncmds;     /* commands in cb */
@@ -12550,7 +12625,8 @@ void koiv__dump(const koi__kernel *k, const char *src) {
   snprintf(path, sizeof path, "%s/%s.%s", dir, k->name,
            k->stage == KOI__STAGE_VERTEX ? "vert" : k->stage == KOI__STAGE_FRAGMENT ? "frag"
            : k->stage == KOI__STAGE_TESS_CONTROL ? "tesc" : k->stage == KOI__STAGE_TESS_EVAL ? "tese"
-           : k->stage == KOI__STAGE_GEOMETRY ? "geom" : "comp");
+           : k->stage == KOI__STAGE_GEOMETRY ? "geom" : k->stage == KOI__STAGE_TASK ? "task"
+           : k->stage == KOI__STAGE_MESH ? "mesh" : "comp");
   FILE *f = fopen(path, "w");
   if (!f) return;
   fputs(src, f);
@@ -12702,6 +12778,8 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
                        : k->stage == KOI__STAGE_TESS_CONTROL ? GLSLANG_STAGE_TESSCONTROL
                        : k->stage == KOI__STAGE_TESS_EVAL    ? GLSLANG_STAGE_TESSEVALUATION
                        : k->stage == KOI__STAGE_GEOMETRY     ? GLSLANG_STAGE_GEOMETRY
+                       : k->stage == KOI__STAGE_TASK         ? GLSLANG_STAGE_TASK
+                       : k->stage == KOI__STAGE_MESH         ? GLSLANG_STAGE_MESH
                                                              : GLSLANG_STAGE_COMPUTE;
   size_t nwords = 0;
   uint32_t *spv = koiv__spirv(k, b.s, &nwords, st);
@@ -13187,6 +13265,15 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   v->multi_draw_indirect = f2.features.multiDrawIndirect;
   v->tessellation = f2.features.tessellationShader;
   v->geometry = f2.features.geometryShader;
+  v->vkCmdDrawMeshTasksEXT =
+      v->mesh_ext ? (PFN_vkCmdDrawMeshTasksEXT)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdDrawMeshTasksEXT") : NULL;
+  if (v->vkCmdDrawMeshTasksEXT) {
+    VkPhysicalDeviceMeshShaderFeaturesEXT mf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 m2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &mf};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &m2);
+    v->mesh_shader = mf.meshShader;
+    v->task_shader = mf.taskShader;
+  }
   v->memory_model = f12.vulkanMemoryModel;
   v->i64_atomics = f12.shaderBufferInt64Atomics;
   v->f32_atomics = af.shaderBufferFloat32AtomicAdd;
@@ -13421,8 +13508,24 @@ static koi_result koiv__init_locked(koi_context **out) {
   e2.features.multiDrawIndirect = h2.features.multiDrawIndirect;
   e2.features.tessellationShader = h2.features.tessellationShader;
   e2.features.geometryShader = h2.features.geometryShader;
-  const char *exts[2];
+  VkPhysicalDeviceMeshShaderFeaturesEXT hmf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+  VkPhysicalDeviceMeshShaderFeaturesEXT emf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+  int mesh = koiv__has_ext(v, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+  if (mesh) {
+    VkPhysicalDeviceFeatures2 q2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hmf};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
+    mesh = hmf.meshShader;
+  }
+  if (mesh) { /* (its multiview and primitive-shading-rate features stay off) */
+    emf.meshShader = 1;
+    emf.taskShader = hmf.taskShader;
+    emf.pNext = e2.pNext;
+    e2.pNext = &emf;
+  }
+  const char *exts[3];
   VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
+  if (mesh) exts[di.enabledExtensionCount++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
+  v->mesh_ext = mesh;
   if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
   if (koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
     exts[di.enabledExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
@@ -13872,6 +13975,7 @@ const VkPipelineColorBlendAttachmentState koiv_blend_premultiplied_state = {
 typedef struct koiv__gkey {
   const koi__kernel *vs, *fs;
   const koi__kernel *tcs, *tes, *gs; /* or NULL */
+  const koi__kernel *ts, *ms;        /* mesh pipelines: task (or NULL) and mesh; vs is NULL */
   uint32_t patch;                    /* tessellation: control points per patch */
   VkFormat color[KOIV_MAX_COLOR_ATTACHMENTS], depth;
   uint32_t ncolor;
@@ -13941,17 +14045,24 @@ static VkFormat koiv__vertex_format(const char *f) {
   return VK_FORMAT_UNDEFINED;
 }
 
-/* Graphics stages: their order in a pipeline, descriptor binding bases for
- * textures and samplers, and (tessellation and geometry, whose arguments
- * are in a storage buffer) argument bindings. */
-enum { KOIV__NSTAGES = 5 };
+/* Graphics stages, in the order a draw records their shaders (task, mesh;
+ * or vertex, tessellation, geometry; then fragment): descriptor binding bases
+ * for textures and samplers, and argument bindings for the stages whose
+ * arguments are in a storage buffer (task, tessellation and geometry). */
+enum { KOIV__S_TASK, KOIV__S_MESH, KOIV__S_VERTEX, KOIV__S_TESC, KOIV__S_TESE, KOIV__S_GEOM, KOIV__S_FRAG,
+       KOIV__NSTAGES };
 static const VkShaderStageFlagBits koiv__stage_bit[KOIV__NSTAGES] = {
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
-    VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
-static const unsigned koiv__stage_base[KOIV__NSTAGES] = {0, 32, 48, 64, 16};
-static const unsigned koiv__stage_args[KOIV__NSTAGES] = {0, 120, 121, 122, 0};
+    VK_SHADER_STAGE_TASK_BIT_EXT, VK_SHADER_STAGE_MESH_BIT_EXT, VK_SHADER_STAGE_VERTEX_BIT,
+    VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_GEOMETRY_BIT,
+    VK_SHADER_STAGE_FRAGMENT_BIT};
+static const unsigned koiv__stage_base[KOIV__NSTAGES] = {80, 0, 0, 32, 48, 64, 16};
+static const unsigned koiv__stage_args[KOIV__NSTAGES] = {123, 0, 0, 120, 121, 122, 0};
+static const unsigned koiv__stage_kind[KOIV__NSTAGES] = {KOI__STAGE_TASK, KOI__STAGE_MESH, KOI__STAGE_VERTEX,
+                                                         KOI__STAGE_TESS_CONTROL, KOI__STAGE_TESS_EVAL,
+                                                         KOI__STAGE_GEOMETRY, KOI__STAGE_FRAGMENT};
 static void koiv__stages(const koiv__gkey *key, const koi__kernel *ks[KOIV__NSTAGES]) {
-  ks[0] = key->vs, ks[1] = key->tcs, ks[2] = key->tes, ks[3] = key->gs, ks[4] = key->fs;
+  ks[KOIV__S_TASK] = key->ts, ks[KOIV__S_MESH] = key->ms, ks[KOIV__S_VERTEX] = key->vs, ks[KOIV__S_TESC] = key->tcs,
+  ks[KOIV__S_TESE] = key->tes, ks[KOIV__S_GEOM] = key->gs, ks[KOIV__S_FRAG] = key->fs;
 }
 
 /* A graphics pipeline's layout: push descriptors for every stage's textures
@@ -13979,13 +14090,14 @@ static koi_result koiv__glayout(struct koiv__ctx *v, const koiv__gkey *key, VkDe
     if (!v->push_descriptors)
       return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: texture and sampler parameters, and tessellation and "
                        "geometry shaders, need VK_KHR_push_descriptor, which the Vulkan device lacks (or doesn't "
-                       "enable)", key->vs->name);
+                       "enable)", (key->vs ? key->vs : key->ms)->name);
     VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL,
                                           VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, n, b};
     KOIV__CHECK(v->f.vkCreateDescriptorSetLayout(v->dev, &di, NULL, dsl), "vkCreateDescriptorSetLayout");
   }
-  VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | (key->fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0), 0,
-                            (size + 3) & ~3u};
+  VkPushConstantRange pr = {(key->ms ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT) |
+                                (key->fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0),
+                            0, (size + 3) & ~3u};
   VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, n ? 1u : 0u, dsl, 1, &pr};
   VkResult vr = v->f.vkCreatePipelineLayout(v->dev, &li, NULL, layout);
   if (vr != VK_SUCCESS) {
@@ -14023,7 +14135,7 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     VkVertexInputBindingDescription vb[16];
     VkVertexInputAttributeDescription va[32];
     uint32_t nvb = 0, nva = 0;
-    for (unsigned i = 0; i < key->vs->nparams; ++i) {
+    for (unsigned i = 0; key->vs && i < key->vs->nparams; ++i) {
       const koi__param *q = &key->vs->params[i];
       if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
       if (nvb == 16) break;
@@ -14078,8 +14190,8 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     gi.pNext = &ri;
     gi.stageCount = nst;
     gi.pStages = st;
-    gi.pVertexInputState = &vi;
-    gi.pInputAssemblyState = &ia;
+    gi.pVertexInputState = key->ms ? NULL : &vi; /* (mesh pipelines have no vertex input) */
+    gi.pInputAssemblyState = key->ms ? NULL : &ia;
     if (key->tcs) gi.pTessellationState = &ts;
     gi.pViewportState = &vp;
     gi.pRasterizationState = &rs;
@@ -14187,36 +14299,44 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   memset(&zero, 0, sizeof zero);
   const koiv_draw_config *cfg = cfg_ ? cfg_ : &zero;
   int n = koi__tls_draw.n;
-  /* The calls in pipeline order: vertex, [tessellation control and
-   * evaluation,] [geometry,] fragment. */
+  /* The calls by stage, in the order the draw macros make them. */
   koi__shader_call *sc[KOIV__NSTAGES] = {0};
-  static const unsigned want[KOIV__NSTAGES] = {KOI__STAGE_VERTEX, KOI__STAGE_TESS_CONTROL, KOI__STAGE_TESS_EVAL,
-                                               KOI__STAGE_GEOMETRY, KOI__STAGE_FRAGMENT};
   int bad = 0;
   for (int i = 0, s = 0; i < n; ++i) {
-    while (s < KOIV__NSTAGES && koi__tls_draw.call[i].k->stage != want[s]) ++s;
+    while (s < KOIV__NSTAGES && koi__tls_draw.call[i].k->stage != koiv__stage_kind[s]) ++s;
     if (s == KOIV__NSTAGES) bad = 1;
     else sc[s++] = &koi__tls_draw.call[i];
   }
-  koi__shader_call *vs = sc[0], *fs = sc[4];
-  if (bad || !vs || (!fs && mode != 2) || !sc[1] != !sc[2])
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: expected a vertex shader, [tessellation control and "
-                     "evaluation shaders,] [a geometry shader,] and a fragment shader");
+  koi__shader_call *vs = sc[KOIV__S_VERTEX], *ms = sc[KOIV__S_MESH], *fs = sc[KOIV__S_FRAG];
+  koi__shader_call *tcs = sc[KOIV__S_TESC], *tes = sc[KOIV__S_TESE];
+  int mesh = koiv__tls_mesh.on;
+  if (mesh ? bad || !ms || !fs || vs : bad || !vs || ms || sc[KOIV__S_TASK] || (!fs && mode != 2) || !tcs != !tes)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, mesh ? "koiv_draw_mesh: expected [a task shader,] a mesh shader and a "
+                     "fragment shader" : "koiv_draw: expected a vertex shader, [tessellation control and evaluation "
+                     "shaders,] [a geometry shader,] and a fragment shader");
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
-  if (sc[1] && !v->tessellation)
+  if (tcs && !v->tessellation)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw_tess: the Vulkan device has no tessellationShader feature");
-  if (sc[3] && !v->geometry)
+  if (sc[KOIV__S_GEOM] && !v->geometry)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw_geometry: the Vulkan device has no geometryShader feature");
-  if (sc[1] && sc[2]->k->wg[0] != sc[1]->k->wg[0])
+  if (ms && !v->mesh_shader)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw_mesh: the Vulkan device has no meshShader feature "
+                     "(VK_EXT_mesh_shader)");
+  if (sc[KOIV__S_TASK] && !v->task_shader)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw_mesh_tasks: the Vulkan device has no taskShader feature");
+  if (tcs && tes->k->wg[0] != tcs->k->wg[0])
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw_tess: %s makes patches of %u control points but %s takes %u",
-                     sc[1]->k->name, sc[1]->k->wg[0], sc[2]->k->name, sc[2]->k->wg[0]);
+                     tcs->k->name, tcs->k->wg[0], tes->k->name, tes->k->wg[0]);
   koiv__gkey key;
   memset(&key, 0, sizeof key);
-  key.vs = vs->k;
+  key.vs = vs ? vs->k : NULL;
   key.fs = fs ? fs->k : NULL;
-  key.tcs = sc[1] ? sc[1]->k : NULL;
-  key.tes = sc[2] ? sc[2]->k : NULL;
-  key.gs = sc[3] ? sc[3]->k : NULL;
+  key.tcs = tcs ? tcs->k : NULL;
+  key.tes = tes ? tes->k : NULL;
+  key.gs = sc[KOIV__S_GEOM] ? sc[KOIV__S_GEOM]->k : NULL;
+  key.ts = sc[KOIV__S_TASK] ? sc[KOIV__S_TASK]->k : NULL;
+  key.ms = ms ? ms->k : NULL;
+  koi__shader_call *ps = vs ? vs : ms; /* the stage with push constants, with the fragment shader */
   if (key.tcs) key.patch = cfg->patch_control_points ? cfg->patch_control_points : key.tcs->wg[0];
   key.samples = VK_SAMPLE_COUNT_1_BIT;
   VkExtent2D ext = cfg->extent;
@@ -14284,7 +14404,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   koiv__gpipe *p = koiv__gpipeline(c, &key, &r);
   if (!p || mode == 1) return r;
   unsigned char pc[256] = {0};
-  if ((r = koiv__push_args(c, vs->k, vs->ptrs, vs->args, pc)) != KOI_SUCCESS) return r;
+  if ((r = koiv__push_args(c, ps->k, ps->ptrs, ps->args, pc)) != KOI_SUCCESS) return r;
   if (fs && (r = koiv__push_args(c, fs->k, fs->ptrs, fs->args, pc)) != KOI_SUCCESS) return r;
   VkWriteDescriptorSet wr[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1)];
   VkDescriptorImageInfo ii[KOIV__NSTAGES * KOI__MAX_HANDLES];
@@ -14292,7 +14412,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   unsigned nw = 0, nii = 0;
   if (p->flags & KOI__PRINT) {
     if ((r = koiv__print_buffer(c)) != KOI_SUCCESS) return r;
-    memcpy(pc + vs->k->glsl->print_offset, &v->print.addr, 8);
+    memcpy(pc + ps->k->glsl->print_offset, &v->print.addr, 8);
     if (fs) memcpy(pc + fs->k->glsl->print_offset, &v->print.addr, 8);
     c->print_dirty = 1;
   }
@@ -14317,7 +14437,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   VkDeviceSize voff[16] = {0};
   uint32_t nvb = 0;
   unsigned np = 0;
-  for (unsigned i = 0; i < vs->k->nparams; ++i) {
+  for (unsigned i = 0; vs && i < vs->k->nparams; ++i) {
     const koi__param *q = &vs->k->params[i];
     if (q->kind == KOI__PARAM_BUFFER) ++np;
     if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
@@ -14332,6 +14452,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       if (q->offset + 1 > nvb) nvb = q->offset + 1;
     }
   }
+  if (ms && (cfg->indices || cfg->indirect))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw_mesh: mesh draws take no indices or indirect records");
   koiv__buf *ib = NULL;
   size_t ioff = 0;
   if (cfg->indices && !(ib = koiv__lookup(v, (void *)cfg->indices, &ioff)))
@@ -14414,16 +14536,20 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   v->f.vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, cfg->stencil_reference);
   v->f.vkCmdSetBlendConstants(cb, cfg->blend_constant);
   if (nw) v->vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, nw, wr);
-  unsigned psize = vs->k->glsl->push_size;
+  unsigned psize = ps->k->glsl->push_size;
   if (fs && fs->k->glsl->push_size > psize) psize = fs->k->glsl->push_size;
-  v->f.vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_VERTEX_BIT | (fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0), 0,
-                          (psize + 3) & ~3u, pc);
+  v->f.vkCmdPushConstants(cb, p->layout,
+                          (ms ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT) |
+                              (fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0),
+                          0, (psize + 3) & ~3u, pc);
   for (uint32_t i = 0; i < nvb; ++i)
     if (vbuf[i]) v->f.vkCmdBindVertexBuffers(cb, i, 1, &vbuf[i], &voff[i]);
   uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
   uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
   if (ib) v->f.vkCmdBindIndexBuffer(cb, ib->buf, ioff, cfg->index_type);
-  if (indb && ib)
+  if (ms)
+    v->vkCmdDrawMeshTasksEXT(cb, koiv__tls_mesh.groups.x, koiv__tls_mesh.groups.y, koiv__tls_mesh.groups.z);
+  else if (indb && ib)
     v->f.vkCmdDrawIndexedIndirect(cb, indb->buf, indoff, nd, sizeof(VkDrawIndexedIndirectCommand));
   else if (indb)
     v->f.vkCmdDrawIndirect(cb, indb->buf, indoff, nd, sizeof(VkDrawIndirectCommand));

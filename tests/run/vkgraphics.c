@@ -202,6 +202,42 @@ __koiv_tess_eval__ koiv_tess_layout(triangles, equal_spacing, ccw) VgVaryings vk
 __koiv_fragment__ koi_f32_4 vkfs_uv(VgVaryings in) {
   return koi_f32_4_make(in.uv.x * 0.5f, in.uv.y * 0.5f, 0.0f, 1.0f);
 }
+/* Mesh shading: each mesh workgroup writes a quad (4 vertices, 2
+ * triangles), one vertex per invocation, colored from a buffer; with task
+ * shaders, each task workgroup fills a payload for one mesh workgroup. */
+typedef struct {
+  koi_f32_4 pos __position__;
+  koi_f32_4 color;
+} VgMesh;
+typedef struct {
+  koi_f32_4 color;
+  float x0;
+} VgPayload;
+__koiv_mesh__ koi_workgroup_size(4, 1, 1) koiv_mesh_output(4, 2) void vkms_quad(VgMesh *verts, koi_u32_3 *tris,
+                                                                               const koi_f32_4 *colors) {
+  unsigned i = koi_local_index, g = koi_workgroup_id.x;
+  koiv_set_mesh_outputs(4u, 2u);
+  float x0 = g == 0u ? -1.0f : 0.0f;
+  verts[i].pos = koi_f32_4_make(x0 + (float)(i & 1u), (i & 2u) ? 0.0f : 1.0f, 0.0f, 1.0f);
+  verts[i].color = colors[g];
+  if (i < 2u) tris[i] = i == 0u ? koi_u32_3_make(0u, 1u, 2u) : koi_u32_3_make(2u, 1u, 3u);
+}
+__koiv_task__ koi_workgroup_size(1, 1, 1) void vkts(VgPayload *pl, float shade) {
+  unsigned g = koi_workgroup_id.x;
+  pl->color = koi_f32_4_make(g == 0u ? shade : 0.0f, g == 1u ? shade : 0.0f, 0.0f, 1.0f);
+  pl->x0 = g == 0u ? -1.0f : 0.0f;
+  koiv_emit_mesh_tasks(1u, 1u, 1u);
+}
+__koiv_mesh__ koi_workgroup_size(4, 1, 1) koiv_mesh_output(4, 2) void vkms_payload(__koiv_payload__ const VgPayload *pl,
+                                                                                  VgMesh *verts, koi_u32_3 *tris) {
+  unsigned i = koi_local_index;
+  koiv_set_mesh_outputs(4u, 2u);
+  verts[i].pos = koi_f32_4_make(pl->x0 + (float)(i & 1u), (i & 2u) ? -1.0f : 0.0f, 0.0f, 1.0f);
+  verts[i].color = pl->color;
+  if (i < 2u) tris[i] = i == 0u ? koi_u32_3_make(0u, 1u, 2u) : koi_u32_3_make(2u, 1u, 3u);
+}
+__koiv_fragment__ koi_f32_4 vkfs_mesh(VgMesh in) { return in.color; }
+
 /* A geometry shader passing triangles through, after tessellation. */
 __koiv_geometry__ koiv_geometry_output(triangle_strip, 3) void vkgs_pass(const VgVaryings in[3]) {
   for (int i = 0; i < 3; ++i) koiv_emit_vertex(in[i]);
@@ -779,6 +815,40 @@ void test_vkgraphics_tessellation(void) {
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 3, 3, 255, 255, 0, 255);
   VPX(img, 12, 12, 255, 255, 0, 255);
+  koiv_texture_destroy(&rt);
+#endif
+}
+
+/* Mesh shading: two mesh workgroups draw the top half; two task workgroups,
+ * each launching one mesh workgroup with its payload, the bottom half. */
+void test_vkgraphics_mesh(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  vclear(&rt, 0, 0, 0, 1);
+  koi_f32_4 colors[2] = {{1, 0, 1, 1}, {0, 1, 1, 1}};
+  koi_dptr(koi_f32_4) dc;
+  OK(koi_malloc(&dc, sizeof colors));
+  OK(koi_memcpy(dc, colors, sizeof colors));
+  koi_result r = koiv_draw_mesh(vkms_quad, VgMesh, vkfs_mesh, ((koi_dim3){2, 1, 1}),
+                                koiv_draw_config(.color = {{rt.view}}), (dc), ());
+  if (r == KOI_ERROR_UNSUPPORTED) {
+    koi_get_last_error();
+    OK(koi_free(dc));
+    koiv_texture_destroy(&rt);
+    TEST_IGNORE_MESSAGE("no mesh shaders");
+  }
+  OK(r);
+  OK(koiv_draw_mesh_tasks(vkts, vkms_payload, VgMesh, vkfs_mesh, ((koi_dim3){2, 1, 1}),
+                          koiv_draw_config(.color = {{rt.view, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD}}), (0.5f), (),
+                          ()));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 4, 4, 255, 0, 255, 255);
+  VPX(img, 12, 4, 0, 255, 255, 255);
+  VPX(img, 4, 12, 128, 0, 0, 255);
+  VPX(img, 12, 12, 0, 128, 0, 255);
+  OK(koi_free(dc));
   koiv_texture_destroy(&rt);
 #endif
 }
