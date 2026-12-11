@@ -23,7 +23,7 @@
 - [Platforms and testing](#platforms-and-testing)
 - [Risks](#risks)
 - [Investigations](#investigations)
-- [Open questions](#open-questions)
+- [Decisions](#decisions)
 
 ## Evidence
 
@@ -122,11 +122,11 @@ Suggestion: (a). Public handles in the C API would be `void *` (or opaque typede
 
 Backend-specific, as for Vulkan ([R23](r23-vulkan.md#host-api)) (User):
 
-| Today (WebGPU) | Metal equivalent (sketch) |
+| Today (WebGPU; becoming `koiw_*`) | Metal equivalent (sketch) |
 |---|---|
-| `koi_context_create(WGPUDevice)` | `koi_mtl_context_create(id<MTLDevice>, id<MTLCommandQueue>)` |
-| `koi_get_buffer` | `koi_mtl_get_buffer(ptr, &id<MTLBuffer>, &offset)` |
-| `koi_set_command_encoder` | `koi_mtl_set_command_buffer(id<MTLCommandBuffer>)` |
+| `koi_context_create(WGPUDevice)` | `koim_context_create(id<MTLDevice>, id<MTLCommandQueue>)` |
+| `koi_get_buffer` | `koim_get_buffer(ptr, &id<MTLBuffer>, &offset)` |
+| `koi_set_command_encoder` | `koim_set_command_buffer(id<MTLCommandBuffer>)` |
 | Texture and sampler parameters | `id<MTLTexture>`, `id<MTLSamplerState>` |
 | `koi_draw_config` | A Metal draw config: `MTLRenderPassDescriptor`-like targets, pipeline state |
 
@@ -156,12 +156,14 @@ Backend-specific, as for Vulkan ([R23](r23-vulkan.md#host-api)) (User):
 | I24.4 | Launch overhead on Metal against Dawn's Metal backend |
 | I24.5 | Metal 4's command model and shader tensors: worth targeting directly? |
 
-## Open questions
+## Decisions
 
-| ID | Question | Suggested answer |
+Answered by the user on 2026-12-10.
+
+| ID | Question | Decision |
 |---|---|---|
-| R24-Q1 | Metal part of the runtime in Objective-C, plain C through `objc_msgSend`, or metal-cpp? | Objective-C, compiled by `koicc` on Apple |
-| R24-Q2 | Shared (zero-copy) memory as the default on Metal? | Yes; Koi supports only Apple silicon |
-| R24-Q3 | Which Metal features in the first Metal milestone? | Pointers, 64-bit integers, byte stores, subgroups, unified memory; then mesh shaders, SIMD-group matrices, tile memory; ray tracing later |
-| R24-Q4 | Add a macOS CI runner on the MacBook before this milestone? | Yes |
-| R24-Q5 | Target Metal 3 or Metal 4? | Metal 3 (MSL 3.0) for the base, Metal 4 features as extras |
+| R24-Q1 | Language for the runtime's Metal part | Objective-C, compiled by `koicc` on Apple (Claude → User) |
+| R24-Q2 | Shared memory as the default? | Yes (Claude → User) |
+| R24-Q3 | Feature order | First pointers, 64-bit integers, byte stores, subgroups and unified memory; then mesh shaders, SIMD-group matrices and tile memory; ray tracing later (Claude → User) |
+| R24-Q4 | macOS CI runner on the MacBook? | Yes, but it runs only for PRs labeled `metal` (User) |
+| R24-Q5 | Metal 3 or Metal 4? | Metal 3 (MSL 3.0) as the base, with Metal 4 features as extras (Claude → User) |

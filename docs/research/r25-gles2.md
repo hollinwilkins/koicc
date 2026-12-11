@@ -26,6 +26,7 @@
 - [Platforms and testing](#platforms-and-testing)
 - [Risks](#risks)
 - [Investigations](#investigations)
+- [Decisions](#decisions)
 - [Open questions](#open-questions)
 
 ## Evidence
@@ -88,7 +89,7 @@ The user's model is graphics on the GPU with compute on the CPU (User). Two ways
 
 | Option | How | Trade-off |
 |---|---|---|
-| (a) One combined context | `koi_init_gles2` creates one context: `koi_launch` runs kernels on the CPU runtime, `koi_draw` uses GLES. Device memory is host memory. | One context to manage; a kernel's output can be drawn directly |
+| (a) One combined context | `koiges20_init` creates one context: `koi_launch` runs kernels on the CPU runtime, `koi_draw` uses GLES. Device memory is host memory. | One context to manage; a kernel's output can be drawn directly |
 | (b) Two contexts | A CPU context (M11) for compute plus a GLES 2.0 context for graphics, with copies between them, as M11 already allows for a CPU context and a GPU context | No new kind of context; the program copies data between them by hand |
 
 Suggestion: (a). The point of the backend is convenience, and (a) lets a CPU kernel write vertex data that the next draw uses without the program thinking about which context owns it.
@@ -122,7 +123,7 @@ This is the main design question (R25-Q2). GLSL ES 1.00 can't express much of wh
 
 | Option | Behavior |
 |---|---|
-| (a) Strict | The device pass translates what GLSL ES 1.00 can do. Anything else (bitwise operators, unsigned integers, `while` loops, dynamic indexing, writable pointers) makes the shader unavailable on GLES 2.0, with the reason given at the draw ([R23-Q1](r23-vulkan.md#open-questions)). |
+| (a) Strict | The device pass translates what GLSL ES 1.00 can do. Anything else (bitwise operators, unsigned integers, `while` loops, dynamic indexing, writable pointers) makes the shader unavailable on GLES 2.0, with the reason given at the draw ([R23-Q1](r23-vulkan.md#decisions)). |
 | (b) Emulate | Translate more: unsigned integers and bitwise operators as float arithmetic, `while` loops as `for` loops with a large constant bound and a `break`, dynamic indexing as data textures. Slower and with sharper edge cases. |
 | (c) Strict, desktop-relaxed | Strict where the device enforces it (WebGL 1), and use the relaxations desktop drivers allow |
 
@@ -164,12 +165,19 @@ Headers come from Khronos's registries, as for Vulkan.
 | I25.3 | Cost of re-uploading dirty allocations per draw for typical sizes |
 | I25.4 | Which Koi graphics tests could pass under the strict shader option |
 
+## Decisions
+
+Answered by the user on 2026-12-10.
+
+| ID | Question | Decision |
+|---|---|---|
+| R25-Q1 | Context model | One combined context: the "OpenGL ES 2.0" context is the CPU runtime for compute plus OpenGL ES 2.0 for graphics (User) |
+| R25-Q2 | Shader scope | Strict GLSL ES 1.00 translation; shaders that need more fail with the reason (Claude → User) |
+| R25-Q4 | Drawing into the window's framebuffer | In scope (Claude → User) |
+| R25-Q5 | Platforms | All of them: Linux (system EGL), the web (WebGL 1), and macOS with ANGLE shipped by Koi (User) |
+
 ## Open questions
 
 | ID | Question | Suggested answer |
 |---|---|---|
-| R25-Q1 | One combined context (CPU compute + GLES draws), or a CPU context plus a GLES context? | One combined context |
-| R25-Q2 | Shaders: strict GLSL ES 1.00 translation, emulation, or strict with desktop relaxations? | Strict |
-| R25-Q3 | Indexed read-only pointers in shaders: uniform arrays, float data textures, or an error? | Uniform arrays when they fit, otherwise an error; data textures later |
-| R25-Q4 | Is drawing into the current EGL surface (the window) in scope? | Yes |
-| R25-Q5 | Ship ANGLE for macOS, or support GLES 2.0 on Linux and the web only at first? | Linux and the web first; macOS once I25.2 is answered |
+| R25-Q3 | A shader pointer parameter that is indexed, such as `const Light *lights` read as `lights[i]`, has nowhere to live in GLES 2.0, which has no storage buffers. Should it become a uniform array (limited to about 16 to 128 four-float rows, and indexable only by loop counters in fragment shaders), a float texture that the shader reads with `texture2D`, or a compile error? | Uniform arrays when they fit, otherwise a compile error; float textures later |

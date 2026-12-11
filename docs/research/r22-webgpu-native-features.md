@@ -24,7 +24,7 @@ All of these appear only with Dawn's `allow_unsafe_apis` toggle, apart from plai
 - [Fallback summary](#fallback-summary)
 - [Risks](#risks)
 - [Investigations](#investigations)
-- [Open questions](#open-questions)
+- [Decisions](#decisions)
 
 ## Evidence
 
@@ -200,13 +200,15 @@ The one thing the copy path can't emulate is a promise that host code may derefe
 | I22.4 | Whether the Tier 1 map and unmap around every read back costs more than it saves for small reads |
 | I22.5 | Subgroups in Chrome and Firefox through emdawnwebgpu |
 
-## Open questions
+## Decisions
 
-| ID | Question | Suggested answer |
+Answered by the user on 2026-12-10, from the suggestions in the first draft of this document.
+
+| ID | Question | Decision |
 |---|---|---|
-| R22-Q1 | A general feature query, `koi_device_has(feature)`, covering f16, subgroups and subgroup matrices? | Yes |
-| R22-Q2 | Host access: the acquire and release pair, with read and write flags, in place of a single call? | Yes; without release, writes are silently lost on the copy path |
-| R22-Q3 | Wrapped host memory on discrete GPUs: never, or on request through an allocation flag? | On request only |
-| R22-Q4 | Subgroup matrices in this milestone, or later? | Later; the feature is experimental and shapes differ per GPU |
-| R22-Q5 | "Buffer too small": reuse `KOI_ERROR_INVALID_VALUE`, or add `KOI_ERROR_BUFFER_TOO_SMALL`? | Add the new code |
-| R22-Q6 | Is turning on `allow_unsafe_apis` by default acceptable? | Yes, since Dawn is pinned |
+| R22-Q1 | A general feature query covering f16, subgroups and subgroup matrices? | Yes: `koi_device_has(feature)` (Claude → User) |
+| R22-Q2 | Host access as an acquire and release pair with read and write flags? | Yes (Claude → User) |
+| R22-Q3 | Wrapped host memory on discrete GPUs? | Only on request, through an allocation flag (Claude → User) |
+| R22-Q4 | Subgroup matrices in this milestone? | No, later (User) |
+| R22-Q5 | Error for a buffer that's too small? | A new code, `KOI_ERROR_BUFFER_TOO_SMALL` (User) |
+| R22-Q6 | `allow_unsafe_apis` on by default? | Yes (Claude → User) |

@@ -14,6 +14,7 @@
 - [Specializing host code](#specializing-host-code)
 - [Specializing device code](#specializing-device-code)
 - [Differences the unified API must absorb](#differences-the-unified-api-must-absorb)
+- [Decisions](#decisions)
 - [Open questions](#open-questions)
 
 ## What is backend-specific today
@@ -30,9 +31,16 @@
 
 So the backend-specific milestones mostly duplicate the graphics and texture surface per backend. Kernels and memory need no new API.
 
-**Naming (needed early).** Vulkan and Metal will add `koi_vk_*` and `koi_mtl_*` functions. The existing WebGPU functions could:
-- (a) keep their names until the unified API exists, then become the unified names, with WebGPU-specific parts moving to `koi_wgpu_*`; or
-- (b) be renamed to `koi_wgpu_*` now, so every backend looks alike, and the plain names are kept free for the unified API.
+**Naming (decided).** Backend-specific API gets one prefix per backend (User):
+
+| Backend | Prefix |
+|---|---|
+| WebGPU | `koiw_` |
+| Vulkan | `koiv_` |
+| Metal | `koim_` |
+| OpenGL ES 2.0 | `koiges20_` (spelling to confirm) |
+
+Today's WebGPU-specific names (`koi_context_create(WGPUDevice)`, `koi_get_buffer`, `koi_draw_config`, `koi_texture`, and so on) are renamed to `koiw_*`. The backend-neutral API keeps `koi_*`, and the unified API will use `koi_*` too. Which milestone does the rename is open (R26-Q4).
 
 ## Shape of a unified API
 
@@ -65,6 +73,8 @@ Kernels need a way to use a backend's own built-ins (SIMD-group matrices on Meta
 
 Options (a) and (c) work together, and (c) needs nothing new.
 
+**Decided:** option (a). The device pass compiles for the backends the program selects, and code uses `#ifdef` to differ per backend (User, [R23-Q1](r23-vulkan.md#decisions)).
+
 ## Differences the unified API must absorb
 
 Examples already measured:
@@ -76,10 +86,18 @@ Examples already measured:
 
 These suggest the unified API is mostly queries plus a common core, rather than emulating every feature everywhere.
 
+## Decisions
+
+Answered by the user on 2026-12-10.
+
+| ID | Question | Decision |
+|---|---|---|
+| R26-Q1 | Naming of backend-specific API | `koiw_`, `koiv_`, `koim_`, `koiges20_` per backend; today's WebGPU-specific names become `koiw_*` (User) |
+| R26-Q2 | Specializing device code | Per-backend preprocessor macros, for the backends selected at compile time (User) |
+| R26-Q3 | Unified API vocabulary | Koi's own descriptors, not `webgpu.h` types (User) |
+
 ## Open questions
 
 | ID | Question | Suggested answer |
 |---|---|---|
-| R26-Q1 | Needed early: keep today's WebGPU names until the unified API, or rename them to `koi_wgpu_*` now? | Keep them; the unified API takes over the plain names later |
-| R26-Q2 | Needed early: how device code specializes per backend: per-backend preprocessor, a backend constant, or host selection only? | Host selection now; per-backend preprocessor macros when the first backend-only built-in lands |
-| R26-Q3 | Unified API vocabulary: Koi's own descriptors or WebGPU's `webgpu.h` types? | Decide in this milestone |
+| R26-Q4 | Which milestone renames today's WebGPU-specific API to `koiw_*`? | M22, before any other backend adds its own prefix |

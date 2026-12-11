@@ -26,7 +26,7 @@
 - [Work this needs](#work-this-needs)
 - [Risks](#risks)
 - [Investigations](#investigations)
-- [Open questions](#open-questions)
+- [Decisions](#decisions)
 
 ## Evidence
 
@@ -150,12 +150,12 @@ Exposing all of this is a lot of language and API surface. The milestone should 
 
 The user wants backend-specific APIs first, as Koi exposes WebGPU today, and a unified API later as its own milestone (User; [R26](r26-unified-api.md)). For Vulkan that means native handles in the API:
 
-| Today (WebGPU) | Vulkan equivalent (sketch) |
+| Today (WebGPU; becoming `koiw_*`) | Vulkan equivalent (sketch) |
 |---|---|
-| `koi_context_create(WGPUDevice)` | `koi_vk_context_create(VkInstance, VkPhysicalDevice, VkDevice, queue family, queue)` |
-| `koi_context_get_device` | `koi_vk_context_get(...)` returning those handles |
-| `koi_get_buffer(ptr, &buffer, &offset)` | `koi_vk_get_buffer(ptr, &VkBuffer, &offset)` |
-| `koi_set_command_encoder(WGPUCommandEncoder)` | `koi_vk_set_command_buffer(VkCommandBuffer)` |
+| `koi_context_create(WGPUDevice)` | `koiv_context_create(VkInstance, VkPhysicalDevice, VkDevice, queue family, queue)` |
+| `koi_context_get_device` | `koiv_context_get(...)` returning those handles |
+| `koi_get_buffer(ptr, &buffer, &offset)` | `koiv_get_buffer(ptr, &VkBuffer, &offset)` |
+| `koi_set_command_encoder(WGPUCommandEncoder)` | `koiv_set_command_buffer(VkCommandBuffer)` |
 | `WGPUTextureView`, `WGPUSampler` kernel parameters | `VkImageView`, `VkSampler` parameters |
 | `koi_draw_config` with WebGPU state structs | A Vulkan draw config with Vulkan state |
 
@@ -209,12 +209,14 @@ Code also needs a way to use backend-only features and provide a fallback elsewh
 | I23.5 | Memory orders other than relaxed under the Vulkan memory model, for C11 atomics |
 | I23.6 | Linking `libvulkan` against loading it at run time |
 
-## Open questions
+## Decisions
 
-| ID | Question | Suggested answer |
+Answered by the user on 2026-12-10.
+
+| ID | Question | Decision |
 |---|---|---|
-| R23-Q1 | Kernels that only some backends can run: per-backend availability with a runtime error, a target list with compile errors, or both? | Both: a target list (default: every backend) is checked at compile time; the rest fail at launch |
-| R23-Q2 | GLSL compiled at run time (glslang in the program) or at link time by `koicc`? | At run time first, with a pipeline cache |
-| R23-Q3 | Which Vulkan features go in the first Vulkan milestone? | Pointers, 64-bit types, byte stores, atomics, subgroups; then mesh/geometry shaders and cooperative matrices; ray queries later |
-| R23-Q4 | Vulkan before Metal? | Yes: lavapipe gives CI coverage for the emitter split |
-| R23-Q5 | Support MoltenVK on macOS? | No; macOS uses Metal |
+| R23-Q1 | Kernels that only some backends can run | The device pass is told which backends to compile for, and code is compiled for each of them. Code that a selected backend can't run is a compile error, and the program uses `#ifdef` with per-backend macros to write it differently for each backend (User). This is option (b) of [Kernels that only some backends can run](#kernels-that-only-some-backends-can-run), plus the per-backend preprocessor from [R26](r26-unified-api.md#specializing-device-code). Launching on a backend the program wasn't compiled for fails at run time (Claude, tentative). |
+| R23-Q2 | When GLSL is compiled | At run time, with glslang in the program (User) |
+| R23-Q3 | Feature order | First pointers, 64-bit types, byte stores, atomics and subgroups; then mesh and geometry shaders and cooperative matrices; ray queries later (Claude → User) |
+| R23-Q4 | Vulkan before Metal? | Yes (Claude → User) |
+| R23-Q5 | MoltenVK on macOS? | No (User) |
