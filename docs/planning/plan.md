@@ -758,6 +758,13 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 
 **Scope**
 
+- **Four backend APIs, each raw and high-level** (User, decided during M23): WebGPU (`koiw_`), Vulkan (`koiv_`), Metal (`koim_`) and OpenGL ES 2.0 (`koigles20_`). Each has a raw layer that takes native objects (`VkImageView` and `VkSampler` parameters, raw image views as draw targets, the program's own command buffer and render pass) and a high-level layer built on it (Koi-managed memory, textures, samplers, launches, draws and readback). The generic API is built over the four in M26.
+  - **Namespaced keywords** (User): `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`, `__koiw_device__`, the same with `__koiv_` and `__koim_`, and `__koigles20_vertex__`, `__koigles20_fragment__` and `__koigles20_device__` (no compute on GLES 2.0). Namespaced code is compiled for its backend only, whatever `--koi-backends` says, and its errors are errors. A function may carry several backends' keywords (User) and is then compiled for those the target has; code for none of the target's backends is an error (Claude). Namespaced code has no CPU version, and calling another backend's device function is a compile error (Claude).
+  - **Resource types per backend** (User): `koiw_texture2d` (a `WGPUTextureView`), `koiv_texture2d` (a `VkImageView`), `koiv_sampler` (a `VkSampler`), and so on, with the `koi_texture_type` family of attributes for the rest. The texture intrinsics keep their `koi_` names and take every backend's handles (User); the device pass rejects another backend's types in namespaced code (Claude).
+  - **Per-backend calls** (User): `koiw_launch`, `koiv_launch`, `koiw_malloc`, `koiv_memcpy` and the rest on the one `koi_context` type. They check that the context and the kernel are the backend's (`KOI_ERROR_INVALID_VALUE`, `KOI_ERROR_UNSUPPORTED`).
+  - **Inline native source** (User): `koiw_wgsl` for WebGPU, `koiv_glsl` for Vulkan and `koim_msl` for Metal.
+  - **The generic API meanwhile** (User): `__compute__`, `__vertex__`, `__fragment__`, `__device__`, `koi_launch`, `koi_malloc` and the `koi_texture2d` types keep working unchanged as the seed of the generic API, with no new features until M26. `--koi-backends` selects only the backends generic code is compiled for, and the leniency of default backends applies to generic code only (User).
+  - **Order** (User): the namespaced keywords, resource types and the `koiw_` split first, then Vulkan's two layers.
 - **Choosing backends at compile time** (User): the device pass is told which backends to compile for, and compiles device code once per backend. Code that a selected backend can't run is a compile error, as on WebGPU today. Code that must differ per backend uses `#ifdef` with one macro per backend, such as `__KOI_BACKEND_WEBGPU__` and `__KOI_BACKEND_VULKAN__` (User). Details (Claude, tentative):
   - `koicc --koi-backends=webgpu,vulkan,cpu`; the default is every backend the platform supports (Claude → User): WebGPU, Vulkan, OpenGL ES 2.0 and CPU on Linux; WebGPU, Metal, OpenGL ES 2.0 and CPU on macOS; WebGPU, OpenGL ES 2.0 and CPU on the web. Backends arrive with their milestones.
   - The CPU runtime runs kernels compiled by the host pass, which also compiles host code, so how `__KOI_BACKEND_CPU__` is defined there needs care (I23.7).
@@ -778,13 +785,17 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
   1. pointers, 64-bit types, byte and 16-bit stores, atomics, subgroups;
   2. mesh, task, geometry and tessellation shaders, and cooperative matrices (as backend-specific built-ins, with shapes from a query);
   3. ray queries: after the release.
-- **Vulkan API** (User: backend-specific, prefix `koiv_`), mirroring `koiw_`: `koiv_init`, `koiv_context_create(VkInstance, VkPhysicalDevice, VkDevice, queue family, queue)`, `koiv_get_buffer` (`VkBuffer` and offset), `koiv_set_command_buffer`, `VkImageView` and `VkSampler` kernel and shader parameters, `koiv_draw` with a `koiv_draw_config` of Vulkan state, and `koiv_texture`. `koi_init_default` picks the backend from `KOI_BACKEND` (Claude, tentative).
-- **Graphics:** `__vertex__` and `__fragment__` shaders as GLSL; render passes with dynamic rendering, so Vulkan 1.3 is required (Claude). Presenting stays the program's job.
+- **Vulkan API** (User: backend-specific, prefix `koiv_`), mirroring `koiw_`:
+  - raw: `koiv_init`, `koiv_context_create(VkInstance, VkPhysicalDevice, VkDevice, queue family, queue)`, `koiv_get_buffer` (`VkBuffer` and offset), `koiv_set_command_buffer`, `koiv_set_rendering` (the program's own dynamic rendering, as `koiw_set_render_pass`), `koiv_texture2d` and `koiv_sampler` parameters (`VkImageView`, `VkSampler`), and `koiv_draw` with a `koiv_draw_config` of Vulkan state whose targets are `koiv_color_attachment`s (view, format, sample count, layout, load and store ops, clear value, resolve view, blend; Vulkan's zero values mean load, store, no clear) and a depth attachment. Raw views need their format, and the config an extent;
+  - high-level: `koiv_texture` (image, view, format, size; create, read, write, clear) and `koiv_sampler`. A Koi texture's view as a draw target fills in its format, size and sample count. `koiv_texture_handle` and `koiv_sampler_handle` give the handles for generic `koi_texture2d` and `koi_sampler` parameters until M26.
+  - Images Koi creates stay in `VK_IMAGE_LAYOUT_GENERAL`; attachments take a `.layout` (default `GENERAL`), raw parameters bind as `GENERAL`, and the program transitions its own images (User).
+  - `koi_init_default` picks the backend from `KOI_BACKEND` (Claude, tentative).
+- **Graphics:** `__koiv_vertex__` and `__koiv_fragment__` shaders (and generic ones) as GLSL; render passes with dynamic rendering, so Vulkan 1.3 is required (Claude). Presenting stays the program's job.
 - **Platforms** (User): Linux. No MoltenVK on macOS.
 - **Dependencies** (Claude): Vulkan headers and glslang in `tools/fetch-deps.sh`; programs load `libvulkan.so.1` at run time (I23.6).
 - **Tests:** the runtime and graphics suites on Vulkan, on the RTX 2080 and on lavapipe in CI; diagnostic tests for code a selected backend can't run, and for `#ifdef` per backend; pointer tests for what Vulkan allows (stored pointers, NULL checks, byte stores, `long`, `double`); feature-set 2 tests on both devices.
 
-**Done when:** the runtime and graphics suites pass on Vulkan on both Linux devices; a program compiled for WebGPU and Vulkan runs on either; a host-built linked list is walked by a Vulkan kernel without arena declarations; and the emitter produces WGSL unchanged (the existing tests pass).
+**Done when:** the runtime and graphics suites pass on Vulkan on both Linux devices; `koiw_` and `koiv_` each have their raw and high-level layers, with namespaced code compiled per backend; a program compiled for WebGPU and Vulkan runs on either; a host-built linked list is walked by a Vulkan kernel without arena declarations; and the emitter produces WGSL unchanged (the existing tests pass).
 
 **Depends on:** M22.
 
@@ -816,8 +827,10 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
   2. mesh and object shaders, SIMD-group matrices, tile memory (imageblocks, tile shaders and framebuffer reads on Apple GPUs);
   3. ray tracing: after the release.
 - **The runtime's Metal part is Objective-C** (Claude → User), compiled by `koicc` on Apple. Public handles in the C API are opaque pointers holding the Objective-C objects.
-- **Metal API** (User: prefix `koim_`): `koim_init`, `koim_context_create(id<MTLDevice>, id<MTLCommandQueue>)`, `koim_get_buffer`, `koim_set_command_buffer`, `id<MTLTexture>` and `id<MTLSamplerState>` parameters, `koim_draw` with a `koim_draw_config`, and `koim_texture`.
-- **Graphics:** `vertex` and `fragment` functions in MSL, with Koi's implicit passes as render command encoders. Presenting (`CAMetalLayer`) stays the program's job.
+- **Metal API** (User: prefix `koim_`, raw and high-level as for every backend, from M23):
+  - raw: `koim_init`, `koim_context_create(id<MTLDevice>, id<MTLCommandQueue>)`, `koim_get_buffer`, `koim_set_command_buffer`, the program's own render command encoder (as `koiw_set_render_pass`), `koim_texture2d` and `koim_sampler` parameters (`id<MTLTexture>`, `id<MTLSamplerState>`), `koim_draw` with a `koim_draw_config` of Metal state, and `koim_msl` for inline MSL;
+  - high-level: `koim_texture` and `koim_sampler`, `koim_launch`, `koim_malloc` and the other per-backend calls.
+- **Graphics:** `__koim_vertex__` and `__koim_fragment__` functions (and generic ones) in MSL, with Koi's implicit passes as render command encoders. Presenting (`CAMetalLayer`) stays the program's job.
 - **A macOS CI runner on the MacBook** (User), which runs only for PRs labeled `metal` (User). The Linux runner stays the default.
 - **Tests:** the runtime and graphics suites on Metal, on the runner; a program compiled for WebGPU and Metal running on either on the Mac; feature-set 2 tests.
 
@@ -850,7 +863,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
   - pointers that are indexed (`lights[i]`) become float data textures that the shader reads with `texture2D` (User); this needs `OES_texture_float`;
   - textures and samplers become `sampler2D` and `samplerCube`, with sampler state set on the texture.
 - **Targets** (Claude → User: the window is in scope): the current EGL surface's framebuffer, and textures through framebuffer objects (several targets with `EXT_draw_buffers`).
-- **API** (User: prefix `koigles20_`): `koigles20_init`, `koigles20_draw`, `koigles20_draw_config`, `koigles20_texture` (holding a `GLuint`).
+- **API** (User: prefix `koigles20_`, raw and high-level as for every backend, from M23): raw: `koigles20_init`, textures as `GLuint` names (`koigles20_texture2d` parameters), the program's current framebuffer as a target, and `koigles20_draw` with a `koigles20_draw_config`; high-level: `koigles20_texture` and the memory calls. Shaders are `__koigles20_vertex__` and `__koigles20_fragment__` (and generic ones); there is no `__koigles20_compute__`, so kernels on a GLES 2.0 context are generic ones run by the CPU runtime.
 - **Platforms** (User: all of them):
   - Linux: the system's EGL and GLES (Mesa, NVIDIA);
   - the web: WebGL 1 through Emscripten;
@@ -876,10 +889,16 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 **Goal:** one API over the backends, close to WebGPU, that still lets programs specialize per backend (User). Research: [R26](../research/r26-unified-api.md).
 
 Not planned in detail yet. Decided so far:
-- **Koi's own descriptors and enums**, not `webgpu.h` types (User).
-- The unified API uses `koi_` names; the backend APIs keep `koiw_`, `koiv_`, `koim_` and `koigles20_` (User).
-- Device code specializes with the per-backend macros from M23 (User).
-- Escape hatches between unified objects and each backend's native handles, and queries for the backend, features and limits (Claude, tentative).
+- **Built over the four backend APIs** (User): the generic API is a layer over `koiw_`, `koiv_`, `koim_` and `koigles20_`, each complete with its raw and high-level layers first (M23–M25).
+- **Everything generic is `koi_`** (User): resource types for textures, samplers and formats; the keywords `__compute__`, `__vertex__`, `__fragment__` and `__device__`; memory and the other helpers; and a context that wraps any backend. The backend APIs keep `koiw_`, `koiv_`, `koim_` and `koigles20_`.
+- **Generic code compiles for several backends; one is chosen at run time** (User): the generic keywords and resource types let device code compile for every selected backend, and the generic context runs the kernels compiled for its backend.
+- **Generic textures and samplers are opaque Koi objects** (User), made by the generic API's own texture and sampler calls and convertible to native handles. The generic parameter types (`koi_texture2d`) become those handles instead of WebGPU typedefs; programs passing raw WebGPU views move to the `koiw_` types (from M23).
+- **Generic code is compiled for every backend in `--koi-backends`** (User; by default all of the target's): a default backend leaves out what it can't translate, with the reason at launch; a backend named explicitly makes it a compile error. Beyond the common subset, code specializes with the per-backend macros from M23 and namespaced device functions.
+- **One context type** (User): a generic context is its backend's context, so the backend APIs accept it when the backend matches (`koiv_draw` on a Vulkan-backed `koi_context`).
+- **Choosing the backend at run time** (User): `koi_init` takes an optional preference list, `KOI_BACKEND` overrides it, and backends the program wasn't compiled for are skipped. The default order is decided in M26.
+- **Koi's own descriptors and enums** (User), not `webgpu.h` types: `koi_format`, blend, compare and the rest, mapped to each backend. A format a backend lacks fails with `KOI_ERROR_UNSUPPORTED`, with a query to check first.
+- On OpenGL ES 2.0, a generic context is the CPU runtime for kernels plus GLES for graphics (from M25).
+- Queries for the backend, features and limits (Claude, tentative).
 
 **Depends on:** M25.
 

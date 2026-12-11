@@ -923,3 +923,22 @@ The full scope is in the [plan](plan.md#m23-vulkan-backend). M23 lands in two pu
 - The Vulkan runtime in `koi.h` (`KOI_VULKAN`): `koiv_init`, `koiv_context_create`, `koiv_get_buffer`, `koiv_context_get_device`, `KOI_BACKEND`, memory mapped on unified devices and staged otherwise, host address reservation, printf, arenas, events, async copies, the threads model, `KOI_DUMP_GLSL`, `KOI_VULKAN_VALIDATION`.
 - Tests: the runtime binary and the threads test on Vulkan on the RTX 2080 and lavapipe (`run;vulkan` labels; graphics and texture tests excluded); `tests/errors/vulkan.c` (strict Vulkan, through a `// koi-backends:` line the runner reads); `tests/run/backends.c` (`#ifdef` per backend, 64-bit types, a lenient kernel reported as unsupported, plain pointers in a host-built list). All 114 tests pass on Linux.
 - Investigations I23.1–I23.4, I23.6 and I23.7 in the [plan](plan.md#m23-vulkan-backend).
+
+## M23: Backend APIs and namespaced keywords
+
+The first Vulkan graphics PR (#42) put Koi objects behind the generic `koi_texture2d` and `koi_sampler` types on Vulkan. The user asked instead for four backend APIs (WebGPU, Vulkan, Metal, OpenGL ES 2.0), each a raw layer of native objects with a high-level layer on top, and namespaced keywords per backend, with the generic API built over the four in M26. #42 was closed; its texture, pipeline and draw code moves into the `koiv_` layers in the next PR. The [plan](plan.md#m23-vulkan-backend) records the design, and M26's decisions, as the user gave them.
+
+### Decisions
+
+- **Namespaced keywords are the generic ones plus a backend tag** (Claude): `__koiv_compute__` is `__attribute__((koi_compute, koi_backend("vulkan")))`, so the emitters' kind checks stay as they were, and one function can carry several tags.
+- **Namespaced device functions too** (Claude, beyond the keywords the user listed): `__koiw_device__`, `__koiv_device__` and so on. Without them, a shared helper using `double` for Vulkan code would still have to compile as WGSL. Calling another backend's device function, from namespaced or generic code, is a compile error that names the keyword.
+- **Code for several backends is compiled for those the target has** (Claude, refining the agreed rule that a missing backend is an error): `__koiw_compute__ __koiv_compute__` compiles on the web as WebGPU only; code naming none of the target's backends is an error. Metal and OpenGL ES 2.0 code says which milestone brings its backend.
+- **The device pass learns the target's other backends** through `-koi-backends`: koicc appends them as `name-` (generic code isn't compiled for them, namespaced code is), next to `name?` for lenient defaults.
+- **The per-backend calls share the generic implementation** for now (Claude): `koiw_malloc` checks the context's backend and calls `koi_malloc`'s code, and `koiw_launch` also checks the kernel's backend mask. They become the layers the generic API calls in M26. `koiw_init` makes a WebGPU context whatever `KOI_BACKEND` and `KOI_ADAPTER=host` say.
+- **`koiw_` resource types** are the `koi_` ones renamed (`koiw_texture2d`, `koiw_sampler`, …), since the generic types become opaque Koi handles in M26.
+
+### Built
+
+- `device/attrs.cpp` (`koi_backend`, `entryBackends`), per-function backend selection in the device pass (`device/emitter.cpp`, `device/glsl.cpp`), no CPU version for namespaced kernels (`device/stub.cpp`), koicc passing the target's other backends.
+- `koi.h`: the namespaced keywords, `koiw_` resource types, `koiw_init`, `koiw_launch`, `koiv_launch`, and `koiw_`/`koiv_` `malloc`, `free`, `memcpy`, `memcpy_async` and `memset`.
+- Tests: `tests/run/backendapis.c` (namespaced kernels and device functions, a kernel for both GPU backends, the per-backend calls' checks, a `koiw_texture2d` parameter) on WebGPU, Vulkan and CPU contexts, and in the WebAssembly builds without Vulkan; `tests/errors/backendapis.c` and `tests/errors/backendapis_vulkan.c`. All 116 tests pass on Linux.

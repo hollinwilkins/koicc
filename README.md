@@ -289,6 +289,30 @@ the web have `webgpu,cpu`). `KOI_BACKEND=vulkan`, `webgpu` or `cpu` picks
 the backend `koi_init_default` uses; `koiv_init` and `koiv_context_create`
 make Vulkan contexts directly.
 
+Each backend also has its own API: `koiw_` for WebGPU and `koiv_` for
+Vulkan (Metal's `koim_` and OpenGL ES 2.0's `koigles20_` follow), each a
+raw layer of native objects with a high-level layer over it. Code in a
+backend's namespace is compiled for that backend only, whatever
+`--koi-backends` says, and may use everything the backend has:
+
+```c
+__koiv_device__ static long long triple(long long x) { return x * 3; }  /* Vulkan only */
+__koiv_compute__ koi_workgroup_size(64, 1, 1) void wide(long long *p) { p[koi_global_id.x] = triple(p[koi_global_id.x]); }
+__koiw_compute__ koi_workgroup_size(1, 1, 1) void tex(koiw_texture2d t, float *o) { o[0] = koi_texture2d_load(t, koi_i32_2_make(0, 0), 0).x; }
+__koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p) { p[koi_global_id.x] = 1; }
+```
+
+The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
+and `__koiw_device__`, and the same with `__koiv_`. A function may carry
+several backends' keywords; it is compiled for those the target has.
+Namespaced code has no CPU version, and calling another backend's device
+function is a compile error. `koiw_launch`, `koiv_launch`, `koiw_malloc`,
+`koiv_memcpy` and the like are the generic calls for one backend: they
+check that the current context and the kernel are that backend's.
+`koiw_init` makes a WebGPU context whatever `KOI_BACKEND` says. The
+generic API (`__compute__`, `koi_launch`, `koi_texture2d`) keeps working
+and becomes a layer over the four backend APIs in M26.
+
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
 `__KOI_BACKEND_VULKAN__` or `__KOI_BACKEND_CPU__` (host code and CPU
 kernels). A backend named in `--koi-backends` must translate every kernel,

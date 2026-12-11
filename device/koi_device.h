@@ -31,7 +31,7 @@ namespace koi {
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
-    NStorageTextureType[], NSamplerType[];
+    NStorageTextureType[], NSamplerType[], NBackend[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment };
 Kind kindOf(const clang::FunctionDecl *FD);
@@ -83,7 +83,15 @@ struct KernelCode {
 };
 
 // Must match koi__backend in koi.h (internal section).
-enum : unsigned { BkWebgpu = 1, BkVulkan = 2, BkCpu = 4 };
+enum : unsigned { BkWebgpu = 1, BkVulkan = 2, BkCpu = 4, BkMetal = 8, BkGles20 = 16 };
+// The backends a namespaced function (__koiv_compute__, __koiw_device__, ...)
+// is for; 0 for a generic one (__compute__, __device__).
+unsigned entryBackends(const clang::FunctionDecl *FD);
+unsigned backendBit(llvm::StringRef Name);  // "webgpu" -> BkWebgpu; 0 if unknown
+const char *backendName(unsigned Bit);      // "Vulkan"
+const char *backendPrefix(unsigned Bit);    // "koiv"
+std::string backendList(unsigned Mask);     // "Vulkan and Metal"
+std::string crossBackendCall(const clang::FunctionDecl *FD, unsigned Bit);
 
 struct KernelInfo {
   std::string Name, Deps, Body, ArgsDecl, HandlesDecl, IoType;
@@ -98,6 +106,7 @@ struct KernelInfo {
   clang::SourceLocation Loc;
   const clang::FunctionDecl *FD = nullptr;
   unsigned Backends = 0; // BkWebgpu etc.: the backends this kernel was compiled for
+  unsigned Only = 0;     // namespaced (__koiv_compute__, ...): its backends; no CPU version
   bool HasWgsl = false, HasGlsl = false;
   KernelCode Glsl;
 };
@@ -137,7 +146,7 @@ struct TuOutput {
 };
 
 // Translates the translation unit to GLSL into T (glsl.cpp).
-void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict);
+void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);
 
