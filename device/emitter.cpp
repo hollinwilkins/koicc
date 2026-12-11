@@ -86,7 +86,8 @@ const char *stageName(unsigned S) {
 // WGPUTextureView or WGPUSampler parameter takes its type from an attribute
 // (koi_texture_type, koi_storage_texture_type, koi_sampler_type; see declHandle).
 // Dim is a WGPUTextureViewDimension.
-extern const char *const RawTexture = "WGPUTextureView", *const RawSampler = "WGPUSampler";
+extern const char *const RawTexture = "WGPUTextureView", *const RawSampler = "WGPUSampler",
+                        *const VkRawTexture = "VkImageView", *const VkRawSampler = "VkSampler";
 const std::map<std::string, HandleInfo> &handleMap() {
   static const std::map<std::string, HandleInfo> M = [] {
     std::map<std::string, HandleInfo> R;
@@ -122,10 +123,20 @@ const std::map<std::string, HandleInfo> &handleMap() {
     R["koi_sampler_nonfiltering"] = {PSampler, "sampler", 0, 0, PFNonFiltering};
     R[RawTexture] = {0, RawTexture, 0, 0, 0};             // needs koi_texture_type or koi_storage_texture_type
     R[RawSampler] = {PSampler, "sampler", 0, 0, 0};       // filtering unless koi_sampler_type says otherwise
+    R[RawTexture].Api = R[RawSampler].Api = BkWebgpu;
+    R[VkRawTexture] = {0, VkRawTexture, 0, 0, 0};         // likewise, on Vulkan
+    R[VkRawSampler] = {PSampler, "sampler", 0, 0, 0};
+    R[VkRawTexture].Api = R[VkRawSampler].Api = BkVulkan;
     // The WebGPU API's names for the same types (koiw_texture2d, koiw_sampler, ...).
+    // The backend APIs' names for the same types (koiw_texture2d, koiv_sampler, ...).
     std::vector<std::pair<std::string, HandleInfo>> W;
     for (auto &[N, H] : R)
-      if (StringRef(N).starts_with("koi_")) W.push_back({"koiw_" + N.substr(4), H});
+      if (StringRef(N).starts_with("koi_"))
+        for (unsigned Bk : {BkWebgpu, BkVulkan}) {
+          HandleInfo B = H;
+          B.Api = Bk;
+          W.push_back({std::string(backendPrefix(Bk)) + "_" + N.substr(4), B});
+        }
     for (auto &P : W) R.insert(P);
     R["koiw_texture"] = {0, "koiw_texture", 0, 0, 0};         // the high-level struct: pass its .view
     return R;
@@ -149,6 +160,8 @@ const HandleInfo *handleInfo(QualType T) {
       StringRef N = RT->getDecl()->getName();
       if (N == "WGPUTextureViewImpl") return &M.at(RawTexture);
       if (N == "WGPUSamplerImpl") return &M.at(RawSampler);
+      if (N == "VkImageView_T") return &M.at(VkRawTexture);
+      if (N == "VkSampler_T") return &M.at(VkRawSampler);
     }
   return nullptr;
 }
@@ -156,7 +169,9 @@ bool isHandleType(QualType T) { return handleInfo(T) != nullptr; }
 // T is a raw WGPUTextureView or WGPUSampler (not a koi.h shorthand).
 bool isRawHandle(QualType T) {
   const HandleInfo *H = handleInfo(T);
-  return H && (H == &handleMap().at(RawTexture) || H == &handleMap().at(RawSampler));
+  const auto &M = handleMap();
+  return H && (H == &M.at(RawTexture) || H == &M.at(RawSampler) || H == &M.at(VkRawTexture) ||
+               H == &M.at(VkRawSampler));
 }
 
 // Storage texel formats and their channel types.
@@ -278,15 +293,26 @@ const HandleInfo *declHandle(const ValueDecl *D) {
     for (const char *N : {NTextureType, NStorageTextureType, NSamplerType})
       if (std::string V; hasOwnAnnotation(D, N, &V)) Key += std::string(N) + ":" + V + ";";
     if (!Key.empty()) {
+      unsigned Api = handleInfo(D->getType())->Api;
+      Key += std::to_string(Api);
       auto It = Cache.find(Key);
       if (It != Cache.end()) return It->second.Kind ? &It->second : nullptr;
       HandleInfo H{0, ""};
       std::string Err;
       if (parseHandleAttr(D, H, Err) != 1) H = HandleInfo{0, ""};
+      H.Api = Api;
       return Cache.emplace(Key, H).first->second.Kind ? &Cache[Key] : nullptr;
     }
   }
   return handleInfo(D->getType());
+}
+std::string foreignHandle(const ValueDecl *D, unsigned Bit) {
+  const HandleInfo *H = handleInfo(D->getType());
+  if (!H || !H->Api || H->Api == Bit) return "";
+  std::string T = D->getType().getAsString();
+  if (auto *TT = D->getType()->getAs<TypedefType>()) T = TT->getDecl()->getName().str();
+  return "'" + T + "' is a " + backendName(H->Api) + " type; " + backendName(Bit) + " code can't use it (use the " +
+         std::string(backendPrefix(Bit)) + "_ or generic koi_ types)";
 }
 // The texel format of a storage texture parameter ("" if none).
 std::string handleFormat(const ValueDecl *D) {
@@ -512,7 +538,7 @@ public:
       Out.Note.push_back("C\t" + FN + "\t" + fnName(To) + "\t" + locStr(C.second) + "\t" + locStr(To->getLocation()));
     }
     for (auto &K : Out.Kernels)
-      if (K.Stage != StageCompute)
+      if (K.Stage != StageCompute && K.HasWgsl) // the varyings come from the WGSL entry
         Out.Note.push_back("S\t" + std::to_string(K.Stage) + "\t" + K.Name + "\t" + K.IoType + "\t" + K.IoSig + "\t" +
                            locStr(K.Loc));
     for (auto &D : Draws) Out.Note.push_back("W\t" + D[0] + "\t" + D[1] + "\t" + D[2]);
@@ -2529,6 +2555,10 @@ public:
       err(L, "koiw_wgsl is a statement");
       return "0i";
     }
+    if (FD->getName() == "__koi_glsl") {
+      err(L, "koiv_glsl is Vulkan-only: use it in __koiv_ code or under #ifdef __KOI_BACKEND_VULKAN__");
+      return "0i";
+    }
     if (FD->getName() == "printf" || FD->getName() == "__assert_fail" || FD->getName() == "__assert_rtn") {
       err(L, FD->getName() == "printf" ? "printf's result is not available in device code; call it as a statement"
                                        : "assert must be used as a statement in device code");
@@ -4408,6 +4438,7 @@ public:
         PtrVars[P] = {"koi_a" + std::to_string(PI.Offset), "koi_a" + std::to_string(PI.Offset),
                       T->isPointerType() ? T->getPointeeType() : T, true, false, true};
       } else if (isHandleType(T)) {
+        if (std::string X = foreignHandle(P, BkWebgpu); !X.empty()) err(PL, X);
         PI.WgslType = handleType(P);
         const HandleInfo *H = declHandle(P);
         if (!H || !H->Kind) continue;

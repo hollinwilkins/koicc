@@ -136,7 +136,7 @@ void test_wgsl_device_only(void) {
   OK(koi_malloc(&d, sizeof r));
   if (on_host()) {
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
-    CHECK(strstr(koi_get_error_string(), "koiw_wgsl at") && strstr(koi_get_error_string(), "wgsl.c:"));
+    CHECK(strstr(koi_get_error_string(), "koiw_wgsl or koiv_glsl at") && strstr(koi_get_error_string(), "wgsl.c:"));
   } else {
     OK(koi_launch(k_device_only, koi_dim3_make(1, 1, 1), d));
     OK(koi_memcpy(&r, d, sizeof r));

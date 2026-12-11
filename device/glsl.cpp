@@ -1599,6 +1599,10 @@ public:
       err(L, "koiw_wgsl is WebGPU-only: use it in __koiw_ code or under #ifdef __KOI_BACKEND_WEBGPU__");
       return "0";
     }
+    if (N == "__koi_glsl") {
+      err(L, "koiv_glsl is a statement");
+      return "0";
+    }
     if (N == "printf" || N == "__assert_fail" || N == "__assert_rtn") {
       err(L, N == "printf" ? "printf's result is not available in device code; call it as a statement"
                            : "assert must be used as a statement in device code");
@@ -1985,11 +1989,16 @@ public:
     if (E->containsErrors()) return;
     E = skipParens(E);
     if (deviceAssert(E)) return;
-    if (auto *C = dyn_cast<CallExpr>(E))
+    if (auto *C = dyn_cast<CallExpr>(E)) {
       if (auto *FD = C->getDirectCallee(); FD && FD->getName() == "printf") {
         devicePrintf(C);
         return;
       }
+      if (auto *FD = C->getDirectCallee(); FD && FD->getName() == "__koi_glsl") {
+        inlineGlsl(C);
+        return;
+      }
+    }
     if (auto *CE = dyn_cast<CastExpr>(E); CE && CE->getCastKind() == CK_ToVoid) return effect(CE->getSubExpr());
     if (auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->getOpcode() == BO_Comma) {
       effect(BO->getLHS());
@@ -2006,6 +2015,164 @@ public:
       return;
     }
     pre(expr(E) + ";");
+  }
+
+  // ---- inline GLSL (koiv_glsl statements)
+  // The variable named N in scope at the statement At: parameters, then the
+  // locals declared before it in the scopes that enclose it.
+  const VarDecl *varInScope(const std::string &N, const Stmt *At) {
+    std::vector<std::map<std::string, const VarDecl *>> Scopes(1);
+    if (auto *FD = dyn_cast_or_null<FunctionDecl>(CurFn))
+      for (auto *P : FD->parameters()) Scopes[0][P->getName().str()] = P;
+    const VarDecl *Found = nullptr;
+    std::function<bool(const Stmt *)> Walk = [&](const Stmt *S) -> bool {
+      if (!S) return false;
+      if (S == At) {
+        for (auto It = Scopes.rbegin(); It != Scopes.rend(); ++It)
+          if (auto F = It->find(N); F != It->end()) {
+            Found = F->second;
+            break;
+          }
+        return true;
+      }
+      bool Scope = isa<CompoundStmt>(S) || isa<ForStmt>(S) || isa<IfStmt>(S) || isa<WhileStmt>(S);
+      if (Scope) Scopes.emplace_back();
+      if (auto *DS = dyn_cast<DeclStmt>(S))
+        for (auto *D : DS->decls())
+          if (auto *VD = dyn_cast<VarDecl>(D)) Scopes.back()[VD->getName().str()] = VD;
+      for (const Stmt *C : S->children())
+        if (Walk(C)) return true;
+      if (Scope) Scopes.pop_back();
+      return false;
+    };
+    if (auto *FD = dyn_cast_or_null<FunctionDecl>(CurFn)) Walk(FD->getBody());
+    return Found;
+  }
+
+  // The GLSL meaning of $N (not followed by '[', or a value's [).
+  std::string glslName(const std::string &N, const CallExpr *C, SourceLocation L) {
+    if (const VarDecl *VD = varInScope(N, C)) {
+      QualType T = VD->getType();
+      if (isHandleType(T)) {
+        err(L, "'$" + N + "' is a texture or sampler, which inline GLSL can't name");
+        return "0";
+      }
+      if (T->isPointerType()) {
+        err(L, "'$" + N + "' is a pointer: inline GLSL reads and writes its memory as $" + N + "[i]");
+        return "0";
+      }
+      if (hasAnnotation(VD, NWorkgroup)) return sharedName(VD) + (SharedAddr.count(VD->getCanonicalDecl()) ? "[0]" : "");
+      if (VD->hasGlobalStorage()) return constName(VD);
+      return AddrTaken.count(VD) && !T->isArrayType() ? name(VD) + "[0]" : name(VD);
+    }
+    if (N.compare(0, 4, "koi_") == 0)
+      if (std::string B = builtin("__koi_builtin_" + N.substr(4)); !B.empty()) return B;
+    for (NamedDecl *D : Ctx.getTranslationUnitDecl()->lookup(&Ctx.Idents.get(N))) {
+      if (auto *VD = dyn_cast<VarDecl>(D); VD && VD->hasGlobalStorage())
+        return hasAnnotation(VD, NWorkgroup) ? sharedName(VD) : constName(VD);
+      if (auto *TD = dyn_cast<TypedefNameDecl>(D)) return type(Ctx.getTypedefType(TD), L);
+      if (auto *RD = dyn_cast<RecordDecl>(D); RD && RD->getDefinition())
+        return type(Ctx.getRecordType(RD->getDefinition()), L);
+      if (auto *FD = dyn_cast<FunctionDecl>(D)) {
+        Kind K = kindOf(FD);
+        if (K != KDevice && K != KHostDevice) {
+          err(L, "'$" + N + "' is not a device function");
+          return "0";
+        }
+        if (std::string X = crossBackendCall(FD, BkVulkan); !X.empty()) {
+          err(L, X);
+          return "0";
+        }
+        for (auto *P : FD->parameters())
+          if (P->getType()->isPointerType() || hasAnnotation(FD, NIntrinsic)) {
+            err(L, "'$" + N + "' cannot be called from inline GLSL (" +
+                       (hasAnnotation(FD, NIntrinsic) ? "it is a Koi built-in; use the GLSL one" : "it has pointer parameters") + ")");
+            return "0";
+          }
+        return callName(FD, L);
+      }
+    }
+    err(L, "'$" + N + "' does not name a parameter, local variable, built-in, constant, type or device function here");
+    return "0";
+  }
+
+  // A device function without pointer parameters, named in inline GLSL.
+  std::string callName(const FunctionDecl *FD, SourceLocation) {
+    const FunctionDecl *Def = FD->getDefinition();
+    std::string Name = fnName(FD);
+    if (Def && InstDone.insert(Name).second) Queue.push_back({Def, {}, Name});
+    if (FD->getFormalLinkage() == Linkage::External) Out.UsedExtern.insert(FD->getName().str());
+    CurDeps.insert(Name);
+    return Name;
+  }
+
+  // koiv_glsl("..."): the text, substituted, as statements here.
+  void inlineGlsl(const CallExpr *C) {
+    SourceLocation L = C->getExprLoc();
+    const Expr *A = C->getNumArgs() == 1 ? C->getArg(0)->IgnoreParenImpCasts() : nullptr;
+    auto *SL = dyn_cast_or_null<StringLiteral>(A);
+    if (!SL) {
+      err(L, "koiv_glsl takes a string literal");
+      return;
+    }
+    std::string T = SL->getString().str();
+    std::function<std::string(const std::string &)> Subst = [&](const std::string &T) {
+      std::string R;
+      for (size_t K = 0; K < T.size();) {
+        if (T[K] != '$') {
+          R += T[K++];
+          continue;
+        }
+        if (K + 1 < T.size() && T[K + 1] == '$') {
+          R += '$';
+          K += 2;
+          continue;
+        }
+        size_t E = K + 1;
+        while (E < T.size() && (isalnum((unsigned char)T[E]) || T[E] == '_')) ++E;
+        std::string N = T.substr(K + 1, E - K - 1);
+        if (N.empty()) {
+          err(L, "'$' in inline GLSL must name something ($$ is a literal $)");
+          return R;
+        }
+        const VarDecl *VD = varInScope(N, C);
+        if (VD && VD->getType()->isPointerType() && !isHandleType(VD->getType())) {
+          auto P = PtrVars.find(VD);
+          if (E >= T.size() || T[E] != '[' || P == PtrVars.end() || P->second.Bad) {
+            err(L, P == PtrVars.end() || P->second.Bad ? "inline GLSL cannot index '$" + N + "': it has no value here"
+                                                       : "'$" + N + "' is a pointer: inline GLSL reads and writes its memory as $" + N + "[i]");
+            R += "0";
+            K = E;
+            continue;
+          }
+          int Depth = 0;
+          size_t B = E;
+          for (; B < T.size(); ++B)
+            if (T[B] == '[') ++Depth;
+            else if (T[B] == ']' && --Depth == 0) break;
+          if (B == T.size()) {
+            err(L, "unclosed '[' in inline GLSL");
+            return R;
+          }
+          std::string Idx = "int(" + Subst(T.substr(E + 1, B - E - 1)) + ")";
+          R += deref(P->second, Idx, Ctx.IntTy, VD->getType()->getPointeeType(), L);
+          K = B + 1;
+          continue;
+        }
+        R += glslName(N, C, L);
+        K = E;
+      }
+      return R;
+    };
+    std::string R = Subst(T);
+    size_t B = 0;
+    while (B <= R.size()) {
+      size_t E = R.find('\n', B);
+      if (E == std::string::npos) E = R.size();
+      std::string Ln = R.substr(B, E - B);
+      if (Ln.find_first_not_of(" \t\r") != std::string::npos) pre(Ln);
+      B = E + 1;
+    }
   }
 
   // ---- statements
@@ -2538,11 +2705,12 @@ public:
         continue;
       }
       if (isHandleType(T)) {
+        if (std::string X = foreignHandle(P, BkVulkan); !X.empty()) err(PL, X);
         const HandleInfo *H = declHandle(P);
         std::string GT = handleGlsl(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Kind == PSampler ? RawSampler : RawTexture;
+        PI.CType = H->Api == BkVulkan ? "void *" : H->Kind == PSampler ? RawSampler : RawTexture;
         PI.Offset = NHandle++;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;

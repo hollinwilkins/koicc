@@ -18,7 +18,31 @@ void kw_texture(koiw_texture2d t, float *out) { out[0] = koi_texture2d_load(t, k
 __koiv_device__ static long long kv_triple(long long x) { return x * 3; }
 __koiv_compute__ koi_workgroup_size(1, 1, 1)
 void kv_wide(long long *p) { p[0] = kv_triple(p[0]); }
+
+/* Inline GLSL: values, pointers (of a struct), built-ins, a constant, a type
+ * and a device function. */
+typedef struct { unsigned a, b; } GPair;
+const unsigned g_bias = 100u;
+__koiv_device__ unsigned g_twice(unsigned x) { return 2u * x; }
+__koiv_compute__ koi_workgroup_size(4, 1, 1)
+void kv_glsl(unsigned *out, GPair *pairs, unsigned k) {
+  unsigned i = koi_global_id.x, r = 0;
+  koiv_glsl("$r = uint(bitCount($k)) + $g_twice($i);\n"
+            "$out[$i] = $r + $g_bias;\n"
+            "$GPair q = $GPair($koi_global_id.x, 10u);\n"
+            "$pairs[$i].m_b = q.m_a + q.m_b;");
+  (void)i, (void)r, (void)k;
+}
 #endif
+/* Generic code keeps inline GLSL to Vulkan's translation. */
+__compute__ koi_workgroup_size(1, 1, 1)
+void k_glsl_ifdef(int *p) {
+#ifdef __KOI_BACKEND_VULKAN__
+  koiv_glsl("$p[0] = 21;");
+#else
+  p[0] = 12;
+#endif
+}
 
 /* Both GPU backends, no CPU version. */
 __koiw_compute__ __koiv_compute__ koi_workgroup_size(1, 1, 1)
@@ -92,6 +116,37 @@ void test_backendapis_vulkan_only(void) {
     TEST_ASSERT_TRUE(h == 3703703670369LL);
   }
   OK(koi_free(d));
+#else
+  TEST_IGNORE_MESSAGE("no Vulkan on this target");
+#endif
+}
+
+void test_backendapis_inline_glsl(void) {
+#ifdef KOI_VULKAN
+  if (!koitest_vulkan()) TEST_IGNORE_MESSAGE("koiv_glsl needs Vulkan");
+  unsigned out[4];
+  GPair pairs[4] = {{0}};
+  koi_dptr(unsigned) d;
+  koi_dptr(GPair) dp;
+  OK(koi_malloc(&d, sizeof out));
+  OK(koi_malloc(&dp, sizeof pairs));
+  OK(koi_memcpy(dp, pairs, sizeof pairs));
+  OK(koiv_launch(kv_glsl, koi_dim3_make(1, 1, 1), d, dp, 7u));
+  OK(koi_memcpy(out, d, sizeof out));
+  OK(koi_memcpy(pairs, dp, sizeof pairs));
+  for (unsigned i = 0; i < 4; ++i) {
+    TEST_ASSERT_EQUAL_UINT(103 + 2 * i, out[i]);
+    TEST_ASSERT_EQUAL_UINT(10 + i, pairs[i].b);
+  }
+  OK(koi_free(d));
+  OK(koi_free(dp));
+  int h = 0;
+  koi_dptr(int) di;
+  OK(koi_malloc(&di, sizeof h));
+  OK(koi_launch(k_glsl_ifdef, koi_dim3_make(1, 1, 1), di));
+  OK(koi_memcpy(&h, di, sizeof h));
+  TEST_ASSERT_EQUAL_INT(21, h);
+  OK(koi_free(di));
 #else
   TEST_IGNORE_MESSAGE("no Vulkan on this target");
 #endif

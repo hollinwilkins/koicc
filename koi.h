@@ -1329,6 +1329,13 @@ static inline koi_f32_4x4 koi_f32_4x4_transpose(koi_f32_4x4 m) { koi_f32_4x4 r =
  */
 /* ------------------------------------------------------------- handles */
 typedef WGPUSampler koi_sampler, koi_sampler_nonfiltering, koi_sampler_comparison;
+/* The host versions of the texture functions take any backend's handle
+ * (WebGPU's, or the Vulkan API's VkImageView and VkSampler); only the
+ * device versions read them. */
+#ifndef __KOI_DEVICE__
+typedef union { WGPUTextureView w; struct VkImageView_T *v; } koi__texture_arg __attribute__((transparent_union));
+typedef union { WGPUSampler w; struct VkSampler_T *v; } koi__sampler_arg __attribute__((transparent_union));
+#endif
 
 typedef WGPUTextureView koi_texture1d, koi_texture2d, koi_texture2d_array, koi_texture3d;
 typedef WGPUTextureView koi_texture_cube, koi_texture_cube_array, koi_texture2d_ms, koi_itexture1d;
@@ -1590,202 +1597,202 @@ KOI__INTRINSIC("fwidthFine($0)") koi_f32_2 koi_f32_2_fwidth_fine(koi_f32_2 v);
 KOI__INTRINSIC("fwidthFine($0)") koi_f32_3 koi_f32_3_fwidth_fine(koi_f32_3 v);
 KOI__INTRINSIC("fwidthFine($0)") koi_f32_4 koi_f32_4_fwidth_fine(koi_f32_4 v);
 #else
-static inline koi_f32_4 koi_texture1d_sample(koi_texture1d t, koi_sampler s, float coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture1d_load(koi_texture1d t, int coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline unsigned koi_texture1d_dimensions(koi_texture1d t) { (void)t; return 0; }
-static inline unsigned koi_texture1d_dimensions_level(koi_texture1d t, int level) { (void)t; (void)level; return 0; }
-static inline unsigned koi_texture1d_num_levels(koi_texture1d t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture2d_sample(koi_texture2d t, koi_sampler s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_sample_bias(koi_texture2d t, koi_sampler s, koi_f32_2 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_sample_grad(koi_texture2d t, koi_sampler s, koi_f32_2 coords, koi_f32_2 ddx, koi_f32_2 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_sample_level(koi_texture2d t, koi_sampler s, koi_f32_2 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_gather(koi_texture2d t, koi_sampler s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_load(koi_texture2d t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_dimensions(koi_texture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_dimensions_level(koi_texture2d t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture2d_num_levels(koi_texture2d t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture2d_array_sample(koi_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_sample_bias(koi_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, float bias) { (void)t; (void)s; (void)coords; (void)layer; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_sample_grad(koi_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, koi_f32_2 ddx, koi_f32_2 ddy) { (void)t; (void)s; (void)coords; (void)layer; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_sample_level(koi_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, float level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_gather(koi_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_load(koi_texture2d_array t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_array_dimensions(koi_texture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_array_dimensions_level(koi_texture2d_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture2d_array_num_levels(koi_texture2d_array t) { (void)t; return 0; }
-static inline unsigned koi_texture2d_array_num_layers(koi_texture2d_array t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture3d_sample(koi_texture3d t, koi_sampler s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_sample_bias(koi_texture3d t, koi_sampler s, koi_f32_3 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_sample_grad(koi_texture3d t, koi_sampler s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_sample_level(koi_texture3d t, koi_sampler s, koi_f32_3 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_load(koi_texture3d t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_3 koi_texture3d_dimensions(koi_texture3d t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_3 koi_texture3d_dimensions_level(koi_texture3d t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
-static inline unsigned koi_texture3d_num_levels(koi_texture3d t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture_cube_sample(koi_texture_cube t, koi_sampler s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_sample_bias(koi_texture_cube t, koi_sampler s, koi_f32_3 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_sample_grad(koi_texture_cube t, koi_sampler s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_sample_level(koi_texture_cube t, koi_sampler s, koi_f32_3 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_gather(koi_texture_cube t, koi_sampler s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_dimensions(koi_texture_cube t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_dimensions_level(koi_texture_cube t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture_cube_num_levels(koi_texture_cube t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture_cube_array_sample(koi_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_sample_bias(koi_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, float bias) { (void)t; (void)s; (void)coords; (void)layer; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_sample_grad(koi_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)layer; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_sample_level(koi_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, float level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_gather(koi_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_array_dimensions(koi_texture_cube_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_array_dimensions_level(koi_texture_cube_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture_cube_array_num_levels(koi_texture_cube_array t) { (void)t; return 0; }
-static inline unsigned koi_texture_cube_array_num_layers(koi_texture_cube_array t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture2d_ms_load(koi_texture2d_ms t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_ms_dimensions(koi_texture2d_ms t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture2d_ms_num_samples(koi_texture2d_ms t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture1d_load(koi_itexture1d t, int coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
-static inline unsigned koi_itexture1d_dimensions(koi_itexture1d t) { (void)t; return 0; }
-static inline unsigned koi_itexture1d_dimensions_level(koi_itexture1d t, int level) { (void)t; (void)level; return 0; }
-static inline unsigned koi_itexture1d_num_levels(koi_itexture1d t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture2d_gather(koi_itexture2d t, koi_sampler s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_i32_4 koi_itexture2d_load(koi_itexture2d t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_dimensions(koi_itexture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_dimensions_level(koi_itexture2d t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture2d_num_levels(koi_itexture2d t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture2d_array_gather(koi_itexture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_i32_4 koi_itexture2d_array_load(koi_itexture2d_array t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_array_dimensions(koi_itexture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_array_dimensions_level(koi_itexture2d_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture2d_array_num_levels(koi_itexture2d_array t) { (void)t; return 0; }
-static inline unsigned koi_itexture2d_array_num_layers(koi_itexture2d_array t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture3d_load(koi_itexture3d t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_3 koi_itexture3d_dimensions(koi_itexture3d t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_3 koi_itexture3d_dimensions_level(koi_itexture3d t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
-static inline unsigned koi_itexture3d_num_levels(koi_itexture3d t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture_cube_gather(koi_itexture_cube t, koi_sampler s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_dimensions(koi_itexture_cube t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_dimensions_level(koi_itexture_cube t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture_cube_num_levels(koi_itexture_cube t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture_cube_array_gather(koi_itexture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_array_dimensions(koi_itexture_cube_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_array_dimensions_level(koi_itexture_cube_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture_cube_array_num_levels(koi_itexture_cube_array t) { (void)t; return 0; }
-static inline unsigned koi_itexture_cube_array_num_layers(koi_itexture_cube_array t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture2d_ms_load(koi_itexture2d_ms t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_ms_dimensions(koi_itexture2d_ms t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture2d_ms_num_samples(koi_itexture2d_ms t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture1d_load(koi_utexture1d t, int coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
-static inline unsigned koi_utexture1d_dimensions(koi_utexture1d t) { (void)t; return 0; }
-static inline unsigned koi_utexture1d_dimensions_level(koi_utexture1d t, int level) { (void)t; (void)level; return 0; }
-static inline unsigned koi_utexture1d_num_levels(koi_utexture1d t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture2d_gather(koi_utexture2d t, koi_sampler s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_4 koi_utexture2d_load(koi_utexture2d t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_dimensions(koi_utexture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_dimensions_level(koi_utexture2d t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture2d_num_levels(koi_utexture2d t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture2d_array_gather(koi_utexture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_4 koi_utexture2d_array_load(koi_utexture2d_array t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_array_dimensions(koi_utexture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_array_dimensions_level(koi_utexture2d_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture2d_array_num_levels(koi_utexture2d_array t) { (void)t; return 0; }
-static inline unsigned koi_utexture2d_array_num_layers(koi_utexture2d_array t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture3d_load(koi_utexture3d t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_3 koi_utexture3d_dimensions(koi_utexture3d t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_3 koi_utexture3d_dimensions_level(koi_utexture3d t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
-static inline unsigned koi_utexture3d_num_levels(koi_utexture3d t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture_cube_gather(koi_utexture_cube t, koi_sampler s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_dimensions(koi_utexture_cube t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_dimensions_level(koi_utexture_cube t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture_cube_num_levels(koi_utexture_cube t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture_cube_array_gather(koi_utexture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_array_dimensions(koi_utexture_cube_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_array_dimensions_level(koi_utexture_cube_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture_cube_array_num_levels(koi_utexture_cube_array t) { (void)t; return 0; }
-static inline unsigned koi_utexture_cube_array_num_layers(koi_utexture_cube_array t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture2d_ms_load(koi_utexture2d_ms t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_ms_dimensions(koi_utexture2d_ms t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture2d_ms_num_samples(koi_utexture2d_ms t) { (void)t; return 0; }
-static inline float koi_depth_texture2d_sample(koi_depth_texture2d t, koi_sampler s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; return 0; }
-static inline float koi_depth_texture2d_sample_level(koi_depth_texture2d t, koi_sampler s, koi_f32_2 coords, int level) { (void)t; (void)s; (void)coords; (void)level; return 0; }
-static inline float koi_depth_texture2d_sample_compare(koi_depth_texture2d t, koi_sampler_comparison s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline float koi_depth_texture2d_sample_compare_level(koi_depth_texture2d t, koi_sampler_comparison s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture2d_gather(koi_depth_texture2d t, koi_sampler s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture2d_gather_compare(koi_depth_texture2d t, koi_sampler_comparison s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline float koi_depth_texture2d_load(koi_depth_texture2d t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; return 0; }
-static inline koi_u32_2 koi_depth_texture2d_dimensions(koi_depth_texture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture2d_dimensions_level(koi_depth_texture2d t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture2d_num_levels(koi_depth_texture2d t) { (void)t; return 0; }
-static inline float koi_depth_texture2d_array_sample(koi_depth_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; return 0; }
-static inline float koi_depth_texture2d_array_sample_level(koi_depth_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer, int level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; return 0; }
-static inline float koi_depth_texture2d_array_sample_compare(koi_depth_texture2d_array t, koi_sampler_comparison s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline float koi_depth_texture2d_array_sample_compare_level(koi_depth_texture2d_array t, koi_sampler_comparison s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture2d_array_gather(koi_depth_texture2d_array t, koi_sampler s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture2d_array_gather_compare(koi_depth_texture2d_array t, koi_sampler_comparison s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline float koi_depth_texture2d_array_load(koi_depth_texture2d_array t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; return 0; }
-static inline koi_u32_2 koi_depth_texture2d_array_dimensions(koi_depth_texture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture2d_array_dimensions_level(koi_depth_texture2d_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture2d_array_num_levels(koi_depth_texture2d_array t) { (void)t; return 0; }
-static inline unsigned koi_depth_texture2d_array_num_layers(koi_depth_texture2d_array t) { (void)t; return 0; }
-static inline float koi_depth_texture_cube_sample(koi_depth_texture_cube t, koi_sampler s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; return 0; }
-static inline float koi_depth_texture_cube_sample_level(koi_depth_texture_cube t, koi_sampler s, koi_f32_3 coords, int level) { (void)t; (void)s; (void)coords; (void)level; return 0; }
-static inline float koi_depth_texture_cube_sample_compare(koi_depth_texture_cube t, koi_sampler_comparison s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline float koi_depth_texture_cube_sample_compare_level(koi_depth_texture_cube t, koi_sampler_comparison s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture_cube_gather(koi_depth_texture_cube t, koi_sampler s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture_cube_gather_compare(koi_depth_texture_cube t, koi_sampler_comparison s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_dimensions(koi_depth_texture_cube t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_dimensions_level(koi_depth_texture_cube t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture_cube_num_levels(koi_depth_texture_cube t) { (void)t; return 0; }
-static inline float koi_depth_texture_cube_array_sample(koi_depth_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; return 0; }
-static inline float koi_depth_texture_cube_array_sample_level(koi_depth_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer, int level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; return 0; }
-static inline float koi_depth_texture_cube_array_sample_compare(koi_depth_texture_cube_array t, koi_sampler_comparison s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline float koi_depth_texture_cube_array_sample_compare_level(koi_depth_texture_cube_array t, koi_sampler_comparison s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture_cube_array_gather(koi_depth_texture_cube_array t, koi_sampler s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture_cube_array_gather_compare(koi_depth_texture_cube_array t, koi_sampler_comparison s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_array_dimensions(koi_depth_texture_cube_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_array_dimensions_level(koi_depth_texture_cube_array t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture_cube_array_num_levels(koi_depth_texture_cube_array t) { (void)t; return 0; }
-static inline unsigned koi_depth_texture_cube_array_num_layers(koi_depth_texture_cube_array t) { (void)t; return 0; }
-static inline float koi_depth_texture2d_ms_load(koi_depth_texture2d_ms t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; return 0; }
-static inline koi_u32_2 koi_depth_texture2d_ms_dimensions(koi_depth_texture2d_ms t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture2d_ms_num_samples(koi_depth_texture2d_ms t) { (void)t; return 0; }
-static inline koi_f32_4 koi_storage_texture1d_load(koi_storage_texture1d t, int coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture1d_store(koi_storage_texture1d t, int coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
-static inline unsigned koi_storage_texture1d_dimensions(koi_storage_texture1d t) { (void)t; return 0; }
-static inline koi_f32_4 koi_storage_texture2d_load(koi_storage_texture2d t, koi_i32_2 coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture2d_store(koi_storage_texture2d t, koi_i32_2 coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_2 koi_storage_texture2d_dimensions(koi_storage_texture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_f32_4 koi_storage_texture2d_array_load(koi_storage_texture2d_array t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture2d_array_store(koi_storage_texture2d_array t, koi_i32_2 coords, int layer, koi_f32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
-static inline koi_u32_2 koi_storage_texture2d_array_dimensions(koi_storage_texture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_storage_texture2d_array_num_layers(koi_storage_texture2d_array t) { (void)t; return 0; }
-static inline koi_f32_4 koi_storage_texture3d_load(koi_storage_texture3d t, koi_i32_3 coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture3d_store(koi_storage_texture3d t, koi_i32_3 coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_3 koi_storage_texture3d_dimensions(koi_storage_texture3d t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_i32_4 koi_istorage_texture1d_load(koi_istorage_texture1d t, int coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture1d_store(koi_istorage_texture1d t, int coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
-static inline unsigned koi_istorage_texture1d_dimensions(koi_istorage_texture1d t) { (void)t; return 0; }
-static inline koi_i32_4 koi_istorage_texture2d_load(koi_istorage_texture2d t, koi_i32_2 coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture2d_store(koi_istorage_texture2d t, koi_i32_2 coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_2 koi_istorage_texture2d_dimensions(koi_istorage_texture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_i32_4 koi_istorage_texture2d_array_load(koi_istorage_texture2d_array t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture2d_array_store(koi_istorage_texture2d_array t, koi_i32_2 coords, int layer, koi_i32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
-static inline koi_u32_2 koi_istorage_texture2d_array_dimensions(koi_istorage_texture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_istorage_texture2d_array_num_layers(koi_istorage_texture2d_array t) { (void)t; return 0; }
-static inline koi_i32_4 koi_istorage_texture3d_load(koi_istorage_texture3d t, koi_i32_3 coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture3d_store(koi_istorage_texture3d t, koi_i32_3 coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_3 koi_istorage_texture3d_dimensions(koi_istorage_texture3d t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_4 koi_ustorage_texture1d_load(koi_ustorage_texture1d t, int coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture1d_store(koi_ustorage_texture1d t, int coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
-static inline unsigned koi_ustorage_texture1d_dimensions(koi_ustorage_texture1d t) { (void)t; return 0; }
-static inline koi_u32_4 koi_ustorage_texture2d_load(koi_ustorage_texture2d t, koi_i32_2 coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture2d_store(koi_ustorage_texture2d t, koi_i32_2 coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_2 koi_ustorage_texture2d_dimensions(koi_ustorage_texture2d t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_4 koi_ustorage_texture2d_array_load(koi_ustorage_texture2d_array t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture2d_array_store(koi_ustorage_texture2d_array t, koi_i32_2 coords, int layer, koi_u32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
-static inline koi_u32_2 koi_ustorage_texture2d_array_dimensions(koi_ustorage_texture2d_array t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_ustorage_texture2d_array_num_layers(koi_ustorage_texture2d_array t) { (void)t; return 0; }
-static inline koi_u32_4 koi_ustorage_texture3d_load(koi_ustorage_texture3d t, koi_i32_3 coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture3d_store(koi_ustorage_texture3d t, koi_i32_3 coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_3 koi_ustorage_texture3d_dimensions(koi_ustorage_texture3d t) { (void)t; koi_u32_3 r = {0}; return r; }
+static inline koi_f32_4 koi_texture1d_sample(koi__texture_arg t, koi__sampler_arg s, float coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture1d_load(koi__texture_arg t, int coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
+static inline unsigned koi_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_texture1d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; return 0; }
+static inline unsigned koi_texture1d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_texture2d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, koi_f32_2 ddx, koi_f32_2 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_texture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_texture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_texture2d_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_array_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float bias) { (void)t; (void)s; (void)coords; (void)layer; (void)bias; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_array_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, koi_f32_2 ddx, koi_f32_2 ddy) { (void)t; (void)s; (void)coords; (void)layer; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_texture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_texture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_texture3d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture3d_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture3d_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture3d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_3 koi_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
+static inline koi_u32_3 koi_texture3d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
+static inline unsigned koi_texture3d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_texture_cube_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_texture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_texture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_texture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_texture_cube_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_array_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float bias) { (void)t; (void)s; (void)coords; (void)layer; (void)bias; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_array_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)layer; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_texture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_texture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_texture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_texture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_texture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_texture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_texture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_texture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture1d_load(koi__texture_arg t, int coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
+static inline unsigned koi_itexture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_itexture1d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; return 0; }
+static inline unsigned koi_itexture1d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_i32_4 r = {0}; return r; }
+static inline koi_i32_4 koi_itexture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_itexture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_i32_4 r = {0}; return r; }
+static inline koi_i32_4 koi_itexture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_i32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_itexture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_itexture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
+static inline koi_u32_3 koi_itexture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
+static inline koi_u32_3 koi_itexture3d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
+static inline unsigned koi_itexture3d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_i32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_itexture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_i32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_itexture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_itexture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_itexture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_i32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_itexture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_itexture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture1d_load(koi__texture_arg t, int coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
+static inline unsigned koi_utexture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_utexture1d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; return 0; }
+static inline unsigned koi_utexture1d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_4 koi_utexture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_utexture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_4 koi_utexture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_utexture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_utexture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_3 koi_utexture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
+static inline koi_u32_3 koi_utexture3d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
+static inline unsigned koi_utexture3d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_utexture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_utexture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_utexture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_utexture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_u32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_utexture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_utexture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
+static inline float koi_depth_texture2d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; return 0; }
+static inline float koi_depth_texture2d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int level) { (void)t; (void)s; (void)coords; (void)level; return 0; }
+static inline float koi_depth_texture2d_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
+static inline float koi_depth_texture2d_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
+static inline koi_f32_4 koi_depth_texture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_depth_texture2d_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; koi_f32_4 r = {0}; return r; }
+static inline float koi_depth_texture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; return 0; }
+static inline koi_u32_2 koi_depth_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_depth_texture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_depth_texture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline float koi_depth_texture2d_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; return 0; }
+static inline float koi_depth_texture2d_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; return 0; }
+static inline float koi_depth_texture2d_array_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
+static inline float koi_depth_texture2d_array_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
+static inline koi_f32_4 koi_depth_texture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_depth_texture2d_array_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; koi_f32_4 r = {0}; return r; }
+static inline float koi_depth_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; return 0; }
+static inline koi_u32_2 koi_depth_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_depth_texture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_depth_texture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_depth_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline float koi_depth_texture_cube_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; return 0; }
+static inline float koi_depth_texture_cube_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int level) { (void)t; (void)s; (void)coords; (void)level; return 0; }
+static inline float koi_depth_texture_cube_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
+static inline float koi_depth_texture_cube_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
+static inline koi_f32_4 koi_depth_texture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_depth_texture_cube_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_depth_texture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_depth_texture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_depth_texture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline float koi_depth_texture_cube_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; return 0; }
+static inline float koi_depth_texture_cube_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; return 0; }
+static inline float koi_depth_texture_cube_array_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
+static inline float koi_depth_texture_cube_array_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
+static inline koi_f32_4 koi_depth_texture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
+static inline koi_f32_4 koi_depth_texture_cube_array_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; koi_f32_4 r = {0}; return r; }
+static inline koi_u32_2 koi_depth_texture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_2 koi_depth_texture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_depth_texture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
+static inline unsigned koi_depth_texture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline float koi_depth_texture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; return 0; }
+static inline koi_u32_2 koi_depth_texture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_depth_texture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_storage_texture1d_load(koi__texture_arg t, int coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline void koi_storage_texture1d_store(koi__texture_arg t, int coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
+static inline unsigned koi_storage_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_storage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline void koi_storage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
+static inline koi_u32_2 koi_storage_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_f32_4 koi_storage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
+static inline void koi_storage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_f32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
+static inline koi_u32_2 koi_storage_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_storage_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_f32_4 koi_storage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
+static inline void koi_storage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
+static inline koi_u32_3 koi_storage_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
+static inline koi_i32_4 koi_istorage_texture1d_load(koi__texture_arg t, int coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
+static inline void koi_istorage_texture1d_store(koi__texture_arg t, int coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
+static inline unsigned koi_istorage_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_istorage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
+static inline void koi_istorage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
+static inline koi_u32_2 koi_istorage_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_i32_4 koi_istorage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_i32_4 r = {0}; return r; }
+static inline void koi_istorage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_i32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
+static inline koi_u32_2 koi_istorage_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_istorage_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_i32_4 koi_istorage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
+static inline void koi_istorage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
+static inline koi_u32_3 koi_istorage_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
+static inline koi_u32_4 koi_ustorage_texture1d_load(koi__texture_arg t, int coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
+static inline void koi_ustorage_texture1d_store(koi__texture_arg t, int coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
+static inline unsigned koi_ustorage_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_ustorage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
+static inline void koi_ustorage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
+static inline koi_u32_2 koi_ustorage_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline koi_u32_4 koi_ustorage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_u32_4 r = {0}; return r; }
+static inline void koi_ustorage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_u32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
+static inline koi_u32_2 koi_ustorage_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
+static inline unsigned koi_ustorage_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
+static inline koi_u32_4 koi_ustorage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
+static inline void koi_ustorage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
+static inline koi_u32_3 koi_ustorage_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
 static inline float koi_f32_dpdx(float v) { (void)v; return 0; }
 static inline koi_f32_2 koi_f32_2_dpdx(koi_f32_2 v) { (void)v; koi_f32_2 r = {0}; return r; }
 static inline koi_f32_3 koi_f32_3_dpdx(koi_f32_3 v) { (void)v; koi_f32_3 r = {0}; return r; }
@@ -2474,14 +2481,24 @@ koi_result koi_get_last_error(void);
  *     r = __builtin_popcount(x);
  *   #endif
  */
+/* Inline GLSL, for Vulkan code: koiv_glsl("text") is a statement in __koiv_
+ * code (or in generic code under #ifdef __KOI_BACKEND_VULKAN__), copied into
+ * the generated GLSL 4.60. $name works as in koiw_wgsl, for parameters and
+ * locals (values; a pointer p as $p[i], of any element type), built-ins,
+ * file-scope constants and __workgroup__ variables, types and device
+ * functions without pointer parameters. Struct fields are named m_<field> in
+ * GLSL (write $p[i].m_count); vector components are as in GLSL. */
 #ifdef __KOI_DEVICE__
 __attribute__((koi_device, koi_host)) void __koi_wgsl(const char *text);
+__attribute__((koi_device, koi_host)) void __koi_glsl(const char *text);
 #  define koiw_wgsl(text) __koi_wgsl(text)
+#  define koiv_glsl(text) __koi_glsl(text)
 #  define koiw_wgsl_file(path) __attribute__((koiw_wgsl_file(path)))
 #  define koiw_binding(group, binding) __attribute__((koiw_binding(group, binding)))
 #else
 void koi__wgsl_host(const char *file, int line);
 #  define koiw_wgsl(text) koi__wgsl_host(__FILE__, __LINE__)
+#  define koiv_glsl(text) koi__wgsl_host(__FILE__, __LINE__)
 #  define koiw_wgsl_file(path)
 #  define koiw_binding(group, binding)
 #endif
@@ -2596,6 +2613,13 @@ koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_de
 koi_result koiv_get_buffer(koi_dptr(const void) ptr, VkBuffer *buffer, VkDeviceSize *offset);
 /* The context's VkDevice, or VK_NULL_HANDLE for other contexts. */
 VkDevice koiv_context_get_device(koi_context *c);
+/* The context's queue and its family (for the program's command pools). */
+koi_result koiv_context_get_queue(koi_context *c, VkQueue *queue, uint32_t *family);
+/* vkQueueSubmit on the current context's queue, in order with Koi's work
+ * (Koi's pending commands are submitted first) and under Koi's queue lock:
+ * contexts from koiv_init share their device's queue, so the program must
+ * submit to it this way. */
+koi_result koiv_queue_submit(uint32_t count, const VkSubmitInfo *submits, VkFence fence);
 #endif
 
 /* Memory tiers. How device memory reaches the host is chosen per context,
@@ -3034,18 +3058,34 @@ koi_result koi__draw_finish(void);
   }))
 
 #ifdef KOI_VULKAN
-/* Graphics on Vulkan (koiv_). The same shaders as koiw_draw, drawn with
- * Vulkan state: koiv_draw(vs, fs, koiv_draw_config(...), (vargs), (fargs)).
- * Each draw records its own dynamic rendering instance into the context's
- * command buffer, loading and storing its targets (koiv_texture_clear clears
- * one first). Viewports follow WebGPU: y points up in clip space and the
- * default viewport covers the first target. Pipelines are created on first
- * use of each combination of shaders, target formats and state, and cached.
- *
- * Texture and sampler parameters take koiv_texture_handle(&texture) and
- * samplers from koiv_sampler_create, in the WebGPU handle types the
- * parameters have (a stand-in until Koi's own texture type). Textures stay in
- * VK_IMAGE_LAYOUT_GENERAL. */
+/* ------------------------------------------------------------- Vulkan API
+ * Raw layer: native objects.
+ *   Resource parameters are Vulkan handles: koiv_texture2d and the other
+ *   koiv_ texture types are VkImageViews and koiv_sampler a VkSampler (or a
+ *   raw VkImageView or VkSampler with koi_texture_type and friends). Images
+ *   are bound in VK_IMAGE_LAYOUT_GENERAL.
+ *   koiv_draw targets are image views (koiv_color_attachment,
+ *   koiv_depth_attachment) in the layout given (default GENERAL).
+ *   koiv_set_command_buffer and koiv_set_rendering record into the
+ *   program's own command buffer and dynamic rendering instance.
+ * High-level layer: koiv_texture and samplers, made and freed by Koi (or
+ * with the context). A koiv_texture's view as a draw target needs no format
+ * or extent. Generic parameters (koi_texture2d, koi_sampler) take
+ * koiv_texture_handle and koiv_sampler_handle, until the generic API's own
+ * handles. */
+typedef VkSampler koiv_sampler, koiv_sampler_nonfiltering, koiv_sampler_comparison;
+typedef VkImageView koiv_texture1d, koiv_texture2d, koiv_texture2d_array, koiv_texture3d;
+typedef VkImageView koiv_texture_cube, koiv_texture_cube_array, koiv_texture2d_ms, koiv_itexture1d;
+typedef VkImageView koiv_itexture2d, koiv_itexture2d_array, koiv_itexture3d, koiv_itexture_cube;
+typedef VkImageView koiv_itexture_cube_array, koiv_itexture2d_ms, koiv_utexture1d, koiv_utexture2d;
+typedef VkImageView koiv_utexture2d_array, koiv_utexture3d, koiv_utexture_cube, koiv_utexture_cube_array;
+typedef VkImageView koiv_utexture2d_ms, koiv_depth_texture2d, koiv_depth_texture2d_array, koiv_depth_texture_cube;
+typedef VkImageView koiv_depth_texture_cube_array, koiv_depth_texture2d_ms, koiv_storage_texture1d, koiv_storage_texture2d;
+typedef VkImageView koiv_storage_texture2d_array, koiv_storage_texture3d, koiv_istorage_texture1d, koiv_istorage_texture2d;
+typedef VkImageView koiv_istorage_texture2d_array, koiv_istorage_texture3d, koiv_ustorage_texture1d, koiv_ustorage_texture2d;
+typedef VkImageView koiv_ustorage_texture2d_array, koiv_ustorage_texture3d;
+
+/* -- high-level: textures and samplers */
 typedef struct koiv_texture {
   VkImage image;
   VkImageView view;
@@ -3056,7 +3096,8 @@ typedef struct koiv_texture {
 } koiv_texture;
 /* format, width and height are required; layers and mip_levels default to
  * 1, samples to VK_SAMPLE_COUNT_1_BIT, and usage to everything the format
- * supports of sampling, storage, attachment and transfers. */
+ * supports of sampling, storage, attachment and transfers. The image is in
+ * VK_IMAGE_LAYOUT_GENERAL from creation on. */
 typedef struct koiv_texture_desc {
   VkFormat format;
   uint32_t width, height, layers, mip_levels;
@@ -3065,13 +3106,7 @@ typedef struct koiv_texture_desc {
 } koiv_texture_desc;
 #define koiv_texture_desc(...) (&(const koiv_texture_desc){__VA_ARGS__})
 koi_result koiv_texture_create(const koiv_texture_desc *desc, koiv_texture *out);
-/* A texture for the program's own image and view (2D or 2D array), which
- * stay the program's: koiv_texture_destroy forgets them. The image must be
- * in VK_IMAGE_LAYOUT_GENERAL whenever koi uses it. */
-koi_result koiv_texture_wrap(const koiv_texture_desc *desc, VkImage image, VkImageView view, koiv_texture *out);
 void koiv_texture_destroy(koiv_texture *texture);
-/* The handle to pass for a texture parameter of a kernel or shader. */
-WGPUTextureView koiv_texture_handle(const koiv_texture *texture);
 /* Copies a whole mip level of one layer from or to host memory; rows are
  * bytes_per_row apart (0: tightly packed). Reads block, like koi_memcpy. */
 koi_result koiv_texture_write(const koiv_texture *texture, uint32_t level, uint32_t layer, const void *src,
@@ -3079,36 +3114,82 @@ koi_result koiv_texture_write(const koiv_texture *texture, uint32_t level, uint3
 koi_result koiv_texture_read(const koiv_texture *texture, uint32_t level, uint32_t layer, void *dst,
                              size_t bytes_per_row);
 /* Clears every level and layer: color formats with value->color, depth and
- * stencil formats with value->depthStencil. */
+ * stencil formats with value->depthStencil (NULL: zero). */
 koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *value);
-/* A sampler from info (NULL: nearest filtering, clamp to edge); release it
- * with koiv_sampler_destroy. */
-koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, WGPUSampler *out);
-/* The handle for the program's own sampler, which stays the program's. */
-koi_result koiv_sampler_wrap(VkSampler sampler, WGPUSampler *out);
-/* Samplers and textures still alive go with their context. */
-void koiv_sampler_destroy(WGPUSampler sampler);
+/* The handle for a generic texture parameter (koi_texture2d and so on). */
+WGPUTextureView koiv_texture_handle(const koiv_texture *texture);
 
+/* A VkSampler from info (NULL: nearest filtering, clamp to edge). */
+koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, koiv_sampler *out);
+void koiv_sampler_destroy(koiv_sampler sampler);
+/* The handle for a generic sampler parameter (koi_sampler and so on). */
+WGPUSampler koiv_sampler_handle(koiv_sampler sampler);
+
+/* -- raw: draws */
 #define KOIV_MAX_COLOR_ATTACHMENTS 8
-typedef struct koiv_color_target {
-  const koiv_texture *texture;
-  const VkPipelineColorBlendAttachmentState *blend; /* NULL: no blending, all channels written */
-} koiv_color_target;
+/* A color target. format and samples may be left out (0) for a
+ * koiv_texture's view; layout 0 means VK_IMAGE_LAYOUT_GENERAL. Vulkan's
+ * zero values mean load, store and no clear. resolve_view, when set,
+ * receives the average of a multisampled target. A NULL blend writes all
+ * channels unblended. */
+typedef struct koiv_color_attachment {
+  VkImageView view;
+  VkFormat format;
+  VkSampleCountFlagBits samples;
+  VkImageLayout layout;
+  VkAttachmentLoadOp load_op;
+  VkAttachmentStoreOp store_op;
+  VkClearValue clear_value;
+  VkImageView resolve_view;
+  VkImageLayout resolve_layout;
+  const VkPipelineColorBlendAttachmentState *blend;
+} koiv_color_attachment;
+/* The depth (or depth-stencil) target, likewise. read_only keeps depth
+ * unchanged; compare is the depth test (0: VK_COMPARE_OP_LESS). */
+typedef struct koiv_depth_attachment {
+  VkImageView view;
+  VkFormat format;
+  VkImageLayout layout;
+  VkAttachmentLoadOp load_op;
+  VkAttachmentStoreOp store_op;
+  VkClearValue clear_value;
+  int read_only;
+  VkCompareOp compare;
+} koiv_depth_attachment;
+/* What a draw into the program's rendering needs to know about it
+ * (koiv_set_rendering). */
+typedef struct koiv_render_targets {
+  VkFormat color[KOIV_MAX_COLOR_ATTACHMENTS]; /* used up to the first VK_FORMAT_UNDEFINED */
+  VkFormat depth;                             /* or VK_FORMAT_UNDEFINED */
+  VkSampleCountFlagBits samples;              /* 0 means 1 */
+  VkExtent2D extent;                          /* the default viewport and scissor */
+} koiv_render_targets;
+
+/* What to draw, where, and the pipeline state; zero fields take the
+ * defaults (a triangle list, counter-clockwise front faces as on WebGPU,
+ * no culling, the whole target as viewport and scissor).
+ *   color[i], depth: the targets (up to the first color target without a
+ *     view); none: the program's rendering (koiv_set_rendering)
+ *   extent: the render area (0: the first target's, for koiv_texture views)
+ *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
+ *   indices: a device pointer to index_count indices of index_type
+ *     (VK_INDEX_TYPE_UINT16 is 0) makes the draw indexed; base_vertex is
+ *     added to each
+ *   viewport: y points up in clip space, as on WebGPU (Koi flips it) */
 typedef struct koiv_draw_config {
-  koiv_color_target color[KOIV_MAX_COLOR_ATTACHMENTS];
-  const koiv_texture *depth; /* a depth or depth-stencil texture */
-  uint32_t vertex_count, instance_count, first_vertex, first_instance; /* instance_count 0 means 1 */
-  koi_dptr(const void) indices; /* indexed draw: index_count indices of index_type */
-  VkIndexType index_type;       /* VK_INDEX_TYPE_UINT16 (0) or VK_INDEX_TYPE_UINT32 */
+  koiv_color_attachment color[KOIV_MAX_COLOR_ATTACHMENTS];
+  koiv_depth_attachment depth;
+  VkExtent2D extent;
+  uint32_t vertex_count, instance_count, first_vertex, first_instance;
+  koi_dptr(const void) indices;
+  VkIndexType index_type;
   uint32_t index_count;
   int32_t base_vertex;
-  VkPrimitiveTopology topology; /* 0: triangle list (for points, a size-1 point list is all there is) */
-  VkCullModeFlags cull_mode;    /* default none */
-  VkFrontFace front_face;       /* default counter-clockwise, as WebGPU */
-  VkCompareOp depth_compare;    /* with a depth target: default VK_COMPARE_OP_LESS (0 means the default) */
-  int depth_read_only;          /* don't write depth */
-  VkViewport viewport;          /* zero width: the whole target */
-  VkRect2D scissor;             /* zero width: the whole target */
+  VkPrimitiveTopology topology; /* 0: triangle list (Vulkan's 0 is a point list) */
+  VkCullModeFlags cull_mode;
+  VkFrontFace front_face;
+  VkViewport viewport; /* zero width: the whole target */
+  VkRect2D scissor;    /* zero width: the whole target */
 } koiv_draw_config;
 #define koiv_draw_config(...) (&(const koiv_draw_config){__VA_ARGS__})
 extern const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state, koiv_blend_additive_state,
@@ -3116,6 +3197,22 @@ extern const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state, koiv_bl
 #define koiv_blend_alpha (&koiv_blend_alpha_state)
 #define koiv_blend_additive (&koiv_blend_additive_state)
 #define koiv_blend_premultiplied (&koiv_blend_premultiplied_state)
+
+/* Makes the program's own command buffer current on this thread (NULL
+ * clears it), after submitting Koi's pending work. Koi records launches,
+ * draws, clears, device-to-device copies, memsets and uploads of up to
+ * 64 KiB into it, with a full memory barrier before each, and never ends
+ * or submits it. Calls that need a staging buffer or finished work
+ * (downloads, larger uploads, texture writes and reads,
+ * koi_device_synchronize) return KOI_ERROR_INVALID_VALUE while it is
+ * current; koi_submit submits only Koi's own command buffer. The program
+ * submits its own (koiv_queue_submit shares Koi's queue). */
+koi_result koiv_set_command_buffer(VkCommandBuffer command_buffer);
+/* The program's dynamic rendering instance, begun in its current command
+ * buffer (NULL ends Koi's use of it): koiv_draw calls without targets draw
+ * into it. Koi records only pipeline, descriptor, push-constant, viewport,
+ * scissor and draw commands while it is set. */
+koi_result koiv_set_rendering(const koiv_render_targets *targets);
 
 void koiv__draw_start(const koiv_draw_config *config, int mode);
 #define KOIV__DRAW(mode, vs, fs, config, vargs, fargs)             \
@@ -10974,7 +11071,7 @@ koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *fr
   atomic_store(&koi__wgsl_hit, 0);
   koi_result r = koi__host_run(c, k, frame, g);
   if (atomic_load(&koi__wgsl_hit) && r == KOI_SUCCESS)
-    r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s reached inline WGSL (koiw_wgsl at %s:%d), which CPU contexts cannot run "
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s reached inline device code (koiw_wgsl or koiv_glsl at %s:%d), which CPU contexts cannot run "
                  "(give C code under #ifndef __KOI_DEVICE__)", k->name, koi__wgsl_file, koi__wgsl_line);
   return r;
 }
@@ -11545,6 +11642,22 @@ static void koiv__discard(struct koiv__ctx *v, VkBuffer buf, VkDeviceMemory mem,
   v->garbage[v->ngarbage++].reserved = reserved;
 }
 
+/* The program's command buffer and rendering (koiv_set_command_buffer,
+ * koiv_set_rendering), per thread. */
+static _Thread_local struct {
+  struct koiv__ctx *v;
+  VkCommandBuffer cb;
+  int rendering;
+  koiv_render_targets rt;
+} koiv__tls_prog;
+static VkCommandBuffer koiv__prog(const struct koiv__ctx *v) {
+  return koiv__tls_prog.v == v ? koiv__tls_prog.cb : VK_NULL_HANDLE;
+}
+static koi_result koiv__prog_fail(const char *what) {
+  return koi__fail(KOI_ERROR_INVALID_VALUE, "%s needs %s while the program's command buffer is current "
+                   "(koiv_set_command_buffer)", what, "finished work or a staging buffer");
+}
+
 static void koiv__barrier(struct koiv__ctx *v, VkPipelineStageFlags dst_stage, VkAccessFlags dst_access) {
   VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, dst_access};
   v->f.vkCmdPipelineBarrier(v->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst_stage, 0, 1, &b, 0, NULL, 0, NULL);
@@ -11553,6 +11666,16 @@ static void koiv__barrier(struct koiv__ctx *v, VkPipelineStageFlags dst_stage, V
 /* The command buffer to record the next command into, after a barrier
  * ordering it after the previous one. */
 static koi_result koiv__cmd(struct koiv__ctx *v, VkCommandBuffer *out) {
+  VkCommandBuffer prog = koiv__prog(v);
+  if (prog) { /* (the program may have recorded anything since) */
+    VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT,
+                         VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+    if (!koiv__tls_prog.rendering)
+      v->f.vkCmdPipelineBarrier(prog, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b,
+                                0, NULL, 0, NULL);
+    *out = prog;
+    return KOI_SUCCESS;
+  }
   if (!v->cb) {
     VkCommandBuffer cb = NULL;
     uint64_t done = koiv__completed(v);
@@ -11641,6 +11764,7 @@ static koi_result koiv__wait_value(koi_context *c, uint64_t value) {
 
 /* Submits and waits for all work. */
 static koi_result koiv__idle(koi_context *c) {
+  if (koiv__prog(c->vk)) return koiv__prog_fail("this call");
   koi_result r = koiv__submit(c);
   if (r == KOI_SUCCESS) r = koiv__wait_value(c, c->vk->submitted);
   if (r == KOI_SUCCESS) c->busy = 0;
@@ -11722,6 +11846,10 @@ static koiv__buf *koiv__lookup(struct koiv__ctx *v, const void *p, size_t *offse
  * back with koiv__stage_done once the copy using it is recorded. NULL with
  * the error set. */
 static struct koiv__stage *koiv__stage(struct koiv__ctx *v, size_t n, uint32_t mt, koi_result *r) {
+  if (koiv__prog(v)) {
+    *r = koiv__prog_fail("this copy");
+    return NULL;
+  }
   uint64_t done = koiv__completed(v);
   struct koiv__stage *best = NULL, *idle = NULL;
   for (int i = 0; i < v->nstages; ++i) {
@@ -11819,7 +11947,9 @@ static koi_result koiv__free(koi_context *c, void *dptr) {
 static koi_result koiv__write(koi_context *c, koiv__buf *a, size_t off, const void *src, size_t n) {
   struct koiv__ctx *v = c->vk;
   koi_result r;
-  if (a->map) { /* the GPU must be done with what it was doing */
+  int small = n <= 65536 && n % 4 == 0 && off % 4 == 0;
+  if (koiv__prog(v) && !small) return koiv__prog_fail("an upload over 64 KiB (or unaligned)");
+  if (a->map && !koiv__prog(v)) { /* the GPU must be done with what it was doing */
     if (v->cb || c->busy) {
       if ((r = koiv__idle(c)) != KOI_SUCCESS) return r;
     }
@@ -11828,7 +11958,7 @@ static koi_result koiv__write(koi_context *c, koiv__buf *a, size_t off, const vo
   }
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
-  if (n <= 65536 && n % 4 == 0 && off % 4 == 0) { /* inline in the command buffer */
+  if (small) { /* inline in the command buffer */
     v->f.vkCmdUpdateBuffer(cb, a->buf, off, n, src);
     return KOI_SUCCESS;
   }
@@ -12550,37 +12680,26 @@ static koi_result koiv__push(koi_context *c, const koi__kernel *k, void *const *
 }
 
 struct koiv__tex;
-struct koiv__smp;
-static struct koiv__tex *koiv__tex_of(const void *h);
-static struct koiv__smp *koiv__smp_of(const void *h);
-static VkImageView koiv__tex_view(struct koiv__tex *t);
-static VkSampler koiv__smp_sampler(struct koiv__smp *s);
-
-/* Descriptor writes for k's textures and samplers (handles in parameter
- * order) at binding base + handle index. */
 static koi_result koiv__handle_writes(const koi__kernel *k, void *const *handles, unsigned base,
                                       VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, unsigned *n) {
+  /* On Vulkan every texture argument is a VkImageView and every sampler a
+   * VkSampler: the koiv_ types, and koiv_texture_handle and
+   * koiv_sampler_handle for the generic ones. */
   unsigned nh = 0;
   for (unsigned i = 0; i < k->nparams; ++i) {
     const koi__param *q = &k->params[i];
     if (q->kind != KOI__PARAM_TEXTURE && q->kind != KOI__PARAM_STORAGE_TEXTURE && q->kind != KOI__PARAM_SAMPLER)
       continue;
     void *h = handles[nh++];
+    if (!h)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is NULL", koi__what(k), k->name, q->name);
     VkDescriptorImageInfo x = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorType t;
     if (q->kind == KOI__PARAM_SAMPLER) {
-      struct koiv__smp *sm = koiv__smp_of(h);
-      if (!sm)
-        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not a sampler (koiv_sampler_create, koiv_sampler_wrap)",
-                         koi__what(k), k->name, q->name);
-      x.sampler = koiv__smp_sampler(sm);
+      x.sampler = (VkSampler)h;
       t = VK_DESCRIPTOR_TYPE_SAMPLER;
     } else {
-      struct koiv__tex *tx = koiv__tex_of(h);
-      if (!tx)
-        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not a texture (koiv_texture_handle)",
-                         koi__what(k), k->name, q->name);
-      x.imageView = koiv__tex_view(tx);
+      x.imageView = (VkImageView)h;
       t = q->kind == KOI__PARAM_TEXTURE ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     }
     ii[*n] = x;
@@ -13174,6 +13293,26 @@ koi_result koiv_get_buffer(const void *ptr, VkBuffer *buffer, VkDeviceSize *offs
 }
 
 VkDevice koiv_context_get_device(koi_context *c) { return c && c->vk ? c->vk->dev : VK_NULL_HANDLE; }
+koi_result koiv_context_get_queue(koi_context *c, VkQueue *queue, uint32_t *family) {
+  if (!c || !c->vk) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_get_queue needs a Vulkan context");
+  if (queue) *queue = c->vk->queue;
+  if (family) *family = c->vk->qf;
+  return KOI_SUCCESS;
+}
+koi_result koiv_queue_submit(uint32_t count, const VkSubmitInfo *submits, VkFence fence) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current_on(KOI__BK_VULKAN, "koiv_queue_submit", &r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  if ((r = koiv__submit(c)) == KOI_SUCCESS) {
+    pthread_mutex_lock(&koiv__queue_lock);
+    VkResult vr = c->vk->f.vkQueueSubmit(c->vk->queue, count, submits, fence);
+    pthread_mutex_unlock(&koiv__queue_lock);
+    if (vr != VK_SUCCESS) r = koiv__error(vr, "vkQueueSubmit");
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
 
 static koi_result koiv__set_print_size(koi_context *c, size_t bytes) {
   pthread_mutex_lock(&c->lock);
@@ -13215,7 +13354,6 @@ static koi_result koiv__arena_reset(koi_context *c, const void *state) {
 /* ---- graphics: textures, samplers, draws */
 
 #define KOIV__TEX_MAGIC 0x4b565458u /* "KVTX" */
-#define KOIV__SMP_MAGIC 0x4b56534du /* "KVSM" */
 struct koiv__tex {
   uint32_t magic;
   koi_context *ctx;
@@ -13226,27 +13364,16 @@ struct koiv__tex {
   VkImageAspectFlags aspect;
   uint32_t width, height, layers, levels;
   VkSampleCountFlagBits samples;
-  int owned; /* koiv_texture_create's, not koiv_texture_wrap's */
   struct koiv__tex *next;
 };
-struct koiv__smp {
-  uint32_t magic;
-  koi_context *ctx;
+struct koiv__smp { /* a sampler koiv_sampler_create made */
   VkSampler sampler;
-  int owned;
   struct koiv__smp *next;
 };
 static struct koiv__tex *koiv__tex_of(const void *h) {
   const struct koiv__tex *t = h;
   return t && t->magic == KOIV__TEX_MAGIC ? (struct koiv__tex *)t : NULL;
 }
-static struct koiv__smp *koiv__smp_of(const void *h) {
-  const struct koiv__smp *s = h;
-  return s && s->magic == KOIV__SMP_MAGIC ? (struct koiv__smp *)s : NULL;
-}
-static VkImageView koiv__tex_view(struct koiv__tex *t) { return t->view; }
-static VkSampler koiv__smp_sampler(struct koiv__smp *s) { return s->sampler; }
-
 /* Bytes per texel of the formats koiv_texture_write and _read copy (0:
  * others). */
 static unsigned koiv__texel_size(VkFormat f) {
@@ -13279,8 +13406,8 @@ static VkImageAspectFlags koiv__aspect(VkFormat f) {
 }
 
 static void koiv__tex_free(struct koiv__ctx *v, struct koiv__tex *t) {
-  if (t->owned && t->view) v->f.vkDestroyImageView(v->dev, t->view, NULL);
-  if (t->owned && t->image) v->f.vkDestroyImage(v->dev, t->image, NULL);
+  if (t->view) v->f.vkDestroyImageView(v->dev, t->view, NULL);
+  if (t->image) v->f.vkDestroyImage(v->dev, t->image, NULL);
   if (t->mem) v->f.vkFreeMemory(v->dev, t->mem, NULL);
   t->magic = 0;
   free(t);
@@ -13314,7 +13441,6 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   t->magic = KOIV__TEX_MAGIC;
   t->ctx = c;
-  t->owned = 1;
   t->format = d->format;
   t->aspect = aspect;
   t->width = d->width;
@@ -13386,45 +13512,6 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
   return KOI_SUCCESS;
 }
 
-koi_result koiv_texture_wrap(const koiv_texture_desc *d, VkImage image, VkImageView view, koiv_texture *out) {
-  koi_result r = KOI_SUCCESS;
-  if (!d || !out || !image || !view)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_wrap: desc, image, view and out are needed");
-  memset(out, 0, sizeof *out);
-  koi_context *c = koi__current(&r);
-  if (!c) return r;
-  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_wrap needs a Vulkan context");
-  if (!d->format || !d->width || !d->height)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_wrap: format, width and height are needed");
-  struct koiv__tex *t = calloc(1, sizeof *t);
-  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  t->magic = KOIV__TEX_MAGIC;
-  t->ctx = c;
-  t->image = image;
-  t->view = view;
-  t->format = d->format;
-  t->aspect = koiv__aspect(d->format);
-  t->width = d->width;
-  t->height = d->height;
-  t->layers = d->layers ? d->layers : 1;
-  t->levels = d->mip_levels ? d->mip_levels : 1;
-  t->samples = d->samples ? d->samples : VK_SAMPLE_COUNT_1_BIT;
-  pthread_mutex_lock(&c->lock);
-  t->next = c->vk->texs;
-  c->vk->texs = t;
-  pthread_mutex_unlock(&c->lock);
-  out->image = image;
-  out->view = view;
-  out->format = t->format;
-  out->width = t->width;
-  out->height = t->height;
-  out->layers = t->layers;
-  out->mip_levels = t->levels;
-  out->samples = t->samples;
-  out->koi_internal = t;
-  return KOI_SUCCESS;
-}
-
 void koiv_texture_destroy(koiv_texture *texture) {
   struct koiv__tex *t = texture ? koiv__tex_of(texture->koi_internal) : NULL;
   if (!t) return;
@@ -13436,14 +13523,14 @@ void koiv_texture_destroy(koiv_texture *texture) {
       *pp = t->next;
       break;
     }
-  if (t->owned) koiv__idle(c); /* (work using it may be pending) */
+  koiv__idle(c); /* (work using it may be pending) */
   koiv__tex_free(v, t);
   pthread_mutex_unlock(&c->lock);
   memset(texture, 0, sizeof *texture);
 }
 
 WGPUTextureView koiv_texture_handle(const koiv_texture *texture) {
-  return texture ? (WGPUTextureView)(void *)texture->koi_internal : NULL;
+  return texture ? (WGPUTextureView)(void *)texture->view : NULL;
 }
 
 /* A texture of the current Vulkan context, for the texture functions. */
@@ -13535,13 +13622,13 @@ koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *v
   return r;
 }
 
-koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, WGPUSampler *out) {
+koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, koiv_sampler *out) {
   koi_result r = KOI_SUCCESS;
   if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_sampler_create: out is NULL");
-  *out = NULL;
+  *out = VK_NULL_HANDLE;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_sampler_create needs a Vulkan context");
+  if (!c->vk) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_sampler_create needs a Vulkan context");
   struct koiv__ctx *v = c->vk;
   VkSamplerCreateInfo d = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   if (info) d = *info;
@@ -13556,55 +13643,31 @@ koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, WGPUSampler *out
     free(s);
     return koiv__error(vr, "vkCreateSampler");
   }
-  s->magic = KOIV__SMP_MAGIC;
-  s->ctx = c;
-  s->owned = 1;
   pthread_mutex_lock(&c->lock);
   s->next = v->smps;
   v->smps = s;
   pthread_mutex_unlock(&c->lock);
-  *out = (WGPUSampler)(void *)s;
+  *out = s->sampler;
   return KOI_SUCCESS;
 }
-koi_result koiv_sampler_wrap(VkSampler sampler, WGPUSampler *out) {
+void koiv_sampler_destroy(koiv_sampler sampler) {
   koi_result r = KOI_SUCCESS;
-  if (!out || !sampler) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_sampler_wrap: sampler and out are needed");
-  *out = NULL;
-  koi_context *c = koi__current(&r);
-  if (!c) return r;
-  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_sampler_wrap needs a Vulkan context");
-  struct koiv__smp *s = calloc(1, sizeof *s);
-  if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  s->magic = KOIV__SMP_MAGIC;
-  s->ctx = c;
-  s->sampler = sampler;
-  pthread_mutex_lock(&c->lock);
-  s->next = c->vk->smps;
-  c->vk->smps = s;
-  pthread_mutex_unlock(&c->lock);
-  *out = (WGPUSampler)(void *)s;
-  return KOI_SUCCESS;
-}
-static void koiv__smp_free(struct koiv__ctx *v, struct koiv__smp *s) {
-  if (s->owned) v->f.vkDestroySampler(v->dev, s->sampler, NULL);
-  s->magic = 0;
-  free(s);
-}
-void koiv_sampler_destroy(WGPUSampler sampler) {
-  struct koiv__smp *s = koiv__smp_of(sampler);
-  if (!s) return;
-  koi_context *c = s->ctx;
+  koi_context *c = sampler ? koi__current(&r) : NULL;
+  if (!c || !c->vk) return;
   struct koiv__ctx *v = c->vk;
   pthread_mutex_lock(&c->lock);
   for (struct koiv__smp **pp = &v->smps; *pp; pp = &(*pp)->next)
-    if (*pp == s) {
+    if ((*pp)->sampler == sampler) {
+      struct koiv__smp *s = *pp;
       *pp = s->next;
+      koiv__idle(c); /* (work using it may be pending) */
+      v->f.vkDestroySampler(v->dev, s->sampler, NULL);
+      free(s);
       break;
     }
-  if (s->owned) koiv__idle(c);
-  koiv__smp_free(v, s);
   pthread_mutex_unlock(&c->lock);
 }
+WGPUSampler koiv_sampler_handle(koiv_sampler sampler) { return (WGPUSampler)(void *)sampler; }
 
 const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state = {
     VK_TRUE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
@@ -13655,7 +13718,8 @@ static void koiv__free_graphics(koi_context *c) {
   v->texs = NULL;
   for (struct koiv__smp *s = v->smps, *n; s; s = n) {
     n = s->next;
-    koiv__smp_free(v, s);
+    v->f.vkDestroySampler(v->dev, s->sampler, NULL);
+    free(s);
   }
   v->smps = NULL;
 }
@@ -13783,6 +13847,47 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
   return p;
 }
 
+koi_result koiv_set_command_buffer(VkCommandBuffer command_buffer) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current_on(KOI__BK_VULKAN, "koiv_set_command_buffer", &r);
+  if (!c) return r;
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  if (command_buffer && !koiv__prog(v)) r = koiv__submit(c); /* Koi's pending work first */
+  if (r == KOI_SUCCESS) {
+    koiv__tls_prog.v = command_buffer ? v : NULL;
+    koiv__tls_prog.cb = command_buffer;
+    koiv__tls_prog.rendering = 0;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koiv_set_rendering(const koiv_render_targets *targets) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current_on(KOI__BK_VULKAN, "koiv_set_rendering", &r);
+  if (!c) return r;
+  if (!targets) {
+    koiv__tls_prog.rendering = 0;
+    return KOI_SUCCESS;
+  }
+  if (!koiv__prog(c->vk))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_set_rendering: make the command buffer current first "
+                     "(koiv_set_command_buffer)");
+  if (!targets->extent.width || !targets->extent.height)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_set_rendering: targets->extent is needed");
+  koiv__tls_prog.rt = *targets;
+  koiv__tls_prog.rendering = 1;
+  return KOI_SUCCESS;
+}
+
+/* The Koi texture whose view is `view`, if any. */
+static struct koiv__tex *koiv__tex_by_view(struct koiv__ctx *v, VkImageView view) {
+  for (struct koiv__tex *t = v->texs; t; t = t->next)
+    if (t->view == view) return t;
+  return NULL;
+}
+
 static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   struct koiv__ctx *v = c->vk;
   koiv_draw_config zero;
@@ -13797,34 +13902,52 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   memset(&key, 0, sizeof key);
   key.vs = vs->k;
   key.fs = fs ? fs->k : NULL;
-  struct koiv__tex *ct[KOIV_MAX_COLOR_ATTACHMENTS], *dt = NULL;
-  uint32_t w = 0, h = 0;
-  for (unsigned i = 0; i < KOIV_MAX_COLOR_ATTACHMENTS && cfg->color[i].texture; ++i) {
-    struct koiv__tex *t = koiv__tex_of(cfg->color[i].texture->koi_internal);
-    if (!t || t->ctx != c) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: color target %u is not a texture of the "
-                                          "current context", i);
-    ct[key.ncolor] = t;
-    key.color[key.ncolor] = t->format;
-    if (cfg->color[i].blend) key.blend[key.ncolor] = *cfg->color[i].blend;
-    else key.blend[key.ncolor].colorWriteMask = 0xf;
-    key.samples = t->samples;
-    if (!w) w = t->width, h = t->height;
-    key.ncolor++;
+  key.samples = VK_SAMPLE_COUNT_1_BIT;
+  VkExtent2D ext = cfg->extent;
+  int own = cfg->color[0].view || cfg->depth.view; /* else the program's rendering */
+  if (own) {
+    for (unsigned i = 0; i < KOIV_MAX_COLOR_ATTACHMENTS && cfg->color[i].view; ++i) {
+      const koiv_color_attachment *a = &cfg->color[i];
+      struct koiv__tex *t = koiv__tex_by_view(v, a->view);
+      key.color[i] = a->format ? a->format : t ? t->format : VK_FORMAT_UNDEFINED;
+      if (!key.color[i])
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: color target %u needs its format (not a koiv_texture's "
+                         "view)", i);
+      key.samples = a->samples ? a->samples : t ? t->samples : VK_SAMPLE_COUNT_1_BIT;
+      if (!ext.width && t) ext.width = t->width, ext.height = t->height;
+      key.ncolor = i + 1;
+    }
+    if (cfg->depth.view) {
+      struct koiv__tex *t = koiv__tex_by_view(v, cfg->depth.view);
+      key.depth = cfg->depth.format ? cfg->depth.format : t ? t->format : VK_FORMAT_UNDEFINED;
+      if (!key.depth || !(koiv__aspect(key.depth) & VK_IMAGE_ASPECT_DEPTH_BIT))
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the depth target needs a depth format");
+      if (!key.ncolor) key.samples = t ? t->samples : VK_SAMPLE_COUNT_1_BIT;
+      if (!ext.width && t) ext.width = t->width, ext.height = t->height;
+    }
+    if (!ext.width || !ext.height)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: .extent is needed for targets that aren't koiv_texture "
+                       "views");
+  } else {
+    if (!koiv__prog(v) || !koiv__tls_prog.rendering)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the config names no targets (.color, .depth) and the "
+                       "program's rendering isn't set (koiv_set_rendering)");
+    const koiv_render_targets *rt = &koiv__tls_prog.rt;
+    for (unsigned i = 0; i < KOIV_MAX_COLOR_ATTACHMENTS && rt->color[i]; ++i) key.color[key.ncolor++] = rt->color[i];
+    key.depth = rt->depth;
+    key.samples = rt->samples ? rt->samples : VK_SAMPLE_COUNT_1_BIT;
+    if (!ext.width) ext = rt->extent;
   }
-  if (cfg->depth) {
-    dt = koiv__tex_of(cfg->depth->koi_internal);
-    if (!dt || dt->ctx != c || !(dt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
-      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the depth target is not a depth texture of the current "
-                       "context");
-    key.depth = dt->format;
-    key.samples = dt->samples;
-    key.depth_compare = cfg->depth_compare ? cfg->depth_compare : VK_COMPARE_OP_LESS;
-    key.depth_write = !cfg->depth_read_only;
-    if (!w) w = dt->width, h = dt->height;
+  for (unsigned i = 0; i < key.ncolor; ++i) {
+    if (own && cfg->color[i].blend) key.blend[i] = *cfg->color[i].blend;
+    else key.blend[i].colorWriteMask = 0xf;
   }
-  if (!w) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the config names no targets (.color, .depth)");
+  if (key.depth) {
+    key.depth_compare = cfg->depth.compare ? cfg->depth.compare : VK_COMPARE_OP_LESS;
+    key.depth_write = !cfg->depth.read_only;
+  }
   if (fs && fs->k->ntargets > key.ncolor)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: shader %s writes %u color targets but the config names %u",
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: shader %s writes %u color targets but there are %u",
                      fs->k->name, fs->k->ntargets, key.ncolor);
   for (uint32_t i = fs ? fs->k->ntargets : 0; i < key.ncolor; ++i) /* targets the shader doesn't write: kept */
     memset(&key.blend[i], 0, sizeof key.blend[i]);
@@ -13848,8 +13971,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     if (fs) memcpy(pc + fs->k->glsl->print_offset, &v->print.addr, 8);
     c->print_dirty = 1;
   }
-  VkBuffer vbuf[16];
-  VkDeviceSize voff[16];
+  VkBuffer vbuf[16] = {0};
+  VkDeviceSize voff[16] = {0};
   uint32_t nvb = 0;
   unsigned np = 0;
   for (unsigned i = 0; i < vs->k->nparams; ++i) {
@@ -13873,39 +13996,48 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indices is not a device pointer");
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
-  VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da;
-  for (uint32_t i = 0; i < key.ncolor; ++i) {
-    VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    x.imageView = ct[i]->view;
-    x.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    x.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    x.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    ca[i] = x;
+  if (own) {
+    VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da;
+    for (uint32_t i = 0; i < key.ncolor; ++i) {
+      const koiv_color_attachment *a = &cfg->color[i];
+      VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      x.imageView = a->view;
+      x.imageLayout = a->layout ? a->layout : VK_IMAGE_LAYOUT_GENERAL;
+      if (a->resolve_view) {
+        x.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        x.resolveImageView = a->resolve_view;
+        x.resolveImageLayout = a->resolve_layout ? a->resolve_layout : VK_IMAGE_LAYOUT_GENERAL;
+      }
+      x.loadOp = a->load_op;
+      x.storeOp = a->store_op;
+      x.clearValue = a->clear_value;
+      ca[i] = x;
+    }
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea.extent = ext;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = key.ncolor;
+    ri.pColorAttachments = ca;
+    if (cfg->depth.view) {
+      VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      x.imageView = cfg->depth.view;
+      x.imageLayout = cfg->depth.layout ? cfg->depth.layout : VK_IMAGE_LAYOUT_GENERAL;
+      x.loadOp = cfg->depth.load_op;
+      x.storeOp = cfg->depth.store_op;
+      x.clearValue = cfg->depth.clear_value;
+      da = x;
+      ri.pDepthAttachment = &da;
+      if (koiv__aspect(key.depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &da;
+    }
+    v->f.vkCmdBeginRendering(cb, &ri);
   }
-  VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
-  ri.renderArea.extent.width = w;
-  ri.renderArea.extent.height = h;
-  ri.layerCount = 1;
-  ri.colorAttachmentCount = key.ncolor;
-  ri.pColorAttachments = ca;
-  if (dt) {
-    VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    x.imageView = dt->view;
-    x.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    x.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    x.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    da = x;
-    ri.pDepthAttachment = &da;
-    if (dt->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &da;
-  }
-  v->f.vkCmdBeginRendering(cb, &ri);
   /* y up in clip space, as WebGPU: a viewport of negative height */
   VkViewport vpt = cfg->viewport;
   if (vpt.width == 0.0f) {
     vpt.x = 0.0f;
     vpt.y = 0.0f;
-    vpt.width = (float)w;
-    vpt.height = (float)h;
+    vpt.width = (float)ext.width;
+    vpt.height = (float)ext.height;
     vpt.minDepth = 0.0f;
     vpt.maxDepth = 1.0f;
   }
@@ -13915,8 +14047,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   VkRect2D sc = cfg->scissor;
   if (!sc.extent.width) {
     sc.offset.x = sc.offset.y = 0;
-    sc.extent.width = w;
-    sc.extent.height = h;
+    sc.extent = ext;
   }
   v->f.vkCmdSetScissor(cb, 0, 1, &sc);
   v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe);
@@ -13933,7 +14064,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     v->f.vkCmdDrawIndexed(cb, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
   } else
     v->f.vkCmdDraw(cb, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
-  v->f.vkCmdEndRendering(cb);
+  if (own) v->f.vkCmdEndRendering(cb);
   if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);
   return r;
 }

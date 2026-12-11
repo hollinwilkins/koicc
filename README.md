@@ -330,26 +330,33 @@ Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
 device addresses, timeline semaphores, 8/16/64-bit integers and scalar
 block layout is required.
 
-Shaders, textures and samplers work on Vulkan through `koiv_` calls that
-mirror `koiw_`: `koiv_texture_create` (or `koiv_texture_wrap` for the
-program's own `VkImage` and `VkImageView`), `koiv_texture_handle` for a
-texture parameter, `koiv_sampler_create` (a `VkSamplerCreateInfo`) or
-`koiv_sampler_wrap`, and `koiv_draw` with a `koiv_draw_config` of Vulkan
-state:
+Graphics on Vulkan come in the same two layers. The raw layer is Vulkan's
+own objects: `koiv_draw` takes `VkImageView` attachments with their format,
+layout, load and store ops, clear value, resolve and blend state; texture and
+sampler parameters of `__koiv_` shaders and kernels (`koiv_texture2d`,
+`koiv_sampler`, ...) take a `VkImageView` and a `VkSampler`; and
+`koiv_set_command_buffer` and `koiv_set_rendering` make Koi record into the
+program's command buffer and dynamic rendering instance, which the program
+submits (`koiv_queue_submit` shares Koi's queue). The high-level layer is
+`koiv_texture` (create, write, read, clear) and `koiv_sampler_create`,
+whose views need no format or extent in a draw:
 
 ```c
 koiv_texture rt;
 koiv_texture_create(koiv_texture_desc(.format = VK_FORMAT_R8G8B8A8_UNORM, .width = 256, .height = 256), &rt);
 koiv_texture_clear(&rt, NULL);
-koiv_draw(vs_main, fs_main, koiv_draw_config(.color = {{&rt, koiv_blend_alpha}}, .vertex_count = 3),
-          (vertices), (koiv_texture_handle(&tex), sampler));
+koiv_draw(vs_main, fs_main, koiv_draw_config(.color = {{rt.view, .blend = koiv_blend_alpha}}, .vertex_count = 3),
+          (vertices), (tex.view, sampler));        /* __koiv_fragment__ fs_main(..., koiv_texture2d t, koiv_sampler s) */
 koiv_texture_read(&rt, 0, 0, pixels, 0);
 ```
 
-Clip space is y-up and front faces are counter-clockwise, as on WebGPU.
-Images stay in `VK_IMAGE_LAYOUT_GENERAL`; descriptors are pushed
-(`VK_KHR_push_descriptor`), and a vertex shader's arguments must fit in 128
-bytes of push constants (the fragment shader's follow them).
+Generic shaders (`__fragment__` with `koi_texture2d`) draw on Vulkan too,
+given `koiv_texture_handle(&tex)` and `koiv_sampler_handle(sampler)`.
+`koiv_glsl("...")` is inline GLSL for Vulkan code, as `koiw_wgsl` is WGSL
+for WebGPU code. Clip space is y-up and front faces are counter-clockwise,
+as on WebGPU. Koi's images stay in `VK_IMAGE_LAYOUT_GENERAL`; descriptors
+are pushed (`VK_KHR_push_descriptor`), and a vertex shader's arguments must
+fit in 128 bytes of push constants (the fragment shader's follow them).
 
 ## WebAssembly
 

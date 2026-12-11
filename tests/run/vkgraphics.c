@@ -1,11 +1,17 @@
-/* Vulkan graphics (M23): koiv_draw into koiv_texture targets, read back and
- * checked. Covers vertex pulling and hardware attributes (instancing,
+/* The Vulkan API's graphics (M23), both layers: koiv_draw into image views
+ * (raw attachments, and koiv_texture views that need no format or extent),
+ * read back and checked. Covers generic shaders and __koiv_ shaders with
+ * koiv_ resource types, vertex pulling and hardware attributes (instancing,
  * indices), sampled and storage textures shared with kernels, depth,
- * blending, several targets, integer targets and printf from shaders.
+ * blending, several targets, integer targets, load and clear ops, printf
+ * from shaders, and the program's own command buffer and rendering.
  * Ignored unless the context is a Vulkan one. */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "koitest.h"
 #include <stdlib.h>
+#ifdef KOI_VULKAN
+#include <dlfcn.h>
+#endif
 #include <stdint.h>
 #include <string.h>
 
@@ -121,6 +127,18 @@ __compute__ koi_workgroup_size(1, 1, 1) void vk_read_px(koi_texture2d t, float *
   out[2] = (float)s.x;
 }
 
+#ifdef KOI_VULKAN
+/* The same through the Vulkan API's own types. */
+__koiv_fragment__ koi_f32_4 vkfs_tex_raw(VgVaryings in, koiv_texture2d t, koiv_sampler s) {
+  return koi_texture2d_sample(t, s, in.uv);
+}
+__koiv_compute__ koi_workgroup_size(8, 8, 1) void vk_fill_raw(__texture_format__(rgba8unorm) koiv_storage_texture2d t) {
+  unsigned x = koi_global_id.x, y = koi_global_id.y;
+  koi_storage_texture2d_store(t, koi_i32_2_make((int)x, (int)y), koi_f32_4_make(0.0f, 1.0f, 0.0f, 1.0f));
+}
+__koiv_compute__ koi_workgroup_size(1, 1, 1) void vk_mark(unsigned *p) { p[0] = 77u; }
+#endif
+
 /* ------------------------------------------------------------- helpers */
 #ifdef KOI_VULKAN
 #define VK_ONLY()                                                         \
@@ -177,7 +195,7 @@ void test_vkgraphics_clear_and_draw(void) {
   unsigned char img[W * H * 4];
   koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
   vclear(&rt, 0, 0, 0, 0);
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt}}, .vertex_count = 3), (0.0f),
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f),
                (koi_f32_4_make(1, 0.5f, 0, 1))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 0, 0, 255, 128, 0, 255);
@@ -198,7 +216,7 @@ void test_vkgraphics_pull(void) {
   koi_dptr(koi_f32_2) d;
   OK(koi_malloc(&d, sizeof tri));
   OK(koi_memcpy(d, tri, sizeof tri));
-  OK(koiv_draw(vkvs_pull, vkfs_solid, koiv_draw_config(.color = {{&rt}}, .vertex_count = 3), (d),
+  OK(koiv_draw(vkvs_pull, vkfs_solid, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (d),
                (koi_f32_4_make(0, 0, 1, 1))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 0, 0, 0, 0, 255, 255);
@@ -221,7 +239,7 @@ void test_vkgraphics_attributes(void) {
   koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
   vclear(&rt, 0, 0, 0.2f, 1);
   OK(koiv_draw(vkvs_attrs, vkfs_colored,
-               koiv_draw_config(.color = {{&rt}}, .indices = dx, .index_type = VK_INDEX_TYPE_UINT16, .index_count = 6,
+               koiv_draw_config(.color = {{rt.view}}, .indices = dx, .index_type = VK_INDEX_TYPE_UINT16, .index_count = 6,
                                 .instance_count = 2),
                (dq, di), ()));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
@@ -235,7 +253,7 @@ void test_vkgraphics_attributes(void) {
   koiv_texture ut = vtarget(VK_FORMAT_R8G8B8A8_UINT);
   vclear(&ut, 0, 0, 0, 0);
   OK(koiv_draw(vkvs_attrs, vkfs_id,
-               koiv_draw_config(.color = {{&ut}}, .indices = dx, .index_type = VK_INDEX_TYPE_UINT16, .index_count = 6,
+               koiv_draw_config(.color = {{ut.view}}, .indices = dx, .index_type = VK_INDEX_TYPE_UINT16, .index_count = 6,
                                 .instance_count = 2),
                (dq, di), ()));
   OK(koiv_texture_read(&ut, 0, 0, img, 0));
@@ -262,18 +280,18 @@ void test_vkgraphics_depth_mrt(void) {
   one.depthStencil.depth = 1.0f;
   vclear(&rt, 0, 0, 0, 1);
   OK(koiv_texture_clear(&dt, &one));
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt}}, .depth = &dt, .vertex_count = 3), (0.8f),
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .depth = {dt.view}, .vertex_count = 3), (0.8f),
                (koi_f32_4_make(1, 0, 0, 1))));
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt}}, .depth = &dt, .vertex_count = 3), (0.2f),
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .depth = {dt.view}, .vertex_count = 3), (0.2f),
                (koi_f32_4_make(0, 1, 0, 1))));
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt}}, .depth = &dt, .vertex_count = 3), (0.5f),
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .depth = {dt.view}, .vertex_count = 3), (0.5f),
                (koi_f32_4_make(0, 0, 1, 1))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 5, 5, 0, 255, 0, 255);
 
   float depth[W * H];
   OK(koiv_texture_clear(&dt, &one));
-  OK(koiv_draw(vkvs_full, vkfs_mrt, koiv_draw_config(.color = {{&rt}, {&rt2}}, .depth = &dt, .vertex_count = 3),
+  OK(koiv_draw(vkvs_full, vkfs_mrt, koiv_draw_config(.color = {{rt.view}, {rt2.view}}, .depth = {dt.view}, .vertex_count = 3),
                (0.9f), (0.25f)));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 5, 5, 255, 0, 0, 255);
@@ -286,8 +304,8 @@ void test_vkgraphics_depth_mrt(void) {
   /* depth only: a near depth, then a color draw behind it fails */
   vclear(&rt, 0, 0, 0, 1);
   OK(koiv_texture_clear(&dt, &one));
-  OK(koiv_draw_depth_only(vkvs_full, koiv_draw_config(.depth = &dt, .vertex_count = 3), (0.1f)));
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt}}, .depth = &dt, .vertex_count = 3), (0.15f),
+  OK(koiv_draw_depth_only(vkvs_full, koiv_draw_config(.depth = {dt.view}, .vertex_count = 3), (0.1f)));
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view}}, .depth = {dt.view}, .vertex_count = 3), (0.15f),
                (koi_f32_4_make(1, 1, 1, 1))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 5, 5, 0, 0, 0, 255);
@@ -306,12 +324,12 @@ void test_vkgraphics_blend(void) {
   unsigned char img[W * H * 4];
   koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
   vclear(&rt, 1, 0, 0, 1);
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt, koiv_blend_alpha}}, .vertex_count = 3), (0.0f),
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view, .blend = koiv_blend_alpha}}, .vertex_count = 3), (0.0f),
                (koi_f32_4_make(1, 1, 1, 0.5f))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 4, 4, 255, 128, 128, 255);
   vclear(&rt, 0.25f, 0, 0, 0);
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&rt, koiv_blend_additive}}, .vertex_count = 3),
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{rt.view, .blend = koiv_blend_additive}}, .vertex_count = 3),
                (0.0f), (koi_f32_4_make(0.25f, 0.5f, 0, 1))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 4, 4, 128, 128, 0, 255);
@@ -326,11 +344,11 @@ void test_vkgraphics_textures(void) {
   VK_ONLY();
   unsigned char img[W * H * 4];
   koiv_texture src = vtarget(VK_FORMAT_R8G8B8A8_UNORM), rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
-  WGPUSampler s;
+  koiv_sampler s;
   OK(koiv_sampler_create(NULL, &s));
-  OK(koi_launch(vk_fill, koi_dim3_make(2, 2, 1), koiv_texture_handle(&src)));
-  OK(koiv_draw(vkvs_full, vkfs_tex, koiv_draw_config(.color = {{&rt}}, .vertex_count = 3), (0.0f),
-               (koiv_texture_handle(&src), s)));
+  OK(koi_launch(vk_fill, koi_dim3_make(2, 2, 1), koiv_texture_handle(&src))); /* generic kernel and shader */
+  OK(koiv_draw(vkvs_full, vkfs_tex, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f),
+               (koiv_texture_handle(&src), koiv_sampler_handle(s))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 2, 2, 255, 0, 255, 255);
   VPX(img, 13, 2, 0, 0, 255, 255);
@@ -351,6 +369,14 @@ void test_vkgraphics_textures(void) {
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, out[1]);
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 16.0f, out[2]);
   OK(koi_free(d));
+
+  /* the Vulkan API's own types: a VkImageView and a VkSampler */
+  OK(koiv_launch(vk_fill_raw, koi_dim3_make(2, 2, 1), src.view));
+  OK(koiv_draw(vkvs_full, vkfs_tex_raw, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f),
+               (src.view, s)));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 2, 2, 0, 255, 0, 255);
+  VPX(img, 13, 13, 0, 255, 0, 255);
   koiv_sampler_destroy(s);
   koiv_texture_destroy(&src);
   koiv_texture_destroy(&rt);
@@ -364,7 +390,7 @@ void test_vkgraphics_builtins_print(void) {
   unsigned char img[W * H * 4];
   koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
   vclear(&rt, 0, 0, 0, 0);
-  OK(koiv_draw(vkvs_full, vkfs_builtins, koiv_draw_config(.color = {{&rt}}, .vertex_count = 3), (0.0f), ()));
+  OK(koiv_draw(vkvs_full, vkfs_builtins, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f), ()));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 0, 3, 0, 8, 0, 255); /* back-facing, as on WebGPU */
   VPX(img, 15, 3, 0, 248, 0, 255);
@@ -374,7 +400,7 @@ void test_vkgraphics_builtins_print(void) {
   OK(koi_malloc(&d, sizeof hits));
   OK(koi_memset(d, 0, sizeof hits));
   vcapture();
-  OK(koiv_draw(vkvs_full, vkfs_count, koiv_draw_config(.color = {{&rt}}, .vertex_count = 3), (0.0f), (d)));
+  OK(koiv_draw(vkvs_full, vkfs_count, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f), (d)));
   OK(koi_memcpy(hits, d, sizeof hits));
   OK(koi_device_synchronize());
   char *out = vcapture_end();
@@ -386,20 +412,125 @@ void test_vkgraphics_builtins_print(void) {
 #endif
 }
 
-/* The program's own image and view, wrapped: a draw into the wrapped
- * texture shows through the original. */
-void test_vkgraphics_wrap(void) {
+/* Raw attachments: a clear load op, explicit format and extent, and a view
+ * Koi doesn't know, which needs them. */
+void test_vkgraphics_attachments(void) {
 #ifdef KOI_VULKAN
   VK_ONLY();
   unsigned char img[W * H * 4];
-  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM), w;
-  vclear(&rt, 0, 0, 0, 0);
-  OK(koiv_texture_wrap(koiv_texture_desc(.format = rt.format, .width = W, .height = H), rt.image, rt.view, &w));
-  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.color = {{&w}}, .vertex_count = 3), (0.0f),
-               (koi_f32_4_make(0, 1, 0, 1))));
-  koiv_texture_destroy(&w);
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  VkClearValue blue;
+  memset(&blue, 0, sizeof blue);
+  blue.color.float32[2] = blue.color.float32[3] = 1.0f;
+  /* clear to blue, then draw the left half */
+  VkRect2D left = {{0, 0}, {W / 2, H}};
+  OK(koiv_draw(vkvs_full, vkfs_color,
+               koiv_draw_config(.color = {{rt.view, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
+                                           VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                           VK_ATTACHMENT_STORE_OP_STORE, blue}},
+                                .extent = {W, H}, .scissor = left, .vertex_count = 3),
+               (0.0f), (koi_f32_4_make(1, 1, 0, 1))));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
-  VPX(img, 7, 7, 0, 255, 0, 255);
+  VPX(img, 2, 5, 255, 255, 0, 255);
+  VPX(img, 13, 5, 0, 0, 255, 255);
+  /* a view Koi doesn't know needs its format */
+  koi_result r = koiv_draw(vkvs_full, vkfs_color,
+                           koiv_draw_config(.color = {{(VkImageView)(uintptr_t)0x1234}}, .vertex_count = 3), (0.0f),
+                           (koi_f32_4_make(1, 1, 0, 1)));
+  TEST_ASSERT_EQUAL_INT(KOI_ERROR_INVALID_VALUE, r);
+  koi_get_last_error();
   koiv_texture_destroy(&rt);
+#endif
+}
+
+/* The program's command buffer: Koi records a clear, a launch and a draw
+ * into the program's own rendering, which the program submits. */
+void test_vkgraphics_command_buffer(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  void *lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  TEST_ASSERT_NOT_NULL(lib);
+#define VKF(name)                                    \
+  PFN_##name name = (PFN_##name)dlsym(lib, #name); \
+  TEST_ASSERT_NOT_NULL(name)
+  VKF(vkCreateCommandPool);
+  VKF(vkDestroyCommandPool);
+  VKF(vkAllocateCommandBuffers);
+  VKF(vkBeginCommandBuffer);
+  VKF(vkEndCommandBuffer);
+  VKF(vkCmdBeginRendering);
+  VKF(vkCmdEndRendering);
+  VKF(vkCmdPipelineBarrier);
+  VKF(vkCreateFence);
+  VKF(vkWaitForFences);
+  VKF(vkDestroyFence);
+#undef VKF
+  VkDevice dev = koiv_context_get_device(koi_get_context());
+  uint32_t family;
+  OK(koiv_context_get_queue(koi_get_context(), NULL, &family));
+  VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, family};
+  VkCommandPool pool;
+  TEST_ASSERT_EQUAL_INT(VK_SUCCESS, vkCreateCommandPool(dev, &pi, NULL, &pool));
+  VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, pool,
+                                    VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+  VkCommandBuffer cb;
+  TEST_ASSERT_EQUAL_INT(VK_SUCCESS, vkAllocateCommandBuffers(dev, &ai, &cb));
+  VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  TEST_ASSERT_EQUAL_INT(VK_SUCCESS, vkBeginCommandBuffer(cb, &bi));
+
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  unsigned mark = 0;
+  koi_dptr(unsigned) d;
+  OK(koi_malloc(&d, sizeof mark));
+  OK(koiv_set_command_buffer(cb));
+  vclear(&rt, 0, 0, 0, 1);
+  OK(koiv_launch(vk_mark, koi_dim3_make(1, 1, 1), d));
+  /* calls that wait for finished work are refused while it is current */
+  TEST_ASSERT_EQUAL_INT(KOI_ERROR_INVALID_VALUE, koi_memcpy(&mark, d, sizeof mark));
+  koi_get_last_error();
+  /* the program's rendering; Koi draws the right half into it */
+  VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT,
+                        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+  vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0,
+                       NULL);
+  VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  ca.imageView = rt.view;
+  ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+  ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea.extent.width = W;
+  ri.renderArea.extent.height = H;
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &ca;
+  vkCmdBeginRendering(cb, &ri);
+  OK(koiv_set_rendering(&(koiv_render_targets){.color = {VK_FORMAT_R8G8B8A8_UNORM}, .extent = {W, H}}));
+  VkRect2D right = {{W / 2, 0}, {W / 2, H}};
+  OK(koiv_draw(vkvs_full, vkfs_color, koiv_draw_config(.scissor = right, .vertex_count = 3), (0.0f),
+               (koi_f32_4_make(1, 0, 1, 1))));
+  OK(koiv_set_rendering(NULL));
+  vkCmdEndRendering(cb);
+  OK(koiv_set_command_buffer(NULL));
+  TEST_ASSERT_EQUAL_INT(VK_SUCCESS, vkEndCommandBuffer(cb));
+
+  VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  VkFence fence;
+  TEST_ASSERT_EQUAL_INT(VK_SUCCESS, vkCreateFence(dev, &fi, NULL, &fence));
+  VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL};
+  OK(koiv_queue_submit(1, &si, fence));
+  TEST_ASSERT_EQUAL_INT(VK_SUCCESS, vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+  vkDestroyFence(dev, fence, NULL);
+
+  unsigned char img[W * H * 4];
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 2, 5, 0, 0, 0, 255);
+  VPX(img, 13, 5, 255, 0, 255, 255);
+  OK(koi_memcpy(&mark, d, sizeof mark));
+  TEST_ASSERT_EQUAL_UINT(77, mark);
+  OK(koi_free(d));
+  koiv_texture_destroy(&rt);
+  vkDestroyCommandPool(dev, pool, NULL);
+  dlclose(lib);
 #endif
 }
