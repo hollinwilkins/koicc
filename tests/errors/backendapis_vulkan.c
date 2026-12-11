@@ -42,3 +42,9 @@ __koiv_tess_control__ GtV t_no_array(GtV in) { return in; } // expected-error {{
 __koiv_tess_eval__ void t_void(const GtV in[3]) {} // expected-error {{a tessellation shader returns its output vertex (Vulkan)}}
 __koiv_tess_eval__ koiv_tess_layout(triangles, even, ccw) GtV t_layout(const GtV in[3]) { return in[0]; } // expected-error {{koiv_tess_layout takes a domain (triangles, quads, isolines), a spacing (equal_spacing, fractional_even_spacing, fractional_odd_spacing) and a winding (cw, ccw) (Vulkan)}}
 __koiv_device__ void emits(GtV v) { koiv_emit_vertex(v); } // expected-error {{koiv_emit_vertex is for the body of a __koiv_geometry__ shader (Vulkan)}}
+
+// Task and mesh shaders.
+__koiv_mesh__ koi_workgroup_size(1, 1, 1) void m_no_output(GtV *v, koi_u32_3 *t) {} // expected-error {{a mesh shader needs koiv_mesh_output(max_vertices, max_primitives) (Vulkan)}}
+__koiv_mesh__ koi_workgroup_size(1, 1, 1) koiv_mesh_output(3, 1) void m_bad_idx(GtV *v, float *t) {} // expected-error {{a mesh shader's indices are unsigned (points), koi_u32_2 (lines) or koi_u32_3 (triangles) (Vulkan)}}
+__koiv_mesh__ koi_workgroup_size(1, 1, 1) koiv_mesh_output(3, 1) void m_no_arrays(int x) {} // expected-error {{a mesh shader's parameters start with its outputs: a pointer to its vertex type and one to its indices (unsigned, koi_u32_2 or koi_u32_3), after the payload if any (Vulkan)}} expected-error {{a mesh shader's parameters start with its outputs: a pointer to its vertex type and one to its indices (unsigned, koi_u32_2 or koi_u32_3), after the payload if any (Vulkan)}}
+__koiv_task__ koi_workgroup_size(1, 1, 1) void t_no_payload(int x) { koiv_emit_mesh_tasks(1u, 1u, 1u); } // expected-error {{a task shader's first parameter is its payload, a pointer to a struct the mesh shaders read (__koiv_payload__ const Payload *) (Vulkan)}}

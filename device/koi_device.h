@@ -32,16 +32,18 @@ extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[]
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
     NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
-    NTessLayout[];
+    NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[];
 
-enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval };
+enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval, KTask,
+            KMesh };
 Kind kindOf(const clang::FunctionDecl *FD);
 bool hasAnnotation(const clang::Decl *D, llvm::StringRef Prefix, std::string *Out = nullptr);
 // On D itself (not its redeclarations); *Out is the value after "name:".
 bool hasOwnAnnotation(const clang::Decl *D, llvm::StringRef Prefix, std::string *Out = nullptr);
 inline bool onDevice(Kind K) { return K != KHost; }
 inline bool isShader(Kind K) {
-  return K == KVertex || K == KFragment || K == KGeometry || K == KTessControl || K == KTessEval;
+  return K == KVertex || K == KFragment || K == KGeometry || K == KTessControl || K == KTessEval || K == KTask ||
+         K == KMesh;
 }
 inline bool isEntry(Kind K) { return K == KCompute || isShader(K); }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
@@ -58,7 +60,7 @@ enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8,
                   PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256 };
 // (Must match koi__stage in koi.h.) Tessellation and geometry are Vulkan's.
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2, StageTessControl = 3, StageTessEval = 4,
-                  StageGeometry = 5 };
+                  StageGeometry = 5, StageTask = 6, StageMesh = 7 };
 
 struct AttrInfo {
   std::string Format;
@@ -107,6 +109,7 @@ struct KernelInfo {
   unsigned Stage = StageCompute, NTargets = 0;
   std::vector<ParamInfo> Params;
   std::string InputCType; // fragment: C type of the input parameter (stub signature only)
+  unsigned NLead = 0;     // mesh and task: leading pointer parameters (payload, outputs) the stub ignores
   std::string RetCType;   // shaders: C return type in the stub ("" for void)
   unsigned ArgsSize = 0, Flags = 0;
   bool NoCBody = false; // koiw_wgsl_file without a C body: nothing for CPU contexts

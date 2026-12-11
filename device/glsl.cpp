@@ -2682,7 +2682,10 @@ public:
     // shaders. Their arguments are in a storage buffer (binding 120 + the
     // stage's index), since the push constants are the vertex and fragment
     // shaders'; their textures and samplers from binding 32, 48 or 64.
-    const bool Mid = Stage == StageTessControl || Stage == StageTessEval || Stage == StageGeometry;
+    // A task shader's are in a storage buffer too (binding 123, textures from
+    // 80); a mesh shader's are push constants, as a vertex shader's.
+    const bool Arr = Stage == StageTessControl || Stage == StageTessEval || Stage == StageGeometry;
+    const bool Mid = Arr || Stage == StageTask;
     std::string Wg;
     if (hasAnnotation(FD, NWorkgroupSize, &Wg)) sscanf(Wg.c_str(), "koi_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
     // Push constants: each parameter at its C alignment; pointers are
@@ -2710,7 +2713,7 @@ public:
       }
     }
     std::string Layout; // the stage's input and output layout declarations
-    if (Mid) {
+    if (Arr) {
       // The input: an array of the previous stage's output (const vout
       // in[3]), copied from the per-vertex inputs into a local array.
       const ParmVarDecl *P = FD->getNumParams() ? FD->getParamDecl(0) : nullptr;
@@ -2789,6 +2792,87 @@ public:
           Layout = "layout(" + Dom + ", " + Sp + ", " + Wi + ") in;\n";
         }
       }
+    }
+    std::string MeshCopy; // mesh: main's copy of the staged outputs
+    if (Stage == StageTask || Stage == StageMesh) {
+      // Leading parameters: the payload (a task shader's first; a mesh
+      // shader's when marked __koiv_payload__), then a mesh shader's vertex
+      // and index arrays. The stub ignores them; in GLSL they are the task
+      // payload and workgroup arrays, copied to the mesh outputs at the end.
+      Layout = "#extension GL_EXT_mesh_shader : require\n";
+      auto lead = [&](unsigned i, const char *What) -> QualType {
+        const ParmVarDecl *P = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
+        if (!P || !P->getType()->isPointerType()) {
+          err(P ? P->getLocation() : FD->getLocation(), std::string(What));
+          return QualType();
+        }
+        return P->getType()->getPointeeType().getUnqualifiedType();
+      };
+      auto bind = [&](unsigned i, const std::string &Base, QualType E) {
+        GPtr G;
+        G.S = GPtr::Shared;
+        G.Base = Base;
+        G.Off = "0";
+        G.Elem = E;
+        PtrVars[FD->getParamDecl(i)] = G;
+        ++K.NLead;
+      };
+      unsigned i0 = 0;
+      bool Payload = Stage == StageTask || (FD->getNumParams() && hasOwnAnnotation(FD->getParamDecl(0), NPayload));
+      if (Payload) {
+        QualType E = lead(0, "a task shader's first parameter is its payload, a pointer to a struct the mesh shaders "
+                             "read (__koiv_payload__ const Payload *)");
+        if (!E.isNull()) {
+          Globals += "taskPayloadSharedEXT " + type(E, FD->getLocation()) + " koi_payload[1];\n";
+          bind(0, "koi_payload", E);
+        }
+        i0 = 1;
+      }
+      if (Stage == StageMesh) {
+        const char *Need = "a mesh shader's parameters start with its outputs: a pointer to its vertex type and one "
+                           "to its indices (unsigned, koi_u32_2 or koi_u32_3), after the payload if any";
+        QualType VT = lead(i0, Need), IT = lead(i0 + 1, Need);
+        std::string MO, IG = IT.isNull() ? "" : type(IT, FD->getLocation());
+        unsigned MaxV = 0, MaxP = 0;
+        if (!annotationArg(FD, NMeshOutput, &MO))
+          err(FD->getLocation(), "a mesh shader needs koiv_mesh_output(max_vertices, max_primitives)");
+        else if (sscanf(MO.c_str(), "%u,%u", &MaxV, &MaxP) != 2 || !MaxV || !MaxP)
+          err(FD->getLocation(), "koiv_mesh_output takes positive integer literals");
+        const char *Prim = IG == "uint" ? "points" : IG == "uvec2" ? "lines" : IG == "uvec3" ? "triangles" : nullptr;
+        const char *Idx = IG == "uint" ? "gl_PrimitivePointIndicesEXT" : IG == "uvec2" ? "gl_PrimitiveLineIndicesEXT"
+                                                                         : "gl_PrimitiveTriangleIndicesEXT";
+        if (!IT.isNull() && !Prim)
+          err(FD->getParamDecl(i0 + 1)->getLocation(), "a mesh shader's indices are unsigned (points), koi_u32_2 "
+                                                         "(lines) or koi_u32_3 (triangles)");
+        if (!VT.isNull() && Prim && MaxV && MaxP) {
+          Layout += std::string("layout(") + Prim + ", max_vertices = " + std::to_string(MaxV) +
+                    ", max_primitives = " + std::to_string(MaxP) + ") out;\n";
+          Globals += "shared " + type(VT, FD->getLocation()) + " koi_verts[" + std::to_string(MaxV) + "];\nshared " +
+                     IG + " koi_prims[" + std::to_string(MaxP) + "];\nshared uint koi_nv, koi_np;\n"
+                     "void koi_set_mesh_outputs(uint v, uint p) {\n  SetMeshOutputsEXT(v, p);\n  koi_nv = v;\n"
+                     "  koi_np = p;\n}\n";
+          unsigned WG = K.Wg[0] * K.Wg[1] * K.Wg[2];
+          std::string Loop = "  for (uint i = gl_LocalInvocationIndex; i < ";
+          std::string Step = "; i += " + std::to_string(WG) + "u) {\n";
+          MeshCopy += Loop + "koi_nv" + Step;
+          for (auto &X : ioVars(VT, false, false, FD->getLocation())) {
+            std::string Src = X.F ? member("koi_verts[i]", VT, X.F) : "koi_verts[i]";
+            if (X.Builtin.empty()) {
+              std::string N = "koi_out" + std::to_string(X.Loc);
+              Globals += "layout(location = " + std::to_string(X.Loc) + ") " + X.Qual + "out " + X.Type + " " + N +
+                         "[];\n";
+              MeshCopy += "    " + N + "[i] = " + Src + ";\n";
+            } else {
+              MeshCopy += "    gl_MeshVerticesEXT[i].gl_Position = " + Src + ";\n";
+            }
+          }
+          MeshCopy += "  }\n" + Loop + "koi_np" + Step + "    " + Idx + "[i] = koi_prims[i];\n  }\n";
+          bind(i0, "koi_verts", VT);
+          bind(i0 + 1, "koi_prims", IT);
+        }
+        i0 += 2;
+      }
+      First = std::min<unsigned>(i0, FD->getNumParams());
     }
     for (unsigned i = First; i < FD->getNumParams(); ++i) {
       const ParmVarDecl *P = FD->getParamDecl(i);
@@ -3012,10 +3096,14 @@ public:
                                   ", std430) readonly buffer KoiPush {\n"
                             : std::string("layout(push_constant, std430) uniform KoiPush {\n")) +
                        Members + "} koi_pc;\n" + "#define KOI_PRINT_ADDR koi_pc.koi_print\n";
-    if (Stage == StageCompute) {
-      KC.Decls = "layout(local_size_x = " + std::to_string(K.Wg[0]) + ", local_size_y = " + std::to_string(K.Wg[1]) +
+    if (Stage == StageCompute || Stage == StageTask || Stage == StageMesh) {
+      KC.Decls = Layout + "layout(local_size_x = " + std::to_string(K.Wg[0]) + ", local_size_y = " + std::to_string(K.Wg[1]) +
                  ", local_size_z = " + std::to_string(K.Wg[2]) + ") in;\n" + Push + Globals + Shared;
-      KC.Body = "void main() {\n" + Prologue + join(B) + "}\n";
+      if (Stage == StageMesh)
+        KC.Body = "void koi_entry() {\n" + Prologue + join(B) + "}\nvoid main() {\n  koi_entry();\n"
+                  "  memoryBarrierShared();\n  barrier();\n" + MeshCopy + "}\n";
+      else
+        KC.Body = "void main() {\n" + Prologue + join(B) + "}\n";
     } else {
       // The body becomes koi_entry, which main calls before writing the
       // outputs.
@@ -3145,6 +3233,8 @@ void emitGlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Stric
     else if (K == KGeometry) Em.entry(FD, StageGeometry);
     else if (K == KTessControl) Em.entry(FD, StageTessControl);
     else if (K == KTessEval) Em.entry(FD, StageTessEval);
+    else if (K == KTask) Em.entry(FD, StageTask);
+    else if (K == KMesh) Em.entry(FD, StageMesh);
     else if (onDevice(K)) Em.deviceFn(FD);
     Em.drain();
   }
