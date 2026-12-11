@@ -10,6 +10,8 @@ void k_which(int *out) {
   out[0] = 1;
 #elif defined(__KOI_BACKEND_VULKAN__)
   out[0] = 2;
+#elif defined(__KOI_BACKEND_METAL__)
+  out[0] = 8;
 #elif defined(__KOI_BACKEND_CPU__)
   out[0] = 4;
 #else
@@ -24,7 +26,7 @@ void test_backends_ifdef(void) {
   OK(koi_launch(k_which, koi_dim3_make(1, 1, 1), d));
   OK(koi_memcpy(&h, d, sizeof h));
   OK(koi_free(d));
-  TEST_ASSERT_EQUAL_INT(koitest_webgpu() ? 1 : koitest_vulkan() ? 2 : 4, h);
+  TEST_ASSERT_EQUAL_INT(koitest_webgpu() ? 1 : koitest_vulkan() ? 2 : koitest_metal() ? 8 : 4, h);
 }
 
 /* WGSL has no 64-bit types; Vulkan and the CPU do. */
@@ -49,7 +51,7 @@ __compute__ koi_workgroup_size(1, 1, 1)
 void k_wide(int *out, int a) { wide(out, a); }
 
 void test_backends_wide(void) {
-  if (koitest_webgpu()) TEST_IGNORE_MESSAGE("64-bit types need Vulkan or the CPU");
+  if (koitest_webgpu() || koitest_metal()) TEST_IGNORE_MESSAGE("64-bit types need Vulkan or the CPU (Metal has no doubles)");
   int h[3] = {0}, want[3];
   koi_dptr(int) d;
   OK(koi_malloc(&d, sizeof h));
@@ -61,7 +63,7 @@ void test_backends_wide(void) {
   TEST_ASSERT_EQUAL_INT_ARRAY(want, h, 3);
 }
 
-/* Inline WGSL without a guard for the WebGPU backend: Vulkan, a default
+/* Inline WGSL without a guard for the WebGPU backend: Vulkan or Metal, a default
  * backend, leaves the kernel out and says why. */
 __compute__ koi_workgroup_size(1, 1, 1)
 void k_wgsl_only(unsigned *out) {
@@ -76,7 +78,7 @@ void test_backends_unsupported(void) {
   unsigned h = 0;
   koi_dptr(unsigned) d;
   OK(koi_malloc(&d, sizeof h));
-  if (koitest_vulkan()) {
+  if (koitest_vulkan() || koitest_metal()) {
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_kernel_supported(k_wgsl_only));
     CHECK(strstr(koi_get_error_string(), "koiw_wgsl is WebGPU-only") != NULL);
     CHECK(strstr(koi_get_error_string(), "backends.c:") != NULL);
@@ -90,7 +92,7 @@ void test_backends_unsupported(void) {
   OK(koi_free(d));
 }
 
-/* Real pointers (Vulkan, CPU): a list the host builds in device memory with
+/* Real pointers (Vulkan, Metal, CPU): a list the host builds in device memory with
  * plain pointers, walked without arena declarations; NULL checks, pointer
  * comparison and subtraction, stored pointers and byte stores. */
 struct bnode {

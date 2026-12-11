@@ -5322,25 +5322,32 @@ public:
   void MacroExpands(const Token &T, const MacroDefinition &, SourceRange, const MacroArgs *) override { check(T); }
 };
 
-// Runs the GLSL emitter over a fresh parse of the file (with
-// __KOI_BACKEND_VULKAN__ defined in place of the first backend's macro).
-class GlslAction : public ASTFrontendAction {
+// An emitter for an address-model backend (emitGlsl, emitMsl).
+using BackendEmitter = void (*)(ASTContext &, DiagnosticsEngine &, TuOutput &, bool Strict, bool Generic);
+
+// Runs a backend's emitter over a fresh parse of the file (with
+// __KOI_BACKEND_VULKAN__ or __KOI_BACKEND_METAL__ defined in place of the
+// first backend's macro).
+class BackendAction : public ASTFrontendAction {
   TuOutput &T;
   bool Strict, Generic;
+  BackendEmitter Emit;
   struct C : ASTConsumer {
     CompilerInstance &CI;
     TuOutput &T;
     bool Strict, Generic;
-    C(CompilerInstance &CI, TuOutput &T, bool S, bool G) : CI(CI), T(T), Strict(S), Generic(G) {}
+    BackendEmitter Emit;
+    C(CompilerInstance &CI, TuOutput &T, bool S, bool G, BackendEmitter E)
+        : CI(CI), T(T), Strict(S), Generic(G), Emit(E) {}
     void HandleTranslationUnit(ASTContext &Ctx) override {
-      if (!CI.getDiagnostics().hasErrorOccurred()) emitGlsl(Ctx, CI.getDiagnostics(), T, Strict, Generic);
+      if (!CI.getDiagnostics().hasErrorOccurred()) Emit(Ctx, CI.getDiagnostics(), T, Strict, Generic);
     }
   };
 
 public:
-  GlslAction(TuOutput &T, bool S, bool G) : T(T), Strict(S), Generic(G) {}
+  BackendAction(TuOutput &T, bool S, bool G, BackendEmitter E) : T(T), Strict(S), Generic(G), Emit(E) {}
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override {
-    return std::make_unique<C>(CI, T, Strict, Generic);
+    return std::make_unique<C>(CI, T, Strict, Generic, Emit);
   }
 };
 
@@ -5356,10 +5363,12 @@ class Consumer : public ASTConsumer {
   static StringRef bare(StringRef B) { return B.rtrim("?-"); }
   static std::string macroFor(StringRef B) { return "__KOI_BACKEND_" + bare(B).upper() + "__"; }
 
-  // GLSL for Vulkan, from this AST or a new parse; false on errors.
-  bool glsl(ASTContext &Ctx, TuOutput &T, bool Strict) {
+  // GLSL for Vulkan or MSL for Metal (backend B), from this AST or a new
+  // parse; false on errors.
+  bool backendPass(ASTContext &Ctx, TuOutput &T, StringRef B, BackendEmitter Emit) {
+    bool Strict = strict(B);
     if (!Tested) {
-      emitGlsl(Ctx, CI.getDiagnostics(), T, Strict, has("vulkan"));
+      Emit(Ctx, CI.getDiagnostics(), T, Strict, has(B));
       return !CI.getDiagnostics().hasErrorOccurred();
     }
     auto Inv = std::make_shared<CompilerInvocation>(CI.getInvocation());
@@ -5367,17 +5376,17 @@ class Consumer : public ASTConsumer {
     M.erase(std::remove_if(M.begin(), M.end(),
                            [](auto &D) { return StringRef(D.first).starts_with("__KOI_BACKEND_"); }),
             M.end());
-    M.push_back({macroFor("vulkan"), false});
+    M.push_back({macroFor(B), false});
     Inv->getFrontendOpts().AddPluginActions.clear();
     Inv->getDiagnosticOpts().VerifyDiagnostics = false;
     CompilerInstance C2(std::move(Inv));
     C2.createDiagnostics(CI.getVirtualFileSystem(), CI.getDiagnostics().getClient(), false);
-    GlslAction A(T, Strict, has("vulkan"));
+    BackendAction A(T, Strict, has(B), Emit);
     C2.ExecuteAction(A);
     if (C2.getDiagnostics().hasErrorOccurred()) {
       // Make the error count on the main diagnostics too.
       CI.getDiagnostics().Report(CI.getDiagnostics().getCustomDiagID(DiagnosticsEngine::Error, "%0"))
-          << "koi: the Vulkan pass failed";
+          << "koi: the " + std::string(backendName(backendBit(B))) + " pass failed";
       return false;
     }
     return true;
@@ -5426,17 +5435,17 @@ public:
       unsigned M = entryBackends(FD);
       if (!M) continue;
       Used |= M;
-      for (unsigned Bk : {BkMetal, BkGles20})
-        if (M & Bk)
-          D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
-              << std::string("__") + backendPrefix(Bk) + "_ code needs the " + backendName(Bk) + " backend, which " +
-                     (Bk == BkMetal ? "arrives in M24" : "arrives in M25");
+      if (M & BkGles20)
+        D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
+            << std::string("__koigles20_ code needs the OpenGL ES 2.0 backend, which arrives in M25");
       // Code for several backends is compiled for those the target has; code
       // for none of them is an error.
-      unsigned Have = (avail("webgpu") ? BkWebgpu : 0) | (avail("vulkan") ? BkVulkan : 0) | BkMetal | BkGles20;
+      unsigned Have = (avail("webgpu") ? BkWebgpu : 0) | (avail("vulkan") ? BkVulkan : 0) |
+                      (avail("metal") ? BkMetal : 0) | BkGles20;
       if (!(M & Have))
         D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
-            << "this is " + backendList(M) + " code (__" + backendPrefix(M & BkWebgpu ? BkWebgpu : BkVulkan) +
+            << "this is " + backendList(M) + " code (__" +
+                   backendPrefix(M & BkWebgpu ? BkWebgpu : M & BkVulkan ? BkVulkan : M & BkMetal ? BkMetal : BkGles20) +
                    "_), but this target has no " + backendList(M) + " backend";
     }
     return Used;
@@ -5452,6 +5461,7 @@ public:
     unsigned Ns = checkNamespaced(Ctx); // (code for a missing backend is skipped below)
     bool Wgsl = has("webgpu") || ((Ns & BkWebgpu) && avail("webgpu"));
     bool Glsl = has("vulkan") || ((Ns & BkVulkan) && avail("vulkan"));
+    bool Msl = has("metal") || ((Ns & BkMetal) && avail("metal"));
     T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
@@ -5504,7 +5514,8 @@ public:
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     if (Wgsl) Em.validateKernels();
     if (CI.getDiagnostics().hasErrorOccurred()) return;
-    if (Glsl && !glsl(Ctx, T, strict("vulkan"))) return;
+    if (Glsl && !backendPass(Ctx, T, "vulkan", emitGlsl)) return;
+    if (Msl && !backendPass(Ctx, T, "metal", emitMsl)) return;
     if (OutPath.empty()) return;
     if (Wgsl) {
       DrawFinder DF(Em);
