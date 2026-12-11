@@ -942,3 +942,23 @@ The first Vulkan graphics PR (#42) put Koi objects behind the generic `koi_textu
 - `device/attrs.cpp` (`koi_backend`, `entryBackends`), per-function backend selection in the device pass (`device/emitter.cpp`, `device/glsl.cpp`), no CPU version for namespaced kernels (`device/stub.cpp`), koicc passing the target's other backends.
 - `koi.h`: the namespaced keywords, `koiw_` resource types, `koiw_init`, `koiw_launch`, `koiv_launch`, and `koiw_`/`koiv_` `malloc`, `free`, `memcpy`, `memcpy_async` and `memset`.
 - Tests: `tests/run/backendapis.c` (namespaced kernels and device functions, a kernel for both GPU backends, the per-backend calls' checks, a `koiw_texture2d` parameter) on WebGPU, Vulkan and CPU contexts, and in the WebAssembly builds without Vulkan; `tests/errors/backendapis.c` and `tests/errors/backendapis_vulkan.c`. All 116 tests pass on Linux.
+
+## M23: Vulkan graphics
+
+The second M23 pull request: shaders, textures, samplers and `koiv_draw` on Vulkan.
+
+### Decisions
+
+- **Textures and samplers are koi objects behind the `koi_texture*` and `koi_sampler` parameter types** (Claude, a deviation from the plan's `VkImageView` and `VkSampler` parameters). Parameters keep their WebGPU-typed declarations, so one signature serves both backends; `koiv_texture_handle` and `koiv_sampler_create` return handles that point at small koi structs with a magic number, and `koiv_texture_wrap` and `koiv_sampler_wrap` make such handles for the program's own `VkImage`, `VkImageView` and `VkSampler`, which stay the program's.
+- **Images stay in `VK_IMAGE_LAYOUT_GENERAL`** (Claude). There are no layout transitions to track between kernels, draws and copies; every recorded command is already separated by a full memory barrier. Discrete GPUs may render somewhat slower into `GENERAL` than into an attachment layout; tracking layouts is left for when a benchmark shows the cost.
+- **Push descriptors and push constants** (Claude). Descriptor set 0 is pushed per launch and draw (`VK_KHR_push_descriptor`; without it, texture and sampler parameters report `KOI_ERROR_UNSUPPORTED`): vertex handles bind at their index and fragment handles at 16 plus their index. A vertex shader's arguments take push-constant bytes 0–127 and the fragment shader's start at 128, so a pair needs no shared layout; a vertex shader with more than 128 bytes of arguments is a compile error.
+- **Dynamic rendering with load and store** (Claude): every draw loads and stores its targets (clears are `koiv_texture_clear`), the viewport has a negative height so clip space is y-up as on WebGPU, and front faces default to counter-clockwise. Graphics pipelines are cached per context by shaders, target formats, sample count and fixed-function state.
+- **Zero means the default in `koiv_draw_config`**: a triangle list (Vulkan's 0 is a point list), `VK_COMPARE_OP_LESS` with a depth target, no culling, the whole target as viewport and scissor. A color target the fragment shader doesn't write is kept (write mask 0).
+- **A member of a returned struct** (`f(x).y`) is now emitted on Vulkan; clang wraps the call in a `MaterializeTemporaryExpr` even in C. Texture and sampler local variables are rejected as on WebGPU.
+
+### Built
+
+- `device/glsl.cpp`: vertex and fragment shaders (varyings, hardware vertex attributes including `koi_vertex_field` formats and instancing, built-ins, several targets, `frag_depth`, sample masks, `koi_discard`), texture and sampler parameters, and every texture intrinsic mapped to GLSL (`GL_EXT_samplerless_texture_functions` for loads and sizes).
+- `koi.h`: `koiv_texture_create`, `koiv_texture_wrap`, `koiv_texture_destroy`, `koiv_texture_handle`, `koiv_texture_write`, `koiv_texture_read`, `koiv_texture_clear`, `koiv_sampler_create`, `koiv_sampler_wrap`, `koiv_sampler_destroy`, `koiv_draw`, `koiv_draw_prepare`, `koiv_draw_depth_only`, `koiv_blend_alpha`, `koiv_blend_additive`, `koiv_blend_premultiplied`; textures and samplers in kernels on Vulkan.
+- Tests: `tests/run/vkgraphics.c` (pulled and hardware vertices, instancing, indices, an integer target, depth, depth-only draws, two targets with `frag_depth`, blending, a storage texture a kernel fills and a draw samples, host texture writes read by a kernel, built-ins, a fragment shader writing a buffer, printf from a shader, wrapped images), on the RTX 2080 and lavapipe. `tests/errors/vulkan.c` now checks the vertex push-constant limit and texture variables. All 114 tests pass on Linux.
+- **Still not built:** `koiv_set_command_buffer`, the push-constant overflow fallback, feature set 2, I23.5; stencil state, multisample resolve and indirect draws on Vulkan.

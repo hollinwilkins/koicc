@@ -3033,6 +3033,112 @@ koi_result koi__draw_finish(void);
     koi__draw_finish();                                           \
   }))
 
+#ifdef KOI_VULKAN
+/* Graphics on Vulkan (koiv_). The same shaders as koiw_draw, drawn with
+ * Vulkan state: koiv_draw(vs, fs, koiv_draw_config(...), (vargs), (fargs)).
+ * Each draw records its own dynamic rendering instance into the context's
+ * command buffer, loading and storing its targets (koiv_texture_clear clears
+ * one first). Viewports follow WebGPU: y points up in clip space and the
+ * default viewport covers the first target. Pipelines are created on first
+ * use of each combination of shaders, target formats and state, and cached.
+ *
+ * Texture and sampler parameters take koiv_texture_handle(&texture) and
+ * samplers from koiv_sampler_create, in the WebGPU handle types the
+ * parameters have (a stand-in until Koi's own texture type). Textures stay in
+ * VK_IMAGE_LAYOUT_GENERAL. */
+typedef struct koiv_texture {
+  VkImage image;
+  VkImageView view;
+  VkFormat format;
+  uint32_t width, height, layers, mip_levels;
+  VkSampleCountFlagBits samples;
+  struct koiv__tex *koi_internal;
+} koiv_texture;
+/* format, width and height are required; layers and mip_levels default to
+ * 1, samples to VK_SAMPLE_COUNT_1_BIT, and usage to everything the format
+ * supports of sampling, storage, attachment and transfers. */
+typedef struct koiv_texture_desc {
+  VkFormat format;
+  uint32_t width, height, layers, mip_levels;
+  VkSampleCountFlagBits samples;
+  VkImageUsageFlags usage;
+} koiv_texture_desc;
+#define koiv_texture_desc(...) (&(const koiv_texture_desc){__VA_ARGS__})
+koi_result koiv_texture_create(const koiv_texture_desc *desc, koiv_texture *out);
+/* A texture for the program's own image and view (2D or 2D array), which
+ * stay the program's: koiv_texture_destroy forgets them. The image must be
+ * in VK_IMAGE_LAYOUT_GENERAL whenever koi uses it. */
+koi_result koiv_texture_wrap(const koiv_texture_desc *desc, VkImage image, VkImageView view, koiv_texture *out);
+void koiv_texture_destroy(koiv_texture *texture);
+/* The handle to pass for a texture parameter of a kernel or shader. */
+WGPUTextureView koiv_texture_handle(const koiv_texture *texture);
+/* Copies a whole mip level of one layer from or to host memory; rows are
+ * bytes_per_row apart (0: tightly packed). Reads block, like koi_memcpy. */
+koi_result koiv_texture_write(const koiv_texture *texture, uint32_t level, uint32_t layer, const void *src,
+                              size_t bytes_per_row);
+koi_result koiv_texture_read(const koiv_texture *texture, uint32_t level, uint32_t layer, void *dst,
+                             size_t bytes_per_row);
+/* Clears every level and layer: color formats with value->color, depth and
+ * stencil formats with value->depthStencil. */
+koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *value);
+/* A sampler from info (NULL: nearest filtering, clamp to edge); release it
+ * with koiv_sampler_destroy. */
+koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, WGPUSampler *out);
+/* The handle for the program's own sampler, which stays the program's. */
+koi_result koiv_sampler_wrap(VkSampler sampler, WGPUSampler *out);
+/* Samplers and textures still alive go with their context. */
+void koiv_sampler_destroy(WGPUSampler sampler);
+
+#define KOIV_MAX_COLOR_ATTACHMENTS 8
+typedef struct koiv_color_target {
+  const koiv_texture *texture;
+  const VkPipelineColorBlendAttachmentState *blend; /* NULL: no blending, all channels written */
+} koiv_color_target;
+typedef struct koiv_draw_config {
+  koiv_color_target color[KOIV_MAX_COLOR_ATTACHMENTS];
+  const koiv_texture *depth; /* a depth or depth-stencil texture */
+  uint32_t vertex_count, instance_count, first_vertex, first_instance; /* instance_count 0 means 1 */
+  koi_dptr(const void) indices; /* indexed draw: index_count indices of index_type */
+  VkIndexType index_type;       /* VK_INDEX_TYPE_UINT16 (0) or VK_INDEX_TYPE_UINT32 */
+  uint32_t index_count;
+  int32_t base_vertex;
+  VkPrimitiveTopology topology; /* 0: triangle list (for points, a size-1 point list is all there is) */
+  VkCullModeFlags cull_mode;    /* default none */
+  VkFrontFace front_face;       /* default counter-clockwise, as WebGPU */
+  VkCompareOp depth_compare;    /* with a depth target: default VK_COMPARE_OP_LESS (0 means the default) */
+  int depth_read_only;          /* don't write depth */
+  VkViewport viewport;          /* zero width: the whole target */
+  VkRect2D scissor;             /* zero width: the whole target */
+} koiv_draw_config;
+#define koiv_draw_config(...) (&(const koiv_draw_config){__VA_ARGS__})
+extern const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state, koiv_blend_additive_state,
+    koiv_blend_premultiplied_state;
+#define koiv_blend_alpha (&koiv_blend_alpha_state)
+#define koiv_blend_additive (&koiv_blend_additive_state)
+#define koiv_blend_premultiplied (&koiv_blend_premultiplied_state)
+
+void koiv__draw_start(const koiv_draw_config *config, int mode);
+#define KOIV__DRAW(mode, vs, fs, config, vargs, fargs)             \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static __typeof__(vs vargs) koi_vout_;                        \
+    koiv__draw_start((config), (mode));                           \
+    __koi_stub_##vs vargs;                                        \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koiv_draw(vs, fs, config, vargs, fargs) KOIV__DRAW(0, vs, fs, config, vargs, fargs)
+#define koiv_draw_prepare(vs, fs, config, vargs, fargs) KOIV__DRAW(1, vs, fs, config, vargs, fargs)
+#define koiv_draw_depth_only(vs, config, vargs)                    \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    koiv__draw_start((config), 2);                                \
+    __koi_stub_##vs vargs;                                        \
+    koi__draw_finish();                                           \
+  }))
+#endif
+
 /* Textures and samplers.
  *
  * Kernels and shaders take WebGPU's own WGPUTextureView and WGPUSampler
@@ -3640,7 +3746,9 @@ static koi_result koiv__memset(koi_context *c, void *dptr, int value, size_t n);
 static koi_result koiv__host_acquire(koi_context *c, const void *src, size_t len, void *buf, size_t buf_len,
                                      void **out, size_t *required, unsigned flags);
 static koi_result koiv__host_release(koi_context *c, void *src, const void *out, size_t len, unsigned flags);
+static koi_result koiv__draw(koi_context *c, int mode, const void *cfg);
 static koi_result koiv__launch(koi_context *c, const struct koi__kernel *k, void *const *ptrs, const void *args_in,
+                               void *const *handles,
                                koi_dim3 g);
 static koi_result koiv__synchronize(koi_context *c);
 static koi_result koiv__submit(koi_context *c);
@@ -6608,7 +6716,7 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
                           void *const *handles, const void *frame) {
   koi_dim3 g = koi__tls_groups;
 #ifdef KOI_VULKAN
-  if (c->vk) return koiv__launch(c, k, ptrs, args_in, g);
+  if (c->vk) return koiv__launch(c, k, ptrs, args_in, handles, g);
 #endif
   if (!c->host && !(k->backends & KOI__BK_WEBGPU))
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for WebGPU (see koicc --koi-backends)",
@@ -8261,6 +8369,8 @@ typedef struct {
 static _Thread_local struct {
   int active, mode, n;
   const koiw_draw_config *cfg;
+  const void *vcfg; /* koiv_draw: its koiv_draw_config */
+  int vk;           /* koiv_draw */
   koi__shader_call call[2];
   koi_result err;
 } koi__tls_draw;
@@ -8270,8 +8380,16 @@ void koi__draw_start(const koiw_draw_config *config, int mode) {
   koi__tls_draw.mode = mode;
   koi__tls_draw.n = 0;
   koi__tls_draw.cfg = config;
+  koi__tls_draw.vk = 0;
   koi__tls_draw.err = KOI_SUCCESS;
 }
+#ifdef KOI_VULKAN
+void koiv__draw_start(const koiv_draw_config *config, int mode) {
+  koi__draw_start(NULL, mode);
+  koi__tls_draw.vk = 1;
+  koi__tls_draw.vcfg = config;
+}
+#endif
 
 int koi__in_draw(const koi__kernel *k) {
   if (!koi__tls_draw.active) return 0;
@@ -8419,8 +8537,19 @@ koi_result koi__draw_finish(void) {
   if (r != KOI_SUCCESS) return r;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+  if (koi__tls_draw.vk) {
+#ifdef KOI_VULKAN
+    if (c->vk) {
+      pthread_mutex_lock(&c->lock);
+      r = koiv__draw(c, mode, koi__tls_draw.vcfg);
+      pthread_mutex_unlock(&c->lock);
+      return r;
+    }
+#endif
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw needs a Vulkan context");
+  }
   if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is not supported on a CPU context");
-  if (c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Vulkan context)");
+  if (c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Vulkan context; use koiv_draw)");
   koiw_draw_config zero;
   if (!cfg) {
     memset(&zero, 0, sizeof zero);
@@ -11260,7 +11389,13 @@ koi_result koi_get_last_error(void) {
   X(vkGetSemaphoreCounterValue) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline)     \
   X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCmdUpdateBuffer) X(vkCreateShaderModule) X(vkDestroyShaderModule)                              \
   X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateComputePipelines) X(vkDestroyPipeline)                \
-  X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData)
+  X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData) X(vkCreateImage) X(vkDestroyImage)   \
+  X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler)  \
+  X(vkDestroySampler) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdClearColorImage)                      \
+  X(vkCmdClearDepthStencilImage) X(vkGetPhysicalDeviceFormatProperties) X(vkCreateGraphicsPipelines)                   \
+  X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindVertexBuffers)         \
+  X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCreateDescriptorSetLayout)                              \
+  X(vkDestroyDescriptorSetLayout) X(vkGetDeviceProcAddr)
 
 typedef struct koiv__fns {
 #define KOIV__DECL(n) PFN_##n n;
@@ -11299,6 +11434,7 @@ typedef struct koiv__buf {
 typedef struct koiv__pipe {
   struct koiv__pipe *next;
   const koi__kernel *k;
+  VkDescriptorSetLayout dsl; /* textures and samplers (push descriptors), or none */
   VkPipelineLayout layout;
   VkPipeline pipe;
   unsigned flags; /* koi__flags of the kernel and its items */
@@ -11332,6 +11468,12 @@ struct koiv__ctx {
   koiv__buf null_page; /* lavapipe: what NULL loads read instead (see koiv__prelude_head) */
   struct koiv__stage { koiv__buf b; uint32_t mt; uint64_t value; } stages[8]; /* staging, reused */
   int nstages;
+  int koi_device;       /* made by koiv_init (Koi chose its extensions) */
+  int push_descriptors; /* VK_KHR_push_descriptor is enabled */
+  PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR;
+  struct koiv__tex *texs;    /* textures of this context */
+  struct koiv__smp *smps;    /* samplers of this context */
+  struct koiv__gpipe *gpipes; /* graphics pipelines */
   VkPipelineCache cache;
   char cache_path[512];
   size_t cache_loaded; /* bytes read from disk */
@@ -11932,6 +12074,7 @@ static const char koiv__prelude_head[] =
     "#version 460\n"
     "#extension GL_EXT_buffer_reference : require\n"
     "#extension GL_EXT_buffer_reference2 : require\n"
+    "#extension GL_EXT_samplerless_texture_functions : require\n"
     "#extension GL_EXT_shader_explicit_arithmetic_types : require\n"
     "#extension GL_EXT_shader_8bit_storage : require\n"
     "#extension GL_EXT_shader_16bit_storage : require\n"
@@ -12141,7 +12284,8 @@ void koiv__dump(const koi__kernel *k, const char *src) {
   const char *dir = getenv("KOI_DUMP_GLSL");
   if (!dir || !*dir) return;
   char path[1024];
-  snprintf(path, sizeof path, "%s/%s.comp", dir, k->name);
+  snprintf(path, sizeof path, "%s/%s.%s", dir, k->name,
+           k->stage == KOI__STAGE_VERTEX ? "vert" : k->stage == KOI__STAGE_FRAGMENT ? "frag" : "comp");
   FILE *f = fopen(path, "w");
   if (!f) return;
   fputs(src, f);
@@ -12151,13 +12295,13 @@ void koiv__dump(const koi__kernel *k, const char *src) {
 static pthread_mutex_t koiv__glslang_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* GLSL to SPIR-V; NULL with the error set. */
-static uint32_t *koiv__compile(const koi__kernel *k, const char *src, size_t *nwords) {
+static uint32_t *koiv__compile(const koi__kernel *k, const char *src, size_t *nwords, glslang_stage_t stage) {
   static int init;
   pthread_mutex_lock(&koiv__glslang_lock);
   if (!init) init = glslang_initialize_process();
   glslang_input_t in = {0};
   in.language = GLSLANG_SOURCE_GLSL;
-  in.stage = GLSLANG_STAGE_COMPUTE;
+  in.stage = stage;
   in.client = GLSLANG_CLIENT_VULKAN;
   in.client_version = GLSLANG_TARGET_VULKAN_1_3;
   in.target_language = GLSLANG_TARGET_SPV;
@@ -12181,7 +12325,7 @@ static uint32_t *koiv__compile(const koi__kernel *k, const char *src, size_t *nw
     koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: GLSL link failed: %s", k->name, glslang_program_get_info_log(p));
     goto done;
   }
-  glslang_program_SPIRV_generate(p, GLSLANG_STAGE_COMPUTE);
+  glslang_program_SPIRV_generate(p, stage);
   *nwords = glslang_program_SPIRV_get_size(p);
   out = malloc(*nwords * 4);
   if (!out) koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -12197,11 +12341,12 @@ static int koiv__cache_dir(char *dir, size_t size);
 
 /* SPIR-V for src: from the on-disk cache, named by the source's hash, or
  * compiled and saved there (glslang takes about 0.1 s per kernel). */
-static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwords) {
+static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwords, glslang_stage_t stage) {
   char dir[400], path[480];
   uint64_t h = 0xcbf29ce484222325ull; /* FNV-1a */
   for (const char *p = "glslang-16.7/koi-abi-11/"; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
   for (const char *p = src; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
+  h = (h ^ (unsigned)stage) * 0x100000001b3ull;
   int cached = koiv__cache_dir(dir, sizeof dir);
   if (cached) {
     snprintf(path, sizeof path, "%s/spirv-%016llx.spv", dir, (unsigned long long)h);
@@ -12220,7 +12365,7 @@ static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwor
       free(w);
     }
   }
-  uint32_t *spv = koiv__compile(k, src, nwords);
+  uint32_t *spv = koiv__compile(k, src, nwords, stage);
   if (spv && cached) {
     char tmp[520];
     snprintf(tmp, sizeof tmp, "%s.%d.%lx", path, (int)getpid(), (unsigned long)(uintptr_t)spv);
@@ -12234,21 +12379,22 @@ static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwor
   return spv;
 }
 
-static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_result *r) {
+/* The shader module of kernel or shader k (its GLSL assembled with its
+ * items and compiled, or from the SPIR-V cache), or VK_NULL_HANDLE with *r
+ * set; *flags gets its koi__flags. */
+static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigned *flags, koi_result *r) {
   struct koiv__ctx *v = c->vk;
-  for (koiv__pipe *p = v->pipes; p; p = p->next)
-    if (p->k == k) return p;
   koi__itemset set = {0};
-  unsigned flags = 0;
-  if ((*r = koiv__check(c, k, &flags, &set)) != KOI_SUCCESS) {
+  *flags = 0;
+  if ((*r = koiv__check(c, k, flags, &set)) != KOI_SUCCESS) {
     free(set.items);
-    return NULL;
+    return VK_NULL_HANDLE;
   }
   if (k->glsl->push_size > v->props.limits.maxPushConstantsSize) {
-    *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: its arguments take %u bytes; the device's push constants "
-                   "hold %u (Vulkan)", k->name, k->glsl->push_size, v->props.limits.maxPushConstantsSize);
+    *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: its arguments take %u bytes; the device's push constants "
+                   "hold %u (Vulkan)", koi__what(k), k->name, k->glsl->push_size, v->props.limits.maxPushConstantsSize);
     free(set.items);
-    return NULL;
+    return VK_NULL_HANDLE;
   }
   koi__sbuf b = {0};
   koi__sb_puts(&b, koiv__prelude_head);
@@ -12261,7 +12407,7 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     koi__sb_puts(&b, "#define koi_addr(p) (p)\n");
   }
   koi__sb_puts(&b, koiv__prelude);
-  if (flags & KOI__SUBGROUPS) koi__sb_puts(&b, koiv__subgroup_ext);
+  if (*flags & KOI__SUBGROUPS) koi__sb_puts(&b, koiv__subgroup_ext);
   if (v->i64_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_int64 : enable\n");
   if (v->f32_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_float : enable\n");
   for (size_t i = 0; i < set.n; ++i) koi__sb_puts(&b, set.items[i]->wgsl);
@@ -12272,25 +12418,85 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
   if (b.oom) {
     free(b.s);
     *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-    return NULL;
+    return VK_NULL_HANDLE;
   }
   koiv__dump(k, b.s);
+  glslang_stage_t st = k->stage == KOI__STAGE_VERTEX     ? GLSLANG_STAGE_VERTEX
+                       : k->stage == KOI__STAGE_FRAGMENT ? GLSLANG_STAGE_FRAGMENT
+                                                         : GLSLANG_STAGE_COMPUTE;
   size_t nwords = 0;
-  uint32_t *spv = koiv__spirv(k, b.s, &nwords);
+  uint32_t *spv = koiv__spirv(k, b.s, &nwords, st);
   free(b.s);
   if (!spv) {
     *r = KOI_ERROR_INVALID_KERNEL;
-    return NULL;
+    return VK_NULL_HANDLE;
   }
-  koiv__pipe *p = calloc(1, sizeof *p);
   VkShaderModule mod = VK_NULL_HANDLE;
   VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, nwords * 4, spv};
-  VkResult vr = p ? v->f.vkCreateShaderModule(v->dev, &mi, NULL, &mod) : VK_ERROR_OUT_OF_HOST_MEMORY;
+  VkResult vr = v->f.vkCreateShaderModule(v->dev, &mi, NULL, &mod);
   free(spv);
-  VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, (k->glsl->push_size + 3) & ~3u};
-  VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
-  if (vr == VK_SUCCESS) vr = v->f.vkCreatePipelineLayout(v->dev, &li, NULL, &p->layout);
-  if (vr == VK_SUCCESS) {
+  if (vr != VK_SUCCESS) *r = koiv__error(vr, "vkCreateShaderModule");
+  return mod;
+}
+
+/* The descriptor bindings of k's textures and samplers (binding base + its
+ * handle index) for stage st. */
+static unsigned koiv__bindings(const koi__kernel *k, unsigned base, VkShaderStageFlags st,
+                               VkDescriptorSetLayoutBinding *b, unsigned n) {
+  for (unsigned i = 0; k && i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    VkDescriptorType t;
+    if (q->kind == KOI__PARAM_TEXTURE) t = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    else if (q->kind == KOI__PARAM_STORAGE_TEXTURE) t = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    else if (q->kind == KOI__PARAM_SAMPLER) t = VK_DESCRIPTOR_TYPE_SAMPLER;
+    else continue;
+    VkDescriptorSetLayoutBinding x = {base + q->offset, t, 1, st, NULL};
+    b[n++] = x;
+  }
+  return n;
+}
+
+/* A pipeline layout for k1 (and k2): push descriptors for their textures and
+ * samplers, and one push-constant range over both stages. */
+static koi_result koiv__layout(struct koiv__ctx *v, const koi__kernel *k1, VkShaderStageFlags s1, const koi__kernel *k2,
+                               VkShaderStageFlags s2, VkDescriptorSetLayout *dsl, VkPipelineLayout *layout) {
+  VkDescriptorSetLayoutBinding b[2 * KOI__MAX_HANDLES];
+  unsigned n = koiv__bindings(k1, 0, s1, b, 0);
+  n = koiv__bindings(k2, 16, s2, b, n);
+  *dsl = VK_NULL_HANDLE;
+  if (n) {
+    if (!v->push_descriptors)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s: texture and sampler parameters need VK_KHR_push_descriptor, "
+                       "which the Vulkan device lacks (or doesn't enable)", koi__what(k1), k1->name);
+    VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL,
+                                          VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, n, b};
+    KOIV__CHECK(v->f.vkCreateDescriptorSetLayout(v->dev, &di, NULL, dsl), "vkCreateDescriptorSetLayout");
+  }
+  unsigned size = k1->glsl->push_size;
+  if (k2 && k2->glsl->push_size > size) size = k2->glsl->push_size;
+  VkPushConstantRange pr = {s1 | s2, 0, (size + 3) & ~3u};
+  VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, n ? 1u : 0u, dsl, 1, &pr};
+  VkResult vr = v->f.vkCreatePipelineLayout(v->dev, &li, NULL, layout);
+  if (vr != VK_SUCCESS) {
+    if (*dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, *dsl, NULL);
+    *dsl = VK_NULL_HANDLE;
+    return koiv__error(vr, "vkCreatePipelineLayout");
+  }
+  return KOI_SUCCESS;
+}
+
+static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_result *r) {
+  struct koiv__ctx *v = c->vk;
+  for (koiv__pipe *p = v->pipes; p; p = p->next)
+    if (p->k == k) return p;
+  unsigned flags = 0;
+  VkShaderModule mod = koiv__module(c, k, &flags, r);
+  if (!mod) return NULL;
+  koiv__pipe *p = calloc(1, sizeof *p);
+  VkResult vr = VK_SUCCESS;
+  if (!p) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  else *r = koiv__layout(v, k, VK_SHADER_STAGE_COMPUTE_BIT, NULL, 0, &p->dsl, &p->layout);
+  if (*r == KOI_SUCCESS) {
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -12298,12 +12504,13 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     ci.stage.pName = "main";
     ci.layout = p->layout;
     vr = v->f.vkCreateComputePipelines(v->dev, v->cache, 1, &ci, NULL, &p->pipe);
+    if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a compute pipeline");
   }
-  if (mod) v->f.vkDestroyShaderModule(v->dev, mod, NULL);
-  if (vr != VK_SUCCESS) {
+  v->f.vkDestroyShaderModule(v->dev, mod, NULL);
+  if (*r != KOI_SUCCESS) {
     if (p && p->layout) v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
+    if (p && p->dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, p->dsl, NULL);
     free(p);
-    *r = koiv__error(vr, "creating a compute pipeline");
     return NULL;
   }
   p->k = k;
@@ -12313,8 +12520,80 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
   return p;
 }
 
+/* Writes k's pointer and scalar arguments into push constants pc. */
+static koi_result koiv__push(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
+                             unsigned char *pc) {
+  struct koiv__ctx *v = c->vk;
+  const unsigned char *args = args_in;
+  unsigned np = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    unsigned at = k->glsl->push[i];
+    if (q->kind == KOI__PARAM_BUFFER) {
+      void *ptr = ptrs[np++];
+      size_t off;
+      if (ptr && !koiv__lookup(v, ptr, &off))
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument %s (%p) is not a device pointer", koi__what(k),
+                         k->name, q->name, ptr);
+      if (q->align > 1 && (uintptr_t)ptr % q->align)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type",
+                         koi__what(k), k->name, q->name, q->align);
+      uint64_t a = (uint64_t)(uintptr_t)ptr;
+      if (at != ~0u) memcpy(pc + at, &a, 8);
+    } else if (q->kind == KOI__PARAM_VERTEX || q->kind == KOI__PARAM_INSTANCE) {
+      ++np; /* (bound as a vertex buffer) */
+    } else if (q->kind == KOI__PARAM_SCALAR) {
+      if (at != ~0u) memcpy(pc + at, args + q->offset, q->size);
+    }
+  }
+  return KOI_SUCCESS;
+}
+
+struct koiv__tex;
+struct koiv__smp;
+static struct koiv__tex *koiv__tex_of(const void *h);
+static struct koiv__smp *koiv__smp_of(const void *h);
+static VkImageView koiv__tex_view(struct koiv__tex *t);
+static VkSampler koiv__smp_sampler(struct koiv__smp *s);
+
+/* Descriptor writes for k's textures and samplers (handles in parameter
+ * order) at binding base + handle index. */
+static koi_result koiv__handle_writes(const koi__kernel *k, void *const *handles, unsigned base,
+                                      VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, unsigned *n) {
+  unsigned nh = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    if (q->kind != KOI__PARAM_TEXTURE && q->kind != KOI__PARAM_STORAGE_TEXTURE && q->kind != KOI__PARAM_SAMPLER)
+      continue;
+    void *h = handles[nh++];
+    VkDescriptorImageInfo x = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorType t;
+    if (q->kind == KOI__PARAM_SAMPLER) {
+      struct koiv__smp *sm = koiv__smp_of(h);
+      if (!sm)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not a sampler (koiv_sampler_create, koiv_sampler_wrap)",
+                         koi__what(k), k->name, q->name);
+      x.sampler = koiv__smp_sampler(sm);
+      t = VK_DESCRIPTOR_TYPE_SAMPLER;
+    } else {
+      struct koiv__tex *tx = koiv__tex_of(h);
+      if (!tx)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not a texture (koiv_texture_handle)",
+                         koi__what(k), k->name, q->name);
+      x.imageView = koiv__tex_view(tx);
+      t = q->kind == KOI__PARAM_TEXTURE ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    }
+    ii[*n] = x;
+    VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, base + q->offset, 0, 1, t,
+                               &ii[*n], NULL, NULL};
+    w[*n] = wr;
+    ++*n;
+  }
+  return KOI_SUCCESS;
+}
+
 static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
-                               koi_dim3 g) {
+                               void *const *handles, koi_dim3 g) {
   struct koiv__ctx *v = c->vk;
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
@@ -12328,28 +12607,11 @@ static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const
   koiv__pipe *p = koiv__pipeline(c, k, &r);
   if (!p) return r;
   unsigned char pc[256] = {0};
-  const unsigned char *args = args_in;
-  unsigned np = 0;
-  for (unsigned i = 0; i < k->nparams; ++i) {
-    const koi__param *q = &k->params[i];
-    unsigned at = k->glsl->push[i];
-    if (q->kind == KOI__PARAM_BUFFER) {
-      void *ptr = ptrs[np++];
-      size_t off;
-      if (ptr && !koiv__lookup(v, ptr, &off))
-        return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: argument %s (%p) is not a device pointer", k->name,
-                         q->name, ptr);
-      if (q->align > 1 && (uintptr_t)ptr % q->align)
-        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type",
-                         koi__what(k), k->name, q->name, q->align);
-      uint64_t a = (uint64_t)(uintptr_t)ptr;
-      if (at != ~0u) memcpy(pc + at, &a, 8);
-    } else if (q->kind == KOI__PARAM_SCALAR) {
-      if (at != ~0u) memcpy(pc + at, args + q->offset, q->size);
-    } else
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s: parameter %s is not supported on Vulkan yet", k->name,
-                       q->name);
-  }
+  if ((r = koiv__push(c, k, ptrs, args_in, pc)) != KOI_SUCCESS) return r;
+  VkWriteDescriptorSet w[KOI__MAX_HANDLES];
+  VkDescriptorImageInfo ii[KOI__MAX_HANDLES];
+  unsigned nw = 0;
+  if (p->dsl && (r = koiv__handle_writes(k, handles, 0, w, ii, &nw)) != KOI_SUCCESS) return r;
   if (p->flags & KOI__PRINT) {
     if ((r = koiv__print_buffer(c)) != KOI_SUCCESS) return r;
     memcpy(pc + k->glsl->print_offset, &v->print.addr, 8);
@@ -12359,6 +12621,7 @@ static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
   v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
+  if (nw) v->vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, nw, w);
   v->f.vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (k->glsl->push_size + 3) & ~3u, pc);
   v->f.vkCmdDispatch(cb, g.x, g.y, g.z);
   if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);
@@ -12537,6 +12800,7 @@ static void koiv__cache_save(struct koiv__ctx *v) {
 
 /* ---- contexts */
 
+static void koiv__free_graphics(koi_context *c);
 static void koiv__destroy(koi_context *c) {
   struct koiv__ctx *v = c->vk;
   if (!v) return;
@@ -12547,8 +12811,10 @@ static void koiv__destroy(koi_context *c) {
       n = p->next;
       v->f.vkDestroyPipeline(v->dev, p->pipe, NULL);
       v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
+      if (p->dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, p->dsl, NULL);
       free(p);
     }
+    koiv__free_graphics(c);
     for (size_t i = 0; i < v->nallocs; ++i) {
       v->f.vkDestroyBuffer(v->dev, v->allocs[i].buf, NULL);
       v->f.vkFreeMemory(v->dev, v->allocs[i].mem, NULL);
@@ -12581,6 +12847,18 @@ static void koiv__load_fns(struct koiv__ctx *v) {
 #define KOIV__LOAD(n) v->f.n = (PFN_##n)koiv__gipa(v->inst, #n);
   KOIV__FNS(KOIV__LOAD)
 #undef KOIV__LOAD
+}
+
+/* The physical device has extension name. */
+static int koiv__has_ext(struct koiv__ctx *v, const char *name) {
+  uint32_t n = 0;
+  if (v->f.vkEnumerateDeviceExtensionProperties(v->pd, NULL, &n, NULL) != VK_SUCCESS || !n) return 0;
+  VkExtensionProperties *e = malloc(n * sizeof *e);
+  int found = 0;
+  if (e && v->f.vkEnumerateDeviceExtensionProperties(v->pd, NULL, &n, e) == VK_SUCCESS)
+    for (uint32_t i = 0; i < n && !found; ++i) found = !strcmp(e[i].extensionName, name);
+  free(e);
+  return found;
 }
 
 /* Finishes a context for v's device: memory types, features, the command
@@ -12640,6 +12918,11 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &st, 0};
   KOIV__CHECK(v->f.vkCreateSemaphore(v->dev, &si, NULL, &v->sem), "vkCreateSemaphore");
   koiv__cache_create(v);
+  if (v->koi_device && koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+    v->vkCmdPushDescriptorSetKHR =
+        (PFN_vkCmdPushDescriptorSetKHR)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdPushDescriptorSetKHR");
+    v->push_descriptors = v->vkCmdPushDescriptorSetKHR != NULL;
+  }
   if (v->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && v->props.vendorID == 0x10005 /* Mesa */) {
     koi_result r = koiv__buffer(v, KOIV__NULL_PAGE, v->mt_device, 1, &v->null_page);
     if (r != KOI_SUCCESS) return r;
@@ -12717,6 +13000,7 @@ static koi_result koiv__init_locked(koi_context **out) {
       v->pd = koiv__shared[i].pd;
       v->dev = koiv__shared[i].dev;
       v->qf = koiv__shared[i].qf;
+      v->koi_device = 1;
       koiv__load_fns(v);
       if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
       return r;
@@ -12823,12 +13107,19 @@ static koi_result koiv__init_locked(koi_context **out) {
   e2.features.shaderFloat64 = h2.features.shaderFloat64;
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qf, 1, &prio};
-  const char *ext = "VK_EXT_shader_atomic_float";
+  e2.features.fragmentStoresAndAtomics = h2.features.fragmentStoresAndAtomics;
+  e2.features.independentBlend = h2.features.independentBlend;
+  e2.features.samplerAnisotropy = h2.features.samplerAnisotropy;
+  e2.features.imageCubeArray = h2.features.imageCubeArray;
+  e2.features.shaderImageGatherExtended = h2.features.shaderImageGatherExtended;
+  e2.features.sampleRateShading = h2.features.sampleRateShading;
+  const char *exts[2];
   VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
-  if (haf.shaderBufferFloat32AtomicAdd) {
-    di.enabledExtensionCount = 1;
-    di.ppEnabledExtensionNames = &ext;
-  }
+  if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
+  if (koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
+    exts[di.enabledExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+  di.ppEnabledExtensionNames = exts;
+  v->koi_device = 1;
   vr = v->f.vkCreateDevice(v->pd, &di, NULL, &v->dev);
   if (vr != VK_SUCCESS) {
     koiv__free_context(c);
@@ -12917,6 +13208,733 @@ static koi_result koiv__arena_reset(koi_context *c, const void *state) {
     v->f.vkCmdCopyBuffer(cb, s->buf, s->buf, 1, &rg);
   }
   pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+
+/* ---- graphics: textures, samplers, draws */
+
+#define KOIV__TEX_MAGIC 0x4b565458u /* "KVTX" */
+#define KOIV__SMP_MAGIC 0x4b56534du /* "KVSM" */
+struct koiv__tex {
+  uint32_t magic;
+  koi_context *ctx;
+  VkImage image;
+  VkDeviceMemory mem;
+  VkImageView view;
+  VkFormat format;
+  VkImageAspectFlags aspect;
+  uint32_t width, height, layers, levels;
+  VkSampleCountFlagBits samples;
+  int owned; /* koiv_texture_create's, not koiv_texture_wrap's */
+  struct koiv__tex *next;
+};
+struct koiv__smp {
+  uint32_t magic;
+  koi_context *ctx;
+  VkSampler sampler;
+  int owned;
+  struct koiv__smp *next;
+};
+static struct koiv__tex *koiv__tex_of(const void *h) {
+  const struct koiv__tex *t = h;
+  return t && t->magic == KOIV__TEX_MAGIC ? (struct koiv__tex *)t : NULL;
+}
+static struct koiv__smp *koiv__smp_of(const void *h) {
+  const struct koiv__smp *s = h;
+  return s && s->magic == KOIV__SMP_MAGIC ? (struct koiv__smp *)s : NULL;
+}
+static VkImageView koiv__tex_view(struct koiv__tex *t) { return t->view; }
+static VkSampler koiv__smp_sampler(struct koiv__smp *s) { return s->sampler; }
+
+/* Bytes per texel of the formats koiv_texture_write and _read copy (0:
+ * others). */
+static unsigned koiv__texel_size(VkFormat f) {
+  switch (f) {
+  case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: return 1;
+  case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+  case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
+  case VK_FORMAT_D16_UNORM: return 2;
+  case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_R8G8B8A8_SNORM:
+  case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_B8G8R8A8_UNORM:
+  case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT:
+  case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT:
+  case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_D32_SFLOAT:
+  case VK_FORMAT_X8_D24_UNORM_PACK32: return 4;
+  case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_UINT:
+  case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32G32_SFLOAT: case VK_FORMAT_R32G32_UINT:
+  case VK_FORMAT_R32G32_SINT: return 8;
+  case VK_FORMAT_R32G32B32A32_SFLOAT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: return 16;
+  default: return 0;
+  }
+}
+static VkImageAspectFlags koiv__aspect(VkFormat f) {
+  switch (f) {
+  case VK_FORMAT_D16_UNORM: case VK_FORMAT_D32_SFLOAT: case VK_FORMAT_X8_D24_UNORM_PACK32: return VK_IMAGE_ASPECT_DEPTH_BIT;
+  case VK_FORMAT_D16_UNORM_S8_UINT: case VK_FORMAT_D24_UNORM_S8_UINT: case VK_FORMAT_D32_SFLOAT_S8_UINT:
+    return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+  case VK_FORMAT_S8_UINT: return VK_IMAGE_ASPECT_STENCIL_BIT;
+  default: return VK_IMAGE_ASPECT_COLOR_BIT;
+  }
+}
+
+static void koiv__tex_free(struct koiv__ctx *v, struct koiv__tex *t) {
+  if (t->owned && t->view) v->f.vkDestroyImageView(v->dev, t->view, NULL);
+  if (t->owned && t->image) v->f.vkDestroyImage(v->dev, t->image, NULL);
+  if (t->mem) v->f.vkFreeMemory(v->dev, t->mem, NULL);
+  t->magic = 0;
+  free(t);
+}
+
+koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_create: desc and out are needed");
+  memset(out, 0, sizeof *out);
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_create needs a Vulkan context");
+  struct koiv__ctx *v = c->vk;
+  if (!d->format || !d->width || !d->height)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_create: format, width and height are needed");
+  VkFormatProperties fp;
+  v->f.vkGetPhysicalDeviceFormatProperties(v->pd, d->format, &fp);
+  VkFormatFeatureFlags ff = fp.optimalTilingFeatures;
+  VkImageAspectFlags aspect = koiv__aspect(d->format);
+  VkImageUsageFlags usage = d->usage;
+  if (!usage) {
+    usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (ff & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    if ((ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && (!d->samples || d->samples == VK_SAMPLE_COUNT_1_BIT))
+      usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if (ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (ff & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+  }
+  if (!ff) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_create: the device doesn't support format %d", (int)d->format);
+  struct koiv__tex *t = calloc(1, sizeof *t);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->magic = KOIV__TEX_MAGIC;
+  t->ctx = c;
+  t->owned = 1;
+  t->format = d->format;
+  t->aspect = aspect;
+  t->width = d->width;
+  t->height = d->height;
+  t->layers = d->layers ? d->layers : 1;
+  t->levels = d->mip_levels ? d->mip_levels : 1;
+  t->samples = d->samples ? d->samples : VK_SAMPLE_COUNT_1_BIT;
+  VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ci.imageType = VK_IMAGE_TYPE_2D;
+  ci.format = d->format;
+  ci.extent.width = d->width;
+  ci.extent.height = d->height;
+  ci.extent.depth = 1;
+  ci.mipLevels = t->levels;
+  ci.arrayLayers = t->layers;
+  ci.samples = t->samples;
+  ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ci.usage = usage;
+  ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  pthread_mutex_lock(&c->lock);
+  VkResult vr = v->f.vkCreateImage(v->dev, &ci, NULL, &t->image);
+  if (vr == VK_SUCCESS) {
+    VkMemoryRequirements req;
+    v->f.vkGetImageMemoryRequirements(v->dev, t->image, &req);
+    int mt = koiv__memtype(v, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    if (mt < 0) mt = koiv__memtype(v, req.memoryTypeBits, 0, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, (uint32_t)mt};
+    vr = mt < 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : v->f.vkAllocateMemory(v->dev, &ai, NULL, &t->mem);
+    if (vr == VK_SUCCESS) vr = v->f.vkBindImageMemory(v->dev, t->image, t->mem, 0);
+  }
+  if (vr == VK_SUCCESS) {
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = t->image;
+    vi.viewType = t->layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = d->format;
+    vi.subresourceRange.aspectMask = aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : aspect;
+    vi.subresourceRange.levelCount = t->levels;
+    vi.subresourceRange.layerCount = t->layers;
+    vr = v->f.vkCreateImageView(v->dev, &vi, NULL, &t->view);
+  }
+  VkCommandBuffer cb;
+  if (vr != VK_SUCCESS) r = koiv__error(vr, "koiv_texture_create");
+  else if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) { /* into the general layout, for good */
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0,
+                              VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                              VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->image,
+                              {aspect, 0, t->levels, 0, t->layers}};
+    v->f.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0,
+                              NULL, 1, &b);
+  }
+  if (r != KOI_SUCCESS) {
+    koiv__tex_free(v, t);
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+  t->next = v->texs;
+  v->texs = t;
+  pthread_mutex_unlock(&c->lock);
+  out->image = t->image;
+  out->view = t->view;
+  out->format = t->format;
+  out->width = t->width;
+  out->height = t->height;
+  out->layers = t->layers;
+  out->mip_levels = t->levels;
+  out->samples = t->samples;
+  out->koi_internal = t;
+  return KOI_SUCCESS;
+}
+
+koi_result koiv_texture_wrap(const koiv_texture_desc *d, VkImage image, VkImageView view, koiv_texture *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!d || !out || !image || !view)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_wrap: desc, image, view and out are needed");
+  memset(out, 0, sizeof *out);
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_wrap needs a Vulkan context");
+  if (!d->format || !d->width || !d->height)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_wrap: format, width and height are needed");
+  struct koiv__tex *t = calloc(1, sizeof *t);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->magic = KOIV__TEX_MAGIC;
+  t->ctx = c;
+  t->image = image;
+  t->view = view;
+  t->format = d->format;
+  t->aspect = koiv__aspect(d->format);
+  t->width = d->width;
+  t->height = d->height;
+  t->layers = d->layers ? d->layers : 1;
+  t->levels = d->mip_levels ? d->mip_levels : 1;
+  t->samples = d->samples ? d->samples : VK_SAMPLE_COUNT_1_BIT;
+  pthread_mutex_lock(&c->lock);
+  t->next = c->vk->texs;
+  c->vk->texs = t;
+  pthread_mutex_unlock(&c->lock);
+  out->image = image;
+  out->view = view;
+  out->format = t->format;
+  out->width = t->width;
+  out->height = t->height;
+  out->layers = t->layers;
+  out->mip_levels = t->levels;
+  out->samples = t->samples;
+  out->koi_internal = t;
+  return KOI_SUCCESS;
+}
+
+void koiv_texture_destroy(koiv_texture *texture) {
+  struct koiv__tex *t = texture ? koiv__tex_of(texture->koi_internal) : NULL;
+  if (!t) return;
+  koi_context *c = t->ctx;
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  for (struct koiv__tex **pp = &v->texs; *pp; pp = &(*pp)->next)
+    if (*pp == t) {
+      *pp = t->next;
+      break;
+    }
+  if (t->owned) koiv__idle(c); /* (work using it may be pending) */
+  koiv__tex_free(v, t);
+  pthread_mutex_unlock(&c->lock);
+  memset(texture, 0, sizeof *texture);
+}
+
+WGPUTextureView koiv_texture_handle(const koiv_texture *texture) {
+  return texture ? (WGPUTextureView)(void *)texture->koi_internal : NULL;
+}
+
+/* A texture of the current Vulkan context, for the texture functions. */
+static struct koiv__tex *koiv__texture(const koiv_texture *texture, const char *what, koi_context **cp, koi_result *r) {
+  struct koiv__tex *t = texture ? koiv__tex_of(texture->koi_internal) : NULL;
+  koi_context *c = koi__current(r);
+  if (!c) return NULL;
+  if (!t || t->ctx != c) {
+    *r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: not a texture of the current context (koiv_texture_create)", what);
+    return NULL;
+  }
+  *cp = c;
+  return t;
+}
+
+static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level, uint32_t layer, void *host,
+                                     size_t bytes_per_row, int to_texture) {
+  const char *what = to_texture ? "koiv_texture_write" : "koiv_texture_read";
+  koi_result r = KOI_SUCCESS;
+  koi_context *c;
+  struct koiv__tex *t = koiv__texture(texture, what, &c, &r);
+  if (!t) return r;
+  struct koiv__ctx *v = c->vk;
+  unsigned ts = koiv__texel_size(t->format);
+  if (!ts) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: format %d is not supported", what, (int)t->format);
+  if (level >= t->levels || layer >= t->layers || t->samples != VK_SAMPLE_COUNT_1_BIT)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u or layer %u is out of range (or the texture is "
+                     "multisampled)", what, level, layer);
+  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
+  size_t row = (size_t)w * ts, pitch = bytes_per_row ? bytes_per_row : row, n = row * h;
+  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
+  pthread_mutex_lock(&c->lock);
+  struct koiv__stage *st = koiv__stage(v, n, to_texture ? v->mt_upload : v->mt_readback, &r);
+  koiv__buf s;
+  VkCommandBuffer cb;
+  if (r == KOI_SUCCESS && st) s = st->b;
+  else if (r == KOI_SUCCESS) r = koiv__buffer(v, n, to_texture ? v->mt_upload : v->mt_readback, 0, &s);
+  if (r == KOI_SUCCESS && to_texture)
+    for (uint32_t y = 0; y < h; ++y) memcpy(s.map + y * row, (const unsigned char *)host + y * pitch, row);
+  if (r == KOI_SUCCESS && (r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    VkImageAspectFlags a = t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : t->aspect;
+    VkBufferImageCopy rg = {0, 0, 0, {a, level, layer, 1}, {0, 0, 0}, {w, h, 1}};
+    if (to_texture) v->f.vkCmdCopyBufferToImage(cb, s.buf, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    else v->f.vkCmdCopyImageToBuffer(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, s.buf, 1, &rg);
+    if (st) koiv__stage_done(v, st);
+    if (!to_texture && (r = koiv__idle(c)) == KOI_SUCCESS)
+      for (uint32_t y = 0; y < h; ++y) memcpy((unsigned char *)host + y * pitch, s.map + y * row, row);
+  }
+  if (r == KOI_SUCCESS && !st) {
+    if (to_texture) koiv__discard(v, s.buf, s.mem, 0, 0);
+    else {
+      v->f.vkDestroyBuffer(v->dev, s.buf, NULL);
+      v->f.vkFreeMemory(v->dev, s.mem, NULL);
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+koi_result koiv_texture_write(const koiv_texture *texture, uint32_t level, uint32_t layer, const void *src,
+                              size_t bytes_per_row) {
+  if (!src) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_write: src is NULL");
+  return koiv__texture_copy(texture, level, layer, (void *)src, bytes_per_row, 1);
+}
+koi_result koiv_texture_read(const koiv_texture *texture, uint32_t level, uint32_t layer, void *dst,
+                             size_t bytes_per_row) {
+  if (!dst) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_read: dst is NULL");
+  return koiv__texture_copy(texture, level, layer, dst, bytes_per_row, 0);
+}
+
+koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *value) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c;
+  struct koiv__tex *t = koiv__texture(texture, "koiv_texture_clear", &c, &r);
+  if (!t) return r;
+  struct koiv__ctx *v = c->vk;
+  VkClearValue zero;
+  memset(&zero, 0, sizeof zero);
+  if (!value) value = &zero;
+  pthread_mutex_lock(&c->lock);
+  VkCommandBuffer cb;
+  if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    VkImageSubresourceRange rg = {t->aspect, 0, t->levels, 0, t->layers};
+    if (t->aspect & VK_IMAGE_ASPECT_COLOR_BIT)
+      v->f.vkCmdClearColorImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &value->color, 1, &rg);
+    else
+      v->f.vkCmdClearDepthStencilImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &value->depthStencil, 1, &rg);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, WGPUSampler *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_sampler_create: out is NULL");
+  *out = NULL;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_sampler_create needs a Vulkan context");
+  struct koiv__ctx *v = c->vk;
+  VkSamplerCreateInfo d = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  if (info) d = *info;
+  else {
+    d.addressModeU = d.addressModeV = d.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    d.maxLod = VK_LOD_CLAMP_NONE;
+  }
+  struct koiv__smp *s = calloc(1, sizeof *s);
+  if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  VkResult vr = v->f.vkCreateSampler(v->dev, &d, NULL, &s->sampler);
+  if (vr != VK_SUCCESS) {
+    free(s);
+    return koiv__error(vr, "vkCreateSampler");
+  }
+  s->magic = KOIV__SMP_MAGIC;
+  s->ctx = c;
+  s->owned = 1;
+  pthread_mutex_lock(&c->lock);
+  s->next = v->smps;
+  v->smps = s;
+  pthread_mutex_unlock(&c->lock);
+  *out = (WGPUSampler)(void *)s;
+  return KOI_SUCCESS;
+}
+koi_result koiv_sampler_wrap(VkSampler sampler, WGPUSampler *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!out || !sampler) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_sampler_wrap: sampler and out are needed");
+  *out = NULL;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_sampler_wrap needs a Vulkan context");
+  struct koiv__smp *s = calloc(1, sizeof *s);
+  if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  s->magic = KOIV__SMP_MAGIC;
+  s->ctx = c;
+  s->sampler = sampler;
+  pthread_mutex_lock(&c->lock);
+  s->next = c->vk->smps;
+  c->vk->smps = s;
+  pthread_mutex_unlock(&c->lock);
+  *out = (WGPUSampler)(void *)s;
+  return KOI_SUCCESS;
+}
+static void koiv__smp_free(struct koiv__ctx *v, struct koiv__smp *s) {
+  if (s->owned) v->f.vkDestroySampler(v->dev, s->sampler, NULL);
+  s->magic = 0;
+  free(s);
+}
+void koiv_sampler_destroy(WGPUSampler sampler) {
+  struct koiv__smp *s = koiv__smp_of(sampler);
+  if (!s) return;
+  koi_context *c = s->ctx;
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  for (struct koiv__smp **pp = &v->smps; *pp; pp = &(*pp)->next)
+    if (*pp == s) {
+      *pp = s->next;
+      break;
+    }
+  if (s->owned) koiv__idle(c);
+  koiv__smp_free(v, s);
+  pthread_mutex_unlock(&c->lock);
+}
+
+const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state = {
+    VK_TRUE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
+    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, 0xf};
+const VkPipelineColorBlendAttachmentState koiv_blend_additive_state = {
+    VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE,
+    VK_BLEND_OP_ADD, 0xf};
+const VkPipelineColorBlendAttachmentState koiv_blend_premultiplied_state = {
+    VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
+    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, 0xf};
+
+/* A graphics pipeline, for one combination of shaders, targets and state. */
+typedef struct koiv__gkey {
+  const koi__kernel *vs, *fs;
+  VkFormat color[KOIV_MAX_COLOR_ATTACHMENTS], depth;
+  uint32_t ncolor;
+  VkSampleCountFlagBits samples;
+  VkPrimitiveTopology topology;
+  VkCullModeFlags cull;
+  VkFrontFace front;
+  VkCompareOp depth_compare;
+  uint32_t depth_write;
+  VkPipelineColorBlendAttachmentState blend[KOIV_MAX_COLOR_ATTACHMENTS];
+} koiv__gkey;
+typedef struct koiv__gpipe {
+  struct koiv__gpipe *next;
+  koiv__gkey key;
+  VkDescriptorSetLayout dsl;
+  VkPipelineLayout layout;
+  VkPipeline pipe;
+  unsigned flags;
+} koiv__gpipe;
+
+static void koiv__free_graphics(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  for (koiv__gpipe *p = v->gpipes, *n; p; p = n) {
+    n = p->next;
+    v->f.vkDestroyPipeline(v->dev, p->pipe, NULL);
+    v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
+    if (p->dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, p->dsl, NULL);
+    free(p);
+  }
+  v->gpipes = NULL;
+  for (struct koiv__tex *t = v->texs, *n; t; t = n) {
+    n = t->next;
+    koiv__tex_free(v, t);
+  }
+  v->texs = NULL;
+  for (struct koiv__smp *s = v->smps, *n; s; s = n) {
+    n = s->next;
+    koiv__smp_free(v, s);
+  }
+  v->smps = NULL;
+}
+
+static VkFormat koiv__vertex_format(const char *f) {
+  static const struct { const char *name; VkFormat vk; } m[] = {
+      {"uint8", VK_FORMAT_R8_UINT}, {"uint8x2", VK_FORMAT_R8G8_UINT}, {"uint8x4", VK_FORMAT_R8G8B8A8_UINT},
+      {"sint8", VK_FORMAT_R8_SINT}, {"sint8x2", VK_FORMAT_R8G8_SINT}, {"sint8x4", VK_FORMAT_R8G8B8A8_SINT},
+      {"unorm8", VK_FORMAT_R8_UNORM}, {"unorm8x2", VK_FORMAT_R8G8_UNORM}, {"unorm8x4", VK_FORMAT_R8G8B8A8_UNORM},
+      {"snorm8", VK_FORMAT_R8_SNORM}, {"snorm8x2", VK_FORMAT_R8G8_SNORM}, {"snorm8x4", VK_FORMAT_R8G8B8A8_SNORM},
+      {"uint16", VK_FORMAT_R16_UINT}, {"uint16x2", VK_FORMAT_R16G16_UINT}, {"uint16x4", VK_FORMAT_R16G16B16A16_UINT},
+      {"sint16", VK_FORMAT_R16_SINT}, {"sint16x2", VK_FORMAT_R16G16_SINT}, {"sint16x4", VK_FORMAT_R16G16B16A16_SINT},
+      {"unorm16", VK_FORMAT_R16_UNORM}, {"unorm16x2", VK_FORMAT_R16G16_UNORM},
+      {"unorm16x4", VK_FORMAT_R16G16B16A16_UNORM}, {"snorm16", VK_FORMAT_R16_SNORM},
+      {"snorm16x2", VK_FORMAT_R16G16_SNORM}, {"snorm16x4", VK_FORMAT_R16G16B16A16_SNORM},
+      {"float16", VK_FORMAT_R16_SFLOAT}, {"float16x2", VK_FORMAT_R16G16_SFLOAT},
+      {"float16x4", VK_FORMAT_R16G16B16A16_SFLOAT}, {"float32", VK_FORMAT_R32_SFLOAT},
+      {"float32x2", VK_FORMAT_R32G32_SFLOAT}, {"float32x3", VK_FORMAT_R32G32B32_SFLOAT},
+      {"float32x4", VK_FORMAT_R32G32B32A32_SFLOAT}, {"uint32", VK_FORMAT_R32_UINT},
+      {"uint32x2", VK_FORMAT_R32G32_UINT}, {"uint32x3", VK_FORMAT_R32G32B32_UINT},
+      {"uint32x4", VK_FORMAT_R32G32B32A32_UINT}, {"sint32", VK_FORMAT_R32_SINT}, {"sint32x2", VK_FORMAT_R32G32_SINT},
+      {"sint32x3", VK_FORMAT_R32G32B32_SINT}, {"sint32x4", VK_FORMAT_R32G32B32A32_SINT},
+      {"unorm10_10_10_2", VK_FORMAT_A2B10G10R10_UNORM_PACK32}, {"unorm8x4_bgra", VK_FORMAT_B8G8R8A8_UNORM},
+  };
+  for (size_t i = 0; i < sizeof m / sizeof *m; ++i)
+    if (!strcmp(m[i].name, f)) return m[i].vk;
+  return VK_FORMAT_UNDEFINED;
+}
+
+static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_result *r) {
+  struct koiv__ctx *v = c->vk;
+  for (koiv__gpipe *p = v->gpipes; p; p = p->next)
+    if (!memcmp(&p->key, key, sizeof *key)) return p;
+  unsigned fv = 0, ff = 0;
+  VkShaderModule mv = koiv__module(c, key->vs, &fv, r), mf = VK_NULL_HANDLE;
+  if (!mv) return NULL;
+  if (key->fs && !(mf = koiv__module(c, key->fs, &ff, r))) {
+    v->f.vkDestroyShaderModule(v->dev, mv, NULL);
+    return NULL;
+  }
+  koiv__gpipe *p = calloc(1, sizeof *p);
+  if (!p) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  else *r = koiv__layout(v, key->vs, VK_SHADER_STAGE_VERTEX_BIT, key->fs, key->fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0,
+                         &p->dsl, &p->layout);
+  if (*r == KOI_SUCCESS) {
+    VkPipelineShaderStageCreateInfo st[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, mv, "main", NULL},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, mf, "main", NULL}};
+    VkVertexInputBindingDescription vb[16];
+    VkVertexInputAttributeDescription va[32];
+    uint32_t nvb = 0, nva = 0;
+    for (unsigned i = 0; i < key->vs->nparams; ++i) {
+      const koi__param *q = &key->vs->params[i];
+      if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
+      if (nvb == 16) break;
+      VkVertexInputBindingDescription b = {q->offset, q->size,
+                                           q->kind == KOI__PARAM_INSTANCE ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                                                          : VK_VERTEX_INPUT_RATE_VERTEX};
+      vb[nvb++] = b;
+      for (unsigned a = 0; a < q->nattrs && nva < 32; ++a) {
+        VkFormat f = koiv__vertex_format(q->attrs[a].format);
+        if (!f) {
+          *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: vertex format %s is not supported on Vulkan", key->vs->name,
+                         q->attrs[a].format);
+          break;
+        }
+        VkVertexInputAttributeDescription x = {q->attrs[a].location, q->offset, f, q->attrs[a].offset};
+        va[nva++] = x;
+      }
+    }
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, NULL, 0,
+                                               nvb, vb, nva, va};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0,
+                                                 key->topology, VK_FALSE};
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1,
+                                            NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = key->cull;
+    rs.frontFace = key->front;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = key->samples;
+    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = key->depth != VK_FORMAT_UNDEFINED;
+    ds.depthWriteEnable = key->depth != VK_FORMAT_UNDEFINED && key->depth_write;
+    ds.depthCompareOp = key->depth_compare;
+    VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0,
+                                               VK_FALSE, VK_LOGIC_OP_COPY, key->ncolor, key->blend, {0, 0, 0, 0}};
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, key->ncolor,
+                                        key->color, key->depth, VK_FORMAT_UNDEFINED};
+    if (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.stencilAttachmentFormat = key->depth;
+    VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gi.pNext = &ri;
+    gi.stageCount = key->fs ? 2 : 1;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &cbs;
+    gi.pDynamicState = &dy;
+    gi.layout = p->layout;
+    if (*r == KOI_SUCCESS) {
+      VkResult vr = v->f.vkCreateGraphicsPipelines(v->dev, v->cache, 1, &gi, NULL, &p->pipe);
+      if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a graphics pipeline");
+    }
+  }
+  v->f.vkDestroyShaderModule(v->dev, mv, NULL);
+  if (mf) v->f.vkDestroyShaderModule(v->dev, mf, NULL);
+  if (*r != KOI_SUCCESS) {
+    if (p && p->layout) v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
+    if (p && p->dsl) v->f.vkDestroyDescriptorSetLayout(v->dev, p->dsl, NULL);
+    free(p);
+    return NULL;
+  }
+  p->key = *key;
+  p->flags = fv | ff;
+  p->next = v->gpipes;
+  v->gpipes = p;
+  return p;
+}
+
+static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
+  struct koiv__ctx *v = c->vk;
+  koiv_draw_config zero;
+  memset(&zero, 0, sizeof zero);
+  const koiv_draw_config *cfg = cfg_ ? cfg_ : &zero;
+  int n = koi__tls_draw.n;
+  koi__shader_call *vs = n > 0 ? &koi__tls_draw.call[0] : NULL, *fs = n > 1 ? &koi__tls_draw.call[1] : NULL;
+  if (!vs || vs->k->stage != KOI__STAGE_VERTEX || (fs && fs->k->stage != KOI__STAGE_FRAGMENT) || (!fs && mode != 2))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: expected a vertex shader and a fragment shader");
+  if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  koiv__gkey key;
+  memset(&key, 0, sizeof key);
+  key.vs = vs->k;
+  key.fs = fs ? fs->k : NULL;
+  struct koiv__tex *ct[KOIV_MAX_COLOR_ATTACHMENTS], *dt = NULL;
+  uint32_t w = 0, h = 0;
+  for (unsigned i = 0; i < KOIV_MAX_COLOR_ATTACHMENTS && cfg->color[i].texture; ++i) {
+    struct koiv__tex *t = koiv__tex_of(cfg->color[i].texture->koi_internal);
+    if (!t || t->ctx != c) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: color target %u is not a texture of the "
+                                          "current context", i);
+    ct[key.ncolor] = t;
+    key.color[key.ncolor] = t->format;
+    if (cfg->color[i].blend) key.blend[key.ncolor] = *cfg->color[i].blend;
+    else key.blend[key.ncolor].colorWriteMask = 0xf;
+    key.samples = t->samples;
+    if (!w) w = t->width, h = t->height;
+    key.ncolor++;
+  }
+  if (cfg->depth) {
+    dt = koiv__tex_of(cfg->depth->koi_internal);
+    if (!dt || dt->ctx != c || !(dt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the depth target is not a depth texture of the current "
+                       "context");
+    key.depth = dt->format;
+    key.samples = dt->samples;
+    key.depth_compare = cfg->depth_compare ? cfg->depth_compare : VK_COMPARE_OP_LESS;
+    key.depth_write = !cfg->depth_read_only;
+    if (!w) w = dt->width, h = dt->height;
+  }
+  if (!w) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: the config names no targets (.color, .depth)");
+  if (fs && fs->k->ntargets > key.ncolor)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: shader %s writes %u color targets but the config names %u",
+                     fs->k->name, fs->k->ntargets, key.ncolor);
+  for (uint32_t i = fs ? fs->k->ntargets : 0; i < key.ncolor; ++i) /* targets the shader doesn't write: kept */
+    memset(&key.blend[i], 0, sizeof key.blend[i]);
+  key.topology = cfg->topology ? cfg->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; /* 0 is a point list */
+  key.cull = cfg->cull_mode;
+  key.front = cfg->front_face;
+  koi_result r = KOI_SUCCESS;
+  koiv__gpipe *p = koiv__gpipeline(c, &key, &r);
+  if (!p || mode == 1) return r;
+  unsigned char pc[256] = {0};
+  if ((r = koiv__push(c, vs->k, vs->ptrs, vs->args, pc)) != KOI_SUCCESS) return r;
+  if (fs && (r = koiv__push(c, fs->k, fs->ptrs, fs->args, pc)) != KOI_SUCCESS) return r;
+  VkWriteDescriptorSet wr[2 * KOI__MAX_HANDLES];
+  VkDescriptorImageInfo ii[2 * KOI__MAX_HANDLES];
+  unsigned nw = 0;
+  if (p->dsl && (r = koiv__handle_writes(vs->k, vs->handles, 0, wr, ii, &nw)) != KOI_SUCCESS) return r;
+  if (p->dsl && fs && (r = koiv__handle_writes(fs->k, fs->handles, 16, wr, ii, &nw)) != KOI_SUCCESS) return r;
+  if (p->flags & KOI__PRINT) {
+    if ((r = koiv__print_buffer(c)) != KOI_SUCCESS) return r;
+    memcpy(pc + vs->k->glsl->print_offset, &v->print.addr, 8);
+    if (fs) memcpy(pc + fs->k->glsl->print_offset, &v->print.addr, 8);
+    c->print_dirty = 1;
+  }
+  VkBuffer vbuf[16];
+  VkDeviceSize voff[16];
+  uint32_t nvb = 0;
+  unsigned np = 0;
+  for (unsigned i = 0; i < vs->k->nparams; ++i) {
+    const koi__param *q = &vs->k->params[i];
+    if (q->kind == KOI__PARAM_BUFFER) ++np;
+    if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
+    void *ptr = vs->ptrs[np++];
+    size_t off;
+    koiv__buf *a = ptr ? koiv__lookup(v, ptr, &off) : NULL;
+    if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "shader %s: vertex attribute argument %s is not a device pointer",
+                             vs->k->name, q->name);
+    if (q->offset < 16) {
+      vbuf[q->offset] = a->buf;
+      voff[q->offset] = off;
+      if (q->offset + 1 > nvb) nvb = q->offset + 1;
+    }
+  }
+  koiv__buf *ib = NULL;
+  size_t ioff = 0;
+  if (cfg->indices && !(ib = koiv__lookup(v, (void *)cfg->indices, &ioff)))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indices is not a device pointer");
+  VkCommandBuffer cb;
+  if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da;
+  for (uint32_t i = 0; i < key.ncolor; ++i) {
+    VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    x.imageView = ct[i]->view;
+    x.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    x.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    x.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca[i] = x;
+  }
+  VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea.extent.width = w;
+  ri.renderArea.extent.height = h;
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = key.ncolor;
+  ri.pColorAttachments = ca;
+  if (dt) {
+    VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    x.imageView = dt->view;
+    x.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    x.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    x.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    da = x;
+    ri.pDepthAttachment = &da;
+    if (dt->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &da;
+  }
+  v->f.vkCmdBeginRendering(cb, &ri);
+  /* y up in clip space, as WebGPU: a viewport of negative height */
+  VkViewport vpt = cfg->viewport;
+  if (vpt.width == 0.0f) {
+    vpt.x = 0.0f;
+    vpt.y = 0.0f;
+    vpt.width = (float)w;
+    vpt.height = (float)h;
+    vpt.minDepth = 0.0f;
+    vpt.maxDepth = 1.0f;
+  }
+  vpt.y += vpt.height;
+  vpt.height = -vpt.height;
+  v->f.vkCmdSetViewport(cb, 0, 1, &vpt);
+  VkRect2D sc = cfg->scissor;
+  if (!sc.extent.width) {
+    sc.offset.x = sc.offset.y = 0;
+    sc.extent.width = w;
+    sc.extent.height = h;
+  }
+  v->f.vkCmdSetScissor(cb, 0, 1, &sc);
+  v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe);
+  if (nw) v->vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, nw, wr);
+  unsigned psize = vs->k->glsl->push_size;
+  if (fs && fs->k->glsl->push_size > psize) psize = fs->k->glsl->push_size;
+  v->f.vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_VERTEX_BIT | (fs ? VK_SHADER_STAGE_FRAGMENT_BIT : 0), 0,
+                          (psize + 3) & ~3u, pc);
+  for (uint32_t i = 0; i < nvb; ++i)
+    if (vbuf[i]) v->f.vkCmdBindVertexBuffers(cb, i, 1, &vbuf[i], &voff[i]);
+  uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
+  if (ib) {
+    v->f.vkCmdBindIndexBuffer(cb, ib->buf, ioff, cfg->index_type);
+    v->f.vkCmdDrawIndexed(cb, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
+  } else
+    v->f.vkCmdDraw(cb, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
+  v->f.vkCmdEndRendering(cb);
+  if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);
   return r;
 }
 

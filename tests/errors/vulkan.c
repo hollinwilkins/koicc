@@ -17,12 +17,14 @@ void k_ifdef(int *p) {
 #endif
 }
 
+typedef struct { koi_f32_4x4 a, b, c; } Big;
+__vertex__ koi_f32_4 v_big(Big m) { return m.a.c[0]; } // expected-error {{a vertex shader's arguments take 200 bytes; Vulkan gives it 128 (pass a pointer to a struct instead)}}
+
 __compute__ koi_workgroup_size(1, 1, 1)
-void k_texture(koi_texture2d t, float *o) { // expected-error {{textures and samplers are not supported on Vulkan yet (Vulkan)}}
+void k_copy(koi_texture2d t, float *o) {
+  koi_texture2d u = t; // expected-error {{texture and sampler variables are not supported in device code (pass them as parameters) (Vulkan)}}
   o[0] = 0.0f;
 }
-
-__vertex__ koi_f32_4 v_pos(void) { return koi_f32_4_splat(0.0f); } // expected-error {{shaders are not supported on Vulkan yet (Vulkan)}}
 
 typedef struct { int a : 4; int b : 4; } Bits;
 __compute__ koi_workgroup_size(1, 1, 1)

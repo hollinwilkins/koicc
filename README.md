@@ -49,7 +49,7 @@ checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
 (single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
 (command encoders on the thread), M19 (the rename to Koi), M20 (the
 device pointer type), M21 (macOS), M22 (native WebGPU features) and M23
-(Vulkan compute; Vulkan graphics is in progress).
+(Vulkan: compute, then shaders, textures and `koiv_draw`).
 Linux x86_64 and macOS (Apple Silicon) hosts; native and WebAssembly
 targets.
 What works:
@@ -328,8 +328,28 @@ list built by the host is walked by a kernel without arena declarations.
 Kernels are compiled at run time with glslang (linked in); the SPIR-V and
 Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
 device addresses, timeline semaphores, 8/16/64-bit integers and scalar
-block layout is required. Shaders, textures and `koiv_draw` are not
-available on Vulkan yet.
+block layout is required.
+
+Shaders, textures and samplers work on Vulkan through `koiv_` calls that
+mirror `koiw_`: `koiv_texture_create` (or `koiv_texture_wrap` for the
+program's own `VkImage` and `VkImageView`), `koiv_texture_handle` for a
+texture parameter, `koiv_sampler_create` (a `VkSamplerCreateInfo`) or
+`koiv_sampler_wrap`, and `koiv_draw` with a `koiv_draw_config` of Vulkan
+state:
+
+```c
+koiv_texture rt;
+koiv_texture_create(koiv_texture_desc(.format = VK_FORMAT_R8G8B8A8_UNORM, .width = 256, .height = 256), &rt);
+koiv_texture_clear(&rt, NULL);
+koiv_draw(vs_main, fs_main, koiv_draw_config(.color = {{&rt, koiv_blend_alpha}}, .vertex_count = 3),
+          (vertices), (koiv_texture_handle(&tex), sampler));
+koiv_texture_read(&rt, 0, 0, pixels, 0);
+```
+
+Clip space is y-up and front faces are counter-clockwise, as on WebGPU.
+Images stay in `VK_IMAGE_LAYOUT_GENERAL`; descriptors are pushed
+(`VK_KHR_push_descriptor`), and a vertex shader's arguments must fit in 128
+bytes of push constants (the fragment shader's follow them).
 
 ## WebAssembly
 
@@ -367,7 +387,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
-| `KOI_DUMP_GLSL=<dir>` | Write each kernel's assembled GLSL (Vulkan) to `<dir>` |
+| `KOI_DUMP_GLSL=<dir>` | Write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`) |
 | `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan SPIR-V and pipeline caches |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init_default` makes |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |

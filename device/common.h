@@ -33,6 +33,10 @@ bool isRawHandle(clang::QualType T);
 const HandleInfo *declHandle(const clang::ValueDecl *D);
 std::string handleFormat(const clang::ValueDecl *D);
 
+// Vertex formats (emitter.cpp): the WGSL type a format reads as ("" if
+// unknown).
+std::string vertexFormatRead(const std::string &F);
+
 // Koi's vector and matrix types (koi.h).
 struct VecInfo {
   const char *Wgsl;

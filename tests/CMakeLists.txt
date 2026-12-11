@@ -249,7 +249,8 @@ koi_host_suite(host native ${SHARDS} "run;host")
 koi_unity_test(run.threads.host native threads "run;host" --env KOI_ADAPTER=host)
 
 # Vulkan (Linux): the runtime binary's shards and the threads test on each
-# adapter with KOI_BACKEND=vulkan, without graphics (WebGPU only for now).
+# adapter with KOI_BACKEND=vulkan, without the koiw_ graphics and texture
+# tests (Vulkan's own are tests/run/vkgraphics.c).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(VULKAN_ENV --env KOI_BACKEND=vulkan
       --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
