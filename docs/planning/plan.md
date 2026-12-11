@@ -1108,6 +1108,11 @@ Covered by [M8](#m8-browser-validation). Node with Dawn's `webgpu` package is th
 | [R5](../research/r5-device-stdlib.md) | Device standard library | Complete |
 | [R6](../research/r6-graphics.md) | Graphics integration | Complete; decided in M7 |
 | [R7](../research/r7-arenas.md) | Arenas | Complete; built in M10 |
+| [R22](../research/r22-webgpu-native-features.md) | Native WebGPU features: zero-copy memory, subgroups | Surveyed; under discussion |
+| [R23](../research/r23-vulkan.md) | Vulkan backend | Surveyed; under discussion |
+| [R24](../research/r24-metal.md) | Metal backend | Surveyed; under discussion |
+| [R25](../research/r25-gles2.md) | OpenGL ES 2.0 backend | Surveyed; under discussion |
+| [R26](../research/r26-unified-api.md) | Unified API over the backends | Surveyed; under discussion |
 
 ## Appendix B: Measured limits and costs
 
