@@ -48,6 +48,10 @@ endfunction()
 file(GLOB ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c)
 foreach(src ${ERROR_TESTS})
   get_filename_component(name ${src} NAME_WE)
+  # The koiv_ types come from the Vulkan headers, which only Linux has.
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND name MATCHES "^backendapis_(vulkan|handles)$")
+    continue()
+  endif()
   add_test(NAME errors.${name}
     COMMAND ${RUNNER} errors --bin ${BIN} --include ${CMAKE_BINARY_DIR}/include
             --webgpu-include ${KOI_DAWN_DIR}/include ${src})
@@ -265,6 +269,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
     koi_unity_test(run.threads.vulkan-${adapter} native threads "run;vulkan" ${aarg} --env KOI_BACKEND=vulkan)
   endforeach()
+endif()
+
+# Metal (macOS): the runtime binary's shards and the threads
+# tests with KOI_BACKEND=metal, without the koiw_ graphics and texture tests
+# and those for Vulkan's own features. Run by hand on a Mac (no Mac CI
+# runner yet).
+if(APPLE)
+  set(METAL_ENV --env KOI_BACKEND=metal
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+  foreach(i RANGE 1 ${SHARDS})
+    koi_unity_test(run.${i}of${SHARDS}.metal native runtime "run;metal" ${METAL_ENV} --args "--shard ${i}/${SHARDS}")
+  endforeach()
+  koi_unity_test(run.threads.metal native threads "run;metal" --env KOI_BACKEND=metal)
 endif()
 
 # Argument blocks in a storage buffer, as on devices without immediates or

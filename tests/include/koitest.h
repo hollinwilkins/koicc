@@ -33,7 +33,14 @@ static inline int koitest_vulkan(void) {
   return 0;
 #endif
 }
-static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan(); }
+static inline int koitest_metal(void) {
+#ifdef KOI_METAL
+  return koim_context_get_device(koi_get_context()) != NULL;
+#else
+  return 0;
+#endif
+}
+static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal(); }
 /* Skips the test unless the context is a WebGPU one. */
 #define KOITEST_WEBGPU_ONLY(what)                                                                  \
   do {                                                                                             \

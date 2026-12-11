@@ -1056,3 +1056,31 @@ Checked against the plan's "done when":
 - **The emitter produces WGSL unchanged:** the WebGPU, wasm and browser suites pass.
 - Feature set 2 is built (#46, #47 and this pull request); ray queries wait for after the release, as planned.
 
+
+## M24: Metal compute
+
+The first of M24's pull requests ([plan](plan.md#m24-metal-backend)): kernels on Metal. Graphics, textures and feature set 2 follow.
+
+### Decisions
+
+- **A third emitter, `device/msl.cpp`** (Claude): MSL is C++, so it keeps C's pointer model instead of GLSL's or WGSL's. Pointers are native `device T *` everywhere (locals, struct fields, arguments), and each device function is a template over its pointer parameters' address spaces, so one C function serves device, threadgroup and thread pointers. Structs keep the C layout, with explicit padding where C aligns a field further (`_Alignas`), and a `static_assert` on each struct's size. Byte and 16-bit vectors are MSL's `uchar4`, `char4`, `ushort2` and `short2`.
+- **One Metal library per kernel** (Claude): the runtime joins the prelude, the kernel's items (dependencies first) and its code, and compiles them with `newLibraryWithSource` on first launch. Workgroup variables live in the kernel function, reached through pointers in the context struct each device function takes. `KOI_DUMP_MSL=dir` saves the source.
+- **Arguments through `setBytes`** (Claude): a struct at buffer 0 holds the arguments at their C offsets, with GPU addresses for pointers and the printf buffer's address last; past 4 KiB it goes in a buffer. MSL allows no pointer to a pointer in that struct, so those arguments arrive as addresses and are cast back.
+- **I24.1: every allocation declared per encoder** (Claude): each compute encoder calls `useResources` on all live allocations once, and `useResource` for ones made while it is open. Tracking what each kernel can reach would cost a walk per launch, and a stored pointer can reach anything, so it would have to be conservative anyway.
+- **Shared memory, used in place** (Claude, as planned): copies to and from the host are a `memcpy` once the GPU is idle (a blit through a staging buffer while work is pending). `koi_host_acquire` returns the memory itself, at its host address: Metal can't give a buffer the same address on the host and the GPU, so on Metal `*out` differs from `src` (the documentation and `tests/run/hostaccess.c` now say so). The host address range at each GPU address is reserved where free, as on Vulkan.
+- **Relaxed math by default** (Claude): `MTLMathModeRelaxed` (macOS 15 and later) allows fast math without assuming there are no NaNs or infinities, which Koi's tests and C code rely on. Earlier systems compile without fast math.
+- **Acquire and release need MSL 3.2** (Claude): kernels using memory orders or fences compile as MSL 3.2 (macOS 15) with `atomic_thread_fence`; others as MSL 3.0. Without it they report `KOI_ERROR_UNSUPPORTED`.
+- **64-bit atomics are min and max only** (found): Metal has `atomic_min` and `atomic_max` on 64-bit integers (Apple8 and later), and no other 64-bit read-modify-write. Other 64-bit atomics are a compile error on Metal; 64-bit atomic loads and stores are plain volatile accesses. 8- and 16-bit atomics are compare-and-swap loops on the word holding them, as on WebGPU.
+- **No doubles** (found): Metal has no 64-bit floats, so `double` is a compile error in Metal code (`test_backends_wide` is ignored there).
+- **Grid limit** (Claude): at most 2^31 − 1 workgroups in each dimension, as desktop Vulkan, and 2^32 − 1 invocations, since `thread_position_in_grid` is 32-bit.
+- **`KOI_ADAPTER` on Metal** (Claude): high-performance takes the system default device; low-power takes an integrated GPU on Macs with two; cpu fails with `KOI_ERROR_NO_DEVICE`.
+- **WebGPU stays the default backend in M24** (Claude): `KOI_BACKEND=metal` (or `koim_init`) selects Metal. The switch to native-first order comes with M26's generic API, as the user decided.
+- **Handles are `void *`** (Claude): `koim_context_create(device, queue, &ctx)`, `koim_context_get_device`, `koim_context_get_queue` and `koim_get_buffer` take and return `id<MTLDevice>`, `id<MTLCommandQueue>` and `id<MTLBuffer>` as `void *`, so C programs can include `koi.h`. The implementation is Objective-C without ARC, compiled by `koicc` with `-x objective-c` on Apple.
+- **Errors**: a command buffer that fails with a page fault, timeout or removed device marks the context lost (`KOI_ERROR_DEVICE_LOST`); other failures are `KOI_ERROR_INTERNAL` with Metal's message.
+
+### Built
+
+- `device/msl.cpp`, with `FlagWorkgroupVar` and `FlagAtomic64` in the device pass; `device/stub.cpp` writes each kernel's MSL and the MSL items; `device/emitter.cpp` runs the Metal pass when Metal is a backend (by default on Apple, leniently, as Vulkan on Linux).
+- `koi.h` (ABI 12): the Metal runtime (contexts, memory, launches, printf and asserts, events and asynchronous copies, arenas) and `koim_init`, `koim_context_create`, `koim_context_get_device`, `koim_context_get_queue`, `koim_get_buffer`, `koim_launch`, `koim_malloc`, `koim_free`, `koim_memcpy`, `koim_memcpy_async`, `koim_memset`. `koicc` compiles the runtime as Objective-C on Apple and links Metal and Foundation.
+- Tests: the runtime suite and the threads test with `KOI_BACKEND=metal` (`run.*.metal`, macOS only, by hand), with `koitest_metal()` for the WebGPU- and Vulkan-only cases. All pass on the M2 Max (macOS 26). The Vulkan-only error tests are now Linux-only, since macOS has no Vulkan headers.
+- **Still not built:** graphics, textures and samplers, `koim_msl`, `koim_set_command_buffer`, feature set 2, binary archives (I24.2), the I24 measurements.

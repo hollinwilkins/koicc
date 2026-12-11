@@ -49,6 +49,11 @@
 #    include <vulkan/vulkan_core.h>
 #  endif
 #endif
+/* The Metal backend (macOS). The implementation is Objective-C: koicc
+ * compiles it with -x objective-c. */
+#if defined(__APPLE__) && !defined(KOI_NO_METAL)
+#  define KOI_METAL 1
+#endif
 
 /* ---- BEGIN GENERATED vec: tools/gen-vec.py writes this region; do not edit ---- */
 /*
@@ -2765,6 +2770,25 @@ typedef struct koiv_coopmat_shape {
 koi_result koiv_coopmat_shapes(koiv_coopmat_shape *shapes, uint32_t *count);
 #endif
 
+#ifdef KOI_METAL
+/* Metal contexts (macOS, Apple silicon). koim_init creates a context on the
+ * system's default device; koi_init_default does too when KOI_BACKEND=metal.
+ * koim_context_create uses the program's MTLDevice (an id<MTLDevice>, which
+ * must support MTLGPUFamilyMetal3) and, unless queue is NULL, its
+ * MTLCommandQueue; Koi retains both. Kernels run on Metal when they were
+ * compiled for it (koicc --koi-backends). Handles are Objective-C objects
+ * passed as void *. */
+koi_result koim_init(koi_context **out);
+koi_result koim_context_create(void *device, void *queue, koi_context **out);
+/* The context's id<MTLDevice> and id<MTLCommandQueue>, or NULL for other
+ * contexts. They stay Koi's. */
+void *koim_context_get_device(koi_context *c);
+void *koim_context_get_queue(koi_context *c);
+/* The id<MTLBuffer> holding device pointer ptr and ptr's offset in it. The
+ * buffer stays Koi's. KOI_ERROR_UNSUPPORTED on other contexts. */
+koi_result koim_get_buffer(koi_dptr(const void) ptr, void **buffer, uint64_t *offset);
+#endif
+
 /* Memory tiers. How device memory reaches the host is chosen per context,
  * when it is created; koi_malloc, koi_memcpy, koi_memset and koi_free work
  * the same on every tier:
@@ -2795,9 +2819,10 @@ koi_result koiv_coopmat_shapes(koiv_coopmat_shape *shapes, uint32_t *count);
  *   koi_host_release(d, p, n, KOI_HOST_READ | KOI_HOST_WRITE);
  *   free(tmp);
  *
- * Where the host can reach the memory (CPU contexts, the wrap tier and
- * KOI_MALLOC_HOST allocations), acquire waits for the GPU work submitted so
- * far and sets *out = src and *required = 0. Elsewhere it sets *required =
+ * Where the host can reach the memory (CPU contexts, the wrap tier,
+ * KOI_MALLOC_HOST allocations and Metal contexts), acquire waits for the GPU
+ * work submitted so far and sets *out = src (on Metal, the memory's host
+ * address) and *required = 0. Elsewhere it sets *required =
  * len and, if buf holds at least len bytes, copies the range into buf
  * (unless flags lacks KOI_HOST_READ) and sets *out = buf; if not (buf NULL
  * asks for the size), it fails with KOI_ERROR_BUFFER_TOO_SMALL. Release
@@ -2975,6 +3000,7 @@ void koi__set_launch_on(koi_dim3 groups, unsigned backend);
   }))
 #define koiw_launch(kernel, groups, ...) KOI__LAUNCH_ON(1u /* KOI__BK_WEBGPU */, kernel, groups, __VA_ARGS__)
 #define koiv_launch(kernel, groups, ...) KOI__LAUNCH_ON(2u /* KOI__BK_VULKAN */, kernel, groups, __VA_ARGS__)
+#define koim_launch(kernel, groups, ...) KOI__LAUNCH_ON(8u /* KOI__BK_METAL */, kernel, groups, __VA_ARGS__)
 /* WebGPU: koi_init_default's device, whatever KOI_BACKEND says. */
 koi_result koiw_init(koi_context **out);
 koi_result koiw_malloc(koi_dptr(void) *dptr, size_t size);
@@ -2989,6 +3015,14 @@ koi_result koiv_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n);
 koi_result koiv_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
 koi_result koiv_memset(koi_dptr(void) dptr, int value, size_t n);
 #define koiv_malloc(dptr, size) koiv_malloc((koi_dptr(void) *)(dptr), (size))
+#ifdef KOI_METAL
+koi_result koim_malloc(koi_dptr(void) *dptr, size_t size);
+koi_result koim_free(koi_dptr(void) dptr);
+koi_result koim_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n);
+koi_result koim_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
+koi_result koim_memset(koi_dptr(void) dptr, int value, size_t n);
+#define koim_malloc(dptr, size) koim_malloc((koi_dptr(void) *)(dptr), (size))
+#endif
 
 /* ------------------------------------------------------------- graphics */
 /*
@@ -3588,7 +3622,7 @@ koi_result koi_wait_frame(void);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 11
+#define KOI__ABI_VERSION 12
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -3605,6 +3639,8 @@ enum koi__flags {
   KOI__SUBGROUPS = 128,      /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
   KOI__MEMORY_MODEL = 256,   /* GLSL: acquire/release atomics: the Vulkan memory model */
   KOI__COOPMAT = 512,        /* GLSL: cooperative matrices; "// koi-coopmat: M,N,K,A,B,C,R" lines name the multiplies */
+  KOI__WGVAR = 1024,         /* MSL item: a workgroup variable, KOI_WGVAR(type, name, dims), declared by the kernel */
+  KOI__ATOMIC64 = 2048,      /* MSL: 64-bit atomics (min and max) */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
 
@@ -3667,6 +3703,8 @@ typedef struct koi__module {
   unsigned nfmts;
   const koi__item *glsl_items; /* GLSL (Vulkan): structs, buffer reference types, functions */
   unsigned nglsl_items;
+  const koi__item *msl_items; /* MSL (Metal): structs, constants, functions, workgroup variables */
+  unsigned nmsl_items;
 } koi__module;
 
 enum koi__param_kind {
@@ -3765,6 +3803,7 @@ typedef struct koi__kernel {
   void (*host)(const void *frame);
   unsigned backends;     /* koi__backend: the backends it was compiled for */
   const struct koi__kcode *glsl; /* Vulkan, or NULL */
+  const struct koi__kcode *msl;  /* Metal, or NULL */
 } koi__kernel;
 
 /* A kernel in GLSL (Vulkan). Pointers are 64-bit device addresses. The
@@ -3996,6 +4035,15 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 #endif
 #include <sys/mman.h>
 #endif
+#ifdef KOI_METAL
+#  ifndef __OBJC__
+#    error "the Koi implementation is Objective-C on macOS: compile it with -x objective-c (koicc does)"
+#  endif
+#  if __has_feature(objc_arc)
+#    error "the Koi implementation manages Objective-C references itself: compile it without -fobjc-arc"
+#  endif
+#  import <Metal/Metal.h>
+#endif
 
 /* ------------------------------------------------------------- runtime
  * Declarations shared by the runtime's sections below. */
@@ -4017,6 +4065,7 @@ enum { KOI__MEM_COPY, KOI__MEM_MAP, KOI__MEM_WRAP };
 struct koi_context {
   int host;              /* a CPU context (the cpu section): no WebGPU objects */
   struct koiv__ctx *vk;  /* a Vulkan context (the vulkan section): no WebGPU objects */
+  struct koim__ctx *mt;  /* a Metal context (the metal section): no WebGPU objects */
   struct koi__pool *pool; /* its thread pool */
   WGPUInstance instance;
   WGPUAdapter adapter;
@@ -4107,6 +4156,29 @@ static koi_result koiv__check(koi_context *c, const struct koi__kernel *k, unsig
 static koi_result koiv__set_print_size(koi_context *c, size_t bytes);
 static int koiv__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
 static koi_result koiv__arena_reset(koi_context *c, const void *state);
+#endif
+#ifdef KOI_METAL
+/* The Metal backend (the metal section at the end). */
+static koi_result koim__malloc(koi_context *c, void **dptr, size_t size);
+static koi_result koim__free(koi_context *c, void *dptr);
+static koi_result koim__memcpy(koi_context *c, void *dst, const void *src, size_t n);
+static koi_result koim__memset(koi_context *c, void *dptr, int value, size_t n);
+static koi_result koim__host_acquire(koi_context *c, const void *src, size_t len, void *buf, size_t buf_len,
+                                     void **out, size_t *required, unsigned flags);
+static koi_result koim__host_release(koi_context *c, void *src, const void *out, size_t len, unsigned flags);
+static koi_result koim__launch(koi_context *c, const struct koi__kernel *k, void *const *ptrs, const void *args_in,
+                               void *const *handles, koi_dim3 g);
+static koi_result koim__synchronize(koi_context *c);
+static koi_result koim__submit_locked(koi_context *c);
+static void koim__free_context(koi_context *c);
+static koi_result koim__event_record(koi_context *c, koi_event *e);
+static koi_result koim__memcpy_async(koi_context *c, void *dst, const void *src, size_t n, koi_event *e);
+static koi_result koim__event_wait(koi_context *c, koi_event *e);
+static koi_result koim__event_query(koi_context *c, koi_event *e);
+static koi_result koim__check(koi_context *c, const struct koi__kernel *k, unsigned *flags, void *set);
+static koi_result koim__set_print_size(koi_context *c, size_t bytes);
+static int koim__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
+static koi_result koim__arena_reset(koi_context *c, const void *state);
 #endif
 
 /* ------------------------------------------------------------- textures */
@@ -4380,6 +4452,7 @@ koi_result koi__queue_idle(koi_context *c);
   do {                                                                                                     \
     if ((c)->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is not supported on a CPU context", what);     \
     if ((c)->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is WebGPU-only (this is a Vulkan context)", what); \
+    if ((c)->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is WebGPU-only (this is a Metal context)", what);  \
   } while (0)
 
 /* ------------------------------------------------------------- runtime: koi
@@ -4742,10 +4815,20 @@ static koi_result koi__init_default(koi_context **out) {
       return r;
     }
 #endif
+#ifdef KOI_METAL
+    if (!strcasecmp(be, "metal")) {
+      koi_context *c;
+      koi_result r = koim_init(&c);
+      if (r == KOI_SUCCESS && out) *out = c;
+      return r;
+    }
+#endif
     if (!strcasecmp(be, "cpu")) return koi_init_host(out);
     return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu%s or cpu", be,
 #ifdef KOI_VULKAN
                      ", vulkan"
+#elif defined(KOI_METAL)
+                     ", metal"
 #else
                      ""
 #endif
@@ -4913,6 +4996,13 @@ void koi_context_destroy(koi_context *c) {
     return;
   }
 #endif
+#ifdef KOI_METAL
+  if (c->mt) {
+    if (koi__tls_ctx == c) koi__tls_ctx = NULL;
+    koim__free_context(c);
+    return;
+  }
+#endif
   if (c->host) {
     if (koi__tls_ctx == c) koi__tls_ctx = NULL;
     koi__host_destroy(c);
@@ -4978,6 +5068,9 @@ koi_result koi_device_synchronize(void) {
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__synchronize(c);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__synchronize(c);
+#endif
   pthread_mutex_lock(&c->lock);
   if ((r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_device_synchronize")) != KOI_SUCCESS) {
     pthread_mutex_unlock(&c->lock);
@@ -5025,7 +5118,7 @@ koi_result koi_wait_frame(void) {
   koi__js_wait_frame();
 #else
   koi_context *c = koi__tls_ctx;
-  if (c && !c->host && !c->vk) wgpuInstanceProcessEvents(c->instance);
+  if (c && !c->host && !c->vk && !c->mt) wgpuInstanceProcessEvents(c->instance);
 #endif
   return KOI_SUCCESS;
 }
@@ -5205,6 +5298,9 @@ koi_result koi_submit(void) {
     return r;
   }
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__submit_locked(c);
+#endif
   pthread_mutex_lock(&c->lock);
   r = koi__cmd_prep(c, KOI__CMD_USE, "koi_submit");
   if (r == KOI_SUCCESS && koi__cmd.rp && !koi__cmd.rp->begun)
@@ -5269,7 +5365,7 @@ koi_result koiw_set_command_encoder(WGPUCommandEncoder enc) {
 
 WGPUCommandEncoder koiw_get_command_encoder(void) {
   koi_context *c = koi_get_context();
-  if (!c || c->host || c->vk) return NULL;
+  if (!c || c->host || c->vk || c->mt) return NULL;
   pthread_mutex_lock(&c->lock);
   WGPUCommandEncoder e = NULL;
   if (koi__cmd_prep(c, KOI__CMD_USE, "koiw_get_command_encoder") == KOI_SUCCESS) {
@@ -5456,6 +5552,9 @@ koi_result koi__kernel_supported(const koi__kernel *k) {
   if (!k) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_kernel_supported: no kernel");
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__check(c, k, NULL, NULL);
+#endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__check(c, k, NULL, NULL);
 #endif
   if (c->host) return koi__host_check(k);
   if (!(k->backends & KOI__BK_WEBGPU))
@@ -5914,6 +6013,9 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__malloc(c, dptr, size);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__malloc(c, dptr, size);
+#endif
   uint64_t bytes = KOI__ROUND_UP((uint64_t)size, 4);
   int wrap = c->can_wrap && (c->memory == KOI__MEM_WRAP || (flags & KOI_MALLOC_HOST));
   if (wrap && KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align) > c->limits.maxBufferSize) wrap = 0;
@@ -5979,6 +6081,9 @@ koi_result koi_free(void *dptr) {
   if (!c) return r;
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__free(c, dptr);
+#endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__free(c, dptr);
 #endif
   pthread_mutex_lock(&c->lock);
   size_t off;
@@ -6187,6 +6292,9 @@ koi_result koi_memcpy(void *dst, const void *src, size_t n) {
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__memcpy(c, dst, src, n);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__memcpy(c, dst, src, n);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t doff = 0, soff = 0;
   koi__alloc *da = koi__lookup(c, dst, &doff), *sa = koi__lookup(c, src, &soff);
@@ -6253,6 +6361,9 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__memset(c, dptr, value, n);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__memset(c, dptr, value, n);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, dptr, &off);
@@ -6305,6 +6416,9 @@ koi_result koi_host_acquire(const void *src, size_t len, unsigned flags, void *b
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__host_acquire(c, src, len, buf, buf_len, out, required, flags);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__host_acquire(c, src, len, buf, buf_len, out, required, flags);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, src, &off);
@@ -6341,6 +6455,9 @@ koi_result koi_host_release(void *src, const void *out, size_t len, unsigned fla
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__host_release(c, src, out, len, flags);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__host_release(c, src, out, len, flags);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, src, &off);
@@ -6363,8 +6480,9 @@ koi_result koiw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset
   *offset = 0;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (c->host || c->vk)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_get_buffer: a %s context has no WebGPU buffers", c->host ? "CPU" : "Vulkan");
+  if (c->host || c->vk || c->mt)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_get_buffer: a %s context has no WebGPU buffers",
+                     c->host ? "CPU" : c->vk ? "Vulkan" : "Metal");
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, ptr, &off);
@@ -6400,12 +6518,15 @@ void koi__set_launch_on(koi_dim3 groups, unsigned backend) {
   koi__tls_launch_bk = backend;
 }
 static unsigned koi__context_backend(const koi_context *c) {
-  return c->host ? KOI__BK_CPU : c->vk ? KOI__BK_VULKAN : KOI__BK_WEBGPU;
+  return c->host ? KOI__BK_CPU : c->vk ? KOI__BK_VULKAN : c->mt ? KOI__BK_METAL : KOI__BK_WEBGPU;
 }
 static const char *koi__backend_name(unsigned bk) {
-  return bk == KOI__BK_WEBGPU ? "WebGPU" : bk == KOI__BK_VULKAN ? "Vulkan" : bk == KOI__BK_CPU ? "CPU" : "?";
+  return bk == KOI__BK_WEBGPU ? "WebGPU" : bk == KOI__BK_VULKAN ? "Vulkan" : bk == KOI__BK_METAL ? "Metal"
+         : bk == KOI__BK_CPU ? "CPU" : "?";
 }
-static const char *koi__backend_prefix(unsigned bk) { return bk == KOI__BK_WEBGPU ? "koiw" : "koiv"; }
+static const char *koi__backend_prefix(unsigned bk) {
+  return bk == KOI__BK_WEBGPU ? "koiw" : bk == KOI__BK_METAL ? "koim" : "koiv";
+}
 /* The current context, if it is backend bk's (for the backend APIs). */
 static koi_context *koi__current_on(unsigned bk, const char *what, koi_result *r) {
   koi_context *c = koi__current(r);
@@ -6440,6 +6561,9 @@ static koi_context *koi__current_on(unsigned bk, const char *what, koi_result *r
   }
 KOI__BACKEND_MEMORY(koiw, KOI__BK_WEBGPU)
 KOI__BACKEND_MEMORY(koiv, KOI__BK_VULKAN)
+#ifdef KOI_METAL
+KOI__BACKEND_MEMORY(koim, KOI__BK_METAL)
+#endif
 void koi__set_launch_result(koi_result r) { koi__tls_launch_result = r; }
 koi_result koi__take_launch_result(void) {
   koi_result r = koi__tls_launch_result;
@@ -7064,6 +7188,9 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__launch(c, k, ptrs, args_in, handles, g);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__launch(c, k, ptrs, args_in, handles, g);
+#endif
   if (!c->host && !(k->backends & KOI__BK_WEBGPU))
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for WebGPU (see koicc --koi-backends)",
                      koi__what(k), k->name);
@@ -7155,6 +7282,8 @@ struct koi_event {
   WGPUMapAsyncStatus map_status;
   uint64_t vk_value;      /* Vulkan: the submission it waits for */
   struct koiv__event *vk; /* Vulkan: an asynchronous device-to-host copy */
+  void *mt;               /* Metal: the id<MTLCommandBuffer> it waits for (retained) */
+  const void *mt_src;     /* Metal: an asynchronous device-to-host copy's source */
 };
 
 static void koi__on_work_done(WGPUQueueWorkDoneStatus s, WGPUStringView m, void *u1, void *u2) {
@@ -7206,6 +7335,16 @@ koi_result koi_event_record(koi_event **out) {
     return KOI_SUCCESS;
   }
 #endif
+#ifdef KOI_METAL
+  if (c->mt) {
+    if ((r = koim__event_record(c, e)) != KOI_SUCCESS) {
+      free(e);
+      return r;
+    }
+    *out = e;
+    return KOI_SUCCESS;
+  }
+#endif
   pthread_mutex_lock(&c->lock);
   r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_event_record");
   if (r == KOI_SUCCESS) koi__record(c, e);
@@ -7229,6 +7368,16 @@ koi_result koi_memcpy_async(void *dst, const void *src, size_t n, koi_event **ou
 #ifdef KOI_VULKAN
   if (c->vk) {
     if ((r = koiv__memcpy_async(c, dst, src, n, e)) != KOI_SUCCESS) {
+      free(e);
+      return r;
+    }
+    *out = e;
+    return KOI_SUCCESS;
+  }
+#endif
+#ifdef KOI_METAL
+  if (c->mt) {
+    if ((r = koim__memcpy_async(c, dst, src, n, e)) != KOI_SUCCESS) {
       free(e);
       return r;
     }
@@ -7307,6 +7456,9 @@ koi_result koi_event_wait(koi_event *e) {
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__event_wait(c, e);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__event_wait(c, e);
+#endif
   pthread_mutex_lock(&c->lock);
   koi_result r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_event_wait");
   if (r == KOI_SUCCESS && !e->done) r = koi__wait(c, e->future);
@@ -7320,6 +7472,9 @@ koi_result koi_event_query(koi_event *e) {
   koi_context *c = e->ctx;
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__event_query(c, e);
+#endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__event_query(c, e);
 #endif
   pthread_mutex_lock(&c->lock);
   koi_result r = KOI_SUCCESS;
@@ -8906,6 +9061,7 @@ koi_result koi__draw_finish(void) {
   }
   if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is not supported on a CPU context");
   if (c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Vulkan context; use koiv_draw)");
+  if (c->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Metal context)");
   koiw_draw_config zero;
   if (!cfg) {
     memset(&zero, 0, sizeof zero);
@@ -8956,6 +9112,9 @@ koi_result koi_arena_allocator_create(void *arena, size_t size, koi_arena_alloca
 #ifdef KOI_VULKAN
   if (c->vk && koiv__alloc_info(c, arena, &off, &asize)) a = (koi__alloc *)1; /* (only tested for NULL) */
 #endif
+#ifdef KOI_METAL
+  if (c->mt && koim__alloc_info(c, arena, &off, &asize)) a = (koi__alloc *)1;
+#endif
   pthread_mutex_unlock(&c->lock);
   if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: %p is not a device pointer", arena);
   if (off % 16) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: the arena must be 16-byte aligned");
@@ -8986,6 +9145,9 @@ koi_result koi_arena_allocator_reset(const koi_arena_allocator *a) {
   if (!c) return r;
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__arena_reset(c, a->state);
+#endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__arena_reset(c, a->state);
 #endif
   pthread_mutex_lock(&c->lock);
   size_t off;
@@ -11690,6 +11852,9 @@ koi_result koi_set_printf_buffer_size(size_t bytes) {
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__set_print_size(c, bytes);
 #endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__set_print_size(c, bytes);
+#endif
   pthread_mutex_lock(&c->lock);
   if (!c->host && bytes > c->limits.maxStorageBufferBindingSize)
     r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_set_printf_buffer_size: the device binds at most %llu bytes",
@@ -12747,7 +12912,7 @@ static int koiv__cache_dir(char *dir, size_t size);
 static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwords, glslang_stage_t stage) {
   char dir[400], path[480];
   uint64_t h = 0xcbf29ce484222325ull; /* FNV-1a */
-  for (const char *p = "glslang-16.7/koi-abi-11/"; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
+  for (const char *p = "glslang-16.7/koi-abi-12/"; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
   for (const char *p = src; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
   h = (h ^ (unsigned)stage) * 0x100000001b3ull;
   int cached = koiv__cache_dir(dir, sizeof dir);
@@ -14716,6 +14881,1087 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
 }
 
 #endif /* KOI_VULKAN */
+
+#ifdef KOI_METAL
+/* ================================================================
+ * The Metal backend (macOS, Apple silicon). Objective-C, without ARC:
+ * objects are retained and released by hand.
+ *
+ * Device pointers are the buffers' GPU addresses (MTLBuffer.gpuAddress,
+ * Metal 3), as on Vulkan: kernels take them in their argument struct and
+ * dereference them directly. Every allocation is MTLStorageModeShared, so
+ * the host reaches it through `contents` once the GPU is done with it.
+ * Commands go into one command buffer, with one compute encoder open at a
+ * time; each compute encoder declares every allocation (useResources), so
+ * the kernels can reach any of them (I24.1). Each kernel is its own MSL
+ * library, compiled at run time with newLibraryWithSource. */
+
+typedef struct koim__buf {
+  id<MTLBuffer> buf;
+  uint64_t addr;
+  size_t size;
+  unsigned char *map;
+  int acquired;
+  size_t reserved; /* host address range reserved at addr (bytes), or 0 */
+} koim__buf;
+
+typedef struct koim__pipe {
+  const koi__kernel *k;
+  id<MTLComputePipelineState> pso;
+  unsigned flags;
+  struct koim__pipe *next;
+} koim__pipe;
+
+struct koim__ctx {
+  id<MTLDevice> dev;
+  id<MTLCommandQueue> queue;
+  int owns_queue;
+  koim__buf *allocs; /* sorted by address */
+  size_t nallocs, cap_allocs;
+  id<MTLCommandBuffer> cb;            /* being recorded, or nil */
+  id<MTLComputeCommandEncoder> enc;   /* open in cb, or nil */
+  id<MTLCommandBuffer> last;          /* the last one committed */
+  uint64_t ncmds;
+  koim__buf print;
+  koim__pipe *pipes;
+  int apple_family; /* the highest MTLGPUFamilyAppleN the device supports */
+  int msl32;        /* MSL 3.2 (atomic_thread_fence) */
+};
+
+static koi_result koim__nserror(NSError *e, const char *what) {
+  return koi__fail(KOI_ERROR_INTERNAL, "Metal: %s failed: %s", what,
+                   e ? [[e localizedDescription] UTF8String] : "unknown error");
+}
+
+static koim__buf *koim__lookup(struct koim__ctx *m, const void *p, size_t *offset) {
+  uint64_t a = (uint64_t)(uintptr_t)p;
+  size_t lo = 0, hi = m->nallocs;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (m->allocs[mid].addr <= a) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!lo) return NULL;
+  koim__buf *x = &m->allocs[lo - 1];
+  if (a - x->addr > x->size) return NULL;
+  if (offset) *offset = (size_t)(a - x->addr);
+  return x;
+}
+
+/* ---- commands (caller holds the lock) */
+
+static koi_result koim__check_cb(koi_context *c, id<MTLCommandBuffer> cb) {
+  if (!cb || [cb status] != MTLCommandBufferStatusError) return KOI_SUCCESS;
+  NSError *e = [cb error];
+  const char *msg = e ? [[e localizedDescription] UTF8String] : "unknown error";
+  long code = e ? (long)[e code] : 0;
+  if (code == MTLCommandBufferErrorPageFault || code == MTLCommandBufferErrorTimeout ||
+      code == MTLCommandBufferErrorDeviceRemoved || code == MTLCommandBufferErrorAccessRevoked) {
+    c->lost = 1;
+    snprintf(c->sticky_msg, sizeof c->sticky_msg, "Metal: %s", msg);
+    return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  }
+  return koi__fail(KOI_ERROR_INTERNAL, "Metal command buffer failed: %s", msg);
+}
+
+static void koim__end_encoder(struct koim__ctx *m) {
+  if (!m->enc) return;
+  [m->enc endEncoding];
+  [m->enc release];
+  m->enc = nil;
+}
+
+static id<MTLCommandBuffer> koim__cb(struct koim__ctx *m) {
+  if (!m->cb) {
+    m->cb = [[m->queue commandBufferWithUnretainedReferences] retain];
+    m->ncmds = 0;
+  }
+  return m->cb;
+}
+
+/* The compute encoder to record a dispatch into. */
+static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) {
+  if (m->enc) return m->enc;
+  id<MTLCommandBuffer> cb = koim__cb(m);
+  m->enc = [[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial] retain];
+  if (m->nallocs || m->print.buf) {
+    id<MTLResource> *rs = malloc((m->nallocs + 1) * sizeof *rs);
+    if (rs) {
+      size_t n = 0;
+      for (size_t i = 0; i < m->nallocs; ++i) rs[n++] = m->allocs[i].buf;
+      if (m->print.buf) rs[n++] = m->print.buf;
+      [m->enc useResources:rs count:n usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+      free(rs);
+    }
+  }
+  return m->enc;
+}
+
+static id<MTLBlitCommandEncoder> koim__blit(struct koim__ctx *m) {
+  koim__end_encoder(m);
+  return [koim__cb(m) blitCommandEncoder];
+}
+
+static koi_result koim__submit(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  if (!m->cb) return KOI_SUCCESS;
+  koim__end_encoder(m);
+  [m->cb commit];
+  if (m->last) [m->last release];
+  m->last = m->cb;
+  m->cb = nil;
+  c->busy = 1;
+  return KOI_SUCCESS;
+}
+
+/* Submits and waits for all work. */
+static koi_result koim__idle(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  koi_result r = koim__submit(c);
+  if (r != KOI_SUCCESS) return r;
+  if (m->last) {
+    [m->last waitUntilCompleted];
+    r = koim__check_cb(c, m->last);
+    [m->last release];
+    m->last = nil;
+  }
+  c->busy = 0;
+  return r;
+}
+
+/* ---- memory */
+
+static koi_result koim__buffer(struct koim__ctx *m, size_t size, koim__buf *b) {
+  memset(b, 0, sizeof *b);
+  id<MTLBuffer> buf = [m->dev newBufferWithLength:(size ? size : 4)
+                                          options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeTracked];
+  if (!buf) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of device memory (%zu bytes)", size);
+  b->buf = buf;
+  b->addr = [buf gpuAddress];
+  b->size = size;
+  b->map = [buf contents];
+  return KOI_SUCCESS;
+}
+
+static koi_result koim__malloc(koi_context *c, void **dptr, size_t size) {
+  struct koim__ctx *m = c->mt;
+  if (size > [m->dev maxBufferLength])
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_malloc: %zu bytes is more than a Metal buffer holds (%llu)", size,
+                     (unsigned long long)[m->dev maxBufferLength]);
+  pthread_mutex_lock(&c->lock);
+  koi_result r = KOI_SUCCESS;
+  if (m->nallocs == m->cap_allocs) {
+    size_t n = m->cap_allocs ? 2 * m->cap_allocs : 64;
+    koim__buf *p = realloc(m->allocs, n * sizeof *p);
+    if (!p) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else m->allocs = p, m->cap_allocs = n;
+  }
+  koim__buf b;
+  if (r == KOI_SUCCESS) r = koim__buffer(m, size, &b);
+  if (r != KOI_SUCCESS) {
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+  /* Reserve the range in the host's address space where it is free, so no
+   * host pointer can equal a device pointer. */
+  size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+  if (b.addr % pg == 0) {
+    size_t len = (b.size + 4 + pg - 1) / pg * pg;
+    void *x = mmap((void *)(uintptr_t)b.addr, len, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (x == (void *)(uintptr_t)b.addr) b.reserved = len;
+    else if (x != MAP_FAILED) munmap(x, len);
+  }
+  size_t lo = 0, hi = m->nallocs;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (m->allocs[mid].addr < b.addr) lo = mid + 1;
+    else hi = mid;
+  }
+  memmove(m->allocs + lo + 1, m->allocs + lo, (m->nallocs - lo) * sizeof *m->allocs);
+  m->allocs[lo] = b;
+  m->nallocs++;
+  if (m->enc) [m->enc useResource:b.buf usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+  pthread_mutex_unlock(&c->lock);
+  *dptr = (void *)(uintptr_t)b.addr;
+  return KOI_SUCCESS;
+}
+
+static koi_result koim__free(koi_context *c, void *dptr) {
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koim__buf *a = koim__lookup(m, dptr, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a || off) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_free: %p is not the start of a device allocation", dptr);
+  else {
+    /* Work recorded or running may still use it: Metal keeps a buffer alive
+     * while a committed command buffer references it, but this one is
+     * unretained, so wait if anything is pending. */
+    if (m->cb || c->busy) r = koim__idle(c);
+    if (a->reserved) munmap((void *)(uintptr_t)a->addr, a->reserved);
+    [a->buf release];
+    size_t i = (size_t)(a - m->allocs);
+    memmove(a, a + 1, (m->nallocs - i - 1) * sizeof *a);
+    m->nallocs--;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* Writes n bytes at offset off of a, after the work recorded so far: in
+ * place when the GPU is idle, else staged and copied in order. */
+static koi_result koim__write(koi_context *c, koim__buf *a, size_t off, const void *src, size_t n) {
+  struct koim__ctx *m = c->mt;
+  if (!m->cb && !c->busy) {
+    memcpy(a->map + off, src, n);
+    return KOI_SUCCESS;
+  }
+  if (m->last && !m->cb && [m->last status] >= MTLCommandBufferStatusCompleted) {
+    koi_result r = koim__check_cb(c, m->last);
+    [m->last release];
+    m->last = nil;
+    c->busy = 0;
+    if (r != KOI_SUCCESS) return r;
+    memcpy(a->map + off, src, n);
+    return KOI_SUCCESS;
+  }
+  id<MTLBuffer> s = [m->dev newBufferWithBytes:src length:n options:MTLResourceStorageModeShared];
+  if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a %zu-byte upload", n);
+  id<MTLBlitCommandEncoder> b = koim__blit(m);
+  [b copyFromBuffer:s sourceOffset:0 toBuffer:a->buf destinationOffset:off size:n];
+  [b endEncoding];
+  /* (the command buffer doesn't retain s: release it once it completes) */
+  [m->cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+    (void)cb;
+    [s release];
+  }];
+  m->ncmds++;
+  return KOI_SUCCESS;
+}
+
+static koi_result koim__print_drain(koi_context *c);
+
+static koi_result koim__memcpy(koi_context *c, void *dst, const void *src, size_t n) {
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  size_t doff = 0, soff = 0;
+  koim__buf *da = koim__lookup(m, dst, &doff), *sa = koim__lookup(m, src, &soff);
+  koi_result r = KOI_SUCCESS;
+  if (c->lost && (da || sa)) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if (da && (r = koi__check_range_v(da->size, doff, n, "koi_memcpy (destination)")) != KOI_SUCCESS) {
+  } else if (sa && (r = koi__check_range_v(sa->size, soff, n, "koi_memcpy (source)")) != KOI_SUCCESS) {
+  } else if (!da && !sa)
+    memmove(dst, src, n);
+  else if (da && !sa)
+    r = koim__write(c, da, doff, src, n);
+  else if (!da && sa) {
+    if ((r = koim__idle(c)) == KOI_SUCCESS) memcpy(dst, sa->map + soff, n);
+    koi_result pr = koim__print_drain(c);
+    if (r == KOI_SUCCESS) r = pr;
+  } else if (n) {
+    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    [b copyFromBuffer:sa->buf sourceOffset:soff toBuffer:da->buf destinationOffset:doff size:n];
+    [b endEncoding];
+    m->ncmds++;
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (r == KOI_SUCCESS && c->submit_commands && m->ncmds >= c->submit_commands) {
+    pthread_mutex_lock(&c->lock);
+    r = koim__submit(c);
+    pthread_mutex_unlock(&c->lock);
+  }
+  return r;
+}
+
+static koi_result koim__memset(koi_context *c, void *dptr, int value, size_t n) {
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koim__buf *a = koim__lookup(m, dptr, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_memset: %p is not a device pointer", dptr);
+  else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if ((r = koi__check_range_v(a->size, off, n, "koi_memset")) != KOI_SUCCESS) {
+  } else if (!m->cb && !c->busy) {
+    memset(a->map + off, value, n);
+  } else if (n) {
+    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    [b fillBuffer:a->buf range:NSMakeRange(off, n) value:(uint8_t)value];
+    [b endEncoding];
+    m->ncmds++;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* Allocations are shared memory: koi_host_acquire returns the memory itself. */
+static koi_result koim__host_acquire(koi_context *c, const void *src, size_t len, void *buf, size_t buf_len,
+                                     void **out, size_t *required, unsigned flags) {
+  struct koim__ctx *m = c->mt;
+  (void)buf, (void)buf_len, (void)flags;
+  if (required) *required = 0;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koim__buf *a = koim__lookup(m, src, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_acquire: %p is not a device pointer", src);
+  else if ((r = koi__check_range_v(a->size, off, len, "koi_host_acquire")) != KOI_SUCCESS) {
+  } else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if ((r = koim__idle(c)) == KOI_SUCCESS) {
+    a->acquired++;
+    *out = a->map + off;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koim__host_release(koi_context *c, void *src, const void *out, size_t len, unsigned flags) {
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koim__buf *a = koim__lookup(m, src, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not a device pointer", src);
+  else if ((r = koi__check_range_v(a->size, off, len, "koi_host_release")) != KOI_SUCCESS) {
+  } else if (!a->acquired) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not acquired", src);
+  else {
+    a->acquired--;
+    if (out != a->map + off && (flags & KOI_HOST_WRITE)) {
+      if (!out) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: out is NULL");
+      else r = koim__write(c, a, off, out, len);
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static int koim__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size) {
+  koim__buf *a = koim__lookup(c->mt, p, off);
+  if (a) *size = a->size;
+  return a != NULL;
+}
+
+static koi_result koim__arena_reset(koi_context *c, const void *state) {
+  /* The start word (state[2]) over the next-free word (state[0]), in order
+   * with the work before it: a blit copy within the buffer. */
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koim__buf *s = koim__lookup(m, state, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!s) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_reset: the allocator's state was freed");
+  else if (!m->cb && !c->busy) {
+    memcpy(s->map + off, s->map + off + 8, 4);
+  } else {
+    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    [b copyFromBuffer:s->buf sourceOffset:off + 8 toBuffer:s->buf destinationOffset:off size:4];
+    [b endEncoding];
+    m->ncmds++;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ---- printf */
+
+static koi_result koim__print_buffer(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  if (m->print.buf) return KOI_SUCCESS;
+  if (!c->print_size) c->print_size = KOI__PRINT_DEFAULT;
+  koi_result r = koim__buffer(m, c->print_size, &m->print);
+  if (r != KOI_SUCCESS) return r;
+  uint32_t h[4] = {0, 0, (uint32_t)(c->print_size / 4) - 4, 0};
+  memcpy(m->print.map, h, sizeof h);
+  if (m->enc) [m->enc useResource:m->print.buf usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+  return KOI_SUCCESS;
+}
+
+static void koim__free_print(struct koim__ctx *m) {
+  if (!m->print.buf) return;
+  [m->print.buf release];
+  memset(&m->print, 0, sizeof m->print);
+}
+
+/* Prints the records written so far (caller holds the lock). */
+static koi_result koim__print_drain(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  koi_result r = KOI_SUCCESS;
+  if (m->print.buf && c->print_dirty && !c->lost) {
+    if ((r = koim__idle(c)) != KOI_SUCCESS) return r;
+    c->print_dirty = 0;
+    uint32_t h[4];
+    memcpy(h, m->print.map, sizeof h);
+    size_t cap = (size_t)(c->print_size / 4) - 4, used = h[0] < cap ? h[0] : cap;
+    const uint32_t *w = (const uint32_t *)(m->print.map + 16);
+    for (size_t i = 0; i < used;) {
+      const koi__fmt *f = koi__find_fmt(w[i]);
+      if (!f) {
+        fprintf(KOI__ERR, "koi: unknown printf record %08x; the rest of the printf output is lost\n", w[i]);
+        break;
+      }
+      size_t n = koi__record_words(f);
+      if (i + 1 + n > used) break;
+      if (f->kind == KOI__FMT_ASSERT) koi__assert_record(c, f, w + i + 1);
+      else koi__print_record(KOI__OUT, f->text, w + i + 1, n);
+      i += 1 + n;
+    }
+    fflush(KOI__OUT);
+    if (h[1])
+      fprintf(KOI__ERR, "koi: %u printf record%s dropped: the printf buffer (%llu bytes) is full; see "
+                        "koi_set_printf_buffer_size\n",
+              h[1], h[1] == 1 ? " was" : "s were", (unsigned long long)c->print_size);
+    memset(m->print.map, 0, 8);
+  }
+  if (r == KOI_SUCCESS && c->assert_failed) r = koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s", c->assert_msg);
+  return r;
+}
+
+static koi_result koim__set_print_size(koi_context *c, size_t bytes) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koim__idle(c);
+  if (r == KOI_SUCCESS) r = koim__print_drain(c);
+  if (c->mt->print.buf) koim__free_print(c->mt);
+  c->print_size = bytes & ~(size_t)3;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ---- kernels */
+
+/* Helpers the MSL emitter's output uses (device/msl.cpp). */
+static const char koim__prelude[] =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "#define KOI_INF as_type<float>(0x7f800000u)\n"
+    "#define KOI_NAN as_type<float>(0x7fc00000u)\n"
+    "template <class T, class U> device T *koi_pcast(device U *p) { return (device T *)p; }\n"
+    "template <class T, class U> constant T *koi_pcast(constant U *p) { return (constant T *)p; }\n"
+    "template <class T, class U> thread T *koi_pcast(thread U *p) { return (thread T *)p; }\n"
+    "template <class T, class U> threadgroup T *koi_pcast(threadgroup U *p) { return (threadgroup T *)p; }\n"
+    "template <class U> ulong koi_paddr(device U *p) { return reinterpret_cast<ulong>(p); }\n"
+    "template <class U> ulong koi_paddr(constant U *p) { return reinterpret_cast<ulong>(p); }\n"
+    "template <class U> ulong koi_paddr(thread U *p) { return 0ul; }\n"
+    "template <class U> ulong koi_paddr(threadgroup U *p) { return 0ul; }\n"
+    "inline ulong koi_paddr(ulong p) { return p; }\n"
+    /* atomics on plain memory (relaxed) */
+    "template <class T> device atomic<T> *koi_at(device T *p) { return (device atomic<T> *)p; }\n"
+    "template <class T> threadgroup atomic<T> *koi_at(threadgroup T *p) { return (threadgroup atomic<T> *)p; }\n"
+    "#define KOI_RLX memory_order_relaxed\n"
+    "template <class P> auto koi_atomic_load(P p) { return atomic_load_explicit(koi_at(p), KOI_RLX); }\n"
+    "template <class P, class T> void koi_atomic_store(P p, T v) { atomic_store_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_exchange(P p, T v) { return atomic_exchange_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_add(P p, T v) { return atomic_fetch_add_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_sub(P p, T v) { return atomic_fetch_sub_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_and(P p, T v) { return atomic_fetch_and_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_or(P p, T v) { return atomic_fetch_or_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_xor(P p, T v) { return atomic_fetch_xor_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_min(P p, T v) { return atomic_fetch_min_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class T> T koi_atomic_max(P p, T v) { return atomic_fetch_max_explicit(koi_at(p), v, KOI_RLX); }\n"
+    "template <class P, class E, class T> bool koi_atomic_cas(P p, E e, T d) {\n"
+    "  T x = *e, want = x;\n"
+    "  bool ok;\n"
+    "  do ok = atomic_compare_exchange_weak_explicit(koi_at(p), &x, d, KOI_RLX, KOI_RLX);\n"
+    "  while (!ok && x == want);\n"
+    "  if (!ok) *e = x;\n"
+    "  return ok;\n"
+    "}\n"
+    /* 64-bit: min and max are atomic (Apple8 and later); loads and stores are plain */
+    "inline ulong koi_atomic_load(device ulong *p) { return *(device volatile ulong *)p; }\n"
+    "inline long koi_atomic_load(device long *p) { return *(device volatile long *)p; }\n"
+    "inline void koi_atomic_store(device ulong *p, ulong v) { *(device volatile ulong *)p = v; }\n"
+    "inline void koi_atomic_store(device long *p, long v) { *(device volatile long *)p = v; }\n"
+    "inline ulong koi_atomic_min(device ulong *p, ulong v) { atomic_min_explicit((device atomic_ulong *)p, v, KOI_RLX); return 0ul; }\n"
+    "inline ulong koi_atomic_max(device ulong *p, ulong v) { atomic_max_explicit((device atomic_ulong *)p, v, KOI_RLX); return 0ul; }\n"
+    /* 8- and 16-bit: compare-and-swap on the word holding them. op: 0 add,
+     * 1 sub, 2 and, 3 or, 4 xor, 5 exchange, 6 min, 7 max, 8
+     * compare-exchange (with cmp), 9 load, 10 signed min, 11 signed max. */
+    "template <class T> uint koi_small_op(device T *p, uint op, uint v, uint cmp) {\n"
+    "  ulong a = reinterpret_cast<ulong>(p);\n"
+    "  device atomic_uint *w = reinterpret_cast<device atomic_uint *>(a & ~3ul);\n"
+    "  uint bits = uint(sizeof(T)) * 8u, sh = uint(a & 3ul) * 8u, lm = (1u << bits) - 1u, m = lm << sh;\n"
+    "  uint old = atomic_load_explicit(w, KOI_RLX);\n"
+    "  if (op == 9u) return (old & m) >> sh;\n"
+    "  for (;;) {\n"
+    "    uint ov = (old & m) >> sh, nv = ov;\n"
+    "    int so = extract_bits(int(ov), 0u, bits), sv = extract_bits(int(v), 0u, bits);\n"
+    "    switch (op) {\n"
+    "    case 0u: nv = ov + v; break;\n"
+    "    case 1u: nv = ov - v; break;\n"
+    "    case 2u: nv = ov & v; break;\n"
+    "    case 3u: nv = ov | v; break;\n"
+    "    case 4u: nv = ov ^ v; break;\n"
+    "    case 5u: nv = v; break;\n"
+    "    case 6u: nv = min(ov, v & lm); break;\n"
+    "    case 7u: nv = max(ov, v & lm); break;\n"
+    "    case 8u: nv = ov == cmp ? v : ov; break;\n"
+    "    case 10u: nv = uint(min(so, sv)); break;\n"
+    "    case 11u: nv = uint(max(so, sv)); break;\n"
+    "    }\n"
+    "    uint nw = (old & ~m) | ((nv << sh) & m);\n"
+    "    if (nw == old) return ov;\n"
+    "    if (atomic_compare_exchange_weak_explicit(w, &old, nw, KOI_RLX, KOI_RLX)) return ov;\n"
+    "  }\n"
+    "}\n"
+    "template <class T> bool koi_signed_t() { return T(-1) < T(0); }\n"
+    "template <class T> T koi_atomic_small_load(device T *p) { return T(koi_small_op(p, 9u, 0u, 0u)); }\n"
+    "template <class T, class V> void koi_atomic_small_store(device T *p, V v) { koi_small_op(p, 5u, uint(v), 0u); }\n"
+    "template <class T, class V> T koi_atomic_small_exchange(device T *p, V v) { return T(koi_small_op(p, 5u, uint(v), 0u)); }\n"
+    "template <class T, class V> T koi_atomic_small_add(device T *p, V v) { return T(koi_small_op(p, 0u, uint(v), 0u)); }\n"
+    "template <class T, class V> T koi_atomic_small_sub(device T *p, V v) { return T(koi_small_op(p, 1u, uint(v), 0u)); }\n"
+    "template <class T, class V> T koi_atomic_small_and(device T *p, V v) { return T(koi_small_op(p, 2u, uint(v), 0u)); }\n"
+    "template <class T, class V> T koi_atomic_small_or(device T *p, V v) { return T(koi_small_op(p, 3u, uint(v), 0u)); }\n"
+    "template <class T, class V> T koi_atomic_small_xor(device T *p, V v) { return T(koi_small_op(p, 4u, uint(v), 0u)); }\n"
+    "template <class T, class V> T koi_atomic_small_min(device T *p, V v) {\n"
+    "  return T(koi_small_op(p, koi_signed_t<T>() ? 10u : 6u, uint(v), 0u));\n}\n"
+    "template <class T, class V> T koi_atomic_small_max(device T *p, V v) {\n"
+    "  return T(koi_small_op(p, koi_signed_t<T>() ? 11u : 7u, uint(v), 0u));\n}\n"
+    "template <class T, class E, class V> bool koi_atomic_small_cas(device T *p, E e, V d) {\n"
+    "  uint lm = (1u << (uint(sizeof(T)) * 8u)) - 1u, x = uint(*e) & lm;\n"
+    "  uint old = koi_small_op(p, 8u, uint(d), x);\n"
+    "  if (old != x) *e = T(old);\n"
+    "  return old == x;\n"
+    "}\n"
+    "#if __METAL_VERSION__ >= 320\n"
+    "inline void koi_fence() {\n"
+    "  atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_threadgroup, memory_order_seq_cst, thread_scope_device);\n"
+    "}\n"
+    "inline void koi_acquire() { koi_fence(); }\n"
+    "inline void koi_release() { koi_fence(); }\n"
+    "template <class T> T koi_acquired(T v) { koi_fence(); return v; }\n"
+    "#endif\n"
+    /* math */
+    "template <class P> float koi_frexp(float x, P e) { int t; float r = frexp(x, t); *e = t; return r; }\n"
+    "template <class P> float koi_modf(float x, P i) { float t; float r = modf(x, t); *i = t; return r; }\n"
+    "template <class P, class Q> void koi_sincos(float x, P s, Q c) { *s = sin(x); *c = cos(x); }\n"
+    "inline int koi_frexp_e(float x) { int e; frexp(x, e); return e; }\n"
+    "inline uint koi_bits_u32(float x) { return as_type<uint>(x); }\n"
+    "inline uint koi_bits_u32(int x) { return uint(x); }\n"
+    "inline uint koi_bits_u32(uint x) { return x; }\n"
+    "inline int koi_bits_i32(float x) { return as_type<int>(x); }\n"
+    "inline int koi_bits_i32(uint x) { return int(x); }\n"
+    "inline int koi_bits_i32(int x) { return x; }\n"
+    "inline float koi_bits_f32(uint x) { return as_type<float>(x); }\n"
+    "inline float koi_bits_f32(int x) { return as_type<float>(x); }\n"
+    "inline float koi_bits_f32(float x) { return x; }\n"
+    "template <class T> auto koi_dot(T a, T b) { return dot(a, b); }\n"
+    "inline int koi_dot(int2 a, int2 b) { return a.x * b.x + a.y * b.y; }\n"
+    "inline int koi_dot(int3 a, int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
+    "inline int koi_dot(int4 a, int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
+    "inline uint koi_dot(uint2 a, uint2 b) { return a.x * b.x + a.y * b.y; }\n"
+    "inline uint koi_dot(uint3 a, uint3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
+    "inline uint koi_dot(uint4 a, uint4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
+    "template <class T> T koi_extract_bits(T e, uint o, uint c) { return extract_bits(e, o, c); }\n"
+    "template <class T> T koi_insert_bits(T e, T n, uint o, uint c) { return insert_bits(e, n, o, c); }\n"
+    "inline uint koi_first_leading_bit(uint x) { return x == 0u ? 0xffffffffu : 31u - clz(x); }\n"
+    "inline int koi_first_leading_bit(int x) { uint u = x < 0 ? ~uint(x) : uint(x); return u == 0u ? -1 : int(31u - clz(u)); }\n"
+    "inline uint koi_first_trailing_bit(uint x) { return x == 0u ? 0xffffffffu : ctz(x); }\n"
+    "inline int koi_first_trailing_bit(int x) { return x == 0 ? -1 : int(ctz(uint(x))); }\n"
+    "inline uint koi_pack_half2(float2 v) { return as_type<uint>(half2(v)); }\n"
+    "inline float2 koi_unpack_half2(uint u) { return float2(as_type<half2>(u)); }\n"
+    "inline uint4 koi_ballot(bool b) {\n"
+    "  ulong m = static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(b)));\n"
+    "  return uint4(uint(m), uint(m >> 32), 0u, 0u);\n"
+    "}\n"
+    /* printf: words 0-3 of the buffer are the header; [2] is the capacity */
+    "inline uint koi_print_reserve(device uint *pb, uint n) {\n"
+    "  device atomic_uint *a = (device atomic_uint *)pb;\n"
+    "  uint o = atomic_fetch_add_explicit(a, n, KOI_RLX);\n"
+    "  if (o + n > pb[2] || o + n < o) { atomic_fetch_add_explicit(a + 1, 1u, KOI_RLX); return 0xffffffffu; }\n"
+    "  return 4u + o;\n"
+    "}\n"
+    "template <class A> device void *koi_arena_alloc(A a, uint size) {\n"
+    "  device uint *st = (device uint *)a.m_state;\n"
+    "  if (!st) return nullptr;\n"
+    "  uint sz = (size + 15u) & ~15u;\n"
+    "  uint o = atomic_fetch_add_explicit((device atomic_uint *)st, sz, KOI_RLX);\n"
+    "  uint e = atomic_load_explicit((device atomic_uint *)(st + 1), KOI_RLX);\n"
+    "  if (o > e || sz > e - o) return nullptr;\n"
+    "  return (device void *)((device uchar *)a.m_arena - st[2] + o);\n"
+    "}\n"
+    "inline void koi_tg_zero(threadgroup uchar *p, uint n, uint i, uint step) {\n"
+    "  for (uint k = i; k < n; k += step) p[k] = 0;\n"
+    "}\n";
+
+static const koi__item *koim__find_item(const char *name, size_t len, const char **source, koi_result *r) {
+  const koi__item *found = NULL;
+  for (size_t i = 0; i < koi__nmodules; ++i) {
+    const koi__module *md = koi__modules[i];
+    for (unsigned j = 0; j < md->nmsl_items; ++j) {
+      const koi__item *it = &md->msl_items[j];
+      if (strlen(it->name) != len || strncmp(it->name, name, len)) continue;
+      if (!found) {
+        found = it;
+        *source = md->source;
+      } else if (strcmp(found->wgsl, it->wgsl)) {
+        *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s (Metal)",
+                       it->name, *source, md->source);
+        return NULL;
+      }
+    }
+  }
+  return found;
+}
+
+/* The items reachable from deps, dependencies first. */
+static koi_result koim__closure(const koi__kernel *k, const char *deps, koi__itemset *set, int depth) {
+  if (depth > 256) return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device items nest too deeply", k->name);
+  while (deps && *deps) {
+    const char *e = strchr(deps, ',');
+    size_t len = e ? (size_t)(e - deps) : strlen(deps);
+    koi_result r = KOI_SUCCESS;
+    const char *src = NULL;
+    const koi__item *it = koim__find_item(deps, len, &src, &r);
+    if (r != KOI_SUCCESS) return r;
+    if (!it)
+      return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered (Metal)", k->name,
+                       (int)len, deps);
+    int seen = 0;
+    for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it;
+    if (!seen) {
+      if (it->flags & KOI__BROKEN)
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s is not available on Metal: %s", k->name, it->wgsl);
+      if ((r = koim__closure(k, it->deps, set, depth + 1)) != KOI_SUCCESS) return r;
+      for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it; /* (a diamond) */
+      if (seen) goto next;
+      if (set->n == set->cap) {
+        size_t n = set->cap ? 2 * set->cap : 16;
+        const koi__item **p = realloc(set->items, n * sizeof *p);
+        if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+        set->items = p;
+        set->cap = n;
+      }
+      set->items[set->n++] = it;
+    }
+  next:
+    deps = e ? e + 1 : NULL;
+  }
+  return KOI_SUCCESS;
+}
+
+/* Why k can't run on Metal, as an error, or KOI_SUCCESS; *flags gets the
+ * koi__flags of k and its items. */
+static koi_result koim__check(koi_context *c, const koi__kernel *k, unsigned *flags, void *set_) {
+  koi__itemset *set = set_;
+  if (!(k->backends & KOI__BK_METAL) || !k->msl) {
+    if (k->msl && (k->msl->flags & KOI__BROKEN))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s is not available on Metal: %s", koi__what(k), k->name,
+                       k->msl->body);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Metal (see koicc --koi-backends)",
+                     koi__what(k), k->name);
+  }
+  koi__itemset local = {0};
+  if (!set) set = &local;
+  pthread_mutex_lock(&koi__registry_lock);
+  koi_result r = koim__closure(k, k->msl->deps, set, 0);
+  pthread_mutex_unlock(&koi__registry_lock);
+  unsigned f = k->msl->flags;
+  for (size_t i = 0; i < set->n; ++i) f |= set->items[i]->flags;
+  if (set == &local) free(local.items);
+  if (flags) *flags = f;
+  if (r == KOI_SUCCESS) r = koi__check_flags(c, k, f);
+  if (r == KOI_SUCCESS && (f & KOI__MEMORY_MODEL) && !c->mt->msl32)
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses acquire or release atomics or fences, which need MSL 3.2 "
+                  "(macOS 15)", koi__what(k), k->name);
+  if (r == KOI_SUCCESS && (f & KOI__ATOMIC64) && c->mt->apple_family < 8)
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses 64-bit atomics, which need an Apple8 GPU (M2) or later",
+                  koi__what(k), k->name);
+  return r;
+}
+
+static void koim__dump(const koi__kernel *k, const char *src) {
+  const char *dir = getenv("KOI_DUMP_MSL");
+  if (!dir || !*dir) return;
+  char path[1024];
+  snprintf(path, sizeof path, "%s/%s.metal", dir, k->name);
+  FILE *f = fopen(path, "w");
+  if (!f) return;
+  fputs(src, f);
+  fclose(f);
+}
+
+/* The MSL of kernel k: the prelude, its items and its code. NULL with *r set. */
+static char *koim__source(koi_context *c, const koi__kernel *k, unsigned *flags, koi_result *r) {
+  koi__itemset set = {0};
+  *flags = 0;
+  if ((*r = koim__check(c, k, flags, &set)) != KOI_SUCCESS) {
+    free(set.items);
+    return NULL;
+  }
+  koi__sbuf b = {0};
+  koi__sb_puts(&b, koim__prelude);
+  /* the workgroup variables, for KoiC and the kernel */
+  int wg = 0;
+  koi__sb_puts(&b, "#define KOI_WG_LIST");
+  for (size_t i = 0; i < set.n; ++i)
+    if (set.items[i]->flags & KOI__WGVAR) {
+      koi__sb_puts(&b, " ");
+      for (const char *p = set.items[i]->wgsl; *p; ++p)
+        if (*p != '\n') {
+          char ch[2] = {*p, 0};
+          koi__sb_puts(&b, ch);
+        }
+      wg = 1;
+    }
+  koi__sb_puts(&b, wg ? "\n#define KOI_WG_BARRIER threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+                      : "\n#define KOI_WG_BARRIER\n");
+  for (size_t i = 0; i < set.n; ++i)
+    if (!(set.items[i]->flags & KOI__WGVAR)) koi__sb_puts(&b, set.items[i]->wgsl);
+  free(set.items);
+  koi__sb_puts(&b, k->msl->decls);
+  koi__sb_puts(&b, k->msl->body);
+  if (b.oom) {
+    free(b.s);
+    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  koim__dump(k, b.s);
+  return b.s;
+}
+
+static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_result *r) {
+  struct koim__ctx *m = c->mt;
+  for (koim__pipe *p = m->pipes; p; p = p->next)
+    if (p->k == k) return p;
+  unsigned flags = 0;
+  char *src = koim__source(c, k, &flags, r);
+  if (!src) return NULL;
+  koim__pipe *p = NULL;
+  @autoreleasepool {
+    MTLCompileOptions *o = [[MTLCompileOptions alloc] init];
+    o.languageVersion = (flags & KOI__MEMORY_MODEL) ? MTLLanguageVersion3_2 : MTLLanguageVersion3_0;
+    /* Fast math without the no-NaN and no-infinity assumptions. */
+    if (@available(macOS 15.0, *)) o.mathMode = MTLMathModeRelaxed;
+    else o.fastMathEnabled = NO;
+    NSError *err = nil;
+    id<MTLLibrary> lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:src] options:o error:&err];
+    [o release];
+    id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"koi_main"] : nil;
+    id<MTLComputePipelineState> pso = nil;
+    if (!lib)
+      *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: MSL compile failed (a Koi bug; KOI_DUMP_MSL=dir saves it):\n%s",
+                     k->name, err ? [[err localizedDescription] UTF8String] : "?");
+    else if (!fn)
+      *r = koi__fail(KOI_ERROR_INTERNAL, "kernel %s: the MSL library has no koi_main", k->name);
+    else if (!(pso = [m->dev newComputePipelineStateWithFunction:fn error:&err]))
+      *r = koim__nserror(err, "newComputePipelineStateWithFunction");
+    else if ((NSUInteger)k->wg[0] * k->wg[1] * k->wg[2] > [pso maxTotalThreadsPerThreadgroup]) {
+      *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: its workgroup has %u invocations; on this device it can "
+                     "have at most %lu (Metal)", k->name, k->wg[0] * k->wg[1] * k->wg[2],
+                     (unsigned long)[pso maxTotalThreadsPerThreadgroup]);
+      [pso release];
+      pso = nil;
+    }
+    [fn release];
+    [lib release];
+    if (pso) {
+      p = calloc(1, sizeof *p);
+      if (!p) {
+        [pso release];
+        *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      } else {
+        p->k = k;
+        p->pso = pso;
+        p->flags = flags;
+        p->next = m->pipes;
+        m->pipes = p;
+      }
+    }
+  }
+  free(src);
+  return p;
+}
+
+/* Writes k's arguments into its argument struct pc (k->msl->push_size bytes). */
+static koi_result koim__args(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
+                             unsigned char *pc) {
+  struct koim__ctx *m = c->mt;
+  const unsigned char *args = args_in;
+  unsigned np = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    unsigned at = k->msl->push[i];
+    if (q->kind == KOI__PARAM_BUFFER) {
+      void *ptr = ptrs[np++];
+      if (ptr && !koim__lookup(m, ptr, NULL))
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument %s (%p) is not a device pointer", koi__what(k),
+                         k->name, q->name, ptr);
+      if (q->align > 1 && (uintptr_t)ptr % q->align)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type",
+                         koi__what(k), k->name, q->name, q->align);
+      uint64_t a = (uint64_t)(uintptr_t)ptr;
+      if (at != ~0u) memcpy(pc + at, &a, 8);
+    } else if (q->kind == KOI__PARAM_VERTEX || q->kind == KOI__PARAM_INSTANCE) {
+      ++np;
+    } else if (q->kind == KOI__PARAM_SCALAR) {
+      if (at != ~0u) memcpy(pc + at, args + q->offset, q->size);
+    }
+  }
+  return KOI_SUCCESS;
+}
+
+static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
+                               void *const *handles, koi_dim3 g) {
+  struct koim__ctx *m = c->mt;
+  (void)handles;
+  if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
+  if (k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koim_draw", k->name);
+  /* (the caller holds the lock) */
+  /* At most 2^31 - 1 workgroups in each dimension (as desktop Vulkan), and
+   * thread_position_in_grid is 32-bit. */
+  if (g.x > 0x7fffffffu || g.y > 0x7fffffffu || g.z > 0x7fffffffu || (uint64_t)g.x * k->wg[0] > 0xffffffffu ||
+      (uint64_t)g.y * k->wg[1] > 0xffffffffu || (uint64_t)g.z * k->wg[2] > 0xffffffffu)
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of 2^31 - 1 "
+                     "workgroups and 2^32 - 1 invocations in each dimension (Metal)", k->name, g.x, g.y, g.z);
+  koi_result r = KOI_SUCCESS;
+  koim__pipe *p = koim__pipeline(c, k, &r);
+  unsigned char stack[512], *pc = stack;
+  unsigned n = p ? k->msl->push_size : 0;
+  if (p && n > sizeof stack && !(pc = calloc(1, n))) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (p && r == KOI_SUCCESS) {
+    if (pc == stack) memset(stack, 0, sizeof stack);
+    r = koim__args(c, k, ptrs, args_in, pc);
+  }
+  if (p && r == KOI_SUCCESS && (p->flags & KOI__PRINT) && (r = koim__print_buffer(c)) == KOI_SUCCESS) {
+    memcpy(pc + k->msl->print_offset, &m->print.addr, 8);
+    c->print_dirty = 1;
+  }
+  if (p && r == KOI_SUCCESS && g.x && g.y && g.z) {
+    id<MTLComputeCommandEncoder> e = koim__enc(m);
+    [e setComputePipelineState:p->pso];
+    if (n <= 4096) [e setBytes:pc length:n atIndex:0];
+    else {
+      id<MTLBuffer> ab = [m->dev newBufferWithBytes:pc length:n options:MTLResourceStorageModeShared];
+      if (!ab) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for arguments");
+      else {
+        [e setBuffer:ab offset:0 atIndex:0];
+        [m->cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+          (void)cb;
+          [ab release];
+        }];
+      }
+    }
+    if (r == KOI_SUCCESS) {
+      [e dispatchThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
+      m->ncmds++;
+      if (c->submit_commands && m->ncmds >= c->submit_commands) r = koim__submit(c);
+    }
+  }
+  if (pc != stack) free(pc);
+  return r;
+}
+
+/* ---- sync and events */
+
+static koi_result koim__synchronize(koi_context *c) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koim__idle(c);
+  koi_result pr = koim__print_drain(c);
+  if (r == KOI_SUCCESS) r = pr;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koim__submit_locked(koi_context *c) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koim__submit(c);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koim__event_record(koi_context *c, koi_event *e) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koim__submit(c);
+  if (r == KOI_SUCCESS && c->mt->last) e->mt = [c->mt->last retain];
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koim__memcpy_async(koi_context *c, void *dst, const void *src, size_t n, koi_event *e) {
+  /* A device-to-host copy is the host's copy of shared memory, made when the
+   * work before it is done: at koi_event_wait (or query). */
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  size_t soff, doff;
+  koim__buf *sa = koim__lookup(m, src, &soff), *da = koim__lookup(m, dst, &doff);
+  if (sa && !da && n) {
+    koi_result r = koi__check_range_v(sa->size, soff, n, "koi_memcpy_async");
+    if (r == KOI_SUCCESS) r = koim__submit(c);
+    if (r == KOI_SUCCESS) {
+      if (m->last) e->mt = [m->last retain];
+      e->dst = dst;
+      e->n = n;
+      e->mt_src = sa->map + soff;
+    }
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+  pthread_mutex_unlock(&c->lock);
+  koi_result r = koim__memcpy(c, dst, src, n);
+  if (r != KOI_SUCCESS) return r;
+  return koim__event_record(c, e);
+}
+
+/* Delivers a completed event's results. Caller holds the lock. */
+static koi_result koim__event_finish(koi_context *c, koi_event *e) {
+  if (e->finished) return e->result;
+  koi_result r = KOI_SUCCESS;
+  if (e->mt) {
+    id<MTLCommandBuffer> cb = e->mt;
+    r = koim__check_cb(c, cb);
+    [cb release];
+    e->mt = NULL;
+  }
+  if (r == KOI_SUCCESS && e->mt_src) memcpy(e->dst, e->mt_src, e->n);
+  koi_result pr = koim__print_drain(c);
+  e->result = r != KOI_SUCCESS ? r : pr;
+  e->finished = 1;
+  return e->result;
+}
+
+static koi_result koim__event_wait(koi_context *c, koi_event *e) {
+  if (e->mt) [(id<MTLCommandBuffer>)e->mt waitUntilCompleted];
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koim__event_finish(c, e);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koim__event_query(koi_context *c, koi_event *e) {
+  if (!e->finished && e->mt && [(id<MTLCommandBuffer>)e->mt status] < MTLCommandBufferStatusCompleted)
+    return KOI_NOT_READY;
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koim__event_finish(c, e);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ---- contexts */
+
+static void koim__destroy(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  if (!m) return;
+  koim__idle(c);
+  for (koim__pipe *p = m->pipes, *n; p; p = n) {
+    n = p->next;
+    [p->pso release];
+    free(p);
+  }
+  for (size_t i = 0; i < m->nallocs; ++i) {
+    if (m->allocs[i].reserved) munmap((void *)(uintptr_t)m->allocs[i].addr, m->allocs[i].reserved);
+    [m->allocs[i].buf release];
+  }
+  koim__free_print(m);
+  [m->queue release];
+  [m->dev release];
+  free(m->allocs);
+  free(m);
+  c->mt = NULL;
+}
+
+static void koim__free_context(koi_context *c) {
+  koim__destroy(c);
+  pthread_mutex_destroy(&c->lock);
+  free(c);
+}
+
+static koi_result koim__new(id<MTLDevice> dev, id<MTLCommandQueue> queue, koi_context **out) {
+  koi_context *c = calloc(1, sizeof *c);
+  struct koim__ctx *m = c ? calloc(1, sizeof *m) : NULL;
+  if (!m) {
+    free(c);
+    return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  }
+  c->mt = m;
+  pthread_mutex_init(&c->lock, NULL);
+  m->dev = [dev retain];
+  if (queue) m->queue = [queue retain];
+  else {
+    m->queue = [dev newCommandQueue];
+    m->owns_queue = 1;
+  }
+  if (!m->queue) {
+    koim__free_context(c);
+    return koi__fail(KOI_ERROR_NO_DEVICE, "Metal: newCommandQueue failed");
+  }
+  if (![dev supportsFamily:MTLGPUFamilyMetal3]) {
+    koim__free_context(c);
+    return koi__fail(KOI_ERROR_NO_DEVICE, "Metal: %s does not support Metal 3", [[dev name] UTF8String]);
+  }
+  static const MTLGPUFamily fam[] = {MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7};
+  for (int i = 0; i < 3 && !m->apple_family; ++i)
+    if ([dev supportsFamily:fam[i]]) m->apple_family = 9 - i;
+  if (@available(macOS 15.0, *)) m->msl32 = 1;
+  c->f16 = !getenv("KOI_NO_F16");
+  c->subgroups = !getenv("KOI_NO_SUBGROUPS");
+  c->memory = KOI__MEM_MAP;
+  if (getenv("KOI_DEBUG"))
+    fprintf(stderr, "koi: adapter: %s (Metal, Apple%d)\n", [[dev name] UTF8String], m->apple_family);
+  koi__submit_limit_from_env(c);
+  *out = c;
+  koi__tls_ctx = c;
+  return KOI_SUCCESS;
+}
+
+koi_result koim_init(koi_context **out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_init: out is NULL");
+  *out = NULL;
+  /* KOI_ADAPTER: high-performance (the system default) or low-power (an
+   * integrated GPU where a Mac has two); Metal has no CPU device. */
+  const char *sel = getenv("KOI_ADAPTER");
+  int low = sel && !strcasecmp(sel, "low-power");
+  if (sel && !strcasecmp(sel, "cpu"))
+    return koi__fail(KOI_ERROR_NO_DEVICE, "KOI_ADAPTER=cpu: Metal has no CPU device (KOI_BACKEND=cpu runs on the CPU)");
+  if (sel && *sel && !low && strcasecmp(sel, "high-performance"))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_ADAPTER=%s: expected high-performance, low-power, cpu or host", sel);
+  koi_result r;
+  @autoreleasepool {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (low) {
+      NSArray<id<MTLDevice>> *all = MTLCopyAllDevices();
+      for (id<MTLDevice> d in all)
+        if ([d isLowPower]) {
+          [dev release];
+          dev = [d retain];
+          break;
+        }
+      [all release];
+    }
+    if (!dev) return koi__fail(KOI_ERROR_NO_DEVICE, "Metal: no device");
+    r = koim__new(dev, nil, out);
+    [dev release];
+  }
+  return r;
+}
+
+koi_result koim_context_create(void *device, void *queue, koi_context **out) {
+  if (!out || !device) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_context_create: device and out must not be NULL");
+  *out = NULL;
+  return koim__new((id<MTLDevice>)device, (id<MTLCommandQueue>)queue, out);
+}
+
+void *koim_context_get_device(koi_context *c) { return c && c->mt ? (void *)c->mt->dev : NULL; }
+void *koim_context_get_queue(koi_context *c) { return c && c->mt ? (void *)c->mt->queue : NULL; }
+
+koi_result koim_get_buffer(const void *ptr, void **buffer, uint64_t *offset) {
+  koi_result r = KOI_SUCCESS;
+  if (!buffer || !offset) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_get_buffer: buffer and offset must not be NULL");
+  *buffer = NULL;
+  *offset = 0;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_get_buffer: the current context is not a Metal context");
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koim__buf *a = koim__lookup(c->mt, ptr, &off);
+  if (a) *buffer = (void *)a->buf, *offset = off;
+  else r = koi__fail(KOI_ERROR_INVALID_VALUE, "koim_get_buffer: %p is not a device pointer", ptr);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+#endif /* KOI_METAL */
 
 #endif /* KOI_IMPLEMENTED */
 

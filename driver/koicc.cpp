@@ -21,7 +21,7 @@
 // Options of its own:
 //   -Xkoi <arg>    pass <arg> to the device pass only
 //   --koi-backends=<list>  the backends to compile device code for, from
-//                  webgpu, vulkan (Linux) and cpu (default: every backend
+//                  webgpu, vulkan (Linux), metal (macOS) and cpu (default: every backend
 //                  the target supports). Device code is compiled once per
 //                  backend with __KOI_BACKEND_<NAME>__ defined; host code
 //                  sees __KOI_BACKEND_CPU__ when cpu is selected.
@@ -542,10 +542,16 @@ void addWgslDeps(const Invocation &inv, const std::string &stub, const std::stri
   for (auto &p : deps) dout << esc(p) << ":\n";
 }
 
+#ifdef __APPLE__
+#  define KOI_RUNTIME_LANG "objective-c"
+#else
+#  define KOI_RUNTIME_LANG "c"
+#endif
+
 // The backends to compile for: --koi-backends, checked, or the target's.
 Args backendsFor(const Toolchain &tc, const Invocation &inv) {
 #ifdef __APPLE__
-  Args all = {"webgpu", "cpu"};
+  Args all = {"webgpu", "metal", "cpu"};
 #else
   Args all = {"webgpu", "vulkan", "cpu"};
 #endif
@@ -586,12 +592,12 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   Args backends = backendsFor(tc, inv);
   // For the device pass: a default backend that can't run some generic code
   // just leaves those kernels out ("name?"); one the program asked for makes
-  // it an error. Vulkan is lenient by default. The target's other device
+  // it an error. Vulkan and Metal are lenient by default. The target's other device
   // backends follow as "name-": generic code isn't compiled for them, but
   // namespaced code (__koiv_compute__, ...) still is.
   std::string blist, first;
   for (auto &b : backends) {
-    blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && b == "vulkan" ? "?" : "");
+    blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && (b == "vulkan" || b == "metal") ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
   for (auto &b : backendsFor(tc, Invocation{}))
@@ -735,7 +741,9 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &li
     return obj;
   }
   std::string part = obj + ".part" + std::to_string(getpid());
-  cmd.insert(cmd.end(), {"-x", "c", "-c", "/dev/null", "-include", cfg.include + "/koi.h", "-o", part});
+  // On macOS the runtime's Metal part is Objective-C.
+  cmd.insert(cmd.end(), {"-x", tc.emcc ? "c" : KOI_RUNTIME_LANG, "-c", "/dev/null", "-include", cfg.include + "/koi.h",
+                         "-o", part});
   if (run(cmd)) {
     unlink(part.c_str());
     die("compiling the Koi runtime (koi.h with KOI_IMPLEMENTATION) failed");
@@ -852,6 +860,9 @@ int main(int argc, char **argv) {
   }
   else {
     link.push_back(runtimeObject(cfg, tc, link, tmp.path));
+#ifdef __APPLE__
+    link.insert(link.end(), {"-framework", "Metal", "-framework", "Foundation", "-lobjc"});
+#endif
     link.push_back("-L" + cfg.libdir);
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
   }

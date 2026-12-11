@@ -53,6 +53,8 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
                   FlagPrint = 32, FlagWgslBody = 64, FlagSubgroups = 128,
                   FlagMemoryModel = 256 /* GLSL: acquire/release atomics, under the Vulkan memory model */,
                   FlagCoopmat = 512 /* GLSL: cooperative matrices (VK_KHR_cooperative_matrix) */,
+                  FlagWorkgroupVar = 1024 /* MSL item: a workgroup variable */,
+                  FlagAtomic64 = 2048 /* MSL: 64-bit atomics */,
                   FlagBroken = 1u << 30 /* GLSL: not translatable; the text is the reason */ };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
@@ -119,8 +121,8 @@ struct KernelInfo {
   const clang::FunctionDecl *FD = nullptr;
   unsigned Backends = 0; // BkWebgpu etc.: the backends this kernel was compiled for
   unsigned Only = 0;     // namespaced (__koiv_compute__, ...): its backends; no CPU version
-  bool HasWgsl = false, HasGlsl = false;
-  KernelCode Glsl;
+  bool HasWgsl = false, HasGlsl = false, HasMsl = false;
+  KernelCode Glsl, Msl;
 };
 
 // A named piece of module-scope WGSL (koi__item).
@@ -155,10 +157,15 @@ struct TuOutput {
   unsigned Backends = 0;          // device backends compiled (BkWebgpu, BkVulkan) plus BkCpu
   std::map<std::string, Item> GlslStructs; // GLSL (Item::Wgsl holds the GLSL text)
   std::vector<Item> GlslItems;
+  std::map<std::string, Item> MslStructs; // MSL
+  std::vector<Item> MslItems;
 };
 
 // Translates the translation unit to GLSL into T (glsl.cpp).
 void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
+
+// Translates the translation unit to MSL into T (msl.cpp).
+void emitMsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);
 

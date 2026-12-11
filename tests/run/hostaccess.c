@@ -42,7 +42,7 @@ void test_host_access(void) {
   int in_place = r == KOI_SUCCESS;
   if (ha_in_place() >= 0) CHECK(in_place == ha_in_place());
   if (in_place) {
-    CHECK(p == (void *)d);
+    if (!koitest_metal()) CHECK(p == (void *)d); /* (Metal: the memory's host address) */
     CHECK(need == 0);
     const unsigned *h = p;
     for (unsigned i = 0; i < HN; ++i) CHECK(h[i] == i * 3);
@@ -60,7 +60,7 @@ void test_host_access(void) {
   static unsigned buf[HN];
   memset(buf, 0xaa, sizeof buf);
   OK(koi_host_acquire(d + 16, 32 * sizeof(unsigned), KOI_HOST_READ, buf, sizeof buf, &p, &need));
-  CHECK(p == (in_place ? (void *)(d + 16) : (void *)buf));
+  CHECK(in_place ? (koitest_metal() ? p != (void *)buf : p == (void *)(d + 16)) : p == (void *)buf);
   for (unsigned i = 0; i < 32; ++i) CHECK(((unsigned *)p)[i] == (i + 16) * 3);
   if (!in_place) { /* read-only: changes to buf are not copied back */
     ((unsigned *)p)[0] = 777;
@@ -112,7 +112,8 @@ void test_malloc_host(void) {
   void *p;
   size_t need;
   OK(koi_host_acquire(d, sizeof buf, KOI_HOST_READ, buf, sizeof buf, &p, &need));
-  CHECK((p == (void *)d) == (need == 0));
+  /* in place: the memory itself (src, or on Metal its host address) */
+  CHECK((p != (void *)buf) == (need == 0));
   for (unsigned i = 0; i < HN; ++i) CHECK(((unsigned *)p)[i] == i * 7);
   OK(koi_host_release(d, p, sizeof buf, KOI_HOST_READ));
   OK(koi_free(d));

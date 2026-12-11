@@ -17,7 +17,7 @@ __koiw_compute__ koi_workgroup_size(1, 1, 1)
 void kw_ok(int *p) { p[0] = w_only(1); }
 
 __koim_compute__ koi_workgroup_size(1, 1, 1)
-void km(int *p) { p[0] = 1; } // expected-error {{__koim_ code needs the Metal backend, which arrives in M24}}
+void km(int *p) { p[0] = 1; } // expected-error {{this is Metal code (__koim_), but this target has no Metal backend}}
 
 __koigles20_fragment__ koi_f32_4 fg(koi_f32_4 pos) { return pos; } // expected-error {{__koigles20_ code needs the OpenGL ES 2.0 backend, which arrives in M25}}
 

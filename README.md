@@ -215,7 +215,9 @@ cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as
 
 On macOS (Apple Silicon), with Xcode or its Command Line Tools installed,
 `fetch-deps.sh` also fetches a pinned CMake, and the GPU is Metal (there
-is no lavapipe, so the CPU-adapter tests are not registered):
+is no lavapipe, so the CPU-adapter tests are not registered). The suite runs
+on WebGPU (Dawn on Metal) and, as `run.*.metal` (`ctest -L metal`), on Koi's
+own Metal backend:
 
 ```sh
 tools/fetch-deps.sh                  # as above, macOS builds, plus CMake
@@ -284,13 +286,14 @@ every file. GCC-only extensions such as nested functions are not supported.
 ## Backends
 
 The device pass compiles device code for each selected backend:
-`koicc --koi-backends=webgpu,vulkan,cpu` (the default on Linux; macOS and
-the web have `webgpu,cpu`). `KOI_BACKEND=vulkan`, `webgpu` or `cpu` picks
-the backend `koi_init_default` uses; `koiv_init` and `koiv_context_create`
-make Vulkan contexts directly.
+`koicc --koi-backends=webgpu,vulkan,cpu` (the default on Linux; macOS has
+`webgpu,metal,cpu` and the web `webgpu,cpu`). `KOI_BACKEND=vulkan`,
+`metal`, `webgpu` or `cpu` picks the backend `koi_init_default` uses;
+`koiv_init` and `koiv_context_create` make Vulkan contexts directly, and
+`koim_init` and `koim_context_create` Metal ones.
 
-Each backend also has its own API: `koiw_` for WebGPU and `koiv_` for
-Vulkan (Metal's `koim_` and OpenGL ES 2.0's `koigles20_` follow), each a
+Each backend also has its own API: `koiw_` for WebGPU, `koiv_` for Vulkan
+and `koim_` for Metal (OpenGL ES 2.0's `koigles20_` follows), each a
 raw layer of native objects with a high-level layer over it. Code in a
 backend's namespace is compiled for that backend only, whatever
 `--koi-backends` says, and may use everything the backend has:
@@ -303,7 +306,8 @@ __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p)
 ```
 
 The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
-and `__koiw_device__`, and the same with `__koiv_`. A function may carry
+and `__koiw_device__`, and the same with `__koiv_` and `__koim_` (Metal
+runs kernels so far; its shaders follow). A function may carry
 several backends' keywords; it is compiled for those the target has.
 Namespaced code has no CPU version, and calling another backend's device
 function is a compile error. `koiw_launch`, `koiv_launch`, `koiw_malloc`,
@@ -314,9 +318,10 @@ generic API (`__compute__`, `koi_launch`, `koi_texture2d`) keeps working
 and becomes a layer over the four backend APIs in M26.
 
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
-`__KOI_BACKEND_VULKAN__` or `__KOI_BACKEND_CPU__` (host code and CPU
-kernels). A backend named in `--koi-backends` must translate every kernel,
-or compilation fails. A default backend is lenient: on Vulkan, a kernel it
+`__KOI_BACKEND_VULKAN__`, `__KOI_BACKEND_METAL__` or `__KOI_BACKEND_CPU__`
+(host code and CPU kernels). A backend named in `--koi-backends` must
+translate every kernel, or compilation fails. A default backend is lenient:
+on Vulkan or Metal, a kernel it
 can't translate (inline WGSL without an `#ifdef`, say) is left out, and
 launching it, or `koi_kernel_supported`, returns `KOI_ERROR_UNSUPPORTED`
 with the reason and source location.
@@ -328,6 +333,16 @@ list built by the host is walked by a kernel without arena declarations.
 `__koiv_` code may also use acquire, release and seq_cst atomics and
 `atomic_thread_fence`, as fences under the Vulkan memory model (seq_cst is
 acquire-release there; the device needs `vulkanMemoryModel`).
+
+Metal works the same way: a device pointer is the buffer's GPU address,
+and device code can store, compare and subtract pointers and use
+`long long` and byte stores, but not `double` (Metal has none). Memory is
+shared with the host, so copies are one `memcpy` once the GPU is idle and
+`koi_host_acquire` returns the memory in place (at its host address, which
+on Metal differs from the device pointer). 64-bit atomics are min and max
+only (Apple8, M2, and later); acquire and release atomics and fences need
+macOS 15. `koim_get_buffer` gives the `id<MTLBuffer>` behind a pointer;
+Metal handles are `void *` in the C API.
 Kernels are compiled at run time with glslang (linked in); the SPIR-V and
 Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
 device addresses, timeline semaphores, 8/16/64-bit integers and scalar
@@ -454,7 +469,7 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
-| `KOI_BACKEND` | `webgpu` (default), `vulkan` (Linux) or `cpu`: the backend `koi_init_default` uses |
+| `KOI_BACKEND` | `webgpu` (default), `vulkan` (Linux), `metal` (macOS) or `cpu`: the backend `koi_init_default` uses |
 | `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe), or `host` (the CPU runtime, `koi_init_host`) |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
 | `KOI_DEBUG=1` | Print the selected adapter and memory tier |
@@ -464,6 +479,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
+| `KOI_DUMP_MSL=<dir>` | Write each kernel's assembled MSL (Metal) to `<dir>` (`.metal`) |
 | `KOI_DUMP_GLSL=<dir>` | Write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
 | `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan SPIR-V and pipeline caches |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init_default` makes |
