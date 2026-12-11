@@ -44,7 +44,8 @@ inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum koi__flags in koi.h (internal section).
 enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTemplate = 8, FlagBarrier = 16,
-                  FlagPrint = 32, FlagWgslBody = 64, FlagSubgroups = 128 };
+                  FlagPrint = 32, FlagWgslBody = 64, FlagSubgroups = 128,
+                  FlagBroken = 1u << 30 /* GLSL: not translatable; the text is the reason */ };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
@@ -74,6 +75,16 @@ struct ParamInfo {
   bool isHandle() const { return Kind == PTexture || Kind == PStorageTexture || Kind == PSampler; }
 };
 
+// One kernel's code for an address-model backend (GLSL for Vulkan).
+struct KernelCode {
+  std::string Deps, Body, Decls;
+  unsigned Flags = 0, PushSize = 0, PrintOffset = 0;
+  std::vector<std::pair<std::string, unsigned>> Push; // parameter name: push-constant offset
+};
+
+// Must match koi__backend in koi.h (internal section).
+enum : unsigned { BkWebgpu = 1, BkVulkan = 2, BkCpu = 4 };
+
 struct KernelInfo {
   std::string Name, Deps, Body, ArgsDecl, HandlesDecl, IoType;
   unsigned Wg[3] = {1, 1, 1};
@@ -86,6 +97,9 @@ struct KernelInfo {
   std::string IoSig; // shaders: the varyings (locations, types, interpolation), for link-time checks
   clang::SourceLocation Loc;
   const clang::FunctionDecl *FD = nullptr;
+  unsigned Backends = 0; // BkWebgpu etc.: the backends this kernel was compiled for
+  bool HasWgsl = false, HasGlsl = false;
+  KernelCode Glsl;
 };
 
 // A named piece of module-scope WGSL (koi__item).
@@ -117,7 +131,13 @@ struct TuOutput {
   std::vector<std::string> Note;
   std::string StubTypes; // C definitions of struct types used by launch stubs
   std::set<std::string> WgslDeps; // .wgsl files read (koiw_wgsl_file), for dependency files
+  unsigned Backends = 0;          // device backends compiled (BkWebgpu, BkVulkan) plus BkCpu
+  std::map<std::string, Item> GlslStructs; // GLSL (Item::Wgsl holds the GLSL text)
+  std::vector<Item> GlslItems;
 };
+
+// Translates the translation unit to GLSL into T (glsl.cpp).
+void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict);
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);
 
@@ -130,6 +150,10 @@ struct WgslDiag {
 using WgslValidator = bool (*)(const std::string &Src, std::vector<WgslDiag> &Diags);
 extern WgslValidator Validator;
 
-std::unique_ptr<clang::ASTConsumer> createConsumer(clang::CompilerInstance &CI, std::string OutPath);
+// Backends: "webgpu", "vulkan", "cpu", in order (the first device backend is
+// the one this parse defines a macro for); "name?" for a backend the user
+// didn't ask for (its translation errors only disable kernels).
+std::unique_ptr<clang::ASTConsumer> createConsumer(clang::CompilerInstance &CI, std::string OutPath,
+                                                   std::vector<std::string> Backends);
 
 } // namespace koi

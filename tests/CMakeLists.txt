@@ -248,6 +248,24 @@ endfunction()
 koi_host_suite(host native ${SHARDS} "run;host")
 koi_unity_test(run.threads.host native threads "run;host" --env KOI_ADAPTER=host)
 
+# Vulkan (Linux): the runtime binary's shards and the threads test on each
+# adapter with KOI_BACKEND=vulkan, without graphics (WebGPU only for now).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(VULKAN_ENV --env KOI_BACKEND=vulkan
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+  foreach(adapter ${RUN_ADAPTERS})
+    if(NOT adapter MATCHES "^(gpu|cpu)$")
+      continue()
+    endif()
+    koi_adapter_arg(aarg ${adapter})
+    foreach(i RANGE 1 ${SHARDS})
+      koi_unity_test(run.${i}of${SHARDS}.vulkan-${adapter} native runtime "run;vulkan" ${aarg} ${VULKAN_ENV}
+                    --args "--shard ${i}/${SHARDS}")
+    endforeach()
+    koi_unity_test(run.threads.vulkan-${adapter} native threads "run;vulkan" ${aarg} --env KOI_BACKEND=vulkan)
+  endforeach()
+endif()
+
 # Argument blocks in a storage buffer, as on devices without immediates or
 # uniform_buffer_standard_layout (Firefox).
 koi_adapter_arg(storage_adapter uniform) # lavapipe, or Metal on macOS

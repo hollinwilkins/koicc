@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [emsdk] [node] [unity] [cmake] [arm64] [browsers]
-#   (default: all but arm64 and browsers; cmake only on macOS). Linux x86_64
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [vulkan] [emsdk] [node] [unity] [cmake] [arm64] [browsers]
+#   (default: all but arm64 and browsers; cmake only on macOS; vulkan only on
+#   Linux). `vulkan` fetches the Vulkan headers and glslang (its release
+#   build, for compiling GLSL in programs at run time). Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
 #   cmake-<version>/. `arm64` (Linux only) fetches qemu-user and an
@@ -21,6 +23,8 @@ ZSTD_VERSION=1.5.7
 LIBXML2_VERSION=2.13.9
 UNITY_VERSION=2.7.0
 CMAKE_VERSION=4.2.3
+VULKAN_HEADERS_VERSION=1.4.341
+GLSLANG_VERSION=16.7.0
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) OS=linux; LLVM_ASSET=Linux-X64; DAWN_ASSET=ubuntu-latest ;;
@@ -35,6 +39,7 @@ what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn emsdk node unity)
   [ "$OS" = macos ] && what+=(cmake)
+  [ "$OS" = linux ] && what+=(vulkan)
 fi
 
 have() { [ -e "$1/.complete" ]; }
@@ -94,6 +99,26 @@ for w in "${what[@]}"; do
       mv "$tmp" "$d"
     fi
     done_ "$d"; echo "dawn:  $d" ;;
+  vulkan)
+    [ "$OS" = linux ] || { echo "vulkan: Linux only (Koi uses Metal on macOS)" >&2; exit 1; }
+    d="$DEPS/vulkan-headers-$VULKAN_HEADERS_VERSION"
+    if ! have "$d"; then
+      echo "fetching the Vulkan headers $VULKAN_HEADERS_VERSION"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$VULKAN_HEADERS_VERSION.tar.gz" \
+        | tar xz -C "$tmp" --strip-components=1
+      rm -rf "$d"; mkdir -p "$d"; mv "$tmp/include" "$d/include"; cp "$tmp/LICENSE.md" "$d/"; rm -rf "$tmp"; done_ "$d"
+    fi
+    echo "vulkan headers: $d"
+    d="$DEPS/glslang-$GLSLANG_VERSION"
+    if ! have "$d"; then
+      echo "fetching glslang $GLSLANG_VERSION"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG_VERSION/glslang-$GLSLANG_VERSION-linux-x86_64-release.tar.gz" \
+        | tar xz -C "$tmp"
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "glslang: $d" ;;
   emsdk)
     d="$DEPS/emsdk-$EMSDK_VERSION"
     if ! have "$d"; then

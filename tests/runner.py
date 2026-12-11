@@ -22,7 +22,7 @@
   runner.py example --bin DIR --work DIR EXAMPLE_DIR
       Copies a example project and builds it with `make CC=koicc`, then runs it.
 """
-import argparse, glob, http.server, json, os, platform, shlex, shutil, signal, subprocess, sys, threading, time
+import argparse, glob, http.server, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time
 
 
 def sh(cmd, env=None, cwd=None, check=True, capture=False):
@@ -232,8 +232,12 @@ def cmd_run(a):
 
 
 def cmd_errors(a):
+    # A "// koi-backends: <list>" line selects the backends, as koicc's
+    # --koi-backends would (strict: every listed backend must translate).
+    m = re.search(r"^// koi-backends: (\S+)$", open(a.src).read(), re.M)
+    backends = ["-koi-backends=" + m.group(1)] if m else []
     sh([os.path.join(a.bin, "koi-device"), "-w", "-ferror-limit=0", "-Xclang", "-verify", "-I", a.include,
-        "-idirafter", a.webgpu_include, "-x", "c", a.src])
+        "-idirafter", a.webgpu_include] + backends + ["-x", "c", a.src])
     print("PASS")
 
 

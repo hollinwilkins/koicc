@@ -76,7 +76,7 @@ void test_memory_errors(void) {
   CHECK(strstr(koi_get_error_string(), "not a device pointer"));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch(touch, koi_dim3_make(1, 1, 1), (koi_dptr(int))(d + 2)));
   CHECK(strstr(koi_get_error_string(), "aligned"));
-  EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi_launch(touch, koi_dim3_make(1u << 30, 1, 1), (koi_dptr(int))d));
+  EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi_launch(touch, koi_dim3_make(0xffffffffu, 1, 1), (koi_dptr(int))d));
   OK(koi_launch(touch, koi_dim3_make(0, 1, 1), (koi_dptr(int))d)); /* empty grid */
   OK(koi_device_synchronize());
   OK(koi_free(d));

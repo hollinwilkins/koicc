@@ -11,7 +11,7 @@ endif()
 set(KOI_CLANG_RESOURCE_DIR "${KOI_LLVM_DIR}/lib/clang/21" PARENT_SCOPE)
 
 # The device compiler core: attributes, checks, WGSL emitter, stub writer.
-set(KOI_DEVICE_SOURCES attrs.cpp emitter.cpp stub.cpp)
+set(KOI_DEVICE_SOURCES attrs.cpp emitter.cpp glsl.cpp stub.cpp)
 
 function(koi_device_flags tgt)
   target_include_directories(${tgt} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})

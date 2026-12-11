@@ -42,6 +42,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <webgpu/webgpu.h>
+/* The Vulkan backend (Linux). */
+#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_VULKAN) && defined(__has_include)
+#  if __has_include(<vulkan/vulkan_core.h>)
+#    define KOI_VULKAN 1
+#    include <vulkan/vulkan_core.h>
+#  endif
+#endif
 
 /* ---- BEGIN GENERATED vec: tools/gen-vec.py writes this region; do not edit ---- */
 /*
@@ -2530,6 +2537,26 @@ koi_result koi_memset(koi_dptr(void) dptr, int value, size_t n);
  * on CPU contexts. */
 koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_t *offset);
 
+#ifdef KOI_VULKAN
+/* Vulkan contexts (Linux). koiv_init creates a context on its own Vulkan 1.3
+ * instance and device, chosen by KOI_ADAPTER as for WebGPU (lavapipe for
+ * "cpu"); koi_init_default does too when KOI_BACKEND=vulkan.
+ * koiv_context_create uses the program's device, which must have Vulkan 1.3
+ * with bufferDeviceAddress, timelineSemaphore, scalarBlockLayout, shaderInt8,
+ * shaderInt16, shaderInt64 and 8- and 16-bit storage buffer access enabled;
+ * Koi uses queue 0 of queue_family, and the program must not use that queue
+ * from other threads while Koi does. Kernels run on Vulkan when they were
+ * compiled for it (koicc --koi-backends). */
+koi_result koiv_init(koi_context **out);
+koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+                               uint32_t queue_family, koi_context **out);
+/* The VkBuffer holding device pointer ptr and ptr's offset in it. The buffer
+ * stays Koi's. KOI_ERROR_UNSUPPORTED on other contexts. */
+koi_result koiv_get_buffer(koi_dptr(const void) ptr, VkBuffer *buffer, VkDeviceSize *offset);
+/* The context's VkDevice, or VK_NULL_HANDLE for other contexts. */
+VkDevice koiv_context_get_device(koi_context *c);
+#endif
+
 /* Memory tiers. How device memory reaches the host is chosen per context,
  * when it is created; koi_malloc, koi_memcpy, koi_memset and koi_free work
  * the same on every tier:
@@ -3042,7 +3069,7 @@ koi_result koi_wait_frame(void);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 10
+#define KOI__ABI_VERSION 11
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -3056,8 +3083,12 @@ enum koi__flags {
   KOI__BARRIER = 16,         /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
   KOI__PRINT = 32,           /* uses device printf or assert: the print buffer (below) */
   KOI__WGSL_BODY = 64,       /* kernel: its body is a .wgsl file with no C body (nothing for CPU contexts) */
-  KOI__SUBGROUPS = 128       /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
+  KOI__SUBGROUPS = 128,      /* uses subgroups: needs `enable subgroups;` and the subgroups feature */
+  KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
+
+/* The backends a kernel was compiled for (koi__kernel.backends). */
+enum koi__backend { KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4 };
 
 /* Device printf and assert. A module that uses them declares
  *   @group(G) @binding(KOI__PRINT_BINDING) var<storage, read_write>
@@ -3113,6 +3144,8 @@ typedef struct koi__module {
   unsigned nitems;
   const koi__fmt *fmts; /* printf formats and asserts */
   unsigned nfmts;
+  const koi__item *glsl_items; /* GLSL (Vulkan): structs, buffer reference types, functions */
+  unsigned nglsl_items;
 } koi__module;
 
 enum koi__param_kind {
@@ -3207,7 +3240,25 @@ typedef struct koi__kernel {
    * the arguments in `frame` (passed to koi__launch). NULL for shaders and
    * kernels with texture or sampler parameters. */
   void (*host)(const void *frame);
+  unsigned backends;     /* koi__backend: the backends it was compiled for */
+  const struct koi__kcode *glsl; /* Vulkan, or NULL */
 } koi__kernel;
+
+/* A kernel in GLSL (Vulkan). Pointers are 64-bit device addresses. The
+ * arguments are push constants: parameter k at byte push[k] (~0u for none),
+ * a pointer as its address, a value with its C layout; the print buffer's
+ * address is at print_offset. decls holds the layout and push-constant
+ * declarations, body the main function. With KOI__BROKEN, body is why the
+ * kernel isn't available on Vulkan. */
+typedef struct koi__kcode {
+  const char *deps;
+  const char *body;
+  const char *decls;
+  unsigned flags;
+  unsigned push_size;
+  unsigned print_offset;
+  const unsigned *push;
+} koi__kcode;
 
 void koi__register_module(const koi__module *m);
 /* Where drained printf output and assert/drop messages go (FILE *; NULL
@@ -3439,6 +3490,7 @@ enum { KOI__MEM_COPY, KOI__MEM_MAP, KOI__MEM_WRAP };
 
 struct koi_context {
   int host;              /* a CPU context (the cpu section): no WebGPU objects */
+  struct koiv__ctx *vk;  /* a Vulkan context (the vulkan section): no WebGPU objects */
   struct koi__pool *pool; /* its thread pool */
   WGPUInstance instance;
   WGPUAdapter adapter;
@@ -3504,6 +3556,30 @@ struct koi_context {
   int validate; /* KOI_VALIDATE=1: check raw handles against their parameters */
   struct koi__rpipe *rpipes; /* render pipeline cache (the render section) */
 };
+
+#ifdef KOI_VULKAN
+/* The Vulkan backend (the vulkan section at the end). */
+static koi_result koiv__malloc(koi_context *c, void **dptr, size_t size);
+static koi_result koiv__free(koi_context *c, void *dptr);
+static koi_result koiv__memcpy(koi_context *c, void *dst, const void *src, size_t n);
+static koi_result koiv__memset(koi_context *c, void *dptr, int value, size_t n);
+static koi_result koiv__host_acquire(koi_context *c, const void *src, size_t len, void *buf, size_t buf_len,
+                                     void **out, size_t *required, unsigned flags);
+static koi_result koiv__host_release(koi_context *c, void *src, const void *out, size_t len, unsigned flags);
+static koi_result koiv__launch(koi_context *c, const struct koi__kernel *k, void *const *ptrs, const void *args_in,
+                               koi_dim3 g);
+static koi_result koiv__synchronize(koi_context *c);
+static koi_result koiv__submit(koi_context *c);
+static void koiv__free_context(koi_context *c);
+static koi_result koiv__event_record(koi_context *c, koi_event *e);
+static koi_result koiv__memcpy_async(koi_context *c, void *dst, const void *src, size_t n, koi_event *e);
+static koi_result koiv__event_wait(koi_context *c, koi_event *e);
+static koi_result koiv__event_query(koi_context *c, koi_event *e);
+static koi_result koiv__check(koi_context *c, const struct koi__kernel *k, unsigned *flags, void *set);
+static koi_result koiv__set_print_size(koi_context *c, size_t bytes);
+static int koiv__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
+static koi_result koiv__arena_reset(koi_context *c, const void *state);
+#endif
 
 /* ------------------------------------------------------------- textures */
 typedef struct koi__view {
@@ -3775,6 +3851,7 @@ koi_result koi__queue_idle(koi_context *c);
 #define KOI__NEED_GPU(c, what)                                                                              \
   do {                                                                                                     \
     if ((c)->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is not supported on a CPU context", what);     \
+    if ((c)->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is WebGPU-only (this is a Vulkan context)", what); \
   } while (0)
 
 /* ------------------------------------------------------------- runtime: koi
@@ -4117,6 +4194,20 @@ koi_result koi_init_default(koi_context **out) {
 }
 
 static koi_result koi__init_default(koi_context **out) {
+  const char *be = getenv("KOI_BACKEND");
+  if (be && *be && strcasecmp(be, "webgpu")) {
+#ifdef KOI_VULKAN
+    if (!strcasecmp(be, "vulkan")) return koiv_init(out);
+#endif
+    if (!strcasecmp(be, "cpu")) return koi_init_host(out);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu%s or cpu", be,
+#ifdef KOI_VULKAN
+                     ", vulkan"
+#else
+                     ""
+#endif
+    );
+  }
   WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   ao.powerPreference = WGPUPowerPreference_HighPerformance;
 #ifndef __EMSCRIPTEN__
@@ -4272,6 +4363,13 @@ WGPUDevice koiw_context_get_device(koi_context *c) { return c ? c->device : NULL
 
 void koi_context_destroy(koi_context *c) {
   if (!c) return;
+#ifdef KOI_VULKAN
+  if (c->vk) {
+    if (koi__tls_ctx == c) koi__tls_ctx = NULL;
+    koiv__free_context(c);
+    return;
+  }
+#endif
   if (c->host) {
     if (koi__tls_ctx == c) koi__tls_ctx = NULL;
     koi__host_destroy(c);
@@ -4334,6 +4432,9 @@ koi_result koi_device_synchronize(void) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__synchronize(c);
+#endif
   pthread_mutex_lock(&c->lock);
   if ((r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_device_synchronize")) != KOI_SUCCESS) {
     pthread_mutex_unlock(&c->lock);
@@ -4381,7 +4482,7 @@ koi_result koi_wait_frame(void) {
   koi__js_wait_frame();
 #else
   koi_context *c = koi__tls_ctx;
-  if (c && !c->host) wgpuInstanceProcessEvents(c->instance);
+  if (c && !c->host && !c->vk) wgpuInstanceProcessEvents(c->instance);
 #endif
   return KOI_SUCCESS;
 }
@@ -4553,6 +4654,14 @@ koi_result koi_submit(void) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) {
+    pthread_mutex_lock(&c->lock);
+    r = koiv__submit(c);
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+#endif
   pthread_mutex_lock(&c->lock);
   r = koi__cmd_prep(c, KOI__CMD_USE, "koi_submit");
   if (r == KOI_SUCCESS && koi__cmd.rp && !koi__cmd.rp->begun)
@@ -4617,7 +4726,7 @@ koi_result koiw_set_command_encoder(WGPUCommandEncoder enc) {
 
 WGPUCommandEncoder koiw_get_command_encoder(void) {
   koi_context *c = koi_get_context();
-  if (!c || c->host) return NULL;
+  if (!c || c->host || c->vk) return NULL;
   pthread_mutex_lock(&c->lock);
   WGPUCommandEncoder e = NULL;
   if (koi__cmd_prep(c, KOI__CMD_USE, "koiw_get_command_encoder") == KOI_SUCCESS) {
@@ -4802,9 +4911,15 @@ koi_result koi__kernel_supported(const koi__kernel *k) {
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (!k) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_kernel_supported: no kernel");
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__check(c, k, NULL, NULL);
+#endif
+  if (c->host) return koi__host_check(k);
+  if (!(k->backends & KOI__BK_WEBGPU))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for WebGPU (see koicc --koi-backends)",
+                     koi__what(k), k->name);
   unsigned flags;
   if (koi__kernel_flags(k, &flags)) return KOI_ERROR_INVALID_KERNEL;
-  if (c->host) return koi__host_check(k);
   return koi__check_flags(c, k, flags);
 }
 
@@ -5253,6 +5368,9 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
   if (!c) return r;
   if (size == 0) size = 1;
   if (c->host) return koi__host_malloc(c, dptr, size);
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__malloc(c, dptr, size);
+#endif
   uint64_t bytes = KOI__ROUND_UP((uint64_t)size, 4);
   int wrap = c->can_wrap && (c->memory == KOI__MEM_WRAP || (flags & KOI_MALLOC_HOST));
   if (wrap && KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align) > c->limits.maxBufferSize) wrap = 0;
@@ -5316,6 +5434,9 @@ koi_result koi_free(void *dptr) {
   if (!dptr) return KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__free(c, dptr);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, dptr, &off);
@@ -5504,11 +5625,14 @@ static koi_result koi__write_bytes(koi_context *c, WGPUBuffer dst, uint64_t off,
   return r;
 }
 
-static koi_result koi__check_range(const koi__alloc *a, size_t off, size_t n, const char *koi__what) {
-  if (off > a->size || n > a->size - off)
+static koi_result koi__check_range_v(size_t size, size_t off, size_t n, const char *koi__what) {
+  if (off > size || n > size - off)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %zu bytes at offset %zu overruns a %zu-byte allocation", koi__what, n,
-                   off, a->size);
+                   off, size);
   return KOI_SUCCESS;
+}
+static koi_result koi__check_range(const koi__alloc *a, size_t off, size_t n, const char *koi__what) {
+  return koi__check_range_v(a->size, off, n, koi__what);
 }
 
 koi_result koi_memcpy(void *dst, const void *src, size_t n) {
@@ -5517,6 +5641,9 @@ koi_result koi_memcpy(void *dst, const void *src, size_t n) {
   if (!dst || !src) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_memcpy: NULL pointer");
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__memcpy(c, dst, src, n);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t doff = 0, soff = 0;
   koi__alloc *da = koi__lookup(c, dst, &doff), *sa = koi__lookup(c, src, &soff);
@@ -5580,6 +5707,9 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
   if (!n) return KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__memset(c, dptr, value, n);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, dptr, &off);
@@ -5629,6 +5759,9 @@ koi_result koi_host_acquire(const void *src, size_t len, unsigned flags, void *b
   if ((r = koi__host_flags(flags, "koi_host_acquire")) != KOI_SUCCESS) return r;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__host_acquire(c, src, len, buf, buf_len, out, required, flags);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, src, &off);
@@ -5662,6 +5795,9 @@ koi_result koi_host_release(void *src, const void *out, size_t len, unsigned fla
   if ((r = koi__host_flags(flags, "koi_host_release")) != KOI_SUCCESS) return r;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__host_release(c, src, out, len, flags);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, src, &off);
@@ -5684,7 +5820,8 @@ koi_result koiw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset
   *offset = 0;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_get_buffer: a CPU context has no WebGPU buffers");
+  if (c->host || c->vk)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_get_buffer: a %s context has no WebGPU buffers", c->host ? "CPU" : "Vulkan");
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, ptr, &off);
@@ -6332,6 +6469,12 @@ void koi__release_groups(koi__bound_stage *s, WGPUBindGroup bg[4]) {
 static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
                           void *const *handles, const void *frame) {
   koi_dim3 g = koi__tls_groups;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__launch(c, k, ptrs, args_in, g);
+#endif
+  if (!c->host && !(k->backends & KOI__BK_WEBGPU))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for WebGPU (see koicc --koi-backends)",
+                     koi__what(k), k->name);
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   if (k->stage != KOI__STAGE_COMPUTE)
@@ -6411,6 +6554,8 @@ struct koi_event {
   void *dst;
   size_t n;
   WGPUMapAsyncStatus map_status;
+  uint64_t vk_value;      /* Vulkan: the submission it waits for */
+  struct koiv__event *vk; /* Vulkan: an asynchronous device-to-host copy */
 };
 
 static void koi__on_work_done(WGPUQueueWorkDoneStatus s, WGPUStringView m, void *u1, void *u2) {
@@ -6452,6 +6597,16 @@ koi_result koi_event_record(koi_event **out) {
   if (!c) return r;
   koi_event *e;
   if ((r = koi__new_event(c, out, &e)) != KOI_SUCCESS) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) {
+    if ((r = koiv__event_record(c, e)) != KOI_SUCCESS) {
+      free(e);
+      return r;
+    }
+    *out = e;
+    return KOI_SUCCESS;
+  }
+#endif
   pthread_mutex_lock(&c->lock);
   r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_event_record");
   if (r == KOI_SUCCESS) koi__record(c, e);
@@ -6472,6 +6627,16 @@ koi_result koi_memcpy_async(void *dst, const void *src, size_t n, koi_event **ou
   if (!dst || !src) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_memcpy_async: NULL pointer");
   koi_event *e;
   if ((r = koi__new_event(c, out, &e)) != KOI_SUCCESS) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) {
+    if ((r = koiv__memcpy_async(c, dst, src, n, e)) != KOI_SUCCESS) {
+      free(e);
+      return r;
+    }
+    *out = e;
+    return KOI_SUCCESS;
+  }
+#endif
   pthread_mutex_lock(&c->lock);
   size_t soff, doff;
   koi__alloc *sa = koi__lookup(c, src, &soff), *da = koi__lookup(c, dst, &doff);
@@ -6540,6 +6705,9 @@ static koi_result koi__finish(koi_event *e) {
 koi_result koi_event_wait(koi_event *e) {
   if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_event_wait: event is NULL");
   koi_context *c = e->ctx;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__event_wait(c, e);
+#endif
   pthread_mutex_lock(&c->lock);
   koi_result r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_event_wait");
   if (r == KOI_SUCCESS && !e->done) r = koi__wait(c, e->future);
@@ -6551,6 +6719,9 @@ koi_result koi_event_wait(koi_event *e) {
 koi_result koi_event_query(koi_event *e) {
   if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_event_query: event is NULL");
   koi_context *c = e->ctx;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__event_query(c, e);
+#endif
   pthread_mutex_lock(&c->lock);
   koi_result r = KOI_SUCCESS;
   if (!e->done) {
@@ -8104,6 +8275,7 @@ koi_result koi__draw_finish(void) {
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is not supported on a CPU context");
+  if (c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Vulkan context)");
   koiw_draw_config zero;
   if (!cfg) {
     memset(&zero, 0, sizeof zero);
@@ -8151,6 +8323,9 @@ koi_result koi_arena_allocator_create(void *arena, size_t size, koi_arena_alloca
   size_t off = 0;
   koi__alloc *a = koi__lookup(c, arena, &off);
   size_t asize = a ? a->size : 0;
+#ifdef KOI_VULKAN
+  if (c->vk && koiv__alloc_info(c, arena, &off, &asize)) a = (koi__alloc *)1; /* (only tested for NULL) */
+#endif
   pthread_mutex_unlock(&c->lock);
   if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: %p is not a device pointer", arena);
   if (off % 16) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: the arena must be 16-byte aligned");
@@ -8179,6 +8354,9 @@ koi_result koi_arena_allocator_reset(const koi_arena_allocator *a) {
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__arena_reset(c, a->state);
+#endif
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *s = koi__lookup(c, a->state, &off);
@@ -10504,6 +10682,9 @@ static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void
 static koi_result koi__host_check(const koi__kernel *k) {
   if (k->stage != KOI__STAGE_COMPUTE)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: CPU contexts cannot draw", k->name);
+  if (!k->host && !(k->backends & KOI__BK_CPU) && !(k->flags & KOI__WGSL_BODY))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s was not compiled for the CPU backend (see koicc --koi-backends)",
+                     k->name);
   if (!k->host && (k->flags & KOI__WGSL_BODY))
     return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has a WGSL body (koiw_wgsl_file) and no C body, which CPU contexts "
                     "need", k->name);
@@ -10873,6 +11054,9 @@ koi_result koi_set_printf_buffer_size(size_t bytes) {
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (bytes < 64) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_printf_buffer_size: %zu bytes is too small", bytes);
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__set_print_size(c, bytes);
+#endif
   pthread_mutex_lock(&c->lock);
   if (!c->host && bytes > c->limits.maxStorageBufferBindingSize)
     r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_set_printf_buffer_size: the device binds at most %llu bytes",
@@ -10901,6 +11085,1596 @@ koi_result koi_get_last_error(void) {
   pthread_mutex_unlock(&c->lock);
   return r;
 }
+
+/* ------------------------------------------------------------- runtime: vulkan
+ * The Vulkan backend (Linux). Kernels are GLSL from the device pass,
+ * assembled per kernel from the registered items and compiled with glslang
+ * on first launch. A Koi pointer is the allocation's buffer device address,
+ * so kernels use pointers as they are, and pointers stored in memory work.
+ *
+ * Work is recorded into one command buffer, with a full memory barrier
+ * between commands, and submitted when the program synchronizes; a timeline
+ * semaphore counts submissions, so freed buffers and staging memory are
+ * released once the GPU is past them. */
+#ifdef KOI_VULKAN
+
+#include <dlfcn.h>
+#include <glslang/Include/glslang_c_interface.h>
+#include <glslang/Public/resource_limits_c.h>
+#include <sys/stat.h>
+
+#define KOIV__FNS(X)                                                                                                   \
+  X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties)                                \
+  X(vkGetPhysicalDeviceProperties2) X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties)       \
+  X(vkGetPhysicalDeviceMemoryProperties) X(vkEnumerateDeviceExtensionProperties) X(vkCreateDevice)                    \
+  X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkCreateBuffer) X(vkDestroyBuffer)                      \
+  X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory)           \
+  X(vkUnmapMemory) X(vkGetBufferDeviceAddress) X(vkCreateCommandPool) X(vkDestroyCommandPool)                          \
+  X(vkAllocateCommandBuffers) X(vkFreeCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer)                    \
+  X(vkResetCommandBuffer) X(vkQueueSubmit) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkWaitSemaphores)              \
+  X(vkGetSemaphoreCounterValue) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline)     \
+  X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCreateShaderModule) X(vkDestroyShaderModule)                              \
+  X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateComputePipelines) X(vkDestroyPipeline)                \
+  X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData)
+
+typedef struct koiv__fns {
+#define KOIV__DECL(n) PFN_##n n;
+  KOIV__FNS(KOIV__DECL)
+#undef KOIV__DECL
+} koiv__fns;
+
+static void *koiv__lib;
+static PFN_vkGetInstanceProcAddr koiv__gipa;
+
+/* Loads libvulkan once. */
+static koi_result koiv__load(void) {
+  static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&m);
+  if (!koiv__lib) {
+    koiv__lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!koiv__lib) koiv__lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    if (koiv__lib) koiv__gipa = (PFN_vkGetInstanceProcAddr)dlsym(koiv__lib, "vkGetInstanceProcAddr");
+  }
+  pthread_mutex_unlock(&m);
+  if (!koiv__gipa) return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: cannot load libvulkan.so.1");
+  return KOI_SUCCESS;
+}
+
+/* One allocation (or the print buffer). */
+typedef struct koiv__buf {
+  uint64_t addr;  /* buffer device address = the Koi pointer */
+  size_t size;    /* requested size */
+  VkBuffer buf;
+  VkDeviceMemory mem;
+  unsigned char *map; /* host mapping, or NULL */
+  size_t reserved;    /* bytes of host address space reserved at addr (0: none) */
+  unsigned acquired;  /* koi_host_acquire calls not yet released */
+} koiv__buf;
+
+typedef struct koiv__pipe {
+  struct koiv__pipe *next;
+  const koi__kernel *k;
+  VkPipelineLayout layout;
+  VkPipeline pipe;
+  unsigned flags; /* koi__flags of the kernel and its items */
+} koiv__pipe;
+
+struct koiv__ctx {
+  koiv__fns f;
+  VkInstance inst;
+  VkPhysicalDevice pd;
+  VkDevice dev;
+  VkQueue queue;
+  uint32_t qf;
+  int owns; /* created the instance and device */
+  VkPhysicalDeviceProperties props;
+  VkPhysicalDeviceMemoryProperties mp;
+  uint32_t mt_device, mt_upload, mt_readback; /* memory types */
+  int mapped;      /* allocations are host-visible and mapped (unified memory) */
+  int f64, i64_atomics, f32_atomics;
+  VkCommandPool pool;
+  VkCommandBuffer cb; /* recording, or NULL */
+  unsigned ncmds;     /* commands in cb */
+  VkSemaphore sem;    /* timeline: value n = submission n has finished */
+  uint64_t submitted;
+  struct { VkCommandBuffer cb; uint64_t value; } *inflight;
+  size_t ninflight, cap_inflight;
+  struct { VkBuffer buf; VkDeviceMemory mem; uint64_t value; size_t reserved; uint64_t addr; } *garbage;
+  size_t ngarbage, cap_garbage;
+  koiv__buf *allocs; /* sorted by addr */
+  size_t nallocs, cap_allocs;
+  koiv__buf print;
+  koiv__buf null_page; /* lavapipe: what NULL loads read instead (see koiv__prelude_head) */
+  VkPipelineCache cache;
+  char cache_path[512];
+  size_t cache_loaded; /* bytes read from disk */
+  koiv__pipe *pipes;
+};
+
+#define KOIV__CHECK(call, what)                                                                                         \
+  do {                                                                                                                 \
+    VkResult koiv__vr = (call);                                                                                        \
+    if (koiv__vr != VK_SUCCESS) return koiv__error(koiv__vr, what);                                                    \
+  } while (0)
+
+static koi_result koiv__error(VkResult vr, const char *what) {
+  koi_result r = vr == VK_ERROR_OUT_OF_DEVICE_MEMORY || vr == VK_ERROR_OUT_OF_HOST_MEMORY ? KOI_ERROR_OUT_OF_MEMORY
+                 : vr == VK_ERROR_DEVICE_LOST                                              ? KOI_ERROR_DEVICE_LOST
+                 : vr == VK_ERROR_INCOMPATIBLE_DRIVER || vr == VK_ERROR_INITIALIZATION_FAILED ||
+                         vr == VK_ERROR_LAYER_NOT_PRESENT || vr == VK_ERROR_EXTENSION_NOT_PRESENT ||
+                         vr == VK_ERROR_FEATURE_NOT_PRESENT
+                     ? KOI_ERROR_NO_DEVICE
+                     : KOI_ERROR_INTERNAL;
+  return koi__fail(r, "Vulkan: %s failed (VkResult %d)", what, (int)vr);
+}
+
+/* ---- submission */
+
+static uint64_t koiv__completed(struct koiv__ctx *v) {
+  uint64_t x = 0;
+  v->f.vkGetSemaphoreCounterValue(v->dev, v->sem, &x);
+  return x;
+}
+
+/* Releases what the GPU is done with. */
+static void koiv__collect(struct koiv__ctx *v) {
+  uint64_t done = koiv__completed(v);
+  size_t j = 0;
+  for (size_t i = 0; i < v->ngarbage; ++i) {
+    if (v->garbage[i].value <= done) {
+      if (v->garbage[i].buf) v->f.vkDestroyBuffer(v->dev, v->garbage[i].buf, NULL);
+      if (v->garbage[i].mem) v->f.vkFreeMemory(v->dev, v->garbage[i].mem, NULL);
+      if (v->garbage[i].reserved) munmap((void *)(uintptr_t)v->garbage[i].addr, v->garbage[i].reserved);
+    } else
+      v->garbage[j++] = v->garbage[i];
+  }
+  v->ngarbage = j;
+}
+
+/* Frees buf and mem once the work recorded so far has finished. */
+static void koiv__discard(struct koiv__ctx *v, VkBuffer buf, VkDeviceMemory mem, uint64_t addr, size_t reserved) {
+  uint64_t value = v->submitted + (v->cb ? 1 : 0);
+  if (value <= koiv__completed(v)) {
+    if (buf) v->f.vkDestroyBuffer(v->dev, buf, NULL);
+    if (mem) v->f.vkFreeMemory(v->dev, mem, NULL);
+    if (reserved) munmap((void *)(uintptr_t)addr, reserved);
+    return;
+  }
+  if (v->ngarbage == v->cap_garbage) {
+    size_t n = v->cap_garbage ? 2 * v->cap_garbage : 64;
+    void *p = realloc(v->garbage, n * sizeof *v->garbage);
+    if (!p) { /* (leaks rather than freeing in-use memory) */
+      return;
+    }
+    v->garbage = p;
+    v->cap_garbage = n;
+  }
+  v->garbage[v->ngarbage].buf = buf;
+  v->garbage[v->ngarbage].mem = mem;
+  v->garbage[v->ngarbage].value = value;
+  v->garbage[v->ngarbage].addr = addr;
+  v->garbage[v->ngarbage++].reserved = reserved;
+}
+
+static void koiv__barrier(struct koiv__ctx *v, VkPipelineStageFlags dst_stage, VkAccessFlags dst_access) {
+  VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, dst_access};
+  v->f.vkCmdPipelineBarrier(v->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst_stage, 0, 1, &b, 0, NULL, 0, NULL);
+}
+
+/* The command buffer to record the next command into, after a barrier
+ * ordering it after the previous one. */
+static koi_result koiv__cmd(struct koiv__ctx *v, VkCommandBuffer *out) {
+  if (!v->cb) {
+    VkCommandBuffer cb = NULL;
+    uint64_t done = koiv__completed(v);
+    for (size_t i = 0; i < v->ninflight; ++i)
+      if (v->inflight[i].value <= done) { /* reuse a finished one */
+        cb = v->inflight[i].cb;
+        v->inflight[i] = v->inflight[--v->ninflight];
+        v->f.vkResetCommandBuffer(cb, 0);
+        break;
+      }
+    if (!cb) {
+      VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, v->pool,
+                                        VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+      KOIV__CHECK(v->f.vkAllocateCommandBuffers(v->dev, &ai, &cb), "vkAllocateCommandBuffers");
+    }
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
+                                   VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
+    VkResult vr = v->f.vkBeginCommandBuffer(cb, &bi);
+    if (vr != VK_SUCCESS) {
+      v->f.vkFreeCommandBuffers(v->dev, v->pool, 1, &cb);
+      return koiv__error(vr, "vkBeginCommandBuffer");
+    }
+    v->cb = cb;
+    v->ncmds = 0;
+  } else
+    koiv__barrier(v, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+  v->ncmds++;
+  *out = v->cb;
+  return KOI_SUCCESS;
+}
+
+/* The queue: contexts koiv_init makes share a device, and so its queue. */
+static pthread_mutex_t koiv__queue_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Submits the recorded commands. */
+static koi_result koiv__submit(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  if (!v->cb) return KOI_SUCCESS;
+  koiv__barrier(v, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
+  VkCommandBuffer cb = v->cb;
+  v->cb = NULL;
+  VkResult vr = v->f.vkEndCommandBuffer(cb);
+  if (vr != VK_SUCCESS) return koiv__error(vr, "vkEndCommandBuffer");
+  uint64_t value = v->submitted + 1;
+  VkTimelineSemaphoreSubmitInfo ts = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &value};
+  VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &ts, 0, NULL, NULL, 1, &cb, 1, &v->sem};
+  pthread_mutex_lock(&koiv__queue_lock);
+  vr = v->f.vkQueueSubmit(v->queue, 1, &si, VK_NULL_HANDLE);
+  pthread_mutex_unlock(&koiv__queue_lock);
+  if (vr != VK_SUCCESS) {
+    if (vr == VK_ERROR_DEVICE_LOST) {
+      c->lost = 1;
+      snprintf(c->sticky_msg, sizeof c->sticky_msg, "Vulkan device lost");
+    }
+    return koiv__error(vr, "vkQueueSubmit");
+  }
+  v->submitted = value;
+  c->busy = 1;
+  if (v->ninflight == v->cap_inflight) {
+    size_t n = v->cap_inflight ? 2 * v->cap_inflight : 16;
+    void *p = realloc(v->inflight, n * sizeof *v->inflight);
+    if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    v->inflight = p;
+    v->cap_inflight = n;
+  }
+  v->inflight[v->ninflight].cb = cb;
+  v->inflight[v->ninflight++].value = value;
+  return KOI_SUCCESS;
+}
+
+/* Waits for submission `value`. */
+static koi_result koiv__wait_value(koi_context *c, uint64_t value) {
+  struct koiv__ctx *v = c->vk;
+  VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &v->sem, &value};
+  VkResult vr = v->f.vkWaitSemaphores(v->dev, &wi, UINT64_MAX);
+  if (vr != VK_SUCCESS) {
+    if (vr == VK_ERROR_DEVICE_LOST) {
+      c->lost = 1;
+      snprintf(c->sticky_msg, sizeof c->sticky_msg, "Vulkan device lost");
+    }
+    return koiv__error(vr, "vkWaitSemaphores");
+  }
+  koiv__collect(v);
+  return KOI_SUCCESS;
+}
+
+/* Submits and waits for all work. */
+static koi_result koiv__idle(koi_context *c) {
+  koi_result r = koiv__submit(c);
+  if (r == KOI_SUCCESS) r = koiv__wait_value(c, c->vk->submitted);
+  if (r == KOI_SUCCESS) c->busy = 0;
+  return r;
+}
+
+/* ---- buffers */
+
+static int koiv__memtype(struct koiv__ctx *v, uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid) {
+  for (uint32_t i = 0; i < v->mp.memoryTypeCount; ++i)
+    if ((bits & (1u << i)) && (v->mp.memoryTypes[i].propertyFlags & want) == want &&
+        !(v->mp.memoryTypes[i].propertyFlags & avoid))
+      return (int)i;
+  return -1;
+}
+
+/* A buffer of size bytes in memory type mt (mapped if host-visible). */
+static koi_result koiv__buffer(struct koiv__ctx *v, size_t size, uint32_t mt, int address, koiv__buf *b) {
+  memset(b, 0, sizeof *b);
+  b->size = size;
+  VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.size = size ? (size + 3) & ~(size_t)3 : 4;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (address)
+    bi.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+  bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  KOIV__CHECK(v->f.vkCreateBuffer(v->dev, &bi, NULL, &b->buf), "vkCreateBuffer");
+  VkMemoryRequirements req;
+  v->f.vkGetBufferMemoryRequirements(v->dev, b->buf, &req);
+  if (!(req.memoryTypeBits & (1u << mt))) { /* (types are the same for all buffers in practice) */
+    int t = koiv__memtype(v, req.memoryTypeBits, v->mp.memoryTypes[mt].propertyFlags, 0);
+    if (t < 0) {
+      v->f.vkDestroyBuffer(v->dev, b->buf, NULL);
+      return koi__fail(KOI_ERROR_INTERNAL, "Vulkan: no memory type for a buffer");
+    }
+    mt = (uint32_t)t;
+  }
+  VkMemoryAllocateFlagsInfo fi = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL,
+                                  VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+  VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, address ? &fi : NULL, req.size, mt};
+  VkResult vr = v->f.vkAllocateMemory(v->dev, &ai, NULL, &b->mem);
+  if (vr == VK_SUCCESS) vr = v->f.vkBindBufferMemory(v->dev, b->buf, b->mem, 0);
+  if (vr == VK_SUCCESS && (v->mp.memoryTypes[mt].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+    void *p = NULL;
+    vr = v->f.vkMapMemory(v->dev, b->mem, 0, VK_WHOLE_SIZE, 0, &p);
+    b->map = p;
+  }
+  if (vr != VK_SUCCESS) {
+    v->f.vkDestroyBuffer(v->dev, b->buf, NULL);
+    if (b->mem) v->f.vkFreeMemory(v->dev, b->mem, NULL);
+    memset(b, 0, sizeof *b);
+    return koiv__error(vr, "vkAllocateMemory");
+  }
+  if (address) {
+    VkBufferDeviceAddressInfo di = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, b->buf};
+    b->addr = v->f.vkGetBufferDeviceAddress(v->dev, &di);
+  }
+  return KOI_SUCCESS;
+}
+
+static koiv__buf *koiv__lookup(struct koiv__ctx *v, const void *p, size_t *offset) {
+  uint64_t a = (uint64_t)(uintptr_t)p;
+  size_t lo = 0, hi = v->nallocs;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (v->allocs[mid].addr <= a) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!lo) return NULL;
+  koiv__buf *x = &v->allocs[lo - 1];
+  if (a - x->addr > x->size) return NULL;
+  if (offset) *offset = (size_t)(a - x->addr);
+  return x;
+}
+
+static koi_result koiv__malloc(koi_context *c, void **dptr, size_t size) {
+  struct koiv__ctx *v = c->vk;
+  if (size > v->props.limits.maxStorageBufferRange && size > ((size_t)1 << 32) - 4)
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_malloc: %zu bytes is too large for one Vulkan buffer", size);
+  pthread_mutex_lock(&c->lock);
+  koi_result r = KOI_SUCCESS;
+  if (v->nallocs == v->cap_allocs) {
+    size_t n = v->cap_allocs ? 2 * v->cap_allocs : 64;
+    koiv__buf *p = realloc(v->allocs, n * sizeof *p);
+    if (!p) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else v->allocs = p, v->cap_allocs = n;
+  }
+  koiv__buf b;
+  if (r == KOI_SUCCESS) r = koiv__buffer(v, size, v->mt_device, 1, &b);
+  if (r != KOI_SUCCESS) {
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+  /* Reserve the range in the host's address space, so no host pointer can
+   * equal a device pointer. (Where the driver already maps it, as lavapipe
+   * does with host memory, it is reserved already.) */
+  size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+  if (b.addr % pg == 0) {
+    size_t len = (b.size + 4 + pg - 1) / pg * pg;
+    void *m = mmap((void *)(uintptr_t)b.addr, len, PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (m == (void *)(uintptr_t)b.addr) b.reserved = len;
+    else if (m != MAP_FAILED) munmap(m, len); /* (an old kernel ignoring the flag) */
+  }
+  size_t lo = 0, hi = v->nallocs;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (v->allocs[mid].addr < b.addr) lo = mid + 1;
+    else hi = mid;
+  }
+  memmove(v->allocs + lo + 1, v->allocs + lo, (v->nallocs - lo) * sizeof *v->allocs);
+  v->allocs[lo] = b;
+  v->nallocs++;
+  pthread_mutex_unlock(&c->lock);
+  *dptr = (void *)(uintptr_t)b.addr;
+  return KOI_SUCCESS;
+}
+
+static koi_result koiv__free(koi_context *c, void *dptr) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koiv__buf *a = koiv__lookup(v, dptr, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a || off) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_free: %p is not the start of a device allocation", dptr);
+  else {
+    if (a->map) v->f.vkUnmapMemory(v->dev, a->mem);
+    koiv__discard(v, a->buf, a->mem, a->addr, a->reserved);
+    size_t i = (size_t)(a - v->allocs);
+    memmove(a, a + 1, (v->nallocs - i - 1) * sizeof *a);
+    v->nallocs--;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ---- copies (caller holds the lock) */
+
+/* Writes n bytes at offset off of a, after the work recorded so far. */
+static koi_result koiv__write(koi_context *c, koiv__buf *a, size_t off, const void *src, size_t n) {
+  struct koiv__ctx *v = c->vk;
+  koi_result r;
+  if (a->map) { /* the GPU must be done with what it was doing */
+    if (v->cb || c->busy) {
+      if ((r = koiv__idle(c)) != KOI_SUCCESS) return r;
+    }
+    memcpy(a->map + off, src, n);
+    return KOI_SUCCESS;
+  }
+  koiv__buf s;
+  if ((r = koiv__buffer(v, n, v->mt_upload, 0, &s)) != KOI_SUCCESS) return r;
+  memcpy(s.map, src, n);
+  VkCommandBuffer cb;
+  if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) {
+    v->f.vkDestroyBuffer(v->dev, s.buf, NULL);
+    v->f.vkFreeMemory(v->dev, s.mem, NULL);
+    return r;
+  }
+  VkBufferCopy rg = {0, off, n};
+  v->f.vkCmdCopyBuffer(cb, s.buf, a->buf, 1, &rg);
+  koiv__discard(v, s.buf, s.mem, 0, 0);
+  return KOI_SUCCESS;
+}
+
+/* Reads n bytes at offset off of a, after all work so far. */
+static koi_result koiv__read(koi_context *c, koiv__buf *a, size_t off, void *dst, size_t n) {
+  struct koiv__ctx *v = c->vk;
+  koi_result r;
+  if (a->map) {
+    if ((r = koiv__idle(c)) != KOI_SUCCESS) return r;
+    memcpy(dst, a->map + off, n);
+    return KOI_SUCCESS;
+  }
+  koiv__buf s;
+  if ((r = koiv__buffer(v, n, v->mt_readback, 0, &s)) != KOI_SUCCESS) return r;
+  VkCommandBuffer cb;
+  if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    VkBufferCopy rg = {off, 0, n};
+    v->f.vkCmdCopyBuffer(cb, a->buf, s.buf, 1, &rg);
+    r = koiv__idle(c);
+  }
+  if (r == KOI_SUCCESS) memcpy(dst, s.map, n);
+  v->f.vkDestroyBuffer(v->dev, s.buf, NULL);
+  v->f.vkFreeMemory(v->dev, s.mem, NULL);
+  return r;
+}
+
+static koi_result koiv__print_drain(koi_context *c);
+
+static koi_result koiv__memcpy(koi_context *c, void *dst, const void *src, size_t n) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t doff = 0, soff = 0;
+  koiv__buf *da = koiv__lookup(v, dst, &doff), *sa = koiv__lookup(v, src, &soff);
+  koi_result r = KOI_SUCCESS;
+  if (c->lost && (da || sa)) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if (da && (r = koi__check_range_v(da->size, doff, n, "koi_memcpy (destination)")) != KOI_SUCCESS) {
+  } else if (sa && (r = koi__check_range_v(sa->size, soff, n, "koi_memcpy (source)")) != KOI_SUCCESS) {
+  } else if (!da && !sa)
+    memmove(dst, src, n);
+  else if (da && !sa)
+    r = koiv__write(c, da, doff, src, n);
+  else if (!da && sa) {
+    r = koiv__read(c, sa, soff, dst, n);
+    koi_result pr = koiv__print_drain(c);
+    if (r == KOI_SUCCESS) r = pr;
+  } else {
+    VkCommandBuffer cb;
+    if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+      VkBufferCopy rg = {soff, doff, n};
+      v->f.vkCmdCopyBuffer(cb, sa->buf, da->buf, 1, &rg);
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koiv__memset(koi_context *c, void *dptr, int value, size_t n) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koiv__buf *a = koiv__lookup(v, dptr, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_memset: %p is not a device pointer", dptr);
+  else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if ((r = koi__check_range_v(a->size, off, n, "koi_memset")) != KOI_SUCCESS) {
+  } else if (off % 4 == 0 && (n % 4 == 0 || off + n == a->size)) {
+    VkCommandBuffer cb;
+    if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+      uint32_t b = (uint32_t)(value & 0xff);
+      v->f.vkCmdFillBuffer(cb, a->buf, off, n % 4 ? VK_WHOLE_SIZE : n, b | b << 8 | b << 16 | b << 24);
+    }
+  } else {
+    void *tmp = malloc(n);
+    if (!tmp) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else {
+      memset(tmp, value, n);
+      r = koiv__write(c, a, off, tmp, n);
+      free(tmp);
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koiv__host_acquire(koi_context *c, const void *src, size_t len, void *buf, size_t buf_len,
+                                     void **out, size_t *required, unsigned flags) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koiv__buf *a = koiv__lookup(v, src, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_acquire: %p is not a device pointer", src);
+  else if ((r = koi__check_range_v(a->size, off, len, "koi_host_acquire")) != KOI_SUCCESS) {
+  } else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if (a->map) { /* in place */
+    if ((r = koiv__idle(c)) == KOI_SUCCESS) {
+      a->acquired++;
+      *out = a->map + off;
+    }
+  } else {
+    if (required) *required = len;
+    if (!buf || buf_len < len)
+      r = koi__fail(KOI_ERROR_BUFFER_TOO_SMALL, "koi_host_acquire: a copy is needed, and buf %s (%zu bytes needed)",
+                    buf ? "is too small" : "is NULL", len);
+    else if (!(flags & KOI_HOST_READ) || (r = koiv__read(c, a, off, buf, len)) == KOI_SUCCESS) {
+      a->acquired++;
+      *out = buf;
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koiv__host_release(koi_context *c, void *src, const void *out, size_t len, unsigned flags) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koiv__buf *a = koiv__lookup(v, src, &off);
+  koi_result r = KOI_SUCCESS;
+  if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not a device pointer", src);
+  else if ((r = koi__check_range_v(a->size, off, len, "koi_host_release")) != KOI_SUCCESS) {
+  } else if (!a->acquired) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: %p is not acquired", src);
+  else {
+    a->acquired--;
+    if (out != a->map + off && (flags & KOI_HOST_WRITE)) {
+      if (!out) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: out is NULL");
+      else r = koiv__write(c, a, off, out, len);
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ---- printf */
+
+static koi_result koiv__print_buffer(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  if (v->print.buf) return KOI_SUCCESS;
+  if (!c->print_size) c->print_size = KOI__PRINT_DEFAULT;
+  uint32_t mt = v->mt_device;
+  int t = koiv__memtype(v, ~0u, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+  if (t >= 0) mt = (uint32_t)t; /* read back directly */
+  koi_result r = koiv__buffer(v, c->print_size, mt, 1, &v->print);
+  if (r != KOI_SUCCESS) return r;
+  uint32_t h[4] = {0, 0, (uint32_t)(c->print_size / 4) - 4, 0};
+  if (v->print.map) memcpy(v->print.map, h, sizeof h);
+  else {
+    VkCommandBuffer cb;
+    if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+    v->f.vkCmdFillBuffer(cb, v->print.buf, 0, 8, 0);
+    koiv__buf s;
+    if ((r = koiv__buffer(v, 16, v->mt_upload, 0, &s)) != KOI_SUCCESS) return r;
+    memcpy(s.map, h, 16);
+    VkBufferCopy rg = {0, 0, 16};
+    koiv__barrier(v, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    v->f.vkCmdCopyBuffer(cb, s.buf, v->print.buf, 1, &rg);
+    koiv__discard(v, s.buf, s.mem, 0, 0);
+  }
+  return KOI_SUCCESS;
+}
+
+static void koiv__free_print(struct koiv__ctx *v) {
+  if (!v->print.buf) return;
+  if (v->print.map) v->f.vkUnmapMemory(v->dev, v->print.mem);
+  v->f.vkDestroyBuffer(v->dev, v->print.buf, NULL);
+  v->f.vkFreeMemory(v->dev, v->print.mem, NULL);
+  memset(&v->print, 0, sizeof v->print);
+}
+
+/* Prints the records written so far (after all work has finished). */
+static koi_result koiv__print_drain(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  koi_result r = KOI_SUCCESS;
+  if (v->print.buf && c->print_dirty && !c->lost) {
+    if ((r = koiv__idle(c)) != KOI_SUCCESS) return r;
+    c->print_dirty = 0;
+    uint32_t h[4];
+    if ((r = koiv__read(c, &v->print, 0, h, sizeof h)) != KOI_SUCCESS) return r;
+    size_t cap = (size_t)(c->print_size / 4) - 4, used = h[0] < cap ? h[0] : cap;
+    uint32_t *w = NULL;
+    if (used) {
+      if (!(w = malloc(used * 4))) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      else r = koiv__read(c, &v->print, 16, w, used * 4);
+    }
+    static const uint32_t zero[2] = {0, 0};
+    koi_result wr = koiv__write(c, &v->print, 0, zero, sizeof zero);
+    if (r == KOI_SUCCESS) r = wr;
+    if (r == KOI_SUCCESS) {
+      for (size_t i = 0; i < used;) {
+        const koi__fmt *f = koi__find_fmt(w[i]);
+        if (!f) {
+          fprintf(KOI__ERR, "koi: unknown printf record %08x; the rest of the printf output is lost\n", w[i]);
+          break;
+        }
+        size_t n = koi__record_words(f);
+        if (i + 1 + n > used) break;
+        if (f->kind == KOI__FMT_ASSERT) koi__assert_record(c, f, w + i + 1);
+        else koi__print_record(KOI__OUT, f->text, w + i + 1, n);
+        i += 1 + n;
+      }
+      fflush(KOI__OUT);
+      if (h[1])
+        fprintf(KOI__ERR, "koi: %u printf record%s dropped: the printf buffer (%llu bytes) is full; see "
+                          "koi_set_printf_buffer_size\n",
+                h[1], h[1] == 1 ? " was" : "s were", (unsigned long long)c->print_size);
+    }
+    free(w);
+  }
+  if (r == KOI_SUCCESS && c->assert_failed) r = koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s", c->assert_msg);
+  return r;
+}
+
+/* ---- kernels */
+
+/* lavapipe (Mesa 26) loads from the first active lane's address when an
+ * address is uniform, even when no lane is active, so a loop that ends on a
+ * NULL pointer loads through NULL and faults. Addresses therefore pass through
+ * koi_addr, which on lavapipe moves the lowest 64 KiB (NULL plus a field
+ * offset) into a zeroed buffer; elsewhere it is the identity. */
+#define KOIV__NULL_PAGE (2 * 65536)
+static const char koiv__prelude_head[] =
+    "#version 460\n"
+    "#extension GL_EXT_buffer_reference : require\n"
+    "#extension GL_EXT_buffer_reference2 : require\n"
+    "#extension GL_EXT_shader_explicit_arithmetic_types : require\n"
+    "#extension GL_EXT_shader_8bit_storage : require\n"
+    "#extension GL_EXT_shader_16bit_storage : require\n"
+    "#extension GL_EXT_scalar_block_layout : require\n"
+    "#extension GL_EXT_control_flow_attributes : enable\n"
+    "#extension GL_EXT_null_initializer : require\n";
+static const char koiv__prelude[] =
+    "#define KOI_A0 gl_NumWorkGroups.x\n"
+    "#define KOI_A1 gl_WorkGroupID.x\n"
+    "#define KOI_A2 gl_WorkGroupID.y\n"
+    "#define KOI_A3 gl_WorkGroupID.z\n"
+    "#define KOI_A4 gl_LocalInvocationID.x\n"
+    "#define KOI_A5 gl_LocalInvocationID.y\n"
+    "#define KOI_A6 gl_LocalInvocationID.z\n"
+    "#define KOI_A7 0u\n"
+    "#define KOI_A8 0u\n"
+    "layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer KOI_PW { uint v; };\n"
+    "uint koi_print_reserve(uint n);\n"
+    "void koi_print_word(uint i, uint v);\n"
+    "int koi_rem(int a, int b) { return a - b * (a / b); }\n"
+    "int64_t koi_rem(int64_t a, int64_t b) { return a - b * (a / b); }\n"
+    "float koi_fmod(float x, float y) { return x - y * trunc(x / y); }\n"
+    "double koi_fmod(double x, double y) { return x - y * trunc(x / y); }\n"
+    "float16_t koi_fmod(float16_t x, float16_t y) { return x - y * trunc(x / y); }\n"
+    "float koi_copysign(float x, float y) { return (floatBitsToUint(y) & 0x80000000u) != 0u ? -abs(x) : abs(x); }\n"
+    "float koi_roundf(float x) { float t = trunc(x); if (abs(x - t) >= 0.5) t += sign(x); return t; }\n"
+    "int koi_isnormal(float x) { uint e = (floatBitsToUint(x) >> 23) & 0xffu; return int(e != 0u && e != 0xffu); }\n"
+    "int koi_signbit(float x) { return int(floatBitsToUint(x) >> 31); }\n"
+    "float koi_cbrt(float x) { if (x == 0.0) return x; float r = pow(abs(x), 1.0 / 3.0); return x < 0.0 ? -r : r; }\n"
+    "float koi_expm1(float x) { return exp(x) - 1.0; }\n"
+    "float koi_log1p(float x) { return log(1.0 + x); }\n"
+    "float koi_log10(float x) { return log2(x) * 0.30102999566398120; }\n"
+    "float koi_nextafter(float x, float y) {\n"
+    "  if (isnan(x) || isnan(y)) return x + y;\n"
+    "  if (x == y) return y;\n"
+    "  if (x == 0.0) return y > 0.0 ? uintBitsToFloat(1u) : -uintBitsToFloat(1u);\n"
+    "  uint b = floatBitsToUint(x);\n"
+    "  return uintBitsToFloat((y > x) == (x > 0.0) ? b + 1u : b - 1u);\n"
+    "}\n"
+    "float koi_remainder(float x, float y) { return x - y * roundEven(x / y); }\n"
+    "uint koi_bits_u32(float x) { return floatBitsToUint(x); }\n"
+    "uint koi_bits_u32(int x) { return uint(x); }\n"
+    "uint koi_bits_u32(uint x) { return x; }\n"
+    "int koi_bits_i32(float x) { return floatBitsToInt(x); }\n"
+    "int koi_bits_i32(uint x) { return int(x); }\n"
+    "int koi_bits_i32(int x) { return x; }\n"
+    "float koi_bits_f32(uint x) { return uintBitsToFloat(x); }\n"
+    "float koi_bits_f32(int x) { return intBitsToFloat(x); }\n"
+    "float koi_bits_f32(float x) { return x; }\n"
+    "int koi_dot(ivec2 a, ivec2 b) { return a.x * b.x + a.y * b.y; }\n"
+    "int koi_dot(ivec3 a, ivec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
+    "int koi_dot(ivec4 a, ivec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
+    "uint koi_dot(uvec2 a, uvec2 b) { return a.x * b.x + a.y * b.y; }\n"
+    "uint koi_dot(uvec3 a, uvec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
+    "uint koi_dot(uvec4 a, uvec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
+    "float koi_dot(vec2 a, vec2 b) { return dot(a, b); }\n"
+    "float koi_dot(vec3 a, vec3 b) { return dot(a, b); }\n"
+    "float koi_dot(vec4 a, vec4 b) { return dot(a, b); }\n"
+    "float16_t koi_dot(f16vec2 a, f16vec2 b) { return dot(a, b); }\n"
+    "float16_t koi_dot(f16vec3 a, f16vec3 b) { return dot(a, b); }\n"
+    "float16_t koi_dot(f16vec4 a, f16vec4 b) { return dot(a, b); }\n"
+    /* 8- and 16-bit atomics: op on the low `bits` bits at byte address a,
+     * by compare-and-swap on the word holding them; returns the old value.
+     * op: 0 add, 1 sub, 2 and, 3 or, 4 xor, 5 exchange, 6 min, 7 max,
+     * 8 compare-exchange (with cmp), 9 load, 10 signed min, 11 signed max. */
+    "uint koi_atomic_sub(uint64_t a, uint op, uint v, uint cmp, uint bits) {\n"
+    "  uint64_t w = a & ~3ul;\n"
+    "  uint sh = uint(a & 3ul) * 8u, m = ((1u << bits) - 1u) << sh;\n"
+    "  if (op == 9u) return (atomicOr(KOI_PW(koi_addr(w)).v, 0u) & m) >> sh;\n"
+    "  uint old = KOI_PW(koi_addr(w)).v;\n"
+    "  for (;;) {\n"
+    "    uint ov = (old & m) >> sh, nv = ov;\n"
+    "    int so = bitfieldExtract(int(ov), 0, int(bits)), sv = bitfieldExtract(int(v), 0, int(bits));\n"
+    "    switch (op) {\n"
+    "    case 0u: nv = ov + v; break;\n"
+    "    case 1u: nv = ov - v; break;\n"
+    "    case 2u: nv = ov & v; break;\n"
+    "    case 3u: nv = ov | v; break;\n"
+    "    case 4u: nv = ov ^ v; break;\n"
+    "    case 5u: nv = v; break;\n"
+    "    case 6u: nv = min(ov, v & (m >> sh)); break;\n"
+    "    case 7u: nv = max(ov, v & (m >> sh)); break;\n"
+    "    case 8u: nv = ov == cmp ? v : ov; break;\n"
+    "    case 10u: nv = uint(min(so, sv)); break;\n"
+    "    case 11u: nv = uint(max(so, sv)); break;\n"
+    "    }\n"
+    "    uint nw = (old & ~m) | ((nv << sh) & m);\n"
+    "    if (nw == old) return ov;\n"
+    "    uint prev = atomicCompSwap(KOI_PW(koi_addr(w)).v, old, nw);\n"
+    "    if (prev == old) return ov;\n"
+    "    old = prev;\n"
+    "  }\n"
+    "}\n"
+    "int koi_frexp_e(float x) { int e; frexp(x, e); return e; }\n"
+    "uint koi_extract_bits(uint e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
+    "int koi_extract_bits(int e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
+    "uvec2 koi_extract_bits(uvec2 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
+    "uvec3 koi_extract_bits(uvec3 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
+    "uvec4 koi_extract_bits(uvec4 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
+    "uint koi_insert_bits(uint e, uint n, uint o, uint c) { return bitfieldInsert(e, n, int(o), int(c)); }\n"
+    "int koi_insert_bits(int e, int n, uint o, uint c) { return bitfieldInsert(e, n, int(o), int(c)); }\n"
+    "#define koi_select(f, t, c) ((c) ? (t) : (f))\n"
+    "#define koi_saturate(x) clamp((x), 0.0, 1.0)\n";
+
+static const char koiv__subgroup_ext[] =
+    "#extension GL_KHR_shader_subgroup_basic : require\n"
+    "#extension GL_KHR_shader_subgroup_vote : enable\n"
+    "#extension GL_KHR_shader_subgroup_arithmetic : enable\n"
+    "#extension GL_KHR_shader_subgroup_ballot : enable\n"
+    "#extension GL_KHR_shader_subgroup_shuffle : enable\n"
+    "#extension GL_KHR_shader_subgroup_shuffle_relative : enable\n"
+    "#extension GL_KHR_shader_subgroup_quad : enable\n";
+
+/* After the push constants (KOI_PRINT_ADDR). Words 0-3 are the header; [2]
+ * is the capacity in words. */
+static const char koiv__print_fns[] =
+    "uint koi_print_reserve(uint n) {\n"
+    "  uint o = atomicAdd(KOI_PW(KOI_PRINT_ADDR).v, n);\n"
+    "  if (o + n > KOI_PW(KOI_PRINT_ADDR + 8ul).v || o + n < o) { atomicAdd(KOI_PW(KOI_PRINT_ADDR + 4ul).v, 1u); "
+    "return 0xffffffffu; }\n"
+    "  return 4u + o;\n"
+    "}\n"
+    "void koi_print_word(uint i, uint v) { KOI_PW(KOI_PRINT_ADDR + uint64_t(i) * 4ul).v = v; }\n";
+
+static const koi__item *koiv__find_item(const char *name, size_t len, const char **source, koi_result *r) {
+  const koi__item *found = NULL;
+  for (size_t i = 0; i < koi__nmodules; ++i) {
+    const koi__module *m = koi__modules[i];
+    for (unsigned j = 0; j < m->nglsl_items; ++j) {
+      const koi__item *it = &m->glsl_items[j];
+      if (strlen(it->name) != len || strncmp(it->name, name, len)) continue;
+      if (!found) {
+        found = it;
+        *source = m->source;
+      } else if (strcmp(found->wgsl, it->wgsl)) {
+        *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s (Vulkan)",
+                       it->name, *source, m->source);
+        return NULL;
+      }
+    }
+  }
+  return found;
+}
+
+/* The items reachable from deps, dependencies first (GLSL declares before
+ * use). */
+static koi_result koiv__closure(const koi__kernel *k, const char *deps, koi__itemset *set, int depth) {
+  if (depth > 256) return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device items nest too deeply", k->name);
+  while (deps && *deps) {
+    const char *e = strchr(deps, ',');
+    size_t len = e ? (size_t)(e - deps) : strlen(deps);
+    koi_result r = KOI_SUCCESS;
+    const char *src = NULL;
+    const koi__item *it = koiv__find_item(deps, len, &src, &r);
+    if (r != KOI_SUCCESS) return r;
+    if (!it)
+      return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered (Vulkan)", k->name,
+                       (int)len, deps);
+    int seen = 0;
+    for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it;
+    if (!seen) {
+      if (it->flags & KOI__BROKEN)
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s is not available on Vulkan: %s", k->name, it->wgsl);
+      if ((r = koiv__closure(k, it->deps, set, depth + 1)) != KOI_SUCCESS) return r;
+      for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it; /* (a diamond) */
+      if (seen) goto next;
+      if (set->n == set->cap) {
+        size_t n = set->cap ? 2 * set->cap : 32;
+        const koi__item **p = realloc(set->items, n * sizeof *p);
+        if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+        set->items = p;
+        set->cap = n;
+      }
+      set->items[set->n++] = it;
+    }
+  next:
+    deps = e ? e + 1 : NULL;
+  }
+  return KOI_SUCCESS;
+}
+
+/* Why k can't run on Vulkan, as an error, or KOI_SUCCESS; *flags gets the
+ * koi__flags of k and its items. */
+static koi_result koiv__check(koi_context *c, const koi__kernel *k, unsigned *flags, void *set_) {
+  koi__itemset *set = set_;
+  if (!(k->backends & KOI__BK_VULKAN)) {
+    if (k->glsl && (k->glsl->flags & KOI__BROKEN))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s is not available on Vulkan: %s", koi__what(k), k->name,
+                       k->glsl->body);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Vulkan (see koicc --koi-backends)",
+                     koi__what(k), k->name);
+  }
+  koi__itemset local = {0};
+  if (!set) set = &local;
+  pthread_mutex_lock(&koi__registry_lock);
+  koi_result r = koiv__closure(k, k->glsl->deps, set, 0);
+  pthread_mutex_unlock(&koi__registry_lock);
+  unsigned f = k->glsl->flags;
+  for (size_t i = 0; i < set->n; ++i) f |= set->items[i]->flags;
+  if (set == &local) free(local.items);
+  if (flags) *flags = f;
+  if (r == KOI_SUCCESS) r = koi__check_flags(c, k, f);
+  return r;
+}
+
+void koiv__dump(const koi__kernel *k, const char *src) {
+  const char *dir = getenv("KOI_DUMP_GLSL");
+  if (!dir || !*dir) return;
+  char path[1024];
+  snprintf(path, sizeof path, "%s/%s.comp", dir, k->name);
+  FILE *f = fopen(path, "w");
+  if (!f) return;
+  fputs(src, f);
+  fclose(f);
+}
+
+static pthread_mutex_t koiv__glslang_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* GLSL to SPIR-V; NULL with the error set. */
+static uint32_t *koiv__compile(const koi__kernel *k, const char *src, size_t *nwords) {
+  static int init;
+  pthread_mutex_lock(&koiv__glslang_lock);
+  if (!init) init = glslang_initialize_process();
+  glslang_input_t in = {0};
+  in.language = GLSLANG_SOURCE_GLSL;
+  in.stage = GLSLANG_STAGE_COMPUTE;
+  in.client = GLSLANG_CLIENT_VULKAN;
+  in.client_version = GLSLANG_TARGET_VULKAN_1_3;
+  in.target_language = GLSLANG_TARGET_SPV;
+  in.target_language_version = GLSLANG_TARGET_SPV_1_6;
+  in.code = src;
+  in.default_version = 460;
+  in.default_profile = GLSLANG_NO_PROFILE;
+  in.messages = GLSLANG_MSG_DEFAULT_BIT | GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT;
+  in.resource = glslang_default_resource();
+  uint32_t *out = NULL;
+  glslang_shader_t *sh = glslang_shader_create(&in);
+  glslang_program_t *p = NULL;
+  if (!glslang_shader_preprocess(sh, &in) || !glslang_shader_parse(sh, &in)) {
+    koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: GLSL compile failed (a Koi bug; KOI_DUMP_GLSL=dir saves it):\n%s",
+              k->name, glslang_shader_get_info_log(sh));
+    goto done;
+  }
+  p = glslang_program_create();
+  glslang_program_add_shader(p, sh);
+  if (!glslang_program_link(p, GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT)) {
+    koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: GLSL link failed: %s", k->name, glslang_program_get_info_log(p));
+    goto done;
+  }
+  glslang_program_SPIRV_generate(p, GLSLANG_STAGE_COMPUTE);
+  *nwords = glslang_program_SPIRV_get_size(p);
+  out = malloc(*nwords * 4);
+  if (!out) koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  else glslang_program_SPIRV_get(p, out);
+done:
+  if (p) glslang_program_delete(p);
+  glslang_shader_delete(sh);
+  pthread_mutex_unlock(&koiv__glslang_lock);
+  return out;
+}
+
+static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_result *r) {
+  struct koiv__ctx *v = c->vk;
+  for (koiv__pipe *p = v->pipes; p; p = p->next)
+    if (p->k == k) return p;
+  koi__itemset set = {0};
+  unsigned flags = 0;
+  if ((*r = koiv__check(c, k, &flags, &set)) != KOI_SUCCESS) {
+    free(set.items);
+    return NULL;
+  }
+  if (k->glsl->push_size > v->props.limits.maxPushConstantsSize) {
+    *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: its arguments take %u bytes; the device's push constants "
+                   "hold %u (Vulkan)", k->name, k->glsl->push_size, v->props.limits.maxPushConstantsSize);
+    free(set.items);
+    return NULL;
+  }
+  koi__sbuf b = {0};
+  koi__sb_puts(&b, koiv__prelude_head);
+  if (v->null_page.addr) {
+    char d[128];
+    snprintf(d, sizeof d, "uint64_t koi_addr(uint64_t p) { return p >= 65536ul ? p : p + 0x%llxul; }\n",
+             (unsigned long long)v->null_page.addr);
+    koi__sb_puts(&b, d);
+  } else {
+    koi__sb_puts(&b, "#define koi_addr(p) (p)\n");
+  }
+  koi__sb_puts(&b, koiv__prelude);
+  if (flags & KOI__SUBGROUPS) koi__sb_puts(&b, koiv__subgroup_ext);
+  if (v->i64_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_int64 : enable\n");
+  if (v->f32_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_float : enable\n");
+  for (size_t i = 0; i < set.n; ++i) koi__sb_puts(&b, set.items[i]->wgsl);
+  free(set.items);
+  koi__sb_puts(&b, k->glsl->decls);
+  koi__sb_puts(&b, koiv__print_fns);
+  koi__sb_puts(&b, k->glsl->body);
+  if (b.oom) {
+    free(b.s);
+    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  koiv__dump(k, b.s);
+  size_t nwords = 0;
+  uint32_t *spv = koiv__compile(k, b.s, &nwords);
+  free(b.s);
+  if (!spv) {
+    *r = KOI_ERROR_INVALID_KERNEL;
+    return NULL;
+  }
+  koiv__pipe *p = calloc(1, sizeof *p);
+  VkShaderModule mod = VK_NULL_HANDLE;
+  VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, nwords * 4, spv};
+  VkResult vr = p ? v->f.vkCreateShaderModule(v->dev, &mi, NULL, &mod) : VK_ERROR_OUT_OF_HOST_MEMORY;
+  free(spv);
+  VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, (k->glsl->push_size + 3) & ~3u};
+  VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
+  if (vr == VK_SUCCESS) vr = v->f.vkCreatePipelineLayout(v->dev, &li, NULL, &p->layout);
+  if (vr == VK_SUCCESS) {
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.layout = p->layout;
+    vr = v->f.vkCreateComputePipelines(v->dev, v->cache, 1, &ci, NULL, &p->pipe);
+  }
+  if (mod) v->f.vkDestroyShaderModule(v->dev, mod, NULL);
+  if (vr != VK_SUCCESS) {
+    if (p && p->layout) v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
+    free(p);
+    *r = koiv__error(vr, "creating a compute pipeline");
+    return NULL;
+  }
+  p->k = k;
+  p->flags = flags;
+  p->next = v->pipes;
+  v->pipes = p;
+  return p;
+}
+
+static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
+                               koi_dim3 g) {
+  struct koiv__ctx *v = c->vk;
+  if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
+  if (k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koiv_draw", k->name);
+  const uint32_t *maxg = v->props.limits.maxComputeWorkGroupCount;
+  if (g.x > maxg[0] || g.y > maxg[1] || g.z > maxg[2])
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of (%u, %u, %u) "
+                     "workgroups", k->name, g.x, g.y, g.z, maxg[0], maxg[1], maxg[2]);
+  koi_result r = KOI_SUCCESS;
+  koiv__pipe *p = koiv__pipeline(c, k, &r);
+  if (!p) return r;
+  unsigned char pc[256] = {0};
+  const unsigned char *args = args_in;
+  unsigned np = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    unsigned at = k->glsl->push[i];
+    if (q->kind == KOI__PARAM_BUFFER) {
+      void *ptr = ptrs[np++];
+      size_t off;
+      if (ptr && !koiv__lookup(v, ptr, &off))
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: argument %s (%p) is not a device pointer", k->name,
+                         q->name, ptr);
+      if (q->align > 1 && (uintptr_t)ptr % q->align)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type",
+                         koi__what(k), k->name, q->name, q->align);
+      uint64_t a = (uint64_t)(uintptr_t)ptr;
+      if (at != ~0u) memcpy(pc + at, &a, 8);
+    } else if (q->kind == KOI__PARAM_SCALAR) {
+      if (at != ~0u) memcpy(pc + at, args + q->offset, q->size);
+    } else
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s: parameter %s is not supported on Vulkan yet", k->name,
+                       q->name);
+  }
+  if (p->flags & KOI__PRINT) {
+    if ((r = koiv__print_buffer(c)) != KOI_SUCCESS) return r;
+    memcpy(pc + k->glsl->print_offset, &v->print.addr, 8);
+    c->print_dirty = 1;
+  }
+  if (!g.x || !g.y || !g.z) return KOI_SUCCESS;
+  VkCommandBuffer cb;
+  if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
+  v->f.vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (k->glsl->push_size + 3) & ~3u, pc);
+  v->f.vkCmdDispatch(cb, g.x, g.y, g.z);
+  if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);
+  return r;
+}
+
+/* ---- sync and events */
+
+static koi_result koiv__synchronize(koi_context *c) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koiv__idle(c);
+  koi_result pr = koiv__print_drain(c);
+  if (r == KOI_SUCCESS) r = pr;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* Event state on Vulkan: the submission it waits for, and an asynchronous
+ * device-to-host copy's staging buffer. */
+typedef struct koiv__event {
+  uint64_t value;
+  koiv__buf staging;
+  const unsigned char *src; /* mapped source */
+  void *dst;
+  size_t n;
+} koiv__event;
+
+
+static koi_result koiv__event_record(koi_context *c, koi_event *e) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koiv__submit(c);
+  e->vk_value = c->vk->submitted;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koiv__memcpy_async(koi_context *c, void *dst, const void *src, size_t n, koi_event *e) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t soff, doff;
+  koiv__buf *sa = koiv__lookup(v, src, &soff), *da = koiv__lookup(v, dst, &doff);
+  koi_result r = KOI_SUCCESS;
+  if (sa && !da && n) {
+    koiv__event *x = calloc(1, sizeof *x);
+    VkCommandBuffer cb;
+    if (!x) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else if ((r = koi__check_range_v(sa->size, soff, n, "koi_memcpy_async")) != KOI_SUCCESS) {
+    } else if (sa->map) { /* copied by the host when the work before it is done */
+      x->src = sa->map + soff;
+      r = koiv__submit(c);
+    } else if ((r = koiv__buffer(v, n, v->mt_readback, 0, &x->staging)) == KOI_SUCCESS &&
+               (r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+      VkBufferCopy rg = {soff, 0, n};
+      v->f.vkCmdCopyBuffer(cb, sa->buf, x->staging.buf, 1, &rg);
+      r = koiv__submit(c);
+    }
+    if (r == KOI_SUCCESS) {
+      x->dst = dst;
+      x->n = n;
+      x->value = v->submitted;
+      e->vk = x;
+      e->vk_value = v->submitted;
+    } else if (x) {
+      if (x->staging.buf) {
+        v->f.vkDestroyBuffer(v->dev, x->staging.buf, NULL);
+        v->f.vkFreeMemory(v->dev, x->staging.mem, NULL);
+      }
+      free(x);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+  pthread_mutex_unlock(&c->lock);
+  if ((r = koiv__memcpy(c, dst, src, n)) != KOI_SUCCESS) return r;
+  return koiv__event_record(c, e);
+}
+
+/* Delivers a completed event's results. Caller holds the lock. */
+static koi_result koiv__event_finish(koi_context *c, koi_event *e) {
+  if (e->finished) return e->result;
+  koiv__collect(c->vk);
+  koiv__event *x = e->vk;
+  if (x) {
+    if (x->src) memcpy(x->dst, x->src, x->n);
+    else if (x->staging.buf) {
+      memcpy(x->dst, x->staging.map, x->n);
+      c->vk->f.vkDestroyBuffer(c->vk->dev, x->staging.buf, NULL);
+      c->vk->f.vkFreeMemory(c->vk->dev, x->staging.mem, NULL);
+    }
+    free(x);
+    e->vk = NULL;
+  }
+  e->result = koiv__print_drain(c);
+  e->finished = 1;
+  return e->result;
+}
+
+static koi_result koiv__event_wait(koi_context *c, koi_event *e) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = e->finished ? KOI_SUCCESS : koiv__wait_value(c, e->vk_value);
+  if (r == KOI_SUCCESS) r = koiv__event_finish(c, e);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+static koi_result koiv__event_query(koi_context *c, koi_event *e) {
+  pthread_mutex_lock(&c->lock);
+  koi_result r = KOI_SUCCESS;
+  if (!e->finished && koiv__completed(c->vk) < e->vk_value) r = KOI_NOT_READY;
+  else r = koiv__event_finish(c, e);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* ---- the pipeline cache on disk */
+
+static void koiv__cache_path(struct koiv__ctx *v) {
+  const char *x = getenv("XDG_CACHE_HOME"), *h = getenv("HOME");
+  char dir[400];
+  if (getenv("KOI_NO_PIPELINE_CACHE")) return;
+  if (x && *x) snprintf(dir, sizeof dir, "%s/koi", x);
+  else if (h && *h) snprintf(dir, sizeof dir, "%s/.cache/koi", h);
+  else return;
+  mkdir(dir, 0755);
+  snprintf(v->cache_path, sizeof v->cache_path, "%s/vulkan-%04x-%04x-%08x.bin", dir, v->props.vendorID,
+           v->props.deviceID, v->props.driverVersion);
+}
+
+static void koiv__cache_create(struct koiv__ctx *v) {
+  koiv__cache_path(v);
+  void *data = NULL;
+  size_t n = 0;
+  FILE *f = v->cache_path[0] ? fopen(v->cache_path, "rb") : NULL;
+  if (f) {
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len > 0 && (data = malloc((size_t)len)) && fread(data, 1, (size_t)len, f) == (size_t)len) n = (size_t)len;
+    fclose(f);
+  }
+  VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, NULL, 0, n, data};
+  if (v->f.vkCreatePipelineCache(v->dev, &ci, NULL, &v->cache) != VK_SUCCESS) {
+    ci.initialDataSize = 0; /* a stale or foreign file */
+    ci.pInitialData = NULL;
+    n = 0;
+    if (v->f.vkCreatePipelineCache(v->dev, &ci, NULL, &v->cache) != VK_SUCCESS) v->cache = VK_NULL_HANDLE;
+  }
+  v->cache_loaded = n;
+  free(data);
+}
+
+static void koiv__cache_save(struct koiv__ctx *v) {
+  if (!v->cache || !v->cache_path[0]) return;
+  size_t n = 0;
+  if (v->f.vkGetPipelineCacheData(v->dev, v->cache, &n, NULL) != VK_SUCCESS || !n || n == v->cache_loaded) return;
+  void *data = malloc(n);
+  if (data && v->f.vkGetPipelineCacheData(v->dev, v->cache, &n, data) == VK_SUCCESS) {
+    char tmp[600];
+    snprintf(tmp, sizeof tmp, "%s.%d.%lx", v->cache_path, (int)getpid(), (unsigned long)(uintptr_t)v);
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+      int ok = fwrite(data, 1, n, f) == n;
+      if (fclose(f) == 0 && ok) rename(tmp, v->cache_path);
+      else remove(tmp);
+    }
+  }
+  free(data);
+}
+
+/* ---- contexts */
+
+static void koiv__destroy(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  if (!v) return;
+  if (v->dev) {
+    if (koiv__idle(c) != KOI_SUCCESS) v->f.vkDeviceWaitIdle(v->dev); /* (lost: nothing is running) */
+    koiv__collect(v);
+    for (koiv__pipe *p = v->pipes, *n; p; p = n) {
+      n = p->next;
+      v->f.vkDestroyPipeline(v->dev, p->pipe, NULL);
+      v->f.vkDestroyPipelineLayout(v->dev, p->layout, NULL);
+      free(p);
+    }
+    for (size_t i = 0; i < v->nallocs; ++i) {
+      v->f.vkDestroyBuffer(v->dev, v->allocs[i].buf, NULL);
+      v->f.vkFreeMemory(v->dev, v->allocs[i].mem, NULL);
+      if (v->allocs[i].reserved) munmap((void *)(uintptr_t)v->allocs[i].addr, v->allocs[i].reserved);
+    }
+    koiv__free_print(v);
+    if (v->null_page.buf) {
+      v->f.vkDestroyBuffer(v->dev, v->null_page.buf, NULL);
+      v->f.vkFreeMemory(v->dev, v->null_page.mem, NULL);
+    }
+    koiv__cache_save(v);
+    if (v->cache) v->f.vkDestroyPipelineCache(v->dev, v->cache, NULL);
+    if (v->sem) v->f.vkDestroySemaphore(v->dev, v->sem, NULL);
+    if (v->pool) v->f.vkDestroyCommandPool(v->dev, v->pool, NULL);
+    if (v->owns) v->f.vkDestroyDevice(v->dev, NULL);
+  }
+  if (v->owns && v->inst) v->f.vkDestroyInstance(v->inst, NULL);
+  free(v->allocs);
+  free(v->garbage);
+  free(v->inflight);
+  free(v);
+  c->vk = NULL;
+}
+
+static void koiv__load_fns(struct koiv__ctx *v) {
+#define KOIV__LOAD(n) v->f.n = (PFN_##n)koiv__gipa(v->inst, #n);
+  KOIV__FNS(KOIV__LOAD)
+#undef KOIV__LOAD
+}
+
+/* Finishes a context for v's device: memory types, features, the command
+ * pool, the semaphore and the pipeline cache. */
+static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context **out) {
+  v->f.vkGetPhysicalDeviceProperties(v->pd, &v->props);
+  v->f.vkGetPhysicalDeviceMemoryProperties(v->pd, &v->mp);
+  v->f.vkGetDeviceQueue(v->dev, v->qf, 0, &v->queue);
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &af};
+  VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
+  VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
+  v->f.vkGetPhysicalDeviceFeatures2(v->pd, &f2);
+  VkPhysicalDeviceSubgroupProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+  VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
+  v->f.vkGetPhysicalDeviceProperties2(v->pd, &p2);
+  c->f16 = f12.shaderFloat16 && f11.storageBuffer16BitAccess && !getenv("KOI_NO_F16");
+  c->subgroups = (sp.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                 (sp.supportedOperations & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+                                            VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) ==
+                     (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+                      VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
+                 !getenv("KOI_NO_SUBGROUPS");
+  v->f64 = f2.features.shaderFloat64;
+  v->i64_atomics = f12.shaderBufferInt64Atomics;
+  v->f32_atomics = af.shaderBufferFloat32AtomicAdd;
+  /* Memory: device-local for allocations; mapped when the largest
+   * device-local heap is also host-visible (unified memory). */
+  int best = -1;
+  for (uint32_t i = 0; i < v->mp.memoryHeapCount; ++i)
+    if ((v->mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+        (best < 0 || v->mp.memoryHeaps[i].size > v->mp.memoryHeaps[best].size))
+      best = (int)i;
+  int dev = -1, mapped = -1;
+  for (uint32_t i = 0; i < v->mp.memoryTypeCount; ++i) {
+    VkMemoryPropertyFlags fl = v->mp.memoryTypes[i].propertyFlags;
+    if ((int)v->mp.memoryTypes[i].heapIndex != best || !(fl & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) continue;
+    if (dev < 0) dev = (int)i;
+    if (mapped < 0 && (fl & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && (fl & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+      mapped = (int)i;
+  }
+  const char *mem = getenv("KOI_MEMORY");
+  if (mapped >= 0 && !(mem && !strcmp(mem, "copy"))) dev = mapped, v->mapped = 1;
+  int up = koiv__memtype(v, ~0u, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+  int rb = koiv__memtype(v, ~0u, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                     VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+  if (rb < 0) rb = up;
+  if (dev < 0 || up < 0) return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: the device has no usable memory types");
+  v->mt_device = (uint32_t)dev;
+  v->mt_upload = (uint32_t)up;
+  v->mt_readback = (uint32_t)rb;
+  c->memory = v->mapped ? KOI__MEM_MAP : KOI__MEM_COPY;
+  VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
+                                VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, v->qf};
+  KOIV__CHECK(v->f.vkCreateCommandPool(v->dev, &pi, NULL, &v->pool), "vkCreateCommandPool");
+  VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0};
+  VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &st, 0};
+  KOIV__CHECK(v->f.vkCreateSemaphore(v->dev, &si, NULL, &v->sem), "vkCreateSemaphore");
+  koiv__cache_create(v);
+  if (v->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && v->props.vendorID == 0x10005 /* Mesa */) {
+    koi_result r = koiv__buffer(v, KOIV__NULL_PAGE, v->mt_device, 1, &v->null_page);
+    if (r != KOI_SUCCESS) return r;
+    if (v->null_page.map) memset(v->null_page.map, 0, KOIV__NULL_PAGE);
+  }
+  if (getenv("KOI_DEBUG"))
+    fprintf(stderr, "koi: adapter: %s (Vulkan %u.%u, %s memory)\n", v->props.deviceName,
+            VK_API_VERSION_MAJOR(v->props.apiVersion), VK_API_VERSION_MINOR(v->props.apiVersion),
+            v->mapped ? "mapped" : "staged");
+  koi__submit_limit_from_env(c);
+  *out = c;
+  koi__tls_ctx = c;
+  return KOI_SUCCESS;
+}
+
+static koi_context *koiv__new_context(void) {
+  koi_context *c = calloc(1, sizeof *c);
+  struct koiv__ctx *v = c ? calloc(1, sizeof *v) : NULL;
+  if (!v) {
+    free(c);
+    return NULL;
+  }
+  c->vk = v;
+  pthread_mutex_init(&c->lock, NULL);
+  return c;
+}
+
+static void koiv__free_context(koi_context *c) {
+  koiv__destroy(c);
+  pthread_mutex_destroy(&c->lock);
+  free(c);
+}
+
+/* The devices koiv_init made, one per adapter choice, shared by its contexts
+ * and kept until the process exits: destroying a device while another thread
+ * exits deadlocks NVIDIA's driver (620), and a device is costly to make. */
+static struct koiv__shared {
+  int key;
+  VkInstance inst;
+  VkPhysicalDevice pd;
+  VkDevice dev;
+  uint32_t qf;
+} koiv__shared[8];
+static int koiv__nshared;
+static pthread_mutex_t koiv__shared_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static koi_result koiv__init_locked(koi_context **out);
+
+koi_result koiv_init(koi_context **out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_init: out is NULL");
+  *out = NULL;
+  koi_result r = koiv__load();
+  if (r != KOI_SUCCESS) return r;
+  pthread_mutex_lock(&koiv__shared_lock);
+  r = koiv__init_locked(out);
+  pthread_mutex_unlock(&koiv__shared_lock);
+  return r;
+}
+
+static koi_result koiv__init_locked(koi_context **out) {
+  koi_result r;
+  /* KOI_ADAPTER: high-performance (discrete first), low-power (integrated
+   * first) or cpu (lavapipe). */
+  const char *sel = getenv("KOI_ADAPTER");
+  int want_cpu = sel && !strcasecmp(sel, "cpu"), low = sel && !strcasecmp(sel, "low-power");
+  if (sel && *sel && !want_cpu && !low && strcasecmp(sel, "high-performance"))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_ADAPTER=%s: expected high-performance, low-power, cpu or host", sel);
+  int key = want_cpu | low << 1 | (getenv("KOI_VULKAN_VALIDATION") != NULL) << 2;
+  for (int i = 0; i < koiv__nshared; ++i)
+    if (koiv__shared[i].key == key) {
+      koi_context *c = koiv__new_context();
+      if (!c) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      struct koiv__ctx *v = c->vk;
+      v->inst = koiv__shared[i].inst;
+      v->pd = koiv__shared[i].pd;
+      v->dev = koiv__shared[i].dev;
+      v->qf = koiv__shared[i].qf;
+      koiv__load_fns(v);
+      if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
+      return r;
+    }
+  PFN_vkCreateInstance create = (PFN_vkCreateInstance)koiv__gipa(NULL, "vkCreateInstance");
+  PFN_vkEnumerateInstanceVersion version =
+      (PFN_vkEnumerateInstanceVersion)koiv__gipa(NULL, "vkEnumerateInstanceVersion");
+  uint32_t ver = 0;
+  if (!create || !version || version(&ver) != VK_SUCCESS || ver < VK_API_VERSION_1_3)
+    return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: Vulkan 1.3 is not available");
+  koi_context *c = koiv__new_context();
+  if (!c) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  struct koiv__ctx *v = c->vk;
+  v->owns = 1;
+  VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "koi", 1, "koi", 1, VK_API_VERSION_1_3};
+  VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app};
+  const char *layer = "VK_LAYER_KHRONOS_validation";
+  if (getenv("KOI_VULKAN_VALIDATION")) {
+    ii.enabledLayerCount = 1;
+    ii.ppEnabledLayerNames = &layer;
+  }
+  VkResult vr = create(&ii, NULL, &v->inst);
+  if (vr != VK_SUCCESS) {
+    koiv__free_context(c);
+    return koiv__error(vr, "vkCreateInstance");
+  }
+  koiv__load_fns(v);
+  uint32_t n = 0;
+  v->f.vkEnumeratePhysicalDevices(v->inst, &n, NULL);
+  VkPhysicalDevice pds[16];
+  if (n > 16) n = 16;
+  v->f.vkEnumeratePhysicalDevices(v->inst, &n, pds);
+  int best = -1, best_score = -1;
+  for (uint32_t i = 0; i < n; ++i) {
+    VkPhysicalDeviceProperties p;
+    v->f.vkGetPhysicalDeviceProperties(pds[i], &p);
+    if (p.apiVersion < VK_API_VERSION_1_3) continue;
+    int s = 0;
+    switch (p.deviceType) {
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: s = want_cpu ? 1 : low ? 3 : 4; break;
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: s = want_cpu ? 1 : low ? 4 : 3; break;
+    case VK_PHYSICAL_DEVICE_TYPE_CPU: s = want_cpu ? 5 : 0; break;
+    default: s = 1; break;
+    }
+    if (s > best_score) best = (int)i, best_score = s;
+  }
+  if (best < 0 || (want_cpu && best_score != 5)) {
+    koiv__free_context(c);
+    return koi__fail(KOI_ERROR_NO_DEVICE, want_cpu ? "Vulkan: no CPU device (lavapipe)" : "Vulkan: no Vulkan 1.3 device");
+  }
+  v->pd = pds[best];
+  uint32_t nq = 0;
+  v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, NULL);
+  VkQueueFamilyProperties qp[32];
+  if (nq > 32) nq = 32;
+  v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, qp);
+  v->qf = ~0u;
+  for (uint32_t i = 0; i < nq && v->qf == ~0u; ++i)
+    if (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) v->qf = i;
+  /* Features: what the device has of what Koi uses. */
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT haf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceVulkan13Features h13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &haf};
+  VkPhysicalDeviceVulkan12Features h12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &h13};
+  VkPhysicalDeviceVulkan11Features h11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &h12};
+  VkPhysicalDeviceFeatures2 h2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &h11};
+  v->f.vkGetPhysicalDeviceFeatures2(v->pd, &h2);
+  if (v->qf == ~0u || !h12.bufferDeviceAddress || !h12.timelineSemaphore || !h2.features.shaderInt64 ||
+      !h12.storageBuffer8BitAccess || !h11.storageBuffer16BitAccess || !h12.shaderInt8 || !h2.features.shaderInt16 ||
+      !h12.scalarBlockLayout || !h13.shaderZeroInitializeWorkgroupMemory) {
+    koiv__free_context(c);
+    return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: the device lacks features Koi needs (buffer device addresses, "
+                     "timeline semaphores, 8-, 16- and 64-bit integers)");
+  }
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT eaf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  eaf.shaderBufferFloat32AtomicAdd = haf.shaderBufferFloat32AtomicAdd;
+  eaf.shaderBufferFloat32Atomics = haf.shaderBufferFloat32Atomics;
+  VkPhysicalDeviceVulkan13Features e13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, NULL};
+  e13.synchronization2 = h13.synchronization2;
+  e13.dynamicRendering = h13.dynamicRendering;
+  e13.maintenance4 = h13.maintenance4;
+  e13.shaderZeroInitializeWorkgroupMemory = 1;
+  VkPhysicalDeviceVulkan12Features e12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &e13};
+  e12.bufferDeviceAddress = 1;
+  e12.timelineSemaphore = 1;
+  e12.storageBuffer8BitAccess = 1;
+  e12.uniformAndStorageBuffer8BitAccess = h12.uniformAndStorageBuffer8BitAccess;
+  e12.storagePushConstant8 = h12.storagePushConstant8;
+  e12.shaderInt8 = 1;
+  e12.shaderFloat16 = h12.shaderFloat16;
+  e12.shaderBufferInt64Atomics = h12.shaderBufferInt64Atomics;
+  e12.shaderSharedInt64Atomics = h12.shaderSharedInt64Atomics;
+  e12.scalarBlockLayout = 1;
+  e12.vulkanMemoryModel = h12.vulkanMemoryModel;
+  e12.vulkanMemoryModelDeviceScope = h12.vulkanMemoryModelDeviceScope;
+  e12.hostQueryReset = h12.hostQueryReset;
+  VkPhysicalDeviceVulkan11Features e11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &e12};
+  e11.storageBuffer16BitAccess = 1;
+  e11.uniformAndStorageBuffer16BitAccess = h11.uniformAndStorageBuffer16BitAccess;
+  e11.storagePushConstant16 = h11.storagePushConstant16;
+  if (haf.shaderBufferFloat32AtomicAdd) e12.pNext = &eaf, eaf.pNext = NULL, e13.pNext = &eaf;
+  VkPhysicalDeviceFeatures2 e2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &e11};
+  e2.features.shaderInt64 = 1;
+  e2.features.shaderInt16 = 1;
+  e2.features.shaderFloat64 = h2.features.shaderFloat64;
+  float prio = 1.0f;
+  VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qf, 1, &prio};
+  const char *ext = "VK_EXT_shader_atomic_float";
+  VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
+  if (haf.shaderBufferFloat32AtomicAdd) {
+    di.enabledExtensionCount = 1;
+    di.ppEnabledExtensionNames = &ext;
+  }
+  vr = v->f.vkCreateDevice(v->pd, &di, NULL, &v->dev);
+  if (vr != VK_SUCCESS) {
+    koiv__free_context(c);
+    return koiv__error(vr, "vkCreateDevice");
+  }
+  if (koiv__nshared < (int)(sizeof koiv__shared / sizeof *koiv__shared)) {
+    koiv__shared[koiv__nshared++] = (struct koiv__shared){key, v->inst, v->pd, v->dev, v->qf};
+    v->owns = 0;
+  }
+  if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
+  return r;
+}
+
+koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+                               uint32_t queue_family, koi_context **out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_create: out is NULL");
+  *out = NULL;
+  if (!instance || !physical_device || !device)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_create: instance, physical_device and device are needed");
+  koi_result r = koiv__load();
+  if (r != KOI_SUCCESS) return r;
+  koi_context *c = koiv__new_context();
+  if (!c) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  struct koiv__ctx *v = c->vk;
+  v->inst = instance;
+  v->pd = physical_device;
+  v->dev = device;
+  v->qf = queue_family;
+  koiv__load_fns(v);
+  if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
+  return r;
+}
+
+koi_result koiv_get_buffer(const void *ptr, VkBuffer *buffer, VkDeviceSize *offset) {
+  koi_result r = KOI_SUCCESS;
+  if (!buffer || !offset) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_get_buffer: buffer and offset must not be NULL");
+  *buffer = VK_NULL_HANDLE;
+  *offset = 0;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_get_buffer: the current context is not a Vulkan context");
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koiv__buf *a = koiv__lookup(c->vk, ptr, &off);
+  if (a) {
+    *buffer = a->buf;
+    *offset = off;
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_get_buffer: %p is not a device pointer", ptr);
+  return KOI_SUCCESS;
+}
+
+VkDevice koiv_context_get_device(koi_context *c) { return c && c->vk ? c->vk->dev : VK_NULL_HANDLE; }
+
+static koi_result koiv__set_print_size(koi_context *c, size_t bytes) {
+  pthread_mutex_lock(&c->lock);
+  if (c->vk->print.buf) {
+    koiv__print_drain(c); /* an assert stays sticky; the size still changes */
+    koiv__idle(c);
+    koiv__free_print(c->vk);
+  }
+  c->print_size = (bytes + 3) & ~(size_t)3;
+  pthread_mutex_unlock(&c->lock);
+  return KOI_SUCCESS;
+}
+
+/* Caller holds the lock. */
+static int koiv__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size) {
+  koiv__buf *a = koiv__lookup(c->vk, p, off);
+  if (a) *size = a->size;
+  return a != NULL;
+}
+
+static koi_result koiv__arena_reset(koi_context *c, const void *state) {
+  struct koiv__ctx *v = c->vk;
+  pthread_mutex_lock(&c->lock);
+  size_t off;
+  koiv__buf *s = koiv__lookup(v, state, &off);
+  koi_result r = KOI_SUCCESS;
+  VkCommandBuffer cb;
+  if (!s) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_reset: the allocator's state was freed");
+  else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    VkBufferCopy rg = {off + 8, off, 4}; /* the start word over the next-free word */
+    v->f.vkCmdCopyBuffer(cb, s->buf, s->buf, 1, &rg);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+#endif /* KOI_VULKAN */
 
 #endif /* KOI_IMPLEMENTED */
 

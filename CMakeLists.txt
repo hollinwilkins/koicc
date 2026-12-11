@@ -48,6 +48,22 @@ else()
   set(KOI_DAWN_SYSLIBS -lpthread -ldl -lrt -lm)
 endif()
 
+# Vulkan (Linux): the headers, and glslang, which programs link to compile
+# GLSL at run time. The Vulkan loader itself is loaded at run time.
+if(NOT APPLE)
+  set(KOI_VULKAN_HEADERS_DIR "${KOI_DEPS_DIR}/vulkan-headers-1.4.341" CACHE PATH "Vulkan headers")
+  set(KOI_GLSLANG_DIR "${KOI_DEPS_DIR}/glslang-16.7.0" CACHE PATH "glslang release")
+  if(NOT EXISTS "${KOI_VULKAN_HEADERS_DIR}/include/vulkan/vulkan_core.h" OR
+     NOT EXISTS "${KOI_GLSLANG_DIR}/lib/libglslang.a")
+    message(FATAL_ERROR "Vulkan headers or glslang missing: run tools/fetch-deps.sh vulkan")
+  endif()
+  # SPIRV-Tools, which glslang's optimizer uses, comes from Dawn's library
+  # (which has it too; linking both gives duplicate symbols), so glslang goes
+  # before Dawn on the link line.
+  set(KOI_GLSLANG_LIBS "${KOI_GLSLANG_DIR}/lib/libglslang.a"
+      "${KOI_GLSLANG_DIR}/lib/libglslang-default-resource-limits.a")
+endif()
+
 # koi.h is the whole C side: API, definitions and (with KOI_IMPLEMENTATION)
 # the runtime, which koicc compiles itself. The build tree's include/ holds
 # a copy, mirroring the install layout koicc expects.

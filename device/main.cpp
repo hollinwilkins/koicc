@@ -1,6 +1,6 @@
 // main.cpp - koi-device as a standalone program (release form).
 //
-//   koi-device [-koi-out=foo.stub.c] [clang driver flags] foo.c
+//   koi-device [-koi-out=foo.stub.c] [-koi-backends=webgpu,vulkan?,cpu] [clang driver flags] foo.c
 //
 // Takes ordinary clang driver flags, always adds -fsyntax-only,
 // -D__KOI_DEVICE__ and native half-precision arithmetic, and runs the Koi device pass in-process. Without
@@ -23,11 +23,12 @@ using namespace clang;
 namespace {
 class Action : public ASTFrontendAction {
   std::string Out;
+  std::vector<std::string> Backends;
 
 public:
-  explicit Action(std::string Out) : Out(std::move(Out)) {}
+  Action(std::string Out, std::vector<std::string> B) : Out(std::move(Out)), Backends(std::move(B)) {}
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override {
-    return koi::createConsumer(CI, Out);
+    return koi::createConsumer(CI, Out, Backends);
   }
 };
 } // namespace
@@ -35,12 +36,19 @@ public:
 int main(int argc, char **argv) {
   llvm::InitLLVM X(argc, argv);
   std::string Out;
+  std::vector<std::string> Backends = {"webgpu"};
   bool HaveResourceDir = false;
   std::vector<const char *> Args = {"clang"};
   for (int i = 1; i < argc; ++i) {
     StringRef A = argv[i];
     if (A.starts_with("-resource-dir")) HaveResourceDir = true;
     if (A.consume_front("-koi-out=")) Out = A.str();
+    else if (A.consume_front("-koi-backends=")) {
+      Backends.clear();
+      SmallVector<StringRef, 4> Parts;
+      A.split(Parts, ',', -1, false);
+      for (auto P : Parts) Backends.push_back(P.str());
+    }
     else if (A == "--version") {
       llvm::outs() << "koi-device (Koi) using Clang " << CLANG_VERSION_STRING << "\n";
       return 0;
@@ -77,7 +85,7 @@ int main(int argc, char **argv) {
   CompilerInstance CI(std::move(Inv));
   CI.createDiagnostics(*llvm::vfs::getRealFileSystem());
   if (!CI.hasDiagnostics()) return 1;
-  Action A(Out);
+  Action A(Out, Backends);
   bool Ok = CI.ExecuteAction(A);
   // Like cc1: with -verify, the client counts only verification failures.
   return Ok ? 0 : 1;
