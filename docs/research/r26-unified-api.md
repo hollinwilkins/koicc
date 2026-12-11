@@ -15,7 +15,6 @@
 - [Specializing device code](#specializing-device-code)
 - [Differences the unified API must absorb](#differences-the-unified-api-must-absorb)
 - [Decisions](#decisions)
-- [Open questions](#open-questions)
 
 ## What is backend-specific today
 
@@ -38,9 +37,9 @@ So the backend-specific milestones mostly duplicate the graphics and texture sur
 | WebGPU | `koiw_` |
 | Vulkan | `koiv_` |
 | Metal | `koim_` |
-| OpenGL ES 2.0 | `koiges20_` (spelling to confirm) |
+| OpenGL ES 2.0 | `koigles20_` |
 
-Today's WebGPU-specific names (`koi_context_create(WGPUDevice)`, `koi_get_buffer`, `koi_draw_config`, `koi_texture`, and so on) are renamed to `koiw_*`. The backend-neutral API keeps `koi_*`, and the unified API will use `koi_*` too. Which milestone does the rename is open (R26-Q4).
+Today's WebGPU-specific names (`koi_context_create(WGPUDevice)`, `koi_get_buffer`, `koi_draw_config`, `koi_texture`, and so on) are renamed to `koiw_*`. The backend-neutral API keeps `koi_*`, and the unified API will use `koi_*` too. The rename happens in M22 (R26-Q4).
 
 ## Shape of a unified API
 
@@ -92,12 +91,7 @@ Answered by the user on 2026-12-10.
 
 | ID | Question | Decision |
 |---|---|---|
-| R26-Q1 | Naming of backend-specific API | `koiw_`, `koiv_`, `koim_`, `koiges20_` per backend; today's WebGPU-specific names become `koiw_*` (User) |
+| R26-Q1 | Naming of backend-specific API | `koiw_`, `koiv_`, `koim_`, `koigles20_` per backend; today's WebGPU-specific names become `koiw_*` (User) |
 | R26-Q2 | Specializing device code | Per-backend preprocessor macros, for the backends selected at compile time (User) |
 | R26-Q3 | Unified API vocabulary | Koi's own descriptors, not `webgpu.h` types (User) |
-
-## Open questions
-
-| ID | Question | Suggested answer |
-|---|---|---|
-| R26-Q4 | Which milestone renames today's WebGPU-specific API to `koiw_*`? | M22, before any other backend adds its own prefix |
+| R26-Q4 | When today's WebGPU-specific API is renamed to `koiw_*` | M22, before any other backend adds its own prefix (Claude → User) |
