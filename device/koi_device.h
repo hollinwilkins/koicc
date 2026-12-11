@@ -31,15 +31,19 @@ namespace koi {
 extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[], NIntrinsic[], NVertex[],
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
-    NStorageTextureType[], NSamplerType[], NBackend[];
+    NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
+    NTessLayout[];
 
-enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment };
+enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval };
 Kind kindOf(const clang::FunctionDecl *FD);
 bool hasAnnotation(const clang::Decl *D, llvm::StringRef Prefix, std::string *Out = nullptr);
 // On D itself (not its redeclarations); *Out is the value after "name:".
 bool hasOwnAnnotation(const clang::Decl *D, llvm::StringRef Prefix, std::string *Out = nullptr);
 inline bool onDevice(Kind K) { return K != KHost; }
-inline bool isEntry(Kind K) { return K == KCompute || K == KVertex || K == KFragment; }
+inline bool isShader(Kind K) {
+  return K == KVertex || K == KFragment || K == KGeometry || K == KTessControl || K == KTessEval;
+}
+inline bool isEntry(Kind K) { return K == KCompute || isShader(K); }
 inline bool onHost(Kind K) { return K == KHost || K == KHostDevice; }
 
 // Must match enum koi__flags in koi.h (internal section).
@@ -52,7 +56,9 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
                   PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256 };
-enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2 };
+// (Must match koi__stage in koi.h.) Tessellation and geometry are Vulkan's.
+enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2, StageTessControl = 3, StageTessEval = 4,
+                  StageGeometry = 5 };
 
 struct AttrInfo {
   std::string Format;

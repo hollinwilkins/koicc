@@ -980,3 +980,34 @@ The second M23 graphics pull request: shaders, textures, samplers and `koiv_draw
 - `device/glsl.cpp` (argument blocks, memory-order fences, `nonprivate` blocks), `device/stub.cpp`, `koi.h` (`koi__kcode.args_block`, the argument-block allocator, stencil, blend constants, indirect draws, the memory-model prelude and check).
 - Tests: `test_backends_big_args` (a 192-byte struct and ten pointers, on every backend), `test_vkgraphics_big_args` (both shaders past their push constants, with printf), `test_vkgraphics_stencil_blend_constant`, `test_vkgraphics_indirect`, `test_backendapis_memory_orders` (message passing, seq_cst read-modify-writes, a fence). Passing on the RTX 2080 and lavapipe.
 - **Still not built:** feature set 2 (mesh, task, geometry and tessellation shaders, cooperative matrices).
+
+## M23–M26: working without check-ins
+
+On 2026-12-11 the user approved feature set 2's design and answered the open questions for M24–M26, so that the milestones can be worked through without stopping (the [plan](plan.md#m23-vulkan-backend) records each answer where it applies).
+
+### Decisions
+
+- **Claude decides details the plan leaves open** (User), records them here as (Claude), and stops only for destructive or external actions or to change a user decision. A feature a test device can't run is recorded, reported unsupported there, and listed at the end (User). Investigations don't block a milestone (User).
+- **Defaults are the fast configuration** (User): "make sure any defaults don't default to unperformant configurations, they should be opt-in".
+- **No Mac CI runner until a Mac mini** (User): Metal work is tested by hand on the MacBook, which replaces the planned `metal`-labeled runner. The ANGLE check of M25 happens in the final Mac cleanup, with the full Mac suites and I22.2 (Claude → User).
+- **OpenGL ES 2.0 under the generic API** (User): kernels fall back to the CPU, so a GLES 2.0 context is the CPU for compute and OpenGL ES 2.0 for graphics.
+- The rest (feature set 2's shape, Metal's feature set 2 and Metal 4, ANGLE from Chrome for Testing, the Linux window example, backend order, generic feature set, breaking renames, native handle conversions) were Claude's suggestions, accepted by the user.
+
+## M23: Tessellation and geometry shaders
+
+The first of feature set 2's three pull requests ([plan](plan.md#m23-vulkan-backend)).
+
+### Decisions
+
+- **Draw macros instead of config slots** (Claude, refining the accepted design of `.geometry`, `.tess_control` and `.tess_eval` slots in `koiv_draw_config`): the draw macro calls the fragment shader's stub with a value of its input type, which C can only name from a call's result or from the program. A tessellation evaluation shader returns its vertex, so `koiv_draw_tess(vs, tcs, tes, fs, ...)` takes the type from it; a geometry shader emits, so `koiv_draw_geometry(vs, gs, gout, fs, ...)` and `koiv_draw_tess_geometry` take the emitted type as an argument. `.patch_control_points` is in the config as planned, defaulting to the control shader's input size.
+- **Tessellation levels through `koiv_set_tess_levels(outer, inner)`** (Claude), instead of a `__patch__` output struct: the levels are the per-patch outputs every tessellation pipeline needs. Per-patch varyings of the program's own are left for later.
+- **Inputs are arrays** (Claude): the first parameter, such as `const vout in[3]`, gives the input primitive (geometry: 1, 2, 3, 4 or 6 vertices) or the patch size (tessellation control), checked by the device pass.
+- **Arguments in a storage buffer** (Claude): the 256 bytes of push constants are the vertex and fragment shaders', so the middle stages read theirs from a pushed storage-buffer descriptor (bindings 120–122) in the argument chunk. Their textures and samplers start at bindings 32, 48 and 64.
+- **`KOIV_TOPOLOGY_POINT_LIST`** (Claude): a zero topology means a triangle list, so point lists, which geometry shaders over points need, have their own name.
+- The device's `tessellationShader` and `geometryShader` features are enabled where present; drawing without them is `KOI_ERROR_UNSUPPORTED`.
+
+### Built
+
+- `__koiv_tess_control__`, `__koiv_tess_eval__` and `__koiv_geometry__`; `koiv_geometry_output`, `koiv_tess_layout`, `koiv_emit_vertex`, `koiv_end_primitive`, `koiv_set_tess_levels`, `koiv_invocation_id`, `koiv_primitive_id` and `koiv_tess_coord`; `koiv_draw_tess`, `koiv_draw_geometry` and `koiv_draw_tess_geometry`.
+- Tests: `test_vkgraphics_geometry` (points to squares, with a pointer and a value argument and `koiv_primitive_id`) and `test_vkgraphics_tessellation` (a subdivided patch, a culled one, and tessellation with a geometry shader), on the RTX 2080 and lavapipe; compile errors in `tests/errors/backendapis_vulkan.c`.
+

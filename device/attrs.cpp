@@ -25,7 +25,9 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NVertexFormat[] = "koi_vertex_format", NArena[] = "koi_arena",
            NWgslFile[] = "koiw_wgsl_file", NBinding[] = "koiw_binding", NTextureType[] = "koi_texture_type",
            NStorageTextureType[] = "koi_storage_texture_type", NSamplerType[] = "koi_sampler_type",
-           NBackend[] = "koi_backend";
+           NBackend[] = "koi_backend", NGeometry[] = "koi_geometry", NTessControl[] = "koi_tess_control",
+           NTessEval[] = "koi_tess_eval", NGeometryOutput[] = "koiv_geometry_output",
+           NTessLayout[] = "koiv_tess_layout";
 
 unsigned backendBit(llvm::StringRef Name) {
   return Name == "webgpu" ? BkWebgpu : Name == "vulkan" ? BkVulkan : Name == "metal" ? BkMetal
@@ -89,6 +91,9 @@ Kind kindOf(const FunctionDecl *FD) {
   if (hasAnnotation(FD, NCompute)) return KCompute;
   if (hasAnnotation(FD, NVertex)) return KVertex;
   if (hasAnnotation(FD, NFragment)) return KFragment;
+  if (hasAnnotation(FD, NGeometry)) return KGeometry;
+  if (hasAnnotation(FD, NTessControl)) return KTessControl;
+  if (hasAnnotation(FD, NTessEval)) return KTessEval;
   bool D = hasAnnotation(FD, NDevice), H = hasAnnotation(FD, NHost);
   if (D && H) return KHostDevice;
   if (D) return KDevice;
@@ -201,5 +206,13 @@ ParsedAttrInfoRegistry::Add<KoiAttr<NStorageTextureType, TParam, AString>> A24(N
 ParsedAttrInfoRegistry::Add<KoiAttr<NSamplerType, TParam, AString>> A25(NSamplerType, "");
 // koi_backend("vulkan"): __koiv_compute__ and the other namespaced keywords.
 ParsedAttrInfoRegistry::Add<KoiAttr<NBackend, TFn, AString>> A26(NBackend, "");
+// Vulkan's geometry and tessellation shaders (__koiv_geometry__, ...), and
+// their layouts: koiv_geometry_output(triangle_strip, 4) and
+// koiv_tess_layout(triangles, equal_spacing, ccw), as "a,b" strings.
+ParsedAttrInfoRegistry::Add<KoiAttr<NGeometry, TFn>> A27(NGeometry, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NTessControl, TFn>> A28(NTessControl, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NTessEval, TFn>> A29(NTessEval, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NGeometryOutput, TFn, AString>> A30(NGeometryOutput, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NTessLayout, TFn, AString>> A31(NTessLayout, "");
 } // namespace
 } // namespace koi
