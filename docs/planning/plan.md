@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M24 are planned and built. M25 is being built (the GLES 2.0 emitter and runtime are in), M26 in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M25 are planned and built (M25's ANGLE check on the Mac waits for the final Mac cleanup). M26 is in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 

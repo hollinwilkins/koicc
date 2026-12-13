@@ -573,7 +573,8 @@ void test_glesgraphics_stencil(void) {
 void test_glesgraphics_targets(void) {
 #ifdef KOI_GLES20
   GG_ONLY();
-  if (!koigles20_has_extension("GL_EXT_draw_buffers")) TEST_IGNORE_MESSAGE("needs EXT_draw_buffers");
+  if (!koigles20_has_extension("GL_EXT_draw_buffers") && !koigles20_has_extension("GL_WEBGL_draw_buffers"))
+    TEST_IGNORE_MESSAGE("needs EXT_draw_buffers");
   koigles20_texture a = gtarget(), b = gtarget();
   unsigned char img[W * H * 4];
   OK(koigles20_draw(ggvs_full, ggfs_mrt,

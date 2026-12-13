@@ -54,10 +54,11 @@
 #if defined(__APPLE__) && !defined(KOI_NO_METAL)
 #  define KOI_METAL 1
 #endif
-/* The OpenGL ES 2.0 backend (Linux and macOS). EGL and OpenGL ES 2.0 are
- * loaded when a context is made (libEGL and libGLESv2; ANGLE's on macOS),
- * so programs need neither at build time. */
-#if (defined(__linux__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_GLES20)
+/* The OpenGL ES 2.0 backend (Linux, macOS and the web). EGL and OpenGL ES
+ * 2.0 are loaded when a context is made (libEGL and libGLESv2; ANGLE's on
+ * macOS), so programs need neither at build time; on the web it is WebGL 1,
+ * through Emscripten. */
+#if (defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)) && !defined(KOI_NO_GLES20)
 #  define KOI_GLES20 1
 #endif
 
@@ -2911,8 +2912,10 @@ koi_result koim_get_buffer(koi_dptr(const void) ptr, void **buffer, uint64_t *of
  * CPU and whose device memory is host memory, that draws with OpenGL ES
  * 2.0 (koigles20_draw). koigles20_init wraps the EGL context current on
  * this thread, which the program made (with its window surface), or, with
- * none current, creates its own headless one (EGL_MESA_platform_surfaceless
- * or a 1x1 pbuffer; KOI_ADAPTER=cpu asks Mesa for llvmpipe), which Koi makes
+ * none current, creates its own headless one (on an EGL device: a hardware
+ * one, or Mesa's software one, llvmpipe, with KOI_ADAPTER=cpu; else Mesa's
+ * surfaceless platform or a 1x1 pbuffer; on the web, WebGL 1 on a hidden
+ * canvas), which Koi makes
  * current on the thread it draws from. Draws must come from one thread at a
  * time, with the program's context current on it. koi_init_default does
  * the same when KOI_BACKEND=gles20. Shaders run on OpenGL ES 2.0 when they
@@ -4042,7 +4045,8 @@ typedef struct koigles20_scissor {
  * clip-space depth from 0 to 1.
  *   color[i], depth: the targets (up to the first color target without a
  *     texture); none: the program's current framebuffer (the window's
- *     surface when it is framebuffer 0)
+ *     surface when it is framebuffer 0), which color[0].clear and
+ *     depth.clear (with its depth and stencil) clear
  *   vertex_count, instance_count (0 means 1; more needs instancing:
  *     ANGLE_instanced_arrays, EXT_instanced_arrays or OpenGL ES 3)
  *   indices: a device pointer to index_count indices of index_type (a GL
@@ -17788,10 +17792,71 @@ static void *koigles20__libegl, *koigles20__libgl;
 static pthread_mutex_t koigles20__load_lock = PTHREAD_MUTEX_INITIALIZER;
 static int koigles20__loaded;
 
+#ifdef __EMSCRIPTEN__
+/* WebGL 1 through Emscripten's GL functions and its html5 WebGL contexts,
+ * in place of EGL: a context is an EMSCRIPTEN_WEBGL_CONTEXT_HANDLE. (The
+ * GL functions' wasm signatures are the ones above: every argument is an
+ * i32 or an f32.) */
+#include <GLES2/gl2.h>
+#include <emscripten/html5_webgl.h>
+#include <webgl/webgl1_ext.h>
+static void *koigles20__web_proc(const char *n) {
+  if (!strcmp(n, "glDrawBuffersEXT")) return (void *)&glDrawBuffersWEBGL;
+  if (!strcmp(n, "glVertexAttribDivisorANGLE")) return (void *)&glVertexAttribDivisorANGLE;
+  if (!strcmp(n, "glDrawArraysInstancedANGLE")) return (void *)&glDrawArraysInstancedANGLE;
+  if (!strcmp(n, "glDrawElementsInstancedANGLE")) return (void *)&glDrawElementsInstancedANGLE;
+  return NULL;
+}
+static void *koigles20__web_current(void) { return (void *)(intptr_t)emscripten_webgl_get_current_context(); }
+static void *koigles20__web_display(void) { return (void *)1; }
+static void *koigles20__web_surface(int32_t which) { return (void)which, NULL; }
+static unsigned koigles20__web_make_current(void *d, void *s, void *s2, void *ctx) {
+  (void)d, (void)s, (void)s2;
+  return emscripten_webgl_make_context_current((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)ctx) ==
+         EMSCRIPTEN_RESULT_SUCCESS;
+}
+static unsigned koigles20__web_destroy_context(void *d, void *ctx) {
+  (void)d;
+  return emscripten_webgl_destroy_context((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)ctx) == EMSCRIPTEN_RESULT_SUCCESS;
+}
+static unsigned koigles20__web_destroy_surface(void *d, void *s) { return (void)d, (void)s, 1; }
+static int32_t koigles20__web_error(void) { return 0; }
+/* A hidden canvas for Koi's own context (0: no document, as in Node). */
+EM_JS(int, koigles20__web_canvas, (void), {
+  if (typeof document === 'undefined') return 0;
+  if (!document.getElementById('koi-gles20')) {
+    var c = document.createElement('canvas');
+    c.id = 'koi-gles20';
+    c.width = 1;
+    c.height = 1;
+    c.style.display = 'none';
+    (document.body || document.documentElement).appendChild(c);
+  }
+  return 1;
+});
+#endif
+
 static koi_result koigles20__load(void) {
   pthread_mutex_lock(&koigles20__load_lock);
   koi_result r = KOI_SUCCESS;
   if (koigles20__loaded) goto done;
+#ifdef __EMSCRIPTEN__
+  {
+    struct koigles20__fns *g = &koigles20__gl;
+#define KOIGLES20__X(rt, n, a) *(void **)&g->n = (void *)&n;
+    KOIGLES20__FNS(KOIGLES20__X)
+#undef KOIGLES20__X
+    g->eglGetProcAddress = koigles20__web_proc;
+    g->eglGetCurrentContext = koigles20__web_current;
+    g->eglGetCurrentDisplay = koigles20__web_display;
+    g->eglGetCurrentSurface = koigles20__web_surface;
+    g->eglMakeCurrent = koigles20__web_make_current;
+    g->eglDestroyContext = koigles20__web_destroy_context;
+    g->eglDestroySurface = koigles20__web_destroy_surface;
+    g->eglGetError = koigles20__web_error;
+    koigles20__loaded = 1;
+  }
+#else
 #ifdef __APPLE__
   /* ANGLE: from KOI_ANGLE_DIR, next to the program, or on the library path */
   const char *dir = getenv("KOI_ANGLE_DIR");
@@ -17828,6 +17893,7 @@ static koi_result koigles20__load(void) {
   *(void **)&g->eglQueryDevicesEXT = g->eglGetProcAddress("eglQueryDevicesEXT");
   *(void **)&g->eglQueryDeviceStringEXT = g->eglGetProcAddress("eglQueryDeviceStringEXT");
   koigles20__loaded = 1;
+#endif /* __EMSCRIPTEN__ */
 done:
   pthread_mutex_unlock(&koigles20__load_lock);
   return r;
@@ -17913,6 +17979,25 @@ static koi_result koigles20__current(koi_context *c) {
   return KOI_SUCCESS;
 }
 
+#ifdef __EMSCRIPTEN__
+/* WebGL 1 on a hidden canvas of Koi's own, with WebGL's extensions on. */
+static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
+  if (!koigles20__web_canvas()) return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: WebGL needs a browser (no document)");
+  EmscriptenWebGLContextAttributes a;
+  emscripten_webgl_init_context_attributes(&a);
+  a.majorVersion = 1, a.minorVersion = 0;
+  a.alpha = 1, a.depth = 0, a.stencil = 0, a.antialias = 0, a.premultipliedAlpha = 0;
+  a.enableExtensionsByDefault = 1;
+  EMSCRIPTEN_WEBGL_CONTEXT_HANDLE h = emscripten_webgl_create_context("#koi-gles20", &a);
+  if (h <= 0) return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: no WebGL 1 context (%d)", (int)h);
+  gl->dpy = (void *)1;
+  gl->ctx = (void *)(intptr_t)h;
+  gl->owned = 1;
+  if (emscripten_webgl_make_context_current(h) != EMSCRIPTEN_RESULT_SUCCESS)
+    return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: can't make the WebGL context current");
+  return KOI_SUCCESS;
+}
+#else
 static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
   const struct koigles20__fns *g = &koigles20__gl;
   const char *cx = g->eglQueryString(NULL, KOIGLES20__EGL_EXTENSIONS);
@@ -17969,6 +18054,7 @@ static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
     return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: eglMakeCurrent failed (0x%x)", (unsigned)g->eglGetError());
   return KOI_SUCCESS;
 }
+#endif
 
 static void koigles20__release(struct koigles20__ctx *gl) {
   const struct koigles20__fns *g = &koigles20__gl;
@@ -17996,6 +18082,14 @@ koi_result koigles20_init(koi_context **out) {
     koigles20__release(gl);
     return r;
   }
+#ifdef __EMSCRIPTEN__
+  if (!gl->owned) /* the program's context: the extensions Koi uses */
+    for (const char *const *x = (const char *const[]){"OES_texture_float", "ANGLE_instanced_arrays", "WEBGL_draw_buffers",
+                                                        "EXT_frag_depth", "OES_element_index_uint",
+                                                        "OES_standard_derivatives", NULL};
+         *x; ++x)
+      emscripten_webgl_enable_extension((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)gl->ctx, *x);
+#endif
   const char *e = (const char *)g->glGetString(KOIGLES20__EXTENSIONS);
   snprintf(gl->exts, sizeof gl->exts, "%s", e ? e : "");
   const char *ver = (const char *)g->glGetString(KOIGLES20__VERSION);
@@ -18006,7 +18100,7 @@ koi_result koigles20_init(koi_context **out) {
   g->glGetIntegerv(KOIGLES20__MAX_COMBINED_TEXTURE_IMAGE_UNITS, &gl->max_units);
   gl->has_float = koigles20__ext(gl, "GL_OES_texture_float") || es3;
   gl->float_internal = es3 ? 0x8814u /* GL_RGBA32F */ : KOIGLES20__RGBA;
-  gl->has_draw_buffers = koigles20__ext(gl, "GL_EXT_draw_buffers");
+  gl->has_draw_buffers = koigles20__ext(gl, "GL_EXT_draw_buffers") || koigles20__ext(gl, "GL_WEBGL_draw_buffers");
   gl->has_uint = koigles20__ext(gl, "GL_OES_element_index_uint") || es3;
   gl->has_depth24 = koigles20__ext(gl, "GL_OES_packed_depth_stencil") || es3;
   gl->debug = getenv("KOI_DEBUG") != NULL;
@@ -18580,13 +18674,37 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
     int vp[4];
     g->glGetIntegerv(KOIGLES20__VIEWPORT, vp);
     tw = (uint32_t)(vp[0] + vp[2]), th = (uint32_t)(vp[1] + vp[3]);
+#ifdef __EMSCRIPTEN__
+    int sw = 0, sh = 0; /* the canvas's drawing buffer */
+    if (!prev && emscripten_webgl_get_drawing_buffer_size((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)gl->ctx, &sw, &sh) ==
+                     EMSCRIPTEN_RESULT_SUCCESS && sw > 0 && sh > 0)
+      tw = (uint32_t)sw, th = (uint32_t)sh;
+#else
     int32_t sw = 0, sh = 0;
     if (!prev && gl->surf && g->eglQuerySurface(gl->dpy, gl->surf, KOIGLES20__EGL_WIDTH, &sw) &&
         g->eglQuerySurface(gl->dpy, gl->surf, KOIGLES20__EGL_HEIGHT, &sh) && sw > 0 && sh > 0)
       tw = (uint32_t)sw, th = (uint32_t)sh;
+#endif
     flip = prev ? -1.0f : 1.0f; /* the window: rows from the bottom */
   }
   g->glDisable(KOIGLES20__SCISSOR_TEST);
+  if (!own && (cfg->color[0].clear || cfg->depth.clear)) { /* the program's framebuffer: its own buffers */
+    unsigned bits = 0;
+    if (cfg->color[0].clear) {
+      const double *cc = cfg->color[0].clear_color;
+      g->glColorMask(1, 1, 1, 1);
+      g->glClearColor((float)cc[0], (float)cc[1], (float)cc[2], (float)cc[3]);
+      bits |= KOIGLES20__COLOR_BUFFER_BIT;
+    }
+    if (cfg->depth.clear) {
+      g->glDepthMask(1);
+      g->glClearDepthf((float)cfg->depth.clear_depth);
+      g->glStencilMaskSeparate(KOIGLES20__FRONT_AND_BACK, 0xff);
+      g->glClearStencil((int)cfg->depth.clear_stencil);
+      bits |= KOIGLES20__DEPTH_BUFFER_BIT | KOIGLES20__STENCIL_BUFFER_BIT;
+    }
+    g->glClear(bits);
+  }
   if (own) { /* clears */
     for (unsigned i = 0; i < ncolor; ++i) {
       const koigles20_color_attachment *a = &cfg->color[i];
@@ -18627,7 +18745,7 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
     const koigles20_scissor *s = &cfg->scissor;
     g->glScissor((int)s->x, (int)(flip < 0 ? s->y : th - (s->y + s->height)), (int)s->width, (int)s->height);
   }
-  if (cfg->depth.renderbuffer || (!own && cfg->depth.compare)) {
+  if (cfg->depth.renderbuffer || (!own && (cfg->depth.compare || cfg->depth.clear))) {
     g->glEnable(KOIGLES20__DEPTH_TEST);
     g->glDepthFunc(cfg->depth.compare ? cfg->depth.compare : KOIGLES20__LESS);
     g->glDepthMask(!cfg->depth.read_only);

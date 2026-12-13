@@ -48,8 +48,9 @@ M7 (graphics), M8 (browser validation), M9 (fixes), M10 (arenas), M11
 checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
 (single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
 (command encoders on the thread), M19 (the rename to Koi), M20 (the
-device pointer type), M21 (macOS), M22 (native WebGPU features) and M23
-(Vulkan: compute, then shaders, textures and `koiv_draw`).
+device pointer type), M21 (macOS), M22 (native WebGPU features), M23
+(Vulkan: compute, then shaders, textures and `koiv_draw`), M24 (Metal) and
+M25 (OpenGL ES 2.0 and WebGL 1).
 Linux x86_64 and macOS (Apple Silicon) hosts; native and WebAssembly
 targets.
 What works:
@@ -287,7 +288,7 @@ every file. GCC-only extensions such as nested functions are not supported.
 
 The device pass compiles device code for each selected backend:
 `koicc --koi-backends=webgpu,vulkan,gles20,cpu` (the default on Linux;
-macOS has `webgpu,metal,gles20,cpu` and the web `webgpu,cpu`).
+macOS has `webgpu,metal,gles20,cpu` and the web `webgpu,gles20,cpu`).
 `KOI_BACKEND=vulkan`, `metal`, `gles20`, `webgpu` or `cpu` picks the
 backend `koi_init_default` uses; `koiv_init` and `koiv_context_create` make
 Vulkan contexts directly, `koim_init` and `koim_context_create` Metal ones,
@@ -503,10 +504,14 @@ An OpenGL ES 2.0 context (`koigles20_init`, or `KOI_BACKEND=gles20`) is the
 CPU runtime plus OpenGL ES 2.0 for graphics: kernels run on the CPU, device
 memory is host memory, and `koigles20_draw` draws with GLES. EGL and GLES are
 loaded at run time (`libEGL.so.1` and `libGLESv2.so.2`; ANGLE's dylibs from
-`KOI_ANGLE_DIR` on macOS), so nothing new is linked. `koigles20_init` wraps
-the program's current EGL context (its window), or makes a headless one when
-none is current: on the GPU's EGL device, or Mesa's software one (llvmpipe)
-with `KOI_ADAPTER=cpu`. Each allocation a draw reads gets a GL buffer or a
+`KOI_ANGLE_DIR` on macOS), so nothing new is linked. On the web it is WebGL 1
+through Emscripten. `koigles20_init` wraps the program's current EGL context
+(its window; on the web, its current WebGL context), or makes a headless one
+when none is current: on the GPU's EGL device, or Mesa's software one
+(llvmpipe) with `KOI_ADAPTER=cpu`; on the web, WebGL 1 on a hidden canvas.
+[`examples/gles/window.c`](examples/gles/window.c) opens an X11 window with
+an EGL context and draws into it each frame (Xlib and EGL loaded with
+`dlopen`, so it needs neither's headers). Each allocation a draw reads gets a GL buffer or a
 float data texture the first time; launches and copies that write it mark
 it, and the next draw uploads it again.
 
@@ -542,7 +547,8 @@ and cube face), the depth and stencil target a renderbuffer, and texture
 parameters of `__koigles20_` shaders (`koigles20_texture2d`,
 `koigles20_texture_cube`) take `koigles20_texture_name(name)`. A draw
 without targets draws to the program's current framebuffer (its window when
-that is framebuffer 0). The high-level layer is `koigles20_texture` (2D,
+that is framebuffer 0), which `.color = {{.clear = 1, .clear_color = ...}}`
+clears. The high-level layer is `koigles20_texture` (2D,
 cube, and depth and stencil renderbuffers; create, write, read, clear) and
 `koigles20_sampler_create`. `koigles20_draw_config` has depth, stencil,
 blending (one state for every target), several targets (`EXT_draw_buffers`),
@@ -579,7 +585,7 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
-| `KOI_BACKEND` | `webgpu` (default), `vulkan` (Linux), `metal` (macOS), `gles20` (Linux, macOS) or `cpu`: the backend `koi_init_default` uses |
+| `KOI_BACKEND` | `webgpu` (default), `vulkan` (Linux), `metal` (macOS), `gles20` (Linux, macOS, the web) or `cpu`: the backend `koi_init_default` uses |
 | `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe; llvmpipe on OpenGL ES 2.0), or `host` (the CPU runtime, `koi_init_host`) |
 | `KOI_ANGLE_DIR` | macOS: the directory with ANGLE's `libEGL.dylib` and `libGLESv2.dylib` for OpenGL ES 2.0 contexts |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
