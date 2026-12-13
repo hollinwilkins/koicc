@@ -1339,3 +1339,19 @@ What Koi can't do, by backend and device, from M22–M26 and the test devices (e
 - **WebGPU**: 3D textures clear to zero only. Firefox: `snorm10_10_10_2` vertex formats; WebGL 1 needs a display server on Linux, so it isn't in CI.
 - **Generic API**: mesh, task, geometry and tessellation shaders, cooperative and SIMD-group matrices, tile memory and the like stay in the backend APIs; window surfaces aren't generic.
 - **Platforms**: Safari is untested (no macOS runner), and there is no Mac CI runner until the Mac mini.
+- **Device pointers to atomics**: `koi_dptr(_Atomic T)` is rejected by koicc's checks; use `koi_dptr(void)` for buffers of atomics.
+
+## Examples for every backend
+
+After the final Mac cleanup (User: "Can you create the examples for every backend?").
+
+### Decisions
+
+- **One directory per backend API** (Claude): `examples/webgpu/`, `vulkan/`, `metal/`, `gles/` and `cpu/`, beside `basics/` (the generic API) and `multifile/`. Each program shows what only its backend's API does, checks its results, prints `ok`, and optionally writes an image; each directory has a Makefile like `gles/`'s (`make CC=koicc && make run`).
+  - `webgpu.c`: inline WGSL (`countOneBits`) in a `__koiw_device__` function, subgroup sums where the device has them, a 4× multisampled `koiw_texture` resolved into another, and `webgpu.h` on the context's `WGPUDevice`. It also runs in node (checked by hand with JSPI).
+  - `vulkan.c`: a list of `double`s the host links with device addresses, walked by a `__koiv_compute__` kernel; a geometry shader turning points into squares; a cooperative-matrix tile at the shape the device lists (16×16×16 on the RTX 2080, 8×8×8 on lavapipe).
+  - `metal.c`: an 8×8 SIMD-group matrix tile; a mesh shader drawing quads, whose fragment shader blends by reading its target in tile memory; a tile shader shading each 16×16 tile.
+  - `gles/offscreen.c` (new, beside `window.c`): a kernel on the CPU lays out a ribbon that `__koigles20_` shaders draw as a triangle strip of hardware attributes, sampling a repeating texture by its GL name, alpha-blended. It runs on Linux and, through ANGLE, on macOS; `window.c` stays Linux-only.
+  - `cpu.c`: a histogram kernel (workgroup memory, a barrier, C11 atomics, `printf`) on a CPU context, with how to step it in a debugger, then the same kernel on the GPU backend `koi_init` starts beside it, whose result must match.
+- **Tests** (Claude): `example.cpu`, `example.webgpu`, `example.vulkan` and `example.gles` on Linux, and `example.cpu`, `example.webgpu`, `example.metal` and `example.gles` (with ANGLE) on macOS, each `make` and `make run` with `KOI_BACKEND` unset. `example.gles.window` became part of `example.gles`.
+- **`koi_dptr(_Atomic unsigned)` is not a device pointer type** (found): the `noderef` attribute doesn't attach through `_Atomic`, so koicc's checks reject it; buffers of atomics are `koi_dptr(void)`, as in the tests. Listed with the unsupported items.

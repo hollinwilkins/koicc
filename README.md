@@ -336,6 +336,18 @@ check that the current context and the kernel are that backend's.
 generic API (`__compute__`, `koi_launch`, `koi_texture2d`) is a layer over
 the four backend APIs.
 
+Each backend API has an example of what only it does, built with its
+Makefile (`make CC=koicc && make run`):
+[`examples/webgpu`](examples/webgpu/webgpu.c) (inline WGSL, subgroups,
+multisampling, `webgpu.h` on the context's device),
+[`examples/vulkan`](examples/vulkan/vulkan.c) (a list of doubles walked
+through real pointers, a geometry shader, a cooperative matrix),
+[`examples/metal`](examples/metal/metal.c) (a SIMD-group matrix, a mesh
+shader, tile memory), [`examples/gles`](examples/gles/offscreen.c)
+(kernels on the CPU feeding GLES draws, offscreen and in an X11 window) and
+[`examples/cpu`](examples/cpu/cpu.c) (a kernel on the CPU runtime, debugged
+as C, checked against a GPU).
+
 ### Generic textures and samplers
 
 `koi_texture_create` and `koi_sampler_create` make Koi objects on the
@@ -718,7 +730,8 @@ koi.h          the whole C side: API, definitions and runtime (C11)
 device/         koi-device: Clang plugin and standalone device compiler (C++)
 driver/         koicc (C++)
 tests/          compile-error, runtime and driver tests (ctest)
-examples/       example projects
+examples/       basics/ (the generic API), one directory per backend API
+                (webgpu/, vulkan/, metal/, gles/, cpu/), multifile/
 tools/          dependency fetching, generators for regions of koi.h
 docs/           research notes and the project plan
 ```

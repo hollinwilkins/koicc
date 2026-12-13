@@ -495,12 +495,29 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(example.backends.${adapter} PROPERTIES LABELS "example;${adapter}")
   endforeach()
 endif()
-# The OpenGL ES 2.0 window (Linux), drawn headless to a pbuffer.
+# Each backend's own API: examples/<backend>, built with its Makefile and
+# run headless (`make run`) on the platforms that have the backend. The
+# OpenGL ES 2.0 one is offscreen.c everywhere and, on Linux, window.c drawn
+# to a pbuffer; on macOS it needs ANGLE.
+set(BACKEND_EXAMPLES cpu webgpu)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_test(NAME example.gles.window
-    COMMAND ${RUNNER} example --bin ${BIN} --work ${WORK}/example.gles.window ${PROJECT_SOURCE_DIR}/examples/gles)
-  set_tests_properties(example.gles.window PROPERTIES LABELS "example;gles20")
+  list(APPEND BACKEND_EXAMPLES vulkan gles)
+elseif(APPLE)
+  list(APPEND BACKEND_EXAMPLES metal)
+  if(EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
+    list(APPEND BACKEND_EXAMPLES gles)
+  endif()
 endif()
+foreach(example ${BACKEND_EXAMPLES})
+  set(label ${example})
+  if(example STREQUAL "gles")
+    set(label gles20)
+  endif()
+  add_test(NAME example.${example}
+    COMMAND ${RUNNER} example --bin ${BIN} --work ${WORK}/example.${example} ${ANGLE_ENV} --env KOI_BACKEND=
+            ${PROJECT_SOURCE_DIR}/examples/${example})
+  set_tests_properties(example.${example} PROPERTIES LABELS "example;${label}")
+endforeach()
 
 # The plugin form of koi-device, loaded into a distribution Clang 21.
 find_program(KOI_SYSTEM_CLANG21 NAMES clang-21)
