@@ -27,7 +27,7 @@ int main(void) {
   unsigned long long expect = 0;
   for (unsigned i = 0; i < n; ++i) { h[i] = i % 1000; expect += h[i]; }
 
-  CHECK(koi_init_default(NULL));
+  CHECK(koi_init(NULL, NULL));
   koi_dptr(unsigned) a, b;
   CHECK(koi_malloc(&a, n * sizeof *a));
   CHECK(koi_malloc(&b, n * sizeof *b));

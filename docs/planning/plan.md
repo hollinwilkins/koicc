@@ -888,7 +888,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 
 **Goal:** one API over the backends, close to WebGPU, that still lets programs specialize per backend (User). Research: [R26](../research/r26-unified-api.md).
 
-Not planned in detail yet. Decided so far:
+Planned in detail at the start of the milestone (Claude, from the decisions below and the user's rule to decide and record). Decided so far:
 - **Built over the four backend APIs** (User): the generic API is a layer over `koiw_`, `koiv_`, `koim_` and `koigles20_`, each complete with its raw and high-level layers first (M23–M25).
 - **Everything generic is `koi_`** (User): resource types for textures, samplers and formats; the keywords `__compute__`, `__vertex__`, `__fragment__` and `__device__`; memory and the other helpers; and a context that wraps any backend. The backend APIs keep `koiw_`, `koiv_`, `koim_` and `koigles20_`.
 - **Generic code compiles for several backends; one is chosen at run time** (User): the generic keywords and resource types let device code compile for every selected backend, and the generic context runs the kernels compiled for its backend.
@@ -903,6 +903,15 @@ Not planned in detail yet. Decided so far:
 - **Koi's own descriptors and enums** (User), not `webgpu.h` types: `koi_format`, blend, compare and the rest, mapped to each backend. A format a backend lacks fails with `KOI_ERROR_UNSUPPORTED`, with a query to check first.
 - On OpenGL ES 2.0, a generic context is the CPU runtime for kernels plus GLES for graphics (from M25).
 - Queries for the backend, features and limits (Claude, tentative).
+
+**Scope** (Claude), in four pull requests:
+
+1. **Contexts and backend choice.** A public `koi_backend` enum (`KOI_BACKEND_WEBGPU`, `_VULKAN`, `_METAL`, `_GLES20`, `_CPU`) with `koi_backend_name`. `koi_init(order, &ctx)` replaces `koi_init_default`: `order` is a list ending in `KOI_BACKEND_NONE`, or `NULL` for the default order above, and each backend is tried in turn until one gives a device. `KOI_BACKEND` names the one backend to use instead, without falling back. Backends the program wasn't compiled for are skipped: koicc compiles the runtime with the program's `--koi-backends`, and so are backends the runtime lacks. `KOI_BACKEND` naming a backend the program wasn't compiled for is an error. `koi_context_get_backend` is the query (limits follow in the fourth); `koi_device_has` stays the feature query. The test runner sets `KOI_BACKEND=webgpu` for suites that don't name a backend, as they assumed WebGPU was the default.
+2. **Generic textures and samplers.** `koi_format` (Koi's own enum: the 8-, 16- and 32-bit color formats, `rgb10a2`, `bgra8`, depth and stencil formats), `koi_texture` and `koi_sampler` as opaque Koi objects with `koi_texture_create` / `_destroy` / `_write` / `_read` / `_clear`, `koi_sampler_create` with Koi's filter, address mode and compare enums, and each made on the current context's backend through its high-level layer. The generic parameter types (`koi_texture2d`, `koi_sampler`, ...) become those objects' handles; the runtime turns a handle into the backend's native one at each launch and draw. Native handles go both ways: `koi_texture_get_koiw`, `_get_koiv`, `_get_koim`, `_get_koigles20`, and `koi_texture_from_*` (likewise for samplers). Programs passing raw WebGPU views use the `koiw_` types.
+3. **Generic draws.** `koi_draw`, `koi_draw_prepare` and `koi_draw_depth_only` with `koi_draw_config` (Koi's enums for primitives, culling, compare, blend factors and operations, stencil operations, index formats; color targets are `koi_texture`s with a mip level and layer) on every backend, through the backend's raw draw. The generic graphics tests (`graphics.c`, `textures.c`, the triangle examples) move to the generic API and run on WebGPU, Vulkan, Metal and, where GLSL ES 1.00 allows, OpenGL ES 2.0.
+4. **Done.** README and examples on the generic API, the generic test matrix in CI, `koi_context_get_limits` (`koi_limits`: the largest 2D texture, workgroup size and invocations, workgroup memory, and the subgroup sizes), and the done check.
+
+**Done when** (Claude): the generic runtime and graphics suites pass on WebGPU (Dawn on Vulkan and lavapipe), Vulkan (RTX 2080 and lavapipe), OpenGL ES 2.0 (llvmpipe, and WebGL 1 in Chrome for the tests GLSL ES 1.00 allows) and the CPU runtime in Linux CI; on Metal and WebGPU on the Mac in the final Mac cleanup; one program compiled with the defaults runs on each backend by `KOI_BACKEND` alone; and every example uses the generic API.
 
 **Depends on:** M25.
 

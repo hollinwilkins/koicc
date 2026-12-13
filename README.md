@@ -24,7 +24,7 @@ int main(void) {
   float hx[1024], hy[1024];
   koi_dptr(float) x, y;           /* device pointers */
   /* ... fill hx, hy ... */
-  koi_init_default(NULL);
+  koi_init(NULL, NULL);            /* the first backend that starts */
   koi_malloc(&x, sizeof hx);
   koi_malloc(&y, sizeof hy);
   koi_memcpy(x, hx, sizeof hx);
@@ -127,7 +127,7 @@ What works:
   device code. The host uses libm as usual.
 - Errors in the generated WGSL (for example a barrier in non-uniform
   control flow) are found at build time and reported at the C line.
-- The runtime: contexts (your own `WGPUDevice` or `koi_init_default`),
+- The runtime: contexts (`koi_init` on any backend, or your own device),
   device memory, copies in any direction, asynchronous launches, events and
   asynchronous copies, error reporting, use from several threads.
 - Device pointers have their own type, `koi_dptr(float)`: they keep pointer
@@ -289,10 +289,15 @@ every file. GCC-only extensions such as nested functions are not supported.
 The device pass compiles device code for each selected backend:
 `koicc --koi-backends=webgpu,vulkan,gles20,cpu` (the default on Linux;
 macOS has `webgpu,metal,gles20,cpu` and the web `webgpu,gles20,cpu`).
-`KOI_BACKEND=vulkan`, `metal`, `gles20`, `webgpu` or `cpu` picks the
-backend `koi_init_default` uses; `koiv_init` and `koiv_context_create` make
-Vulkan contexts directly, `koim_init` and `koim_context_create` Metal ones,
-and `koigles20_init` OpenGL ES 2.0 ones.
+`koi_init(order, &ctx)` makes a context on the first backend in `order`
+that starts; `order` NULL means native first: Vulkan, WebGPU, OpenGL ES
+2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 2.0, CPU on macOS; WebGPU,
+WebGL 1, CPU on the web. Backends the program wasn't compiled for are
+skipped, and `KOI_BACKEND=vulkan`, `metal`, `gles20`, `webgpu` or `cpu`
+picks one instead. `koi_context_get_backend` says which it is. `koiw_init`,
+`koiv_init`, `koim_init` and `koigles20_init` make one backend's context
+directly (`koiv_context_create` and `koim_context_create` wrap the
+program's own device).
 
 Each backend also has its own API: `koiw_` for WebGPU, `koiv_` for Vulkan
 `koim_` for Metal and `koigles20_` for OpenGL ES 2.0, each a
@@ -585,7 +590,7 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
-| `KOI_BACKEND` | `webgpu` (default), `vulkan` (Linux), `metal` (macOS), `gles20` (Linux, macOS, the web) or `cpu`: the backend `koi_init_default` uses |
+| `KOI_BACKEND` | `webgpu`, `vulkan` (Linux), `metal` (macOS), `gles20` (Linux, macOS, the web) or `cpu`: the one backend `koi_init` uses (default: the first that starts, native first) |
 | `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe; llvmpipe on OpenGL ES 2.0), or `host` (the CPU runtime, `koi_init_host`) |
 | `KOI_ANGLE_DIR` | macOS: the directory with ANGLE's `libEGL.dylib` and `libGLESv2.dylib` for OpenGL ES 2.0 contexts |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
@@ -599,7 +604,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_DUMP_MSL=<dir>` | Write each kernel's assembled MSL (Metal) to `<dir>` (`.metal`) |
 | `KOI_DUMP_GLSL=<dir>` | Write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
 | `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan SPIR-V and pipeline caches |
-| `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init_default` makes |
+| `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init` and `koiv_init` make |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
 

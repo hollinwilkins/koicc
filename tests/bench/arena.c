@@ -92,7 +92,7 @@ static double now_us(void) {
 
 int main(int argc, char **argv) {
   int reps = argc > 1 ? atoi(argv[1]) : 20;
-  if (koi_init_default(NULL)) return 1;
+  if (koi_init(NULL, NULL)) return 1;
   koi_dptr(float) a, out, val;
   koi_dptr(int) next;
   koi_dptr(struct node) nodes;

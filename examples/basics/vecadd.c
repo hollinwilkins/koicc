@@ -13,7 +13,7 @@ int main(void) {
   float *a = malloc(bytes), *b = malloc(bytes), *c = malloc(bytes);
   for (int i = 0; i < n; ++i) { a[i] = (float)i; b[i] = 2.0f * i; }
 
-  CHECK(koi_init_default(NULL));
+  CHECK(koi_init(NULL, NULL));
   koi_dptr(float) da, db, dc;
   CHECK(koi_malloc(&da, bytes));
   CHECK(koi_malloc(&db, bytes));

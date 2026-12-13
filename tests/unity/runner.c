@@ -28,10 +28,10 @@ koi_result cwt_shared_context(koi_context **out) {
 void setUp(void) {
   if (cwt_own_context) return;
   if (!shared) {
-    koi_result r = koi_init_default(&shared);
+    koi_result r = koi_init(NULL, &shared);
     if (r != KOI_SUCCESS) {
       char m[512];
-      snprintf(m, sizeof m, "koi_init_default: %s", koi_get_error_string());
+      snprintf(m, sizeof m, "koi_init: %s", koi_get_error_string());
       shared = NULL;
       TEST_FAIL_MESSAGE(m);
     }

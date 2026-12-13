@@ -51,9 +51,9 @@ static void work(int id) {
 
 static void *own_context(void *arg) {
   koi_context *c;
-  koi_result r = koi_init_default(&c);
+  koi_result r = koi_init(NULL, &c);
   if (r != KOI_SUCCESS) {
-    if (!failed++) snprintf(failure, sizeof failure, "koi_init_default: %s", koi_get_error_string());
+    if (!failed++) snprintf(failure, sizeof failure, "koi_init: %s", koi_get_error_string());
     return NULL;
   }
   work((int)(size_t)arg);
@@ -78,7 +78,7 @@ static void run(void *(*fn)(void *)) {
 void test_threads_own_contexts(void) { run(own_context); }
 
 void test_threads_shared_context(void) {
-  OK(koi_init_default(&shared));
+  OK(koi_init(NULL, &shared));
   run(shared_context);
   /* The current context is per thread: this thread's is still `shared`. */
   CHECK(koi_get_context() == shared);
@@ -135,7 +135,7 @@ static void hand_off(int mode) {
   pthread_t t;
   failed = 0;
   hand_mode = mode;
-  OK(koi_init_default(&shared));
+  OK(koi_init(NULL, &shared));
   OK(koi_malloc(&hand, sizeof h));
   OK(koi_memset(hand, 0, sizeof h));
   OK(koi_device_synchronize());

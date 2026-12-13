@@ -370,7 +370,7 @@ void test_textures_mismatched_parameters(void) {
 void test_textures_validate(void) {
   koi_context *prev = koi_get_context(), *c;
   setenv("KOI_VALIDATE", "1", 1);
-  koi_result r = koi_init_default(&c);
+  koi_result r = koiw_init(&c);
   unsetenv("KOI_VALIDATE");
   OK(r);
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
