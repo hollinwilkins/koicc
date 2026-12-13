@@ -40,6 +40,13 @@ static inline int koitest_metal(void) {
   return 0;
 #endif
 }
+static inline int koitest_gles20(void) {
+#ifdef KOI_GLES20
+  return koigles20_context_get_egl_context(koi_get_context()) != NULL;
+#else
+  return 0;
+#endif
+}
 static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal(); }
 /* Skips the test unless the context is a WebGPU one. */
 #define KOITEST_WEBGPU_ONLY(what)                                                                  \

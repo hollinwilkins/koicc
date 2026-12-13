@@ -271,6 +271,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endforeach()
 endif()
 
+# OpenGL ES 2.0 (Linux, headless EGL): the runtime binary's shards and the
+# threads test with KOI_BACKEND=gles20 (kernels on the CPU; the OpenGL ES
+# 2.0 API's graphics are tests/run/glesgraphics.c), on the GPU's EGL device
+# and on Mesa's software one (llvmpipe), without the koiw_ graphics and
+# texture tests.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(GLES20_ENV --env KOI_BACKEND=gles20
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+  foreach(adapter ${RUN_ADAPTERS})
+    if(NOT adapter MATCHES "^(gpu|cpu)$")
+      continue()
+    endif()
+    koi_adapter_arg(aarg ${adapter})
+    foreach(i RANGE 1 ${SHARDS})
+      koi_unity_test(run.${i}of${SHARDS}.gles20-${adapter} native runtime "run;gles20" ${aarg} ${GLES20_ENV}
+                    --args "--shard ${i}/${SHARDS}")
+    endforeach()
+    koi_unity_test(run.threads.gles20-${adapter} native threads "run;gles20" ${aarg} --env KOI_BACKEND=gles20)
+  endforeach()
+endif()
+
 # Metal (macOS): the runtime binary's shards and the threads
 # tests with KOI_BACKEND=metal, without the koiw_ graphics and texture tests
 # and those for Vulkan's own features. Run by hand on a Mac (no Mac CI

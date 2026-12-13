@@ -135,7 +135,7 @@ const std::map<std::string, HandleInfo> &handleMap() {
     std::vector<std::pair<std::string, HandleInfo>> W;
     for (auto &[N, H] : R)
       if (StringRef(N).starts_with("koi_"))
-        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal}) {
+        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal, BkGles20}) {
           HandleInfo B = H;
           B.Api = Bk;
           W.push_back({std::string(backendPrefix(Bk)) + "_" + N.substr(4), B});
@@ -5439,13 +5439,10 @@ public:
       unsigned M = entryBackends(FD);
       if (!M) continue;
       Used |= M;
-      if (M & BkGles20)
-        D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
-            << std::string("__koigles20_ code needs the OpenGL ES 2.0 backend, which arrives in M25");
       // Code for several backends is compiled for those the target has; code
       // for none of them is an error.
       unsigned Have = (avail("webgpu") ? BkWebgpu : 0) | (avail("vulkan") ? BkVulkan : 0) |
-                      (avail("metal") ? BkMetal : 0) | BkGles20;
+                      (avail("metal") ? BkMetal : 0) | (avail("gles20") ? BkGles20 : 0);
       if (!(M & Have))
         D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
             << "this is " + backendList(M) + " code (__" +
@@ -5466,6 +5463,7 @@ public:
     bool Wgsl = has("webgpu") || ((Ns & BkWebgpu) && avail("webgpu"));
     bool Glsl = has("vulkan") || ((Ns & BkVulkan) && avail("vulkan"));
     bool Msl = has("metal") || ((Ns & BkMetal) && avail("metal"));
+    bool Gles = has("gles20") || ((Ns & BkGles20) && avail("gles20"));
     T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
@@ -5520,6 +5518,7 @@ public:
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     if (Glsl && !backendPass(Ctx, T, "vulkan", emitGlsl)) return;
     if (Msl && !backendPass(Ctx, T, "metal", emitMsl)) return;
+    if (Gles && !backendPass(Ctx, T, "gles20", emitGles20)) return;
     if (OutPath.empty()) return;
     if (Wgsl) {
       DrawFinder DF(Em);

@@ -34,7 +34,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   // Files read for koiw_wgsl_file bodies; koicc adds them to dependency files.
   for (auto &D : T.WgslDeps) OS << "// KOI-DEP " << D << "\n";
   OS
-     << "#include <koi.h>\n#include <string.h>\n\n";
+     << "#include <koi.h>\n#include <stdint.h>\n#include <string.h>\n\n";
 
   size_t NItems = T.Structs.size() + T.Items.size();
   if (NItems) {
@@ -188,8 +188,17 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(G.Decls) << ",\n"
          << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__mp_" << K.Name << ", 0};\n";
     }
+    if (K.HasGles) {
+      auto &G = K.Gles;
+      OS << "static const koi__kcode koi__l_" << K.Name << " = {\n"
+         << "  \"\",\n"
+         << "  " << cstr(G.Body) << ",\n"
+         << "  " << cstr(G.Decls) << ",\n"
+         << "  " << G.Flags << "u, 0, 0, 0, 0};\n";
+    }
     unsigned Bk = (K.HasWgsl ? BkWebgpu : 0) | (K.HasGlsl && !(K.Glsl.Flags & FlagBroken) ? BkVulkan : 0) |
-                  (K.HasMsl && !(K.Msl.Flags & FlagBroken) ? BkMetal : 0) | (Host ? BkCpu : 0);
+                  (K.HasMsl && !(K.Msl.Flags & FlagBroken) ? BkMetal : 0) |
+                  (K.HasGles && !(K.Gles.Flags & FlagBroken) ? BkGles20 : 0) | (Host ? BkCpu : 0);
     OS << "static void *koi__state_" << K.Name << ";\n"
        << "static const koi__kernel koi__k_" << K.Name << " = {\n"
        << "  KOI__ABI_VERSION, " << cstr(K.Name) << ", " << cstr(T.Source) << ",\n"
@@ -200,7 +209,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
        << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &koi__state_" << K.Name << ", "
        << (Host ? "koi__h_" + K.Name : "0") << ", " << Bk << ", "
-       << (K.HasGlsl ? "&koi__g_" + K.Name : "0") << ", " << (K.HasMsl ? "&koi__m_" + K.Name : "0") << "};\n";
+       << (K.HasGlsl ? "&koi__g_" + K.Name : "0") << ", " << (K.HasMsl ? "&koi__m_" + K.Name : "0") << ", "
+       << (K.HasGles ? "&koi__l_" + K.Name : "0") << "};\n";
     // For koi_kernel_supported (koi.h), which names the kernel from any file.
     OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";
 
@@ -213,7 +223,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     for (auto &Q : K.Params) {
       if (!Q.NoSig) Sig += (Sig.empty() ? "" : ", ") + Q.CType + (Q.CType.back() == '*' ? "" : " ") + Q.Name;
       if (Q.isPtr()) Ptrs += (NPtr++ ? ", " : "") + (Q.PtrExpr.empty() ? Q.Name : "(void *)" + Q.PtrExpr);
-      if (Q.isHandle()) Handles += (NHandle++ ? ", (void *)" : "(void *)") + Q.Name;
+      if (Q.isHandle()) Handles += (NHandle++ ? ", (void *)(uintptr_t)" : "(void *)(uintptr_t)") + Q.Name;
     }
     std::string Ret = K.RetCType.empty() ? "void" : K.RetCType;
     OS << Ret << " __koi_stub_" << K.Name << "(" << (Sig.empty() ? "void" : Sig) << ") {\n";

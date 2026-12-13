@@ -121,8 +121,8 @@ struct KernelInfo {
   const clang::FunctionDecl *FD = nullptr;
   unsigned Backends = 0; // BkWebgpu etc.: the backends this kernel was compiled for
   unsigned Only = 0;     // namespaced (__koiv_compute__, ...): its backends; no CPU version
-  bool HasWgsl = false, HasGlsl = false, HasMsl = false;
-  KernelCode Glsl, Msl;
+  bool HasWgsl = false, HasGlsl = false, HasMsl = false, HasGles = false;
+  KernelCode Glsl, Msl, Gles;
 };
 
 // A named piece of module-scope WGSL (koi__item).
@@ -166,6 +166,9 @@ void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput 
 
 // Translates the translation unit to MSL into T (msl.cpp).
 void emitMsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
+
+// Translates the translation unit's shaders to GLSL ES 1.00 into T (gles.cpp).
+void emitGles20(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
 
 bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err);
 

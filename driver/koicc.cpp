@@ -21,7 +21,7 @@
 // Options of its own:
 //   -Xkoi <arg>    pass <arg> to the device pass only
 //   --koi-backends=<list>  the backends to compile device code for, from
-//                  webgpu, vulkan (Linux), metal (macOS) and cpu (default: every backend
+//                  webgpu, vulkan (Linux), metal (macOS), gles20 (native) and cpu (default: every backend
 //                  the target supports). Device code is compiled once per
 //                  backend with __KOI_BACKEND_<NAME>__ defined; host code
 //                  sees __KOI_BACKEND_CPU__ when cpu is selected.
@@ -551,9 +551,9 @@ void addWgslDeps(const Invocation &inv, const std::string &stub, const std::stri
 // The backends to compile for: --koi-backends, checked, or the target's.
 Args backendsFor(const Toolchain &tc, const Invocation &inv) {
 #ifdef __APPLE__
-  Args all = {"webgpu", "metal", "cpu"};
+  Args all = {"webgpu", "metal", "gles20", "cpu"};
 #else
-  Args all = {"webgpu", "vulkan", "cpu"};
+  Args all = {"webgpu", "vulkan", "gles20", "cpu"};
 #endif
   if (tc.emcc) all = {"webgpu", "cpu"};
   if (inv.backends.empty()) return all;
@@ -597,7 +597,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   // namespaced code (__koiv_compute__, ...) still is.
   std::string blist, first;
   for (auto &b : backends) {
-    blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && (b == "vulkan" || b == "metal") ? "?" : "");
+    blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && (b == "vulkan" || b == "metal" || b == "gles20") ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
   for (auto &b : backendsFor(tc, Invocation{}))
