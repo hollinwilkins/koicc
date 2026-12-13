@@ -1302,3 +1302,40 @@ The last of M26's pull requests: limits, the README and examples on the generic 
 - `koi.h`: `koi_limits` and `koi_context_get_limits` for WebGPU, Vulkan, Metal, OpenGL ES 2.0 and the CPU runtime.
 - Tests: `test_gtextures_limits` (portable minimums, and a texture of the largest size); `example.backends.*` in `tests/CMakeLists.txt` with `runner.py backends`.
 - README: the backends, status and introduction describe every backend and the generic API.
+
+## Final Mac cleanup
+
+The cleanup pass at the end of M22–M26 on the MacBook (M2 Max, macOS 26), as decided: the full suites, I22.2, ANGLE, and the list of what Koi doesn't support.
+
+### Results
+
+- **The full suites pass on the Mac**: 83 tests before ANGLE, 89 with it, on WebGPU (Dawn on Metal), Metal, OpenGL ES 2.0 on ANGLE, the CPU runtime, wasm in node, and the memory tiers. The Metal side of M26, written without running it, passed the first time: generic textures, samplers, draws, `koi_context_get_limits` (16384, 1024 × 1024 × 1024, 1024 invocations, 32 KiB, subgroups of 32) and the triangle example.
+- **Fixed**: the header test compiled the implementation as C, while on macOS it is Objective-C (as koicc builds it); and the macOS-14 fallback for `MTLCompileOptions.fastMathEnabled`, behind `@available`, warned under `-Werror` on newer SDKs, so the warning is silenced there.
+
+### Decisions
+
+- **ANGLE from Chrome for Testing 151** (Claude, keeping the user's choice of source): Chrome for Testing shipped ANGLE as `libEGL.dylib` and `libGLESv2.dylib` up to version 151; from 152 Chrome links it in (as Electron does), so no current release has the libraries. `tools/fetch-deps.sh angle` (macOS, and part of the default there) fetches 151.0.7922.138's and keeps the two libraries in `angle-151.0.7922.138/`. A newer ANGLE would have to be built from source. On the M2 it is ANGLE 2.1.28232 on Metal, giving an OpenGL ES 3.0 context, like Linux's drivers (I25.1).
+- **OpenGL ES 2.0 on the Mac in the suites** (Claude): `run.*.gles20-angle` and `run.threads.gles20-angle` run the runtime binary with `KOI_BACKEND=gles20` and `KOI_ANGLE_DIR`, when ANGLE is fetched. Every OpenGL ES 2.0 test, `gdraw.c`, `gtextures.c` and the triangle pass on it. `examples/gles/window.c` is X11 and stays Linux-only.
+- **The done check on the Mac** (Claude): `example.backends.gpu` there runs the one triangle binary on WebGPU, Metal, OpenGL ES 2.0 (ANGLE), the default (Metal) and the CPU runtime (unsupported, with the reason). M26's done criteria are now met on both platforms.
+- **I22.2** (Claude, `tests/bench/tiers.c`: upload, a kernel over the buffer, and read back; the best of four runs; ms):
+
+  | Size | copy: up / kernel / down | map | wrap (default) | Metal |
+  |---|---|---|---|---|
+  | 1 MiB | 0.04 / 0.43 / 0.20 | 0.03 / 0.21 / 0.03 | 0.03 / 0.45 / 0.04 | 0.03 / 0.47 / 0.03 |
+  | 16 MiB | 2.1 / 0.36 / 0.71 | 2.0 / 0.37 / 0.50 | 0.47 / 0.62 / 0.37 | 0.49 / 0.69 / 0.52 |
+  | 256 MiB | 30 / 2.0 / 33 | 29 / 2.0 / 5.1 | 5.0 / 2.0 / 5.1 | 5.1 / 2.0 / 5.1 |
+  | 1 GiB | 123 / 6.8 / 127 | 120 / 5.9 / 21 | 20 / 6.4 / 20 | 20 / 6.3 / 20 |
+
+  Wrap is the fastest from 16 MiB up, about 6 times the copy path both ways, and kernels run at the same speed on every tier, so wrap stays the M2's default. Map only speeds up read backs. Below 4 MiB the tiers are within noise of each other. The Metal backend matches wrap, as its memory is shared too.
+
+### Not supported
+
+What Koi can't do, by backend and device, from M22–M26 and the test devices (each is `KOI_ERROR_UNSUPPORTED` with the reason, or a compile error where noted):
+
+- **The CPU runtime**: textures, samplers and draws (CPU kernels are C; there is no rasterizer). Device `printf` prints from the host and `assert` aborts the process.
+- **Vulkan**: generic textures are 2D and 2D arrays only (no cube, 3D or 1D); draws target level 0 and layer 0; no `NEVER` depth compare in generic draws; inline WGSL (`koiw_wgsl`); mesh draws on a program's own device (`koiv_context_create`), since Koi can't see its extensions. lavapipe: a fragment shader's by-value parameters can read as zero after some vertex shaders (a driver bug, worked around in `gdraw.c`; see "M26: Generic draws"), to report to Mesa.
+- **Metal**: `double` and 64-bit types (a compile error); generic textures are 2D and 2D arrays only; explicit imageblock layouts and bfloat16 SIMD-group matrices; ray tracing and Metal 4 (after the release, I24.5); binary archives (I24.2); acquire and release orders before macOS 15 (MSL 3.2).
+- **OpenGL ES 2.0**: compute shaders (kernels run on the CPU, by the user's decision); 3D, array, multisampled and storage textures; formats beyond `rgba8unorm`, `r8unorm` and the float ones with their extensions; sampling below the base level; comparison samplers; reading back other than level 0 of `rgba8unorm`; indirect draws, first instance, base vertex, resolve targets, min and max blending, more than 4 targets and per-target blending; shaders strict GLSL ES 1.00 can't express (unsigned arithmetic, bitwise operators, `while`, dynamic indexing; left out by the lenient default). Per device: several targets need `EXT_draw_buffers`, which the RTX 2080's driver lacks; WebGL 1 in Chrome has no `depth24plus-stencil8`. Window surfaces are only the program's own (`gles/window.c`); generic draws have no window target.
+- **WebGPU**: 3D textures clear to zero only. Firefox: `snorm10_10_10_2` vertex formats; WebGL 1 needs a display server on Linux, so it isn't in CI.
+- **Generic API**: mesh, task, geometry and tessellation shaders, cooperative and SIMD-group matrices, tile memory and the like stay in the backend APIs; window surfaces aren't generic.
+- **Platforms**: Safari is untested (no macOS runner), and there is no Mac CI runner until the Mac mini.

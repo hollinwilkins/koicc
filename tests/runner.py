@@ -439,8 +439,8 @@ def cmd_backends(a):
     work = fresh(a.work)
     exe = os.path.join(work, "triangle")
     sh([os.path.join(a.bin, "koicc"), "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
-    for backend, name in [("webgpu", "WebGPU"), ("vulkan", "Vulkan"), ("gles20", "OpenGL ES 2.0"), ("", "Vulkan"),
-                          ("cpu", None)]:
+    native = ("metal", "Metal") if platform.system() == "Darwin" else ("vulkan", "Vulkan")
+    for backend, name in [("webgpu", "WebGPU"), native, ("gles20", "OpenGL ES 2.0"), ("", native[1]), ("cpu", None)]:
         env = adapter_env(dict(os.environ), a.adapter)
         if backend:
             env["KOI_BACKEND"] = backend
@@ -485,12 +485,17 @@ def cmd_header(a):
     impl = ["-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
             "-Werror", "-x", "c", "-c", "/dev/null", "-include", os.path.join(a.include, "koi.h")]
     clang = os.path.join(a.llvm, "bin", "clang")
-    compilers = [clang] + (["gcc"] if shutil.which("gcc") else [])
+    # On macOS the implementation is Objective-C (Metal), as koicc builds it;
+    # there gcc is Apple's clang, so only the pinned one is run.
+    mac = platform.system() == "Darwin"
+    lang = ["-x", "objective-c"] if mac else []
+    native_impl = [x if x != "c" else ("objective-c" if mac else "c") for x in impl]
+    compilers = [clang] + (["gcc"] if shutil.which("gcc") and not mac else [])
     for cc in compilers:
         for std in ("-std=c11", "-std=gnu17"):
             sh([cc, std, "-Wall", "-Wextra", "-Werror"] + inc + ["-c", user, "-o", os.path.join(work, "u.o")])
-        sh([cc] + inc + impl + ["-o", os.path.join(work, "impl.o")])
-        sh([cc, "-std=gnu11", "-D_GNU_SOURCE", "-Werror"] + inc + ["-c", twice, "-o", os.path.join(work, "twice.o")])
+        sh([cc] + inc + native_impl + ["-o", os.path.join(work, "impl.o")])
+        sh([cc, "-std=gnu11", "-D_GNU_SOURCE", "-Werror"] + inc + lang + ["-c", twice, "-o", os.path.join(work, "twice.o")])
     if a.emsdk:
         emcc = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
         sh([emcc, "--use-port=emdawnwebgpu", "-I" + a.include] + impl + ["-o", os.path.join(work, "impl-wasm.o")])
