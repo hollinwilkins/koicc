@@ -370,6 +370,40 @@ Native objects go both ways: `koi_texture_get_koiw` (`_koiv`, `_koim`,
 current context for generic parameters without taking it over; likewise
 `koi_sampler_get_*` and `koi_sampler_from_*`.
 
+### Generic draws
+
+`koi_draw(vs, fs, config, (vertex args), (fragment args))` draws on the
+current context's backend through its raw draw. Its targets are
+`koi_texture`s, and the rest of `koi_draw_config` uses Koi's enums:
+primitives, culling, depth compare, stencil operations, blend factors and
+operations, index formats. Zero fields take WebGPU's defaults (a triangle
+list, no culling, depth `LESS`, blending off, every channel written, the
+whole target as the viewport). `koi_draw_prepare` makes the pipeline
+without drawing, and `koi_draw_depth_only(vs, config, (vertex args))` draws
+without a fragment shader.
+
+```c
+koi_draw(vs, fs,
+         koi_draw_config(.color = {{target, .clear = 1, .clear_color = {0, 0, 0, 1}, .blend = koi_blend_alpha}},
+                         .depth = {depth, .clear = 1, .clear_depth = 1},
+                         .indices = idx, .index_format = KOI_INDEX_UINT16, .index_count = 36,
+                         .cull_mode = KOI_CULL_BACK),
+         (verts, mvp), (tex, sampler));
+```
+
+Up to `KOI_MAX_COLOR_TARGETS` (8) color targets, each with a mip level,
+layer, clear, resolve target, blend (`koi_blend_alpha`, `_additive`,
+`_premultiplied`, or a `koi_blend` of your own) and write mask; one depth
+and stencil target, which can be read-only; indexed, instanced and
+indirect draws; stencil state per face; viewport and scissor. What a
+backend can't do is `KOI_ERROR_UNSUPPORTED` with the reason: Vulkan draws
+to level 0 and layer 0 of its targets and has no `NEVER` depth compare for
+now; OpenGL ES 2.0 has no indirect draws, first instance, base vertex,
+resolve targets, or min and max blending, at most 4 targets
+(`EXT_draw_buffers`) and one blend state and write mask for all of them.
+The CPU runtime has no draws. [`examples/basics/triangle.c`](examples/basics/triangle.c)
+draws a textured triangle on any backend.
+
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
 `__KOI_BACKEND_VULKAN__`, `__KOI_BACKEND_METAL__`, `__KOI_BACKEND_GLES20__`
 or `__KOI_BACKEND_CPU__`

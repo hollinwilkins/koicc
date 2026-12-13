@@ -257,7 +257,7 @@ koi_unity_test(run.threads.host native threads "run;host" --env KOI_ADAPTER=host
 # tests (Vulkan's own are tests/run/vkgraphics.c).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(VULKAN_ENV --env KOI_BACKEND=vulkan
-      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
   foreach(adapter ${RUN_ADAPTERS})
     if(NOT adapter MATCHES "^(gpu|cpu)$")
       continue()
@@ -278,7 +278,7 @@ endif()
 # texture tests.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(GLES20_ENV --env KOI_BACKEND=gles20
-      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
   foreach(adapter ${RUN_ADAPTERS})
     if(NOT adapter MATCHES "^(gpu|cpu)$")
       continue()
@@ -298,7 +298,7 @@ endif()
 # runner yet).
 if(APPLE)
   set(METAL_ENV --env KOI_BACKEND=metal
-      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
   foreach(i RANGE 1 ${SHARDS})
     koi_unity_test(run.${i}of${SHARDS}.metal native runtime "run;metal" ${METAL_ENV} --args "--shard ${i}/${SHARDS}")
   endforeach()
@@ -381,7 +381,7 @@ if(BROWSER_TOOLCHAINS)
   # Firefox on Linux has no WebGL without a display server (I25.1).
   koi_unity_test(run.gles20.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles20"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles20
-                --args "--filter test_glesgraphics,test_gtextures,test_saxpy")
+                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.

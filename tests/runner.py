@@ -224,7 +224,10 @@ def cmd_run(a):
         env["KOI_NODE_MODULES"] = a.node_modules
         node = glob.glob(os.path.join(a.emsdk, "node", "*", "bin", "node"))[0]
         run_mjs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasm", "run.mjs")
-        run_program([node, "--experimental-wasm-jspi", run_mjs, exe] + args, env, expect_fail)
+        # --single-threaded: with V8's worker threads, node sometimes hangs
+        # in process.exit after a test program ends (its main thread waiting
+        # on a worker), depending on which tests ran.
+        run_program([node, "--experimental-wasm-jspi", "--single-threaded", run_mjs, exe] + args, env, expect_fail)
     else:
         env = adapter_env(env, a.adapter)
         env["KOI_DUMP_WGSL"] = dump

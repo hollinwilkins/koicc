@@ -3993,8 +3993,8 @@ koi_result koigles20_texture_clear(const koigles20_texture *texture, const doubl
 
 /* -- raw: draws
  * GL enums whose zero value isn't the default are given with these:
- * KOIGLES20_ZERO for the blend factor GL_ZERO and KOIGLES20_POINTS for the
- * primitive GL_POINTS. */
+ * KOIGLES20_ZERO for the blend factor and stencil operation GL_ZERO and
+ * KOIGLES20_POINTS for the primitive GL_POINTS. */
 #define KOIGLES20_MAX_COLOR_ATTACHMENTS 4
 #define KOIGLES20_ZERO 0x7fffffffu
 #define KOIGLES20_POINTS 0x7fffffffu
@@ -4038,7 +4038,8 @@ typedef struct koigles20_depth_attachment {
   unsigned compare;
 } koigles20_depth_attachment;
 /* A face's stencil test: compare is a GL enum (0: GL_ALWAYS), the
- * operations GL enums (0: GL_KEEP); masks of 0 mean 0xff. */
+ * operations GL enums (0: GL_KEEP, KOIGLES20_ZERO: GL_ZERO); masks of 0
+ * mean 0xff. */
 typedef struct koigles20_stencil {
   unsigned compare, fail, depth_fail, pass;
   uint32_t read_mask, write_mask;
@@ -4339,6 +4340,170 @@ koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_text
 koigles20_sampler koi_sampler_get_koigles20(koi_sampler sampler);
 koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *out);
 #endif
+
+/* ------------------------------------------------------------- generic draws
+ * koi_draw(vs, fs, config, (vertex shader args), (fragment shader args))
+ * draws with generic shaders (__vertex__, __fragment__) on the current
+ * context's backend, through its draw (koiw_draw, koiv_draw, koim_draw,
+ * koigles20_draw), with Koi's own state. Targets are koi_textures; zero
+ * fields take the defaults: triangle lists, counter-clockwise front faces,
+ * no culling, a depth test of "less" with writes when there is a depth
+ * target, no stencil test, no blending, the whole target as viewport and
+ * scissor. Clip space and viewports are WebGPU's on every backend (y up in
+ * clip space, depth 0 to 1, viewports from the top left). What a backend
+ * can't do returns KOI_ERROR_UNSUPPORTED: on OpenGL ES 2.0 indirect draws,
+ * multisampling, first_instance, base_vertex, more than 4 targets and the
+ * min and max blend operations; on Vulkan targets at a level or layer
+ * other than 0 for now. */
+#define KOI_MAX_COLOR_TARGETS 8
+typedef enum koi_primitive {
+  KOI_PRIMITIVE_TRIANGLE_LIST = 0,
+  KOI_PRIMITIVE_TRIANGLE_STRIP,
+  KOI_PRIMITIVE_LINE_LIST,
+  KOI_PRIMITIVE_LINE_STRIP,
+  KOI_PRIMITIVE_POINT_LIST
+} koi_primitive;
+typedef enum koi_cull_mode { KOI_CULL_NONE = 0, KOI_CULL_FRONT, KOI_CULL_BACK } koi_cull_mode;
+typedef enum koi_index_format { KOI_INDEX_UINT32 = 0, KOI_INDEX_UINT16 } koi_index_format;
+typedef enum koi_blend_op {
+  KOI_BLEND_OP_ADD = 0,
+  KOI_BLEND_OP_SUBTRACT,
+  KOI_BLEND_OP_REVERSE_SUBTRACT,
+  KOI_BLEND_OP_MIN,
+  KOI_BLEND_OP_MAX
+} koi_blend_op;
+/* KOI_BLEND_DEFAULT (zero) is one for sources and zero for destinations. */
+typedef enum koi_blend_factor {
+  KOI_BLEND_DEFAULT = 0,
+  KOI_BLEND_ZERO, KOI_BLEND_ONE,
+  KOI_BLEND_SRC, KOI_BLEND_ONE_MINUS_SRC, KOI_BLEND_SRC_ALPHA, KOI_BLEND_ONE_MINUS_SRC_ALPHA,
+  KOI_BLEND_DST, KOI_BLEND_ONE_MINUS_DST, KOI_BLEND_DST_ALPHA, KOI_BLEND_ONE_MINUS_DST_ALPHA,
+  KOI_BLEND_SRC_ALPHA_SATURATED, KOI_BLEND_CONSTANT, KOI_BLEND_ONE_MINUS_CONSTANT
+} koi_blend_factor;
+typedef struct koi_blend_component {
+  koi_blend_op op;
+  koi_blend_factor src, dst;
+} koi_blend_component;
+typedef struct koi_blend {
+  koi_blend_component color, alpha;
+} koi_blend;
+extern const koi_blend koi_blend_alpha, koi_blend_additive, koi_blend_premultiplied;
+/* Color write masks (0 means all channels). */
+#define KOI_COLOR_WRITE_RED 1u
+#define KOI_COLOR_WRITE_GREEN 2u
+#define KOI_COLOR_WRITE_BLUE 4u
+#define KOI_COLOR_WRITE_ALPHA 8u
+#define KOI_COLOR_WRITE_NONE 0x100u
+typedef enum koi_stencil_op {
+  KOI_STENCIL_KEEP = 0,
+  KOI_STENCIL_ZERO, KOI_STENCIL_REPLACE, KOI_STENCIL_INVERT,
+  KOI_STENCIL_INCREMENT_CLAMP, KOI_STENCIL_DECREMENT_CLAMP, KOI_STENCIL_INCREMENT_WRAP, KOI_STENCIL_DECREMENT_WRAP
+} koi_stencil_op;
+/* A face's stencil test (compare KOI_COMPARE_NONE: always). */
+typedef struct koi_stencil_face {
+  koi_compare compare;
+  koi_stencil_op fail, depth_fail, pass;
+} koi_stencil_face;
+
+/* A color target: a texture at a mip level and layer (or cube face).
+ * clear clears it to clear_color as the draw begins (on most GPUs at no
+ * cost); otherwise its contents are loaded. discard drops what is drawn
+ * after the draws to it (multisampled targets resolved elsewhere).
+ * resolve: a single-sampled texture that receives the average of a
+ * multisampled target. blend NULL: the config's blend, if any. */
+typedef struct koi_color_target {
+  koi_texture *texture;
+  uint32_t level, layer;
+  int clear;
+  double clear_color[4];
+  int discard;
+  koi_texture *resolve;
+  const koi_blend *blend;
+  unsigned write_mask;
+} koi_color_target;
+/* The depth, depth-stencil or stencil target, likewise. read_only keeps
+ * its depth unchanged. */
+typedef struct koi_depth_target {
+  koi_texture *texture;
+  uint32_t level, layer;
+  int clear;
+  double clear_depth;
+  uint32_t clear_stencil;
+  int read_only;
+  int discard;
+} koi_depth_target;
+typedef struct koi_viewport {
+  float x, y, width, height, min_depth, max_depth; /* width 0: the whole target; depths both 0: 0 to 1 */
+} koi_viewport;
+typedef struct koi_scissor {
+  uint32_t x, y, width, height; /* width 0: the whole target */
+} koi_scissor;
+
+/* What to draw, where, and the state.
+ *   color[i], depth: the targets (up to the first color target without a
+ *     texture); none: the program's own render pass on the backend
+ *     (koiw_set_render_pass, koiv_set_rendering, koim_set_render_encoder,
+ *     or OpenGL ES 2.0's current framebuffer)
+ *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
+ *   indices: a device pointer to index_count indices of index_format
+ *     (uint32 by default) makes the draw indexed; base_vertex is added to
+ *     each
+ *   indirect: a device pointer to draw_count (0 means 1) packed records of
+ *     WebGPU's (and Vulkan's and Metal's) indirect draw arguments: four
+ *     uint32 (vertex_count, instance_count, first_vertex, first_instance),
+ *     or five for indexed draws (index_count, instance_count, first_index,
+ *     base_vertex, first_instance); WebGPU draws one
+ *   depth_compare: the depth test (0: less)
+ *   stencil_test: enables the stencil test with stencil_front and
+ *     stencil_back, stencil_reference and the masks (0: 0xff)
+ *   blend: for the color targets without their own; blend_constant for the
+ *     CONSTANT factors */
+typedef struct koi_draw_config {
+  koi_color_target color[KOI_MAX_COLOR_TARGETS];
+  koi_depth_target depth;
+  uint32_t vertex_count, instance_count, first_vertex, first_instance;
+  koi_dptr(const void) indices;
+  koi_index_format index_format;
+  uint32_t index_count;
+  int32_t base_vertex;
+  koi_dptr(const void) indirect;
+  uint32_t draw_count;
+  koi_primitive primitive;
+  koi_cull_mode cull_mode;
+  int front_clockwise;
+  koi_compare depth_compare;
+  int stencil_test;
+  koi_stencil_face stencil_front, stencil_back;
+  uint32_t stencil_read_mask, stencil_write_mask, stencil_reference;
+  const koi_blend *blend;
+  float blend_constant[4];
+  koi_viewport viewport;
+  koi_scissor scissor;
+} koi_draw_config;
+#define koi_draw_config(...) (&(const koi_draw_config){__VA_ARGS__})
+
+void koi__gdraw_start(const koi_draw_config *config, int mode);
+#define KOI__GDRAW(mode, vs, fs, config, vargs, fargs)             \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static __typeof__(vs vargs) koi_vout_;                        \
+    koi__gdraw_start((config), (mode));                           \
+    __koi_stub_##vs vargs;                                        \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+/* koi_draw_prepare makes the pipeline (or program) without drawing;
+ * koi_draw_depth_only draws without a fragment shader. */
+#define koi_draw(vs, fs, config, vargs, fargs) KOI__GDRAW(0, vs, fs, config, vargs, fargs)
+#define koi_draw_prepare(vs, fs, config, vargs, fargs) KOI__GDRAW(1, vs, fs, config, vargs, fargs)
+#define koi_draw_depth_only(vs, config, vargs)                     \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    koi__gdraw_start((config), 2);                                \
+    __koi_stub_##vs vargs;                                        \
+    koi__draw_finish();                                           \
+  }))
 
 #ifdef __cplusplus
 }
@@ -18966,8 +19131,8 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
       unsigned face = f ? KOIGLES20__BACK : KOIGLES20__FRONT;
       g->glStencilFuncSeparate(face, s->compare ? s->compare : KOIGLES20__ALWAYS, (int)cfg->stencil_reference,
                                s->read_mask ? s->read_mask : 0xff);
-      g->glStencilOpSeparate(face, s->fail ? s->fail : KOIGLES20__KEEP, s->depth_fail ? s->depth_fail : KOIGLES20__KEEP,
-                             s->pass ? s->pass : KOIGLES20__KEEP);
+      g->glStencilOpSeparate(face, koigles20__or(s->fail, KOIGLES20__KEEP), koigles20__or(s->depth_fail, KOIGLES20__KEEP),
+                             koigles20__or(s->pass, KOIGLES20__KEEP));
       g->glStencilMaskSeparate(face, s->write_mask ? s->write_mask : 0xff);
     }
   } else
@@ -19791,6 +19956,21 @@ static void koi__gtex_free_subs(koi_texture *t) {
   t->sub = NULL;
 }
 
+/* WebGPU: views of each level and layer (for clears and draw targets). */
+static koi_result koi__gtex_make_subs(koi_texture *t) {
+  const koi_texture_desc *d = &t->desc;
+  koi_result r = KOI_SUCCESS;
+  t->sub = calloc((size_t)d->mip_levels * d->depth_or_layers, sizeof *t->sub);
+  if (!t->sub) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  for (uint32_t l = 0; l < d->mip_levels && r == KOI_SUCCESS; ++l)
+    for (uint32_t a = 0; a < d->depth_or_layers && r == KOI_SUCCESS; ++a) {
+      koiw_texture_view_desc vd = {l, 1, a, 1, WGPUTextureFormat_Undefined};
+      r = koiw_texture_view(t->w, &vd, &t->sub[l * d->depth_or_layers + a]);
+    }
+  if (r != KOI_SUCCESS) koi__gtex_free_subs(t);
+  return r;
+}
+
 void koi_texture_destroy(koi_texture *texture) {
   koi_result r = KOI_SUCCESS;
   koi_texture *t = texture ? koi__gtex(texture, "koi_texture_destroy", &r) : NULL;
@@ -19909,19 +20089,7 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
       return r;
     }
     uint32_t n = d->mip_levels * d->depth_or_layers;
-    if (n > 1 && !t->sub) {
-      t->sub = calloc(n, sizeof *t->sub);
-      if (!t->sub) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-      for (uint32_t l = 0; l < d->mip_levels && r == KOI_SUCCESS; ++l)
-        for (uint32_t a = 0; a < d->depth_or_layers && r == KOI_SUCCESS; ++a) {
-          koiw_texture_view_desc vd = {l, 1, a, 1, WGPUTextureFormat_Undefined};
-          r = koiw_texture_view(t->w, &vd, &t->sub[l * d->depth_or_layers + a]);
-        }
-      if (r != KOI_SUCCESS) {
-        koi__gtex_free_subs(t);
-        return r;
-      }
-    }
+    if (n > 1 && !t->sub && (r = koi__gtex_make_subs(t)) != KOI_SUCCESS) return r;
     for (uint32_t i = 0; i < n && r == KOI_SUCCESS; ++i) {
       WGPUTextureView view = n > 1 ? t->sub[i].view : t->w.view;
       if (ds) r = koiw_clear_depth(view, WGPUTextureFormat_Undefined, (float)v->depth, v->stencil);
@@ -20256,6 +20424,501 @@ koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *ou
   return koi__gsmp_wrap(KOI__BK_GLES20, (void *)sampler, out, "koi_sampler_from_koigles20");
 }
 #endif
+
+
+/* ------------------------------------------------------------- runtime: generic draws
+ * koi_draw's config, turned into the current backend's draw config (kept
+ * in thread-local storage until koi__draw_finish) before the backend's
+ * draw starts. */
+const koi_blend koi_blend_alpha = {{KOI_BLEND_OP_ADD, KOI_BLEND_SRC_ALPHA, KOI_BLEND_ONE_MINUS_SRC_ALPHA},
+                                   {KOI_BLEND_OP_ADD, KOI_BLEND_ONE, KOI_BLEND_ONE_MINUS_SRC_ALPHA}};
+const koi_blend koi_blend_additive = {{KOI_BLEND_OP_ADD, KOI_BLEND_ONE, KOI_BLEND_ONE},
+                                      {KOI_BLEND_OP_ADD, KOI_BLEND_ONE, KOI_BLEND_ONE}};
+const koi_blend koi_blend_premultiplied = {{KOI_BLEND_OP_ADD, KOI_BLEND_ONE, KOI_BLEND_ONE_MINUS_SRC_ALPHA},
+                                           {KOI_BLEND_OP_ADD, KOI_BLEND_ONE, KOI_BLEND_ONE_MINUS_SRC_ALPHA}};
+
+static _Thread_local struct {
+  koiw_draw_config w;
+  WGPUBlendState wb[KOI_MAX_COLOR_TARGETS];
+#ifdef KOI_VULKAN
+  koiv_draw_config v;
+  VkPipelineColorBlendAttachmentState vb[KOI_MAX_COLOR_TARGETS];
+#endif
+#ifdef KOI_METAL
+  koim_draw_config m;
+  koim_blend mb[KOI_MAX_COLOR_TARGETS];
+#endif
+#ifdef KOI_GLES20
+  koigles20_draw_config g;
+  koigles20_blend gb;
+#endif
+} koi__gd;
+
+/* The draw's color targets (up to the first without a texture), checked. */
+static koi_result koi__gdraw_targets(const koi_draw_config *d, unsigned *n, unsigned max, const char *bk) {
+  unsigned k = 0;
+  while (k < KOI_MAX_COLOR_TARGETS && d->color[k].texture) ++k;
+  if (k > max) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: %s has at most %u color targets", bk, max);
+  koi_result r = KOI_SUCCESS;
+  for (unsigned i = 0; i < k; ++i) {
+    if (!koi__gtex(d->color[i].texture, "koi_draw: color target", &r)) return r;
+    if (d->color[i].resolve && !koi__gtex(d->color[i].resolve, "koi_draw: resolve target", &r)) return r;
+    const koi_texture_desc *td = &d->color[i].texture->desc;
+    if (d->color[i].level >= td->mip_levels ||
+        (td->dimension != KOI_TEXTURE_3D && d->color[i].layer >= td->depth_or_layers))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u's level or layer is outside the texture", i);
+  }
+  if (d->depth.texture && !koi__gtex(d->depth.texture, "koi_draw: depth target", &r)) return r;
+  *n = k;
+  return KOI_SUCCESS;
+}
+static const koi_blend *koi__gdraw_blend(const koi_draw_config *d, unsigned i) {
+  return d->color[i].blend ? d->color[i].blend : d->blend;
+}
+static char koi__gfmt_kind(const koi_texture *t) {
+  return (unsigned)t->desc.format < KOI_FORMAT_COUNT ? koi__gfmts[t->desc.format].kind : 'f';
+}
+static koi_result koi__gdraw_enums(const koi_draw_config *d) {
+  if ((unsigned)d->primitive > KOI_PRIMITIVE_POINT_LIST || (unsigned)d->cull_mode > KOI_CULL_BACK ||
+      (unsigned)d->index_format > KOI_INDEX_UINT16 || (unsigned)d->depth_compare > KOI_COMPARE_ALWAYS)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: an enum in the config is out of range");
+  const koi_stencil_face *f[2] = {&d->stencil_front, &d->stencil_back};
+  for (int i = 0; i < 2; ++i)
+    if ((unsigned)f[i]->compare > KOI_COMPARE_ALWAYS || (unsigned)f[i]->fail > KOI_STENCIL_DECREMENT_WRAP ||
+        (unsigned)f[i]->depth_fail > KOI_STENCIL_DECREMENT_WRAP || (unsigned)f[i]->pass > KOI_STENCIL_DECREMENT_WRAP)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: a stencil enum in the config is out of range");
+  for (unsigned i = 0; i < KOI_MAX_COLOR_TARGETS; ++i) {
+    const koi_blend *b = i < KOI_MAX_COLOR_TARGETS ? koi__gdraw_blend(d, i) : NULL;
+    if (b && ((unsigned)b->color.op > KOI_BLEND_OP_MAX || (unsigned)b->alpha.op > KOI_BLEND_OP_MAX ||
+              (unsigned)b->color.src > KOI_BLEND_ONE_MINUS_CONSTANT || (unsigned)b->color.dst > KOI_BLEND_ONE_MINUS_CONSTANT ||
+              (unsigned)b->alpha.src > KOI_BLEND_ONE_MINUS_CONSTANT || (unsigned)b->alpha.dst > KOI_BLEND_ONE_MINUS_CONSTANT))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: a blend enum is out of range");
+  }
+  return KOI_SUCCESS;
+}
+/* A blend factor with its default filled in. */
+static koi_blend_factor koi__gfactor(koi_blend_factor f, int dst) {
+  return f == KOI_BLEND_DEFAULT ? (dst ? KOI_BLEND_ZERO : KOI_BLEND_ONE) : f;
+}
+
+/* ---- WebGPU */
+static WGPUTextureView koi__gtex_view(koi_texture *t, uint32_t level, uint32_t layer, koi_result *r) {
+  if ((!level && !layer) || t->desc.dimension == KOI_TEXTURE_3D) return t->w.view;
+  if (!t->sub && (*r = koi__gtex_make_subs(t)) != KOI_SUCCESS) return NULL;
+  return t->sub[level * t->desc.depth_or_layers + layer].view;
+}
+static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
+  static const WGPUBlendFactor bf[] = {WGPUBlendFactor_One, WGPUBlendFactor_Zero, WGPUBlendFactor_One,
+                                       WGPUBlendFactor_Src, WGPUBlendFactor_OneMinusSrc, WGPUBlendFactor_SrcAlpha,
+                                       WGPUBlendFactor_OneMinusSrcAlpha, WGPUBlendFactor_Dst, WGPUBlendFactor_OneMinusDst,
+                                       WGPUBlendFactor_DstAlpha, WGPUBlendFactor_OneMinusDstAlpha,
+                                       WGPUBlendFactor_SrcAlphaSaturated, WGPUBlendFactor_Constant,
+                                       WGPUBlendFactor_OneMinusConstant};
+  static const WGPUBlendOperation bo[] = {WGPUBlendOperation_Add, WGPUBlendOperation_Subtract,
+                                          WGPUBlendOperation_ReverseSubtract, WGPUBlendOperation_Min, WGPUBlendOperation_Max};
+  static const WGPUStencilOperation so[] = {WGPUStencilOperation_Keep, WGPUStencilOperation_Zero,
+                                            WGPUStencilOperation_Replace, WGPUStencilOperation_Invert,
+                                            WGPUStencilOperation_IncrementClamp, WGPUStencilOperation_DecrementClamp,
+                                            WGPUStencilOperation_IncrementWrap, WGPUStencilOperation_DecrementWrap};
+  static const WGPUPrimitiveTopology pt[] = {WGPUPrimitiveTopology_TriangleList, WGPUPrimitiveTopology_TriangleStrip,
+                                             WGPUPrimitiveTopology_LineList, WGPUPrimitiveTopology_LineStrip,
+                                             WGPUPrimitiveTopology_PointList};
+  static const WGPUCullMode cm[] = {WGPUCullMode_None, WGPUCullMode_Front, WGPUCullMode_Back};
+  koiw_draw_config *w = &koi__gd.w;
+  unsigned n = 0;
+  koi_result r = koi__gdraw_targets(d, &n, KOIW_MAX_COLOR_ATTACHMENTS, "WebGPU");
+  if (r != KOI_SUCCESS) return r;
+  if (d->indirect && d->draw_count > 1)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: WebGPU draws one indirect draw at a time (draw_count 1)");
+  for (unsigned i = 0; i < n; ++i) {
+    const koi_color_target *c = &d->color[i];
+    koiw_color_attachment *a = &w->color[i];
+    if (!(a->view = koi__gtex_view(c->texture, c->level, c->layer, &r))) return r;
+    if (c->texture->desc.dimension == KOI_TEXTURE_3D) a->depth_slice = c->layer;
+    if (c->resolve && !(a->resolve_view = koi__gtex_view(c->resolve, 0, 0, &r))) return r;
+    a->discard = c->discard;
+    a->write_mask = c->write_mask == KOI_COLOR_WRITE_NONE ? KOIW_COLOR_WRITE_NONE : (WGPUColorWriteMask)c->write_mask;
+    const koi_blend *b = koi__gdraw_blend(d, i);
+    if (b) {
+      WGPUBlendState *s = &koi__gd.wb[i];
+      s->color.operation = bo[b->color.op];
+      s->color.srcFactor = bf[koi__gfactor(b->color.src, 0)];
+      s->color.dstFactor = bf[koi__gfactor(b->color.dst, 1)];
+      s->alpha.operation = bo[b->alpha.op];
+      s->alpha.srcFactor = bf[koi__gfactor(b->alpha.src, 0)];
+      s->alpha.dstFactor = bf[koi__gfactor(b->alpha.dst, 1)];
+      a->blend = s;
+    }
+    if (c->clear &&
+        (r = koiw_texture_clear(a->view, (WGPUColor){c->clear_color[0], c->clear_color[1], c->clear_color[2],
+                                                     c->clear_color[3]})) != KOI_SUCCESS)
+      return r;
+  }
+  if (d->depth.texture) {
+    const koi_depth_target *t = &d->depth;
+    if (!(w->depth.view = koi__gtex_view(t->texture, t->level, t->layer, &r))) return r;
+    w->depth.depth_read_only = t->read_only;
+    w->depth.discard = t->discard;
+    if (t->clear && (r = koiw_clear_depth(w->depth.view, WGPUTextureFormat_Undefined, (float)t->clear_depth,
+                                          t->clear_stencil)) != KOI_SUCCESS)
+      return r;
+    w->depth_stencil.depthCompare = d->depth_compare ? (WGPUCompareFunction)d->depth_compare : WGPUCompareFunction_Less;
+    w->depth_stencil.depthWriteEnabled = t->read_only ? WGPUOptionalBool_False : WGPUOptionalBool_True;
+    if (d->stencil_test) {
+      WGPUStencilFaceState *f[2] = {&w->depth_stencil.stencilFront, &w->depth_stencil.stencilBack};
+      const koi_stencil_face *k[2] = {&d->stencil_front, &d->stencil_back};
+      for (int i = 0; i < 2; ++i) {
+        f[i]->compare = k[i]->compare ? (WGPUCompareFunction)k[i]->compare : WGPUCompareFunction_Always;
+        f[i]->failOp = so[k[i]->fail];
+        f[i]->depthFailOp = so[k[i]->depth_fail];
+        f[i]->passOp = so[k[i]->pass];
+      }
+      w->depth_stencil.stencilReadMask = d->stencil_read_mask ? d->stencil_read_mask : 0xff;
+      w->depth_stencil.stencilWriteMask = d->stencil_write_mask ? d->stencil_write_mask : 0xff;
+    }
+  }
+  w->vertex_count = d->vertex_count, w->instance_count = d->instance_count;
+  w->first_vertex = d->first_vertex, w->first_instance = d->first_instance;
+  w->indices = d->indices;
+  w->index_format = d->index_format == KOI_INDEX_UINT16 ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32;
+  w->index_count = d->index_count;
+  w->base_vertex = d->base_vertex;
+  w->indirect = d->indirect;
+  w->primitive.topology = pt[d->primitive];
+  if (d->indices && (d->primitive == KOI_PRIMITIVE_TRIANGLE_STRIP || d->primitive == KOI_PRIMITIVE_LINE_STRIP))
+    w->primitive.stripIndexFormat = w->index_format;
+  w->primitive.cullMode = cm[d->cull_mode];
+  w->primitive.frontFace = d->front_clockwise ? WGPUFrontFace_CW : WGPUFrontFace_CCW;
+  w->viewport = (koiw_viewport){d->viewport.x, d->viewport.y, d->viewport.width, d->viewport.height,
+                                d->viewport.min_depth, d->viewport.max_depth};
+  w->scissor = (koiw_scissor){d->scissor.x, d->scissor.y, d->scissor.width, d->scissor.height};
+  w->stencil_reference = d->stencil_reference;
+  w->blend_constant = (WGPUColor){d->blend_constant[0], d->blend_constant[1], d->blend_constant[2], d->blend_constant[3]};
+  return KOI_SUCCESS;
+}
+
+/* ---- Vulkan */
+#ifdef KOI_VULKAN
+static koi_result koi__gdraw_vulkan(const koi_draw_config *d) {
+  static const VkBlendFactor bf[] = {VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
+                                     VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+                                     VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                     VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+                                     VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+                                     VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_CONSTANT_COLOR,
+                                     VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR};
+  static const VkBlendOp bo[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN,
+                                 VK_BLEND_OP_MAX};
+  static const VkStencilOp so[] = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_ZERO, VK_STENCIL_OP_REPLACE,
+                                   VK_STENCIL_OP_INVERT, VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+                                   VK_STENCIL_OP_DECREMENT_AND_CLAMP, VK_STENCIL_OP_INCREMENT_AND_WRAP,
+                                   VK_STENCIL_OP_DECREMENT_AND_WRAP};
+  static const VkPrimitiveTopology pt[] = {(VkPrimitiveTopology)0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                                           VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+                                           KOIV_TOPOLOGY_POINT_LIST};
+  static const VkCullModeFlags cm[] = {VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_BACK_BIT};
+  koiv_draw_config *v = &koi__gd.v;
+  unsigned n = 0;
+  koi_result r = koi__gdraw_targets(d, &n, KOIV_MAX_COLOR_ATTACHMENTS, "Vulkan");
+  if (r != KOI_SUCCESS) return r;
+  for (unsigned i = 0; i < n; ++i) {
+    const koi_color_target *c = &d->color[i];
+    koiv_color_attachment *a = &v->color[i];
+    if (c->level || c->layer)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan draws to level 0, layer 0 of a texture for now");
+    a->view = c->texture->v.view;
+    a->load_op = c->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    a->store_op = c->discard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    char kind = koi__gfmt_kind(c->texture);
+    for (int j = 0; j < 4; ++j) {
+      if (kind == 'u') a->clear_value.color.uint32[j] = (uint32_t)c->clear_color[j];
+      else if (kind == 's') a->clear_value.color.int32[j] = (int32_t)c->clear_color[j];
+      else a->clear_value.color.float32[j] = (float)c->clear_color[j];
+    }
+    if (c->resolve) a->resolve_view = c->resolve->v.view;
+    const koi_blend *b = koi__gdraw_blend(d, i);
+    if (b || c->write_mask) {
+      VkPipelineColorBlendAttachmentState *s = &koi__gd.vb[i];
+      s->blendEnable = b != NULL;
+      if (b) {
+        s->colorBlendOp = bo[b->color.op];
+        s->srcColorBlendFactor = bf[koi__gfactor(b->color.src, 0)];
+        s->dstColorBlendFactor = bf[koi__gfactor(b->color.dst, 1)];
+        s->alphaBlendOp = bo[b->alpha.op];
+        s->srcAlphaBlendFactor = bf[koi__gfactor(b->alpha.src, 0)];
+        s->dstAlphaBlendFactor = bf[koi__gfactor(b->alpha.dst, 1)];
+      }
+      s->colorWriteMask = c->write_mask == KOI_COLOR_WRITE_NONE ? 0 : c->write_mask ? c->write_mask : 0xf;
+      a->blend = s;
+    }
+  }
+  if (d->depth.texture) {
+    const koi_depth_target *t = &d->depth;
+    if (t->level || t->layer)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan draws to level 0, layer 0 of a texture for now");
+    if (d->depth_compare == KOI_COMPARE_NEVER)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan's depth test can't be \"never\" through koi_draw");
+    v->depth.view = t->texture->v.view;
+    v->depth.load_op = v->depth.stencil_load_op = t->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    v->depth.store_op = v->depth.stencil_store_op =
+        t->discard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    v->depth.clear_value.depthStencil.depth = (float)t->clear_depth;
+    v->depth.clear_value.depthStencil.stencil = t->clear_stencil;
+    v->depth.read_only = t->read_only;
+    v->depth.compare = d->depth_compare ? (VkCompareOp)(d->depth_compare - 1) : VK_COMPARE_OP_LESS;
+  }
+  if (d->stencil_test) {
+    VkStencilOpState *f[2] = {&v->stencil_front, &v->stencil_back};
+    const koi_stencil_face *k[2] = {&d->stencil_front, &d->stencil_back};
+    for (int i = 0; i < 2; ++i) {
+      f[i]->failOp = so[k[i]->fail];
+      f[i]->passOp = so[k[i]->pass];
+      f[i]->depthFailOp = so[k[i]->depth_fail];
+      f[i]->compareOp = k[i]->compare ? (VkCompareOp)(k[i]->compare - 1) : VK_COMPARE_OP_ALWAYS;
+      f[i]->compareMask = d->stencil_read_mask ? d->stencil_read_mask : 0xff;
+      f[i]->writeMask = d->stencil_write_mask ? d->stencil_write_mask : 0xff;
+      f[i]->reference = d->stencil_reference;
+    }
+    v->stencil_test = 1;
+  }
+  v->stencil_reference = d->stencil_reference;
+  v->vertex_count = d->vertex_count, v->instance_count = d->instance_count;
+  v->first_vertex = d->first_vertex, v->first_instance = d->first_instance;
+  v->indices = d->indices;
+  v->index_type = d->index_format == KOI_INDEX_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+  v->index_count = d->index_count;
+  v->base_vertex = d->base_vertex;
+  v->indirect = d->indirect;
+  v->draw_count = d->draw_count;
+  v->topology = pt[d->primitive];
+  v->cull_mode = cm[d->cull_mode];
+  v->front_face = d->front_clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+  if (d->viewport.width > 0) {
+    int z = d->viewport.min_depth == 0 && d->viewport.max_depth == 0;
+    v->viewport = (VkViewport){d->viewport.x, d->viewport.y, d->viewport.width, d->viewport.height,
+                               d->viewport.min_depth, z ? 1.0f : d->viewport.max_depth};
+  }
+  v->scissor = (VkRect2D){{(int32_t)d->scissor.x, (int32_t)d->scissor.y}, {d->scissor.width, d->scissor.height}};
+  memcpy(v->blend_constant, d->blend_constant, sizeof v->blend_constant);
+  return KOI_SUCCESS;
+}
+#endif
+
+/* ---- Metal */
+#ifdef KOI_METAL
+static unsigned long koim__gcompare(koi_compare c, unsigned long zero) {
+  return c == KOI_COMPARE_NONE ? zero : c == KOI_COMPARE_NEVER ? KOIM_NEVER : (unsigned long)(c - 1);
+}
+static koi_result koi__gdraw_metal(const koi_draw_config *d) {
+  static const unsigned long bf[] = {MTLBlendFactorOne, MTLBlendFactorZero, MTLBlendFactorOne,
+                                     MTLBlendFactorSourceColor, MTLBlendFactorOneMinusSourceColor,
+                                     MTLBlendFactorSourceAlpha, MTLBlendFactorOneMinusSourceAlpha,
+                                     MTLBlendFactorDestinationColor, MTLBlendFactorOneMinusDestinationColor,
+                                     MTLBlendFactorDestinationAlpha, MTLBlendFactorOneMinusDestinationAlpha,
+                                     MTLBlendFactorSourceAlphaSaturated, MTLBlendFactorBlendColor,
+                                     MTLBlendFactorOneMinusBlendColor};
+  static const unsigned long bo[] = {MTLBlendOperationAdd, MTLBlendOperationSubtract,
+                                     MTLBlendOperationReverseSubtract, MTLBlendOperationMin, MTLBlendOperationMax};
+  static const unsigned long so[] = {MTLStencilOperationKeep, MTLStencilOperationZero, MTLStencilOperationReplace,
+                                     MTLStencilOperationInvert, MTLStencilOperationIncrementClamp,
+                                     MTLStencilOperationDecrementClamp, MTLStencilOperationIncrementWrap,
+                                     MTLStencilOperationDecrementWrap};
+  static const unsigned long pt[] = {0, MTLPrimitiveTypeTriangleStrip, MTLPrimitiveTypeLine, MTLPrimitiveTypeLineStrip,
+                                     KOIM_PRIMITIVE_POINT};
+  koim_draw_config *m = &koi__gd.m;
+  unsigned n = 0;
+  koi_result r = koi__gdraw_targets(d, &n, KOIM_MAX_COLOR_ATTACHMENTS, "Metal");
+  if (r != KOI_SUCCESS) return r;
+  for (unsigned i = 0; i < n; ++i) {
+    const koi_color_target *c = &d->color[i];
+    koim_color_attachment *a = &m->color[i];
+    a->texture = c->texture->m.texture;
+    a->level = c->level, a->slice = c->layer;
+    a->load_action = c->clear ? MTLLoadActionClear : 0;
+    a->store_action = c->discard ? KOIM_DONT_CARE : 0;
+    memcpy(a->clear_color, c->clear_color, sizeof a->clear_color);
+    if (c->resolve) a->resolve_texture = c->resolve->m.texture;
+    const koi_blend *b = koi__gdraw_blend(d, i);
+    if (b || c->write_mask) {
+      koim_blend *s = &koi__gd.mb[i];
+      s->enabled = b != NULL;
+      if (b) {
+        s->rgb_op = bo[b->color.op], s->alpha_op = bo[b->alpha.op];
+        s->src_rgb = bf[koi__gfactor(b->color.src, 0)], s->dst_rgb = bf[koi__gfactor(b->color.dst, 1)];
+        s->src_alpha = bf[koi__gfactor(b->alpha.src, 0)], s->dst_alpha = bf[koi__gfactor(b->alpha.dst, 1)];
+      }
+      unsigned wm = c->write_mask;
+      s->write_mask = wm == KOI_COLOR_WRITE_NONE ? KOIM_WRITE_NONE
+                      : wm ? ((wm & 1u) ? MTLColorWriteMaskRed : 0) | ((wm & 2u) ? MTLColorWriteMaskGreen : 0) |
+                                 ((wm & 4u) ? MTLColorWriteMaskBlue : 0) | ((wm & 8u) ? MTLColorWriteMaskAlpha : 0)
+                           : 0;
+      a->blend = s;
+    }
+  }
+  if (d->depth.texture) {
+    const koi_depth_target *t = &d->depth;
+    m->depth.texture = t->texture->m.texture;
+    m->depth.level = t->level, m->depth.slice = t->layer;
+    m->depth.load_action = m->depth.stencil_load_action = t->clear ? MTLLoadActionClear : 0;
+    m->depth.store_action = m->depth.stencil_store_action = t->discard ? KOIM_DONT_CARE : 0;
+    m->depth.clear_depth = t->clear_depth;
+    m->depth.clear_stencil = t->clear_stencil;
+    m->depth.read_only = t->read_only;
+    m->depth.compare = koim__gcompare(d->depth_compare, 0);
+  }
+  if (d->stencil_test) {
+    koim_stencil *f[2] = {&m->stencil_front, &m->stencil_back};
+    const koi_stencil_face *k[2] = {&d->stencil_front, &d->stencil_back};
+    for (int i = 0; i < 2; ++i) {
+      f[i]->compare = koim__gcompare(k[i]->compare, 0);
+      f[i]->fail = so[k[i]->fail], f[i]->depth_fail = so[k[i]->depth_fail], f[i]->pass = so[k[i]->pass];
+      f[i]->read_mask = d->stencil_read_mask, f[i]->write_mask = d->stencil_write_mask;
+    }
+    m->stencil_test = 1;
+  }
+  m->stencil_reference = d->stencil_reference;
+  m->vertex_count = d->vertex_count, m->instance_count = d->instance_count;
+  m->first_vertex = d->first_vertex, m->first_instance = d->first_instance;
+  m->indices = d->indices;
+  m->index_type = d->index_format == KOI_INDEX_UINT16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+  m->index_count = d->index_count;
+  m->base_vertex = d->base_vertex;
+  m->indirect = d->indirect;
+  m->draw_count = d->draw_count;
+  m->primitive_type = pt[d->primitive];
+  m->cull_mode = (unsigned long)d->cull_mode; /* MTLCullModeNone, Front, Back */
+  m->front_clockwise = d->front_clockwise;
+  m->viewport = (koim_viewport){d->viewport.x, d->viewport.y, d->viewport.width, d->viewport.height,
+                                d->viewport.min_depth, d->viewport.max_depth};
+  m->scissor = (koim_scissor){d->scissor.x, d->scissor.y, d->scissor.width, d->scissor.height};
+  memcpy(m->blend_constant, d->blend_constant, sizeof m->blend_constant);
+  return KOI_SUCCESS;
+}
+#endif
+
+/* ---- OpenGL ES 2.0 */
+#ifdef KOI_GLES20
+static koi_result koi__gdraw_gles20(const koi_draw_config *d) {
+  static const unsigned bf[] = {1u, KOIGLES20_ZERO, 1u, 0x0300u, 0x0301u, 0x0302u, 0x0303u, 0x0306u, 0x0307u,
+                                0x0304u, 0x0305u, 0x0308u, 0x8001u, 0x8002u};
+  static const unsigned bo[] = {0x8006u /* GL_FUNC_ADD */, 0x800Au /* GL_FUNC_SUBTRACT */,
+                                0x800Bu /* GL_FUNC_REVERSE_SUBTRACT */};
+  static const unsigned so[] = {0x1E00u /* KEEP */, KOIGLES20_ZERO, 0x1E01u /* REPLACE */, 0x150Au /* INVERT */,
+                                0x1E02u /* INCR */, 0x1E03u /* DECR */, 0x8507u /* INCR_WRAP */, 0x8508u /* DECR_WRAP */};
+  static const unsigned pt[] = {0, 0x0005u /* GL_TRIANGLE_STRIP */, 0x0001u /* GL_LINES */, 0x0003u /* GL_LINE_STRIP */,
+                                KOIGLES20_POINTS};
+  static const unsigned cm[] = {0, 0x0404u /* GL_FRONT */, 0x0405u /* GL_BACK */};
+  koigles20_draw_config *g = &koi__gd.g;
+  unsigned n = 0;
+  koi_result r = koi__gdraw_targets(d, &n, KOIGLES20_MAX_COLOR_ATTACHMENTS, "OpenGL ES 2.0");
+  if (r != KOI_SUCCESS) return r;
+  if (d->indirect) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no indirect draws");
+  if (d->first_instance || d->base_vertex)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no first_instance or base_vertex");
+  const koi_blend *b0 = n ? koi__gdraw_blend(d, 0) : d->blend;
+  unsigned wm0 = n ? d->color[0].write_mask : 0;
+  for (unsigned i = 0; i < n; ++i) {
+    const koi_color_target *c = &d->color[i];
+    if (c->resolve) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no multisampled targets");
+    if (!c->texture->g.texture)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u is a depth or stencil renderbuffer", i);
+    if (koi__gdraw_blend(d, i) != b0 || c->write_mask != wm0)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has one blend state and write mask for every "
+                       "target");
+    g->color[i].texture = c->texture->g.texture;
+    g->color[i].level = c->level, g->color[i].face = c->layer;
+    g->color[i].clear = c->clear;
+    memcpy(g->color[i].clear_color, c->clear_color, sizeof g->color[i].clear_color);
+  }
+  if (b0 || wm0) {
+    koigles20_blend *s = &koi__gd.gb;
+    s->enabled = b0 != NULL;
+    if (b0) {
+      if (b0->color.op > KOI_BLEND_OP_REVERSE_SUBTRACT || b0->alpha.op > KOI_BLEND_OP_REVERSE_SUBTRACT)
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no min and max blend operations");
+      s->rgb_op = bo[b0->color.op], s->alpha_op = bo[b0->alpha.op];
+      s->src_rgb = bf[koi__gfactor(b0->color.src, 0)], s->dst_rgb = bf[koi__gfactor(b0->color.dst, 1)];
+      s->src_alpha = bf[koi__gfactor(b0->alpha.src, 0)], s->dst_alpha = bf[koi__gfactor(b0->alpha.dst, 1)];
+    }
+    s->write_mask = wm0 == KOI_COLOR_WRITE_NONE ? KOIGLES20_WRITE_NONE : wm0;
+    g->blend = s;
+  }
+  if (d->depth.texture) {
+    const koi_depth_target *t = &d->depth;
+    if (!t->texture->g.renderbuffer)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: the depth target isn't a depth or stencil texture");
+    char kind = koi__gfmt_kind(t->texture);
+    g->depth.renderbuffer = t->texture->g.renderbuffer;
+    g->depth.has_stencil = kind == 'x' || kind == 't';
+    g->depth.clear = t->clear;
+    g->depth.clear_depth = t->clear_depth;
+    g->depth.clear_stencil = t->clear_stencil;
+    g->depth.read_only = t->read_only;
+    g->depth.compare = d->depth_compare ? 0x0200u + (unsigned)d->depth_compare - 1 : 0;
+  }
+  if (d->stencil_test) {
+    koigles20_stencil *f[2] = {&g->stencil_front, &g->stencil_back};
+    const koi_stencil_face *k[2] = {&d->stencil_front, &d->stencil_back};
+    for (int i = 0; i < 2; ++i) {
+      f[i]->compare = k[i]->compare ? 0x0200u + (unsigned)k[i]->compare - 1 : 0;
+      f[i]->fail = so[k[i]->fail], f[i]->depth_fail = so[k[i]->depth_fail], f[i]->pass = so[k[i]->pass];
+      f[i]->read_mask = d->stencil_read_mask, f[i]->write_mask = d->stencil_write_mask;
+    }
+    g->stencil_test = 1;
+  }
+  g->stencil_reference = d->stencil_reference;
+  g->vertex_count = d->vertex_count, g->instance_count = d->instance_count, g->first_vertex = d->first_vertex;
+  g->indices = d->indices;
+  g->index_type = d->index_format == KOI_INDEX_UINT16 ? 0 : 0x1405u /* GL_UNSIGNED_INT */;
+  g->index_count = d->index_count;
+  g->primitive = pt[d->primitive];
+  g->cull_mode = cm[d->cull_mode];
+  g->front_clockwise = d->front_clockwise;
+  g->viewport = (koigles20_viewport){d->viewport.x, d->viewport.y, d->viewport.width, d->viewport.height,
+                                     d->viewport.min_depth, d->viewport.max_depth};
+  g->scissor = (koigles20_scissor){d->scissor.x, d->scissor.y, d->scissor.width, d->scissor.height};
+  memcpy(g->blend_constant, d->blend_constant, sizeof g->blend_constant);
+  return KOI_SUCCESS;
+}
+#endif
+
+void koi__gdraw_start(const koi_draw_config *config, int mode) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  memset(&koi__gd, 0, sizeof koi__gd);
+  unsigned bk = c ? koi__context_backend(c) : 0;
+  if (c && !config) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: config must not be NULL");
+  if (c && r == KOI_SUCCESS) r = koi__gdraw_enums(config);
+  switch (c && r == KOI_SUCCESS ? bk : 0) {
+  case KOI__BK_WEBGPU:
+    r = koi__gdraw_webgpu(config);
+    koi__draw_start(&koi__gd.w, mode);
+    break;
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN:
+    r = koi__gdraw_vulkan(config);
+    koiv__draw_start(&koi__gd.v, mode);
+    break;
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL:
+    r = koi__gdraw_metal(config);
+    koim__draw_start(&koi__gd.m, mode);
+    break;
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20:
+    r = koi__gdraw_gles20(config);
+    koigles20__draw_start(&koi__gd.g, mode);
+    break;
+#endif
+  default:
+    if (c && r == KOI_SUCCESS)
+      r = koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: a %s context has no graphics", koi__backend_name(bk));
+    koi__draw_start(&koi__gd.w, mode);
+  }
+  if (r != KOI_SUCCESS && koi__tls_draw.err == KOI_SUCCESS) koi__tls_draw.err = r;
+}
 
 #endif /* KOI_IMPLEMENTED */
 
