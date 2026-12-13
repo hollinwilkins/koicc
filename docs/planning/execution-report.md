@@ -1130,3 +1130,35 @@ The third of M24's pull requests ([plan](plan.md#m24-metal-backend)): feature se
 - `koi.h`: the macros and built-ins above; the Metal runtime builds mesh pipelines (`MTLMeshRenderPipelineDescriptor`) and tile pipelines (`MTLTileRenderPipelineDescriptor`), binds object, mesh and tile arguments and resources, and draws with `drawMeshThreadgroups` and `dispatchThreadsPerTile`.
 - Tests: `tests/run/mtsimdmatrix.c` (3 tests), `test_mtgraphics_mesh`, `test_mtgraphics_tile_memory` and `test_mtgraphics_tile_memory_program_pass`, and `tests/errors/backendapis_metal.c`. The Metal runtime suite (101 tests) passes on the M2 Max with Metal's API validation on.
 - **Still not built:** binary archives (I24.2), the I24 measurements and evaluation; explicit imageblocks and bfloat16 matrices.
+
+## M24: Investigations
+
+The last of M24's pull requests ([plan](plan.md#m24-metal-backend)): I24.2, I24.4 and I24.5, measured on the M2 Max (macOS 26) with `tests/bench/roundtrip.c`, which now also times the first launch.
+
+- **I24.1: declaring every allocation per encoder** (Claude, from the compute pull request): `useResources` on all live allocations once per encoder, for compute, render, object, mesh and tile stages. Residency sets (`MTLResidencySet`, macOS 15) would replace the per-encoder call with one set updated on `koi_malloc` and `koi_free`; with launches at 0.2 µs (I24.4) there is nothing to win yet, so they wait for a workload that shows the cost.
+- **I24.2: no binary archives** (Claude, measured): compiling a kernel's MSL on first launch takes about 56 ms. Metal keeps compiled libraries in the system's shader cache, keyed by their source, so the first launch in later runs takes 1.6–2.1 ms with nothing from Koi (a changed kernel compiles again: 58 ms, then 1.8 ms). Binary archives would save only those 2 ms per kernel, for the cost of managing an archive per device and OS on disk, so Koi doesn't use them.
+- **I24.3: struct layout** (Claude, from the compute pull request): MSL structs keep the C layout, with explicit padding where C aligns further, and a `static_assert` on each struct's size, so a mismatch is a compile error rather than wrong data; `float3` and `half` fields read as the C types do.
+- **I24.4: launch overhead against Dawn's Metal backend** (measured; Koi's Metal against `KOI_BACKEND=webgpu`, Dawn on Metal, same binary):
+
+  | | Metal | Dawn (Metal) |
+  |---|---|---|
+  | queued launch | 0.2 µs | 0.9 µs |
+  | launches including completion | 1.8–6.3 µs | 3.5–7.5 µs |
+  | 4 KiB host to device, launch, device to host | 148–250 µs | 155–202 µs |
+  | first launch, compiled before / new source | 1.7 / 57 ms | 2.6 / 54 ms |
+
+  A queued launch on Metal records into the open compute encoder with `setBytes`, about 4 times cheaper than Dawn's. A round trip is dominated by waiting for the command buffer to finish, on both.
+- **I24.5: Metal 4** (Claude, a written evaluation as the user decided; no Metal 4 API in M24):
+  - **Command model.** Metal 4 separates command buffers from queues and allocators, binds resources through argument tables instead of per-encoder `set*` calls, makes residency sets the only way to make resources resident, merges compute and blit work into one encoder, and leaves hazard tracking to explicit barriers. Koi's Metal backend already matches the parts that matter for it: one encoder for many launches, arguments by bytes, and everything resident. Moving would mean barriers between dependent launches (as the Vulkan backend has) in exchange for lower CPU cost per launch, which is already 0.2 µs. It needs macOS 26 and an Apple7 or later GPU, so it would be an extra path beside Metal 3, not a replacement.
+  - **Shader tensors.** Metal 4 adds tensor resources and tensor operations in MSL (matrix multiplies and convolutions over tiles larger than SIMD-group matrices, which several SIMD-groups share, and which newer GPUs run on their neural accelerators). This is the successor to `koim_simdgroup_matrix_*` for machine learning kernels, and the natural `koim_` extension for it is a tensor type and `matmul` built-ins in the way cooperative matrices are exposed today.
+  - **Recommendation** (Claude): keep Metal 3 as the base. Add residency sets first when a workload shows the per-encoder cost, then Metal 4 tensors as a `koim_` feature after the release, beside ray tracing; adopt the Metal 4 command model only once the minimum macOS reaches 26.
+
+## M24: Done
+
+Checked against the plan's "done when":
+
+- **The runtime and graphics suites pass on Metal on the M2 (run by hand):** the runtime suite with `KOI_BACKEND=metal` (101 tests, with Metal's API validation on) and the threads test. As on Vulkan, the generic graphics tests (`test_graphics`, `test_textures`, `test_example_triangle`, `test_vformats`) draw with `koiw_draw` and WebGPU's types, so they stay WebGPU's; Metal's graphics suite is `tests/run/mtgraphics.c` (16 tests) with `tests/run/mtsimdmatrix.c`. Generic graphics on every backend is M26's.
+- **Linux CI still passes:** yes, for each pull request (#49, #50, #51 and this one).
+- **A program compiled for WebGPU and Metal runs on either on the Mac:** the runtime binary passes with `KOI_BACKEND=webgpu` (134 tests, Dawn on Metal) and `metal`; the error tests pass on the Mac (15).
+- **`koim_` has its raw and high-level layers:** yes (#49, #50). Feature set 2 is built (#51), except explicit imageblock layouts and bfloat16 matrices; ray tracing waits for after the release, as planned.
+- **Investigations:** I24.1–I24.5 above.
