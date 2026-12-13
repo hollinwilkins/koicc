@@ -381,7 +381,7 @@ if(BROWSER_TOOLCHAINS)
   # Firefox on Linux has no WebGL without a display server (I25.1).
   koi_unity_test(run.gles20.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles20"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles20
-                --args "--filter test_glesgraphics,test_saxpy")
+                --args "--filter test_glesgraphics,test_gtextures,test_saxpy")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.

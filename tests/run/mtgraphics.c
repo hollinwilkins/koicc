@@ -436,9 +436,16 @@ void test_mtgraphics_textures(void) {
   koim_texture src = mtarget(MT_RGBA8_UNORM), rt = mtarget(MT_RGBA8_UNORM);
   koim_sampler s;
   OK(koim_sampler_create(NULL, &s));
-  OK(koi_launch(mt_fill, koi_dim3_make(2, 2, 1), koim_texture_handle(&src))); /* generic kernel and shader */
-  OK(koim_draw(mtvs_full, mtfs_tex, koim_draw_config(.color = {{rt.texture}}, .vertex_count = 3), (0.0f),
-               (koim_texture_handle(&src), koim_sampler_handle(s))));
+  koi_texture *gsrc, *grt; /* generic kernel and shader: the Metal objects wrapped */
+  koi_sampler gs;
+  OK(koi_texture_from_koim(&src, &gsrc));
+  OK(koi_texture_from_koim(&rt, &grt));
+  OK(koi_sampler_from_koim(s, &gs));
+  TEST_ASSERT_EQUAL_PTR(src.texture, koi_texture_get_koim(gsrc).texture);
+  TEST_ASSERT_EQUAL_PTR(s, koi_sampler_get_koim(gs));
+  TEST_ASSERT_EQUAL_INT(KOI_FORMAT_RGBA8_UNORM, koi_texture_get_desc(gsrc).format);
+  OK(koi_launch(mt_fill, koi_dim3_make(2, 2, 1), gsrc));
+  OK(koim_draw(mtvs_full, mtfs_tex, koim_draw_config(.color = {{rt.texture}}, .vertex_count = 3), (0.0f), (gsrc, gs)));
   OK(koim_texture_read(&rt, 0, 0, img, 0));
   MPX(img, 2, 2, 255, 0, 255, 255);
   MPX(img, 13, 2, 0, 0, 255, 255);
@@ -453,7 +460,7 @@ void test_mtgraphics_textures(void) {
   float out[6];
   koi_dptr(float) d;
   OK(koi_malloc(&d, sizeof out));
-  OK(koi_launch(mt_read_px, koi_dim3_make(1, 1, 1), koim_texture_handle(&rt), koim_sampler_handle(s), d));
+  OK(koi_launch(mt_read_px, koi_dim3_make(1, 1, 1), grt, gs, d));
   OK(koi_memcpy(out, d, sizeof out));
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 1.0f, out[0]);
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, out[1]);
@@ -470,6 +477,9 @@ void test_mtgraphics_textures(void) {
   OK(koim_texture_read(&rt, 0, 0, img, 0));
   MPX(img, 2, 2, 0, 255, 0, 255);
   MPX(img, 13, 13, 0, 255, 0, 255);
+  koi_texture_destroy(gsrc); /* the wrappers only */
+  koi_texture_destroy(grt);
+  koi_sampler_destroy(gs);
   koim_sampler_destroy(s);
   koim_texture_destroy(&src);
   koim_texture_destroy(&rt);

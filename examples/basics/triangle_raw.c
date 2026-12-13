@@ -1,7 +1,7 @@
 /* triangle.c with WebGPU's own objects: the program creates, views and
  * releases its textures and sampler with WebGPU, and Koi only launches,
  * draws and copies. Shader parameters are raw WebGPU types with an
- * attribute giving their WGSL type (koi_texture2d and friends are shorthands
+ * attribute giving their WGSL type (koiw_texture2d and friends are shorthands
  * for the same thing). */
 #include "common.h"
 #include <string.h>

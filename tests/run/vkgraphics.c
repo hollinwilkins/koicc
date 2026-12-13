@@ -451,9 +451,16 @@ void test_vkgraphics_textures(void) {
   koiv_texture src = vtarget(VK_FORMAT_R8G8B8A8_UNORM), rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
   koiv_sampler s;
   OK(koiv_sampler_create(NULL, &s));
-  OK(koi_launch(vk_fill, koi_dim3_make(2, 2, 1), koiv_texture_handle(&src))); /* generic kernel and shader */
-  OK(koiv_draw(vkvs_full, vkfs_tex, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f),
-               (koiv_texture_handle(&src), koiv_sampler_handle(s))));
+  koi_texture *gsrc, *grt; /* generic kernel and shader: the Vulkan objects wrapped */
+  koi_sampler gs;
+  OK(koi_texture_from_koiv(&src, &gsrc));
+  OK(koi_texture_from_koiv(&rt, &grt));
+  OK(koi_sampler_from_koiv(s, &gs));
+  TEST_ASSERT_EQUAL_PTR(src.view, koi_texture_get_koiv(gsrc).view);
+  TEST_ASSERT_EQUAL_PTR(s, koi_sampler_get_koiv(gs));
+  TEST_ASSERT_EQUAL_INT(KOI_FORMAT_RGBA8_UNORM, koi_texture_get_desc(gsrc).format);
+  OK(koi_launch(vk_fill, koi_dim3_make(2, 2, 1), gsrc));
+  OK(koiv_draw(vkvs_full, vkfs_tex, koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f), (gsrc, gs)));
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 2, 2, 255, 0, 255, 255);
   VPX(img, 13, 2, 0, 0, 255, 255);
@@ -468,7 +475,7 @@ void test_vkgraphics_textures(void) {
   float out[3];
   koi_dptr(float) d;
   OK(koi_malloc(&d, sizeof out));
-  OK(koi_launch(vk_read_px, koi_dim3_make(1, 1, 1), koiv_texture_handle(&rt), d));
+  OK(koi_launch(vk_read_px, koi_dim3_make(1, 1, 1), grt, d));
   OK(koi_memcpy(out, d, sizeof out));
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 1.0f, out[0]);
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, out[1]);
@@ -482,6 +489,9 @@ void test_vkgraphics_textures(void) {
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 2, 2, 0, 255, 0, 255);
   VPX(img, 13, 13, 0, 255, 0, 255);
+  koi_texture_destroy(gsrc); /* the wrappers only */
+  koi_texture_destroy(grt);
+  koi_sampler_destroy(gs);
   koiv_sampler_destroy(s);
   koiv_texture_destroy(&src);
   koiv_texture_destroy(&rt);

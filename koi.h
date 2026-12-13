@@ -1340,27 +1340,30 @@ static inline koi_f32_4x4 koi_f32_4x4_transpose(koi_f32_4x4 m) { koi_f32_4x4 r =
  *       unpack4x8unorm and friends on the device, the same math on the host).
  */
 /* ------------------------------------------------------------- handles */
-typedef WGPUSampler koi_sampler, koi_sampler_nonfiltering, koi_sampler_comparison;
+/* Generic textures and samplers are Koi objects (koi_texture_create,
+ * koi_sampler_create); the parameter types are their handles. */
+typedef struct koi_texture koi_texture;
+typedef struct koi__sampler *koi_sampler, *koi_sampler_nonfiltering, *koi_sampler_comparison;
 /* The host versions of the texture functions take any backend's handle
- * (WebGPU's, or the Vulkan API's VkImageView and VkSampler); only the
- * device versions read them. */
+ * (the generic ones, WebGPU's, or the Vulkan API's VkImageView and
+ * VkSampler); only the device versions read them. */
 #ifndef __KOI_DEVICE__
-typedef union { WGPUTextureView w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; } koi__texture_arg __attribute__((transparent_union));
-typedef union { WGPUSampler w; struct VkSampler_T *v; struct koim__sampler *m; } koi__sampler_arg __attribute__((transparent_union));
+typedef union { koi_texture *k; WGPUTextureView w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; } koi__texture_arg __attribute__((transparent_union));
+typedef union { struct koi__sampler *k; WGPUSampler w; struct VkSampler_T *v; struct koim__sampler *m; struct koigles20__sampler *g; } koi__sampler_arg __attribute__((transparent_union));
 #endif
 
-typedef WGPUTextureView koi_texture1d, koi_texture2d, koi_texture2d_array, koi_texture3d;
-typedef WGPUTextureView koi_texture_cube, koi_texture_cube_array, koi_texture2d_ms, koi_itexture1d;
-typedef WGPUTextureView koi_itexture2d, koi_itexture2d_array, koi_itexture3d, koi_itexture_cube;
-typedef WGPUTextureView koi_itexture_cube_array, koi_itexture2d_ms, koi_utexture1d, koi_utexture2d;
-typedef WGPUTextureView koi_utexture2d_array, koi_utexture3d, koi_utexture_cube, koi_utexture_cube_array;
-typedef WGPUTextureView koi_utexture2d_ms, koi_depth_texture2d, koi_depth_texture2d_array, koi_depth_texture_cube;
-typedef WGPUTextureView koi_depth_texture_cube_array, koi_depth_texture2d_ms, koi_storage_texture1d, koi_storage_texture2d;
-typedef WGPUTextureView koi_storage_texture2d_array, koi_storage_texture3d, koi_istorage_texture1d, koi_istorage_texture2d;
-typedef WGPUTextureView koi_istorage_texture2d_array, koi_istorage_texture3d, koi_ustorage_texture1d, koi_ustorage_texture2d;
-typedef WGPUTextureView koi_ustorage_texture2d_array, koi_ustorage_texture3d;
-/* The same types in the WebGPU API's namespace, for __koiw_ code (the koi_
- * ones become the generic API's own handles in M26). */
+typedef koi_texture *koi_texture1d, *koi_texture2d, *koi_texture2d_array, *koi_texture3d;
+typedef koi_texture *koi_texture_cube, *koi_texture_cube_array, *koi_texture2d_ms, *koi_itexture1d;
+typedef koi_texture *koi_itexture2d, *koi_itexture2d_array, *koi_itexture3d, *koi_itexture_cube;
+typedef koi_texture *koi_itexture_cube_array, *koi_itexture2d_ms, *koi_utexture1d, *koi_utexture2d;
+typedef koi_texture *koi_utexture2d_array, *koi_utexture3d, *koi_utexture_cube, *koi_utexture_cube_array;
+typedef koi_texture *koi_utexture2d_ms, *koi_depth_texture2d, *koi_depth_texture2d_array, *koi_depth_texture_cube;
+typedef koi_texture *koi_depth_texture_cube_array, *koi_depth_texture2d_ms, *koi_storage_texture1d, *koi_storage_texture2d;
+typedef koi_texture *koi_storage_texture2d_array, *koi_storage_texture3d, *koi_istorage_texture1d, *koi_istorage_texture2d;
+typedef koi_texture *koi_istorage_texture2d_array, *koi_istorage_texture3d, *koi_ustorage_texture1d, *koi_ustorage_texture2d;
+typedef koi_texture *koi_ustorage_texture2d_array, *koi_ustorage_texture3d;
+/* The same types in the WebGPU API's namespace, for __koiw_ code: raw
+ * WebGPU handles. */
 typedef WGPUSampler koiw_sampler, koiw_sampler_nonfiltering, koiw_sampler_comparison;
 
 typedef WGPUTextureView koiw_texture1d, koiw_texture2d, koiw_texture2d_array, koiw_texture3d;
@@ -3414,9 +3417,8 @@ koi_result koi__draw_finish(void);
  *   program's own command buffer and dynamic rendering instance.
  * High-level layer: koiv_texture and samplers, made and freed by Koi (or
  * with the context). A koiv_texture's view as a draw target needs no format
- * or extent. Generic parameters (koi_texture2d, koi_sampler) take
- * koiv_texture_handle and koiv_sampler_handle, until the generic API's own
- * handles. */
+ * or extent. koi_texture_from_koiv and koi_sampler_from_koiv wrap them for
+ * generic parameters (koi_texture2d, koi_sampler). */
 typedef VkSampler koiv_sampler, koiv_sampler_nonfiltering, koiv_sampler_comparison;
 typedef VkImageView koiv_texture1d, koiv_texture2d, koiv_texture2d_array, koiv_texture3d;
 typedef VkImageView koiv_texture_cube, koiv_texture_cube_array, koiv_texture2d_ms, koiv_itexture1d;
@@ -3460,14 +3462,10 @@ koi_result koiv_texture_read(const koiv_texture *texture, uint32_t level, uint32
 /* Clears every level and layer: color formats with value->color, depth and
  * stencil formats with value->depthStencil (NULL: zero). */
 koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *value);
-/* The handle for a generic texture parameter (koi_texture2d and so on). */
-WGPUTextureView koiv_texture_handle(const koiv_texture *texture);
 
 /* A VkSampler from info (NULL: nearest filtering, clamp to edge). */
 koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, koiv_sampler *out);
 void koiv_sampler_destroy(koiv_sampler sampler);
-/* The handle for a generic sampler parameter (koi_sampler and so on). */
-WGPUSampler koiv_sampler_handle(koiv_sampler sampler);
 
 /* -- raw: draws */
 #define KOIV_MAX_COLOR_ATTACHMENTS 8
@@ -3692,8 +3690,8 @@ void koiv__draw_mesh_start(const koiv_draw_config *config, koi_dim3 groups);
  *   koim_set_command_buffer and koim_set_render_encoder record into the
  *   program's own command buffer and render command encoder.
  * High-level layer: koim_texture and samplers, made and freed by Koi.
- * Generic parameters (koi_texture2d, koi_sampler) take koim_texture_handle
- * and koim_sampler_handle, until the generic API's own handles. */
+ * koi_texture_from_koim and koi_sampler_from_koim wrap them for generic
+ * parameters (koi_texture2d, koi_sampler). */
 typedef struct koim__sampler *koim_sampler, *koim_sampler_nonfiltering, *koim_sampler_comparison;
 typedef struct koim__texture *koim_texture1d, *koim_texture2d, *koim_texture2d_array, *koim_texture3d;
 typedef struct koim__texture *koim_texture_cube, *koim_texture_cube_array, *koim_texture2d_ms, *koim_itexture1d;
@@ -3735,15 +3733,11 @@ koi_result koim_texture_read(const koim_texture *texture, uint32_t level, uint32
 /* Clears every level and layer: color formats to color, depth and stencil
  * formats to depth and stencil. */
 koi_result koim_texture_clear(const koim_texture *texture, const double color[4], double depth, uint32_t stencil);
-/* The handle for a generic texture parameter (koi_texture2d and so on). */
-WGPUTextureView koim_texture_handle(const koim_texture *texture);
 
 /* An id<MTLSamplerState> from descriptor (an MTLSamplerDescriptor *; NULL:
  * nearest filtering, clamp to edge). */
 koi_result koim_sampler_create(const void *descriptor, koim_sampler *out);
 void koim_sampler_destroy(koim_sampler sampler);
-/* The handle for a generic sampler parameter (koi_sampler and so on). */
-WGPUSampler koim_sampler_handle(koim_sampler sampler);
 
 /* -- raw: draws
  * Metal enums whose zero value isn't the default are given with these:
@@ -3964,8 +3958,6 @@ typedef struct koigles20_sampler_desc {
 /* desc NULL: nearest filtering, clamp to edge. */
 koi_result koigles20_sampler_create(const koigles20_sampler_desc *desc, koigles20_sampler *out);
 void koigles20_sampler_destroy(koigles20_sampler sampler);
-/* The handle for a generic sampler parameter (koi_sampler). */
-WGPUSampler koigles20_sampler_handle(koigles20_sampler sampler);
 
 /* -- high-level: textures
  * format: GL_RGBA (0 means it), GL_RGB, GL_LUMINANCE, GL_LUMINANCE_ALPHA or
@@ -3998,8 +3990,6 @@ koi_result koigles20_texture_read(const koigles20_texture *texture, uint32_t fac
 /* Clears every level and face to color (depth and stencil for those formats). */
 koi_result koigles20_texture_clear(const koigles20_texture *texture, const double color[4], double depth,
                                    uint32_t stencil);
-/* The handle for a generic texture parameter (koi_texture2d, koi_texture_cube). */
-WGPUTextureView koigles20_texture_handle(const koigles20_texture *texture);
 
 /* -- raw: draws
  * GL enums whose zero value isn't the default are given with these:
@@ -4212,6 +4202,143 @@ koi_result koiw_texture_read(koi_dptr(void) dst, koiw_texture src, const koiw_te
  * plain loop in main under JSPI; it also lets queued WebGPU callbacks run.
  * Natively it returns at once: presenting to a window already paces frames. */
 koi_result koi_wait_frame(void);
+
+/* ------------------------------------------------------------- generic textures and samplers
+ * Koi objects on the current context's backend, made through its high-level
+ * layer (koiw_texture, koiv_texture, koim_texture, koigles20_texture). A
+ * koi_texture * is the handle generic texture parameters take
+ * (koi_texture2d, koi_storage_texture2d, ...), and a koi_sampler the one
+ * sampler parameters take; the runtime passes the backend's own handle at
+ * each launch and draw. What a backend can't make fails with
+ * KOI_ERROR_UNSUPPORTED; koi_format_supported checks first. */
+
+/* Texel formats, mapped to each backend's. Zero is RGBA8_UNORM. The depth
+ * formats are WebGPU's: DEPTH24_PLUS has at least 24 bits (32-bit float on
+ * Metal). */
+typedef enum koi_format {
+  KOI_FORMAT_RGBA8_UNORM = 0,
+  KOI_FORMAT_RGBA8_UNORM_SRGB, KOI_FORMAT_RGBA8_SNORM, KOI_FORMAT_RGBA8_UINT, KOI_FORMAT_RGBA8_SINT,
+  KOI_FORMAT_BGRA8_UNORM, KOI_FORMAT_BGRA8_UNORM_SRGB,
+  KOI_FORMAT_R8_UNORM, KOI_FORMAT_R8_SNORM, KOI_FORMAT_R8_UINT, KOI_FORMAT_R8_SINT,
+  KOI_FORMAT_RG8_UNORM, KOI_FORMAT_RG8_SNORM, KOI_FORMAT_RG8_UINT, KOI_FORMAT_RG8_SINT,
+  KOI_FORMAT_R16_UINT, KOI_FORMAT_R16_SINT, KOI_FORMAT_R16_FLOAT,
+  KOI_FORMAT_RG16_UINT, KOI_FORMAT_RG16_SINT, KOI_FORMAT_RG16_FLOAT,
+  KOI_FORMAT_RGBA16_UINT, KOI_FORMAT_RGBA16_SINT, KOI_FORMAT_RGBA16_FLOAT,
+  KOI_FORMAT_R32_UINT, KOI_FORMAT_R32_SINT, KOI_FORMAT_R32_FLOAT,
+  KOI_FORMAT_RG32_UINT, KOI_FORMAT_RG32_SINT, KOI_FORMAT_RG32_FLOAT,
+  KOI_FORMAT_RGBA32_UINT, KOI_FORMAT_RGBA32_SINT, KOI_FORMAT_RGBA32_FLOAT,
+  KOI_FORMAT_RGB10A2_UNORM, KOI_FORMAT_RG11B10_UFLOAT,
+  KOI_FORMAT_STENCIL8, KOI_FORMAT_DEPTH16_UNORM, KOI_FORMAT_DEPTH24_PLUS, KOI_FORMAT_DEPTH24_PLUS_STENCIL8,
+  KOI_FORMAT_DEPTH32_FLOAT, KOI_FORMAT_DEPTH32_FLOAT_STENCIL8,
+  KOI_FORMAT_COUNT
+} koi_format;
+/* "rgba8unorm" and so on (WebGPU's spelling); NULL for no format. */
+const char *koi_format_name(koi_format format);
+/* The bytes per texel (0 for depth and stencil formats that can't be copied whole). */
+unsigned koi_format_size(koi_format format);
+
+typedef enum koi_texture_dimension {
+  KOI_TEXTURE_2D = 0, /* with depth_or_layers > 1, a 2D array */
+  KOI_TEXTURE_CUBE,   /* depth_or_layers faces (default 6), square */
+  KOI_TEXTURE_3D,
+  KOI_TEXTURE_1D
+} koi_texture_dimension;
+typedef enum koi_texture_usage {
+  KOI_TEXTURE_USAGE_SAMPLED = 1,       /* texture parameters */
+  KOI_TEXTURE_USAGE_STORAGE = 2,       /* storage texture parameters */
+  KOI_TEXTURE_USAGE_RENDER_TARGET = 4  /* draw targets */
+} koi_texture_usage;
+/* width is required; zero fields take defaults: height, depth_or_layers,
+ * mip_levels and sample_count 1, and usage everything the format allows on
+ * the backend (copies are always allowed). */
+typedef struct koi_texture_desc {
+  koi_texture_dimension dimension;
+  koi_format format;
+  uint32_t width, height, depth_or_layers;
+  uint32_t mip_levels, sample_count;
+  unsigned usage; /* koi_texture_usage bits */
+} koi_texture_desc;
+#define koi_texture_desc(...) (&(const koi_texture_desc){__VA_ARGS__})
+
+/* Whether the current context's backend and device can make a texture of
+ * the format: KOI_SUCCESS or KOI_ERROR_UNSUPPORTED, with the reason. */
+koi_result koi_format_supported(koi_format format);
+/* Makes a texture on the current context. */
+koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out);
+/* Frees it (and its native texture, unless it came from koi_texture_from_*),
+ * on the current context, which must be the texture's. Textures left are
+ * freed with their context. */
+void koi_texture_destroy(koi_texture *texture);
+/* The texture's description, with the defaults filled in. */
+koi_texture_desc koi_texture_get_desc(const koi_texture *texture);
+/* Copies a whole mip level of one layer (or cube face) from or to host
+ * memory; rows are bytes_per_row apart (0: tightly packed). Reads block,
+ * like koi_memcpy. */
+koi_result koi_texture_write(koi_texture *texture, uint32_t level, uint32_t layer, const void *src,
+                             size_t bytes_per_row);
+koi_result koi_texture_read(koi_texture *texture, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row);
+/* Clears every level and layer: color formats to color (as floats, or
+ * integers for integer formats), depth and stencil formats to depth and
+ * stencil. value NULL clears to zero. */
+typedef struct koi_clear_value {
+  double color[4];
+  double depth;
+  uint32_t stencil;
+} koi_clear_value;
+koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value);
+
+typedef enum koi_filter { KOI_FILTER_NEAREST = 0, KOI_FILTER_LINEAR } koi_filter;
+typedef enum koi_address_mode {
+  KOI_ADDRESS_CLAMP_TO_EDGE = 0,
+  KOI_ADDRESS_REPEAT,
+  KOI_ADDRESS_MIRROR_REPEAT
+} koi_address_mode;
+typedef enum koi_compare {
+  KOI_COMPARE_NONE = 0, /* samplers: not a comparison sampler */
+  KOI_COMPARE_NEVER, KOI_COMPARE_LESS, KOI_COMPARE_EQUAL, KOI_COMPARE_LESS_EQUAL,
+  KOI_COMPARE_GREATER, KOI_COMPARE_NOT_EQUAL, KOI_COMPARE_GREATER_EQUAL, KOI_COMPARE_ALWAYS
+} koi_compare;
+/* Zero fields take defaults: nearest filtering, clamp to edge, every mip
+ * level (lod_min and lod_max both 0), no comparison, no anisotropy. */
+typedef struct koi_sampler_desc {
+  koi_address_mode address_u, address_v, address_w;
+  koi_filter mag_filter, min_filter, mipmap_filter;
+  float lod_min, lod_max;
+  koi_compare compare;
+  uint16_t max_anisotropy;
+} koi_sampler_desc;
+#define koi_sampler_desc(...) (&(const koi_sampler_desc){__VA_ARGS__})
+/* desc NULL: the defaults. */
+koi_result koi_sampler_create(const koi_sampler_desc *desc, koi_sampler *out);
+void koi_sampler_destroy(koi_sampler sampler);
+
+/* Native handles both ways. koi_texture_get_* gives the backend's texture
+ * (NULL, or a zeroed struct, when the texture is another backend's); the
+ * koi_texture keeps owning it. koi_texture_from_* wraps a texture of the
+ * current context for generic parameters and calls without taking it over:
+ * koi_texture_destroy frees only the wrapper. Likewise for samplers. */
+koiw_texture koi_texture_get_koiw(const koi_texture *texture);
+koi_result koi_texture_from_koiw(koiw_texture texture, koi_texture **out);
+WGPUSampler koi_sampler_get_koiw(koi_sampler sampler);
+koi_result koi_sampler_from_koiw(WGPUSampler sampler, koi_sampler *out);
+#ifdef KOI_VULKAN
+koiv_texture koi_texture_get_koiv(const koi_texture *texture);
+koi_result koi_texture_from_koiv(const koiv_texture *texture, koi_texture **out);
+koiv_sampler koi_sampler_get_koiv(koi_sampler sampler);
+koi_result koi_sampler_from_koiv(koiv_sampler sampler, koi_sampler *out);
+#endif
+#ifdef KOI_METAL
+koim_texture koi_texture_get_koim(const koi_texture *texture);
+koi_result koi_texture_from_koim(const koim_texture *texture, koi_texture **out);
+koim_sampler koi_sampler_get_koim(koi_sampler sampler);
+koi_result koi_sampler_from_koim(koim_sampler sampler, koi_sampler *out);
+#endif
+#ifdef KOI_GLES20
+koigles20_texture koi_texture_get_koigles20(const koi_texture *texture);
+koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_texture **out);
+koigles20_sampler koi_sampler_get_koigles20(koi_sampler sampler);
+koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *out);
+#endif
 
 #ifdef __cplusplus
 }
@@ -5402,6 +5529,8 @@ static pthread_mutex_t koi__device_lock = PTHREAD_MUTEX_INITIALIZER;
 static koi_result koi__init_default(koi_context **out);
 static const char *koi__backend_name(unsigned bk);
 static unsigned koi__context_backend(const koi_context *c);
+koi_result koi__native_handles(koi_context *c, const koi__kernel *k, void *const *in, void **out);
+void koi__gobj_forget(koi_context *c);
 #ifndef __EMSCRIPTEN__
 /* Dawn's allow_unsafe_apis toggle, for its native memory features
  * (HostMappedPointer, BufferMapExtendedUsages). Dawn is pinned, so these
@@ -5681,6 +5810,7 @@ WGPUDevice koiw_context_get_device(koi_context *c) { return c ? c->device : NULL
 
 void koi_context_destroy(koi_context *c) {
   if (!c) return;
+  koi__gobj_forget(c);
 #ifdef KOI_VULKAN
   if (c->vk) {
     if (koi__tls_ctx == c) koi__tls_ctx = NULL;
@@ -7976,9 +8106,11 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
                   koi__backend_name(bk), koi__backend_prefix(bk));
     c = NULL;
   }
+  void *nh[KOI__MAX_HANDLES];
+  if (c && (r = koi__native_handles(c, k, handles, nh)) != KOI_SUCCESS) c = NULL;
   if (c) {
     pthread_mutex_lock(&c->lock);
-    r = koi__launch_kernel(c, k, ptrs, args, handles, frame);
+    r = koi__launch_kernel(c, k, ptrs, args, nh, frame);
     pthread_mutex_unlock(&c->lock);
   }
   koi__tls_launch_result = r;
@@ -9644,6 +9776,13 @@ void koi__shader_args(const koi__kernel *k, void *const *ptrs, const void *args,
   }
   koi__shader_call *s = &koi__tls_draw.call[koi__tls_draw.n++];
   s->k = k;
+  void *native[KOI__MAX_HANDLES];
+  koi_result hr = koi__native_handles(koi__tls_ctx, k, handles, native);
+  if (hr != KOI_SUCCESS) {
+    koi__tls_draw.err = hr;
+    return;
+  }
+  handles = native;
   unsigned np = 0, nh = 0;
   for (unsigned i = 0; i < k->nparams; ++i) {
     unsigned kind = k->params[i].kind;
@@ -13954,8 +14093,7 @@ struct koiv__tex;
 static koi_result koiv__handle_writes(const koi__kernel *k, void *const *handles, unsigned base,
                                       VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, unsigned *n) {
   /* On Vulkan every texture argument is a VkImageView and every sampler a
-   * VkSampler: the koiv_ types, and koiv_texture_handle and
-   * koiv_sampler_handle for the generic ones. */
+   * VkSampler: the koiv_ types, and the generic ones' (koi__native_handles). */
   unsigned nh = 0;
   for (unsigned i = 0; i < k->nparams; ++i) {
     const koi__param *q = &k->params[i];
@@ -14886,9 +15024,6 @@ void koiv_texture_destroy(koiv_texture *texture) {
   memset(texture, 0, sizeof *texture);
 }
 
-WGPUTextureView koiv_texture_handle(const koiv_texture *texture) {
-  return texture ? (WGPUTextureView)(void *)texture->view : NULL;
-}
 
 /* A texture of the current Vulkan context, for the texture functions. */
 static struct koiv__tex *koiv__texture(const koiv_texture *texture, const char *what, koi_context **cp, koi_result *r) {
@@ -15024,7 +15159,6 @@ void koiv_sampler_destroy(koiv_sampler sampler) {
     }
   pthread_mutex_unlock(&c->lock);
 }
-WGPUSampler koiv_sampler_handle(koiv_sampler sampler) { return (WGPUSampler)(void *)sampler; }
 
 const VkPipelineColorBlendAttachmentState koiv_blend_alpha_state = {
     VK_TRUE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
@@ -17532,9 +17666,6 @@ koi_result koim_texture_clear(const koim_texture *t, const double color[4], doub
   return r;
 }
 
-WGPUTextureView koim_texture_handle(const koim_texture *texture) {
-  return texture ? (WGPUTextureView)texture->texture : NULL;
-}
 
 koi_result koim_sampler_create(const void *descriptor, koim_sampler *out) {
   koi_result r = KOI_SUCCESS;
@@ -17559,7 +17690,6 @@ void koim_sampler_destroy(koim_sampler sampler) {
   [(id<MTLSamplerState>)sampler release];
 }
 
-WGPUSampler koim_sampler_handle(koim_sampler sampler) { return (WGPUSampler)sampler; }
 
 /* ---- contexts */
 
@@ -19015,10 +19145,6 @@ koi_result koigles20_sampler_create(const koigles20_sampler_desc *desc, koigles2
   return KOI_SUCCESS;
 }
 void koigles20_sampler_destroy(koigles20_sampler sampler) { free(sampler); }
-WGPUSampler koigles20_sampler_handle(koigles20_sampler sampler) { return (WGPUSampler)(void *)sampler; }
-WGPUTextureView koigles20_texture_handle(const koigles20_texture *t) {
-  return t ? (WGPUTextureView)(uintptr_t)t->texture : NULL;
-}
 
 /* The current context, an OpenGL ES 2.0 one, locked and current. */
 static koi_context *koigles20__enter(const char *what, koi_result *r) {
@@ -19230,6 +19356,907 @@ koi_result koigles20_texture_clear(const koigles20_texture *t, const double colo
 }
 
 #endif /* KOI_GLES20 */
+
+/* ------------------------------------------------------------- runtime: generic textures and samplers
+ * koi_texture and koi_sampler objects over the backends' high-level layers.
+ * Live objects are in a hash set, so that launches and draws can tell a
+ * generic handle (passed on as its backend's) from a raw one. */
+
+#ifdef KOI_VULKAN
+#define KOI__VKF(x) VK_FORMAT_##x
+#else
+#define KOI__VKF(x) 0
+#endif
+#ifdef KOI_METAL
+#define KOI__MTF(x) MTLPixelFormat##x
+#else
+#define KOI__MTF(x) 0
+#endif
+/* kind: 'f' float, 'u' unsigned integer, 's' signed integer, 'd' depth,
+ * 'x' depth and stencil, 't' stencil. gl: format and type for OpenGL ES 2.0
+ * (0: not there). */
+typedef struct {
+  const char *name;
+  unsigned size;
+  char kind;
+  WGPUTextureFormat w;
+  unsigned v;
+  unsigned long m;
+  unsigned gl_format, gl_type;
+} koi__gfmt;
+#define KOI__GL_RGBA 0x1908u
+#define KOI__GL_LUM 0x1909u
+#define KOI__GL_UBYTE 0x1401u
+#define KOI__GL_HALF 0x8D61u
+#define KOI__GL_FLOAT 0x1406u
+#define KOI__GL_D16 0x81A5u
+#define KOI__GL_D24S8 0x88F0u
+#define KOI__GL_S8 0x8D48u
+static const koi__gfmt koi__gfmts[KOI_FORMAT_COUNT] = {
+    [KOI_FORMAT_RGBA8_UNORM] = {"rgba8unorm", 4, 'f', WGPUTextureFormat_RGBA8Unorm, KOI__VKF(R8G8B8A8_UNORM), KOI__MTF(RGBA8Unorm), KOI__GL_RGBA, KOI__GL_UBYTE},
+    [KOI_FORMAT_RGBA8_UNORM_SRGB] = {"rgba8unorm-srgb", 4, 'f', WGPUTextureFormat_RGBA8UnormSrgb, KOI__VKF(R8G8B8A8_SRGB), KOI__MTF(RGBA8Unorm_sRGB), 0, 0},
+    [KOI_FORMAT_RGBA8_SNORM] = {"rgba8snorm", 4, 'f', WGPUTextureFormat_RGBA8Snorm, KOI__VKF(R8G8B8A8_SNORM), KOI__MTF(RGBA8Snorm), 0, 0},
+    [KOI_FORMAT_RGBA8_UINT] = {"rgba8uint", 4, 'u', WGPUTextureFormat_RGBA8Uint, KOI__VKF(R8G8B8A8_UINT), KOI__MTF(RGBA8Uint), 0, 0},
+    [KOI_FORMAT_RGBA8_SINT] = {"rgba8sint", 4, 's', WGPUTextureFormat_RGBA8Sint, KOI__VKF(R8G8B8A8_SINT), KOI__MTF(RGBA8Sint), 0, 0},
+    [KOI_FORMAT_BGRA8_UNORM] = {"bgra8unorm", 4, 'f', WGPUTextureFormat_BGRA8Unorm, KOI__VKF(B8G8R8A8_UNORM), KOI__MTF(BGRA8Unorm), 0, 0},
+    [KOI_FORMAT_BGRA8_UNORM_SRGB] = {"bgra8unorm-srgb", 4, 'f', WGPUTextureFormat_BGRA8UnormSrgb, KOI__VKF(B8G8R8A8_SRGB), KOI__MTF(BGRA8Unorm_sRGB), 0, 0},
+    [KOI_FORMAT_R8_UNORM] = {"r8unorm", 1, 'f', WGPUTextureFormat_R8Unorm, KOI__VKF(R8_UNORM), KOI__MTF(R8Unorm), KOI__GL_LUM, KOI__GL_UBYTE},
+    [KOI_FORMAT_R8_SNORM] = {"r8snorm", 1, 'f', WGPUTextureFormat_R8Snorm, KOI__VKF(R8_SNORM), KOI__MTF(R8Snorm), 0, 0},
+    [KOI_FORMAT_R8_UINT] = {"r8uint", 1, 'u', WGPUTextureFormat_R8Uint, KOI__VKF(R8_UINT), KOI__MTF(R8Uint), 0, 0},
+    [KOI_FORMAT_R8_SINT] = {"r8sint", 1, 's', WGPUTextureFormat_R8Sint, KOI__VKF(R8_SINT), KOI__MTF(R8Sint), 0, 0},
+    [KOI_FORMAT_RG8_UNORM] = {"rg8unorm", 2, 'f', WGPUTextureFormat_RG8Unorm, KOI__VKF(R8G8_UNORM), KOI__MTF(RG8Unorm), 0, 0},
+    [KOI_FORMAT_RG8_SNORM] = {"rg8snorm", 2, 'f', WGPUTextureFormat_RG8Snorm, KOI__VKF(R8G8_SNORM), KOI__MTF(RG8Snorm), 0, 0},
+    [KOI_FORMAT_RG8_UINT] = {"rg8uint", 2, 'u', WGPUTextureFormat_RG8Uint, KOI__VKF(R8G8_UINT), KOI__MTF(RG8Uint), 0, 0},
+    [KOI_FORMAT_RG8_SINT] = {"rg8sint", 2, 's', WGPUTextureFormat_RG8Sint, KOI__VKF(R8G8_SINT), KOI__MTF(RG8Sint), 0, 0},
+    [KOI_FORMAT_R16_UINT] = {"r16uint", 2, 'u', WGPUTextureFormat_R16Uint, KOI__VKF(R16_UINT), KOI__MTF(R16Uint), 0, 0},
+    [KOI_FORMAT_R16_SINT] = {"r16sint", 2, 's', WGPUTextureFormat_R16Sint, KOI__VKF(R16_SINT), KOI__MTF(R16Sint), 0, 0},
+    [KOI_FORMAT_R16_FLOAT] = {"r16float", 2, 'f', WGPUTextureFormat_R16Float, KOI__VKF(R16_SFLOAT), KOI__MTF(R16Float), KOI__GL_LUM, KOI__GL_HALF},
+    [KOI_FORMAT_RG16_UINT] = {"rg16uint", 4, 'u', WGPUTextureFormat_RG16Uint, KOI__VKF(R16G16_UINT), KOI__MTF(RG16Uint), 0, 0},
+    [KOI_FORMAT_RG16_SINT] = {"rg16sint", 4, 's', WGPUTextureFormat_RG16Sint, KOI__VKF(R16G16_SINT), KOI__MTF(RG16Sint), 0, 0},
+    [KOI_FORMAT_RG16_FLOAT] = {"rg16float", 4, 'f', WGPUTextureFormat_RG16Float, KOI__VKF(R16G16_SFLOAT), KOI__MTF(RG16Float), 0, 0},
+    [KOI_FORMAT_RGBA16_UINT] = {"rgba16uint", 8, 'u', WGPUTextureFormat_RGBA16Uint, KOI__VKF(R16G16B16A16_UINT), KOI__MTF(RGBA16Uint), 0, 0},
+    [KOI_FORMAT_RGBA16_SINT] = {"rgba16sint", 8, 's', WGPUTextureFormat_RGBA16Sint, KOI__VKF(R16G16B16A16_SINT), KOI__MTF(RGBA16Sint), 0, 0},
+    [KOI_FORMAT_RGBA16_FLOAT] = {"rgba16float", 8, 'f', WGPUTextureFormat_RGBA16Float, KOI__VKF(R16G16B16A16_SFLOAT), KOI__MTF(RGBA16Float), KOI__GL_RGBA, KOI__GL_HALF},
+    [KOI_FORMAT_R32_UINT] = {"r32uint", 4, 'u', WGPUTextureFormat_R32Uint, KOI__VKF(R32_UINT), KOI__MTF(R32Uint), 0, 0},
+    [KOI_FORMAT_R32_SINT] = {"r32sint", 4, 's', WGPUTextureFormat_R32Sint, KOI__VKF(R32_SINT), KOI__MTF(R32Sint), 0, 0},
+    [KOI_FORMAT_R32_FLOAT] = {"r32float", 4, 'f', WGPUTextureFormat_R32Float, KOI__VKF(R32_SFLOAT), KOI__MTF(R32Float), KOI__GL_LUM, KOI__GL_FLOAT},
+    [KOI_FORMAT_RG32_UINT] = {"rg32uint", 8, 'u', WGPUTextureFormat_RG32Uint, KOI__VKF(R32G32_UINT), KOI__MTF(RG32Uint), 0, 0},
+    [KOI_FORMAT_RG32_SINT] = {"rg32sint", 8, 's', WGPUTextureFormat_RG32Sint, KOI__VKF(R32G32_SINT), KOI__MTF(RG32Sint), 0, 0},
+    [KOI_FORMAT_RG32_FLOAT] = {"rg32float", 8, 'f', WGPUTextureFormat_RG32Float, KOI__VKF(R32G32_SFLOAT), KOI__MTF(RG32Float), 0, 0},
+    [KOI_FORMAT_RGBA32_UINT] = {"rgba32uint", 16, 'u', WGPUTextureFormat_RGBA32Uint, KOI__VKF(R32G32B32A32_UINT), KOI__MTF(RGBA32Uint), 0, 0},
+    [KOI_FORMAT_RGBA32_SINT] = {"rgba32sint", 16, 's', WGPUTextureFormat_RGBA32Sint, KOI__VKF(R32G32B32A32_SINT), KOI__MTF(RGBA32Sint), 0, 0},
+    [KOI_FORMAT_RGBA32_FLOAT] = {"rgba32float", 16, 'f', WGPUTextureFormat_RGBA32Float, KOI__VKF(R32G32B32A32_SFLOAT), KOI__MTF(RGBA32Float), KOI__GL_RGBA, KOI__GL_FLOAT},
+    [KOI_FORMAT_RGB10A2_UNORM] = {"rgb10a2unorm", 4, 'f', WGPUTextureFormat_RGB10A2Unorm, KOI__VKF(A2B10G10R10_UNORM_PACK32), KOI__MTF(RGB10A2Unorm), 0, 0},
+    [KOI_FORMAT_RG11B10_UFLOAT] = {"rg11b10ufloat", 4, 'f', WGPUTextureFormat_RG11B10Ufloat, KOI__VKF(B10G11R11_UFLOAT_PACK32), KOI__MTF(RG11B10Float), 0, 0},
+    [KOI_FORMAT_STENCIL8] = {"stencil8", 1, 't', WGPUTextureFormat_Stencil8, KOI__VKF(S8_UINT), KOI__MTF(Stencil8), KOI__GL_S8, 0},
+    [KOI_FORMAT_DEPTH16_UNORM] = {"depth16unorm", 2, 'd', WGPUTextureFormat_Depth16Unorm, KOI__VKF(D16_UNORM), KOI__MTF(Depth16Unorm), KOI__GL_D16, 0},
+    [KOI_FORMAT_DEPTH24_PLUS] = {"depth24plus", 0, 'd', WGPUTextureFormat_Depth24Plus, KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), KOI__GL_D24S8, 0},
+    [KOI_FORMAT_DEPTH24_PLUS_STENCIL8] = {"depth24plus-stencil8", 0, 'x', WGPUTextureFormat_Depth24PlusStencil8, KOI__VKF(D24_UNORM_S8_UINT), KOI__MTF(Depth32Float_Stencil8), KOI__GL_D24S8, 0},
+    [KOI_FORMAT_DEPTH32_FLOAT] = {"depth32float", 4, 'd', WGPUTextureFormat_Depth32Float, KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), 0, 0},
+    [KOI_FORMAT_DEPTH32_FLOAT_STENCIL8] = {"depth32float-stencil8", 0, 'x', WGPUTextureFormat_Depth32FloatStencil8, KOI__VKF(D32_SFLOAT_S8_UINT), KOI__MTF(Depth32Float_Stencil8), 0, 0},
+};
+
+const char *koi_format_name(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT ? koi__gfmts[f].name : NULL; }
+unsigned koi_format_size(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT ? koi__gfmts[f].size : 0; }
+
+/* The objects. Both start with the header the hash set's users read. */
+enum { KOI__GOBJ_TEXTURE = 1, KOI__GOBJ_SAMPLER = 2 };
+typedef struct {
+  unsigned kind;
+  unsigned bk; /* KOI__BK_* */
+  koi_context *ctx;
+  int owned;    /* the native object is the wrapper's to free */
+  void *native; /* the handle generic parameters get */
+} koi__gobj;
+
+struct koi_texture {
+  koi__gobj h;
+  koi_texture_desc desc;
+  koiw_texture w;
+  koiw_texture *sub; /* WebGPU: views of each level and layer, for clears (made when needed) */
+#ifdef KOI_VULKAN
+  koiv_texture v;
+#endif
+#ifdef KOI_METAL
+  koim_texture m;
+#endif
+#ifdef KOI_GLES20
+  koigles20_texture g;
+#endif
+};
+struct koi__sampler {
+  koi__gobj h;
+};
+
+static pthread_mutex_t koi__gobj_lock = PTHREAD_MUTEX_INITIALIZER;
+static koi__gobj **koi__gobj_tab;
+static size_t koi__gobj_cap, koi__gobj_used, koi__gobj_live; /* used: live entries and tombstones */
+#define KOI__GOBJ_DEAD ((koi__gobj *)(uintptr_t)1)
+static size_t koi__gobj_slot(const void *p, size_t cap) {
+  uint64_t x = (uint64_t)(uintptr_t)p;
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdull;
+  x ^= x >> 33;
+  return (size_t)x & (cap - 1);
+}
+static int koi__gobj_add(koi__gobj *o) {
+  pthread_mutex_lock(&koi__gobj_lock);
+  if ((koi__gobj_used + 1) * 2 > koi__gobj_cap) {
+    size_t cap = 64;
+    while (cap < (koi__gobj_live + 1) * 4) cap *= 2;
+    koi__gobj **t = calloc(cap, sizeof *t);
+    if (!t) {
+      pthread_mutex_unlock(&koi__gobj_lock);
+      return 0;
+    }
+    for (size_t i = 0; i < koi__gobj_cap; ++i) {
+      koi__gobj *e = koi__gobj_tab[i];
+      if (!e || e == KOI__GOBJ_DEAD) continue;
+      size_t j = koi__gobj_slot(e, cap);
+      while (t[j]) j = (j + 1) & (cap - 1);
+      t[j] = e;
+    }
+    free(koi__gobj_tab);
+    koi__gobj_tab = t, koi__gobj_cap = cap, koi__gobj_used = koi__gobj_live;
+  }
+  size_t j = koi__gobj_slot(o, koi__gobj_cap);
+  while (koi__gobj_tab[j] && koi__gobj_tab[j] != KOI__GOBJ_DEAD) j = (j + 1) & (koi__gobj_cap - 1);
+  if (!koi__gobj_tab[j]) ++koi__gobj_used;
+  koi__gobj_tab[j] = o;
+  ++koi__gobj_live;
+  pthread_mutex_unlock(&koi__gobj_lock);
+  return 1;
+}
+/* The slot of p (caller holds the lock), or -1. */
+static ptrdiff_t koi__gobj_find(const void *p) {
+  if (!koi__gobj_cap || !p) return -1;
+  for (size_t j = koi__gobj_slot(p, koi__gobj_cap);; j = (j + 1) & (koi__gobj_cap - 1)) {
+    if (!koi__gobj_tab[j]) return -1;
+    if (koi__gobj_tab[j] == p) return (ptrdiff_t)j;
+  }
+}
+static int koi__gobj_del(const void *p) {
+  pthread_mutex_lock(&koi__gobj_lock);
+  ptrdiff_t j = koi__gobj_find(p);
+  if (j >= 0) koi__gobj_tab[j] = KOI__GOBJ_DEAD, --koi__gobj_live;
+  pthread_mutex_unlock(&koi__gobj_lock);
+  return j >= 0;
+}
+/* p as a live object of the given kind (0: either), or NULL. */
+static koi__gobj *koi__gobj_get(const void *p, unsigned kind) {
+  pthread_mutex_lock(&koi__gobj_lock);
+  ptrdiff_t j = koi__gobj_find(p);
+  koi__gobj *o = j >= 0 ? koi__gobj_tab[j] : NULL;
+  pthread_mutex_unlock(&koi__gobj_lock);
+  return o && (!kind || o->kind == kind) ? o : NULL;
+}
+
+static koi_result koi__native_handle(koi_context *c, void **h, const char *what, const char *kname, const char *pname) {
+  if (!*h || (uintptr_t)*h < 4096) return KOI_SUCCESS; /* NULL, or a raw OpenGL ES 2.0 texture name */
+  koi__gobj *o = koi__gobj_get(*h, 0);
+  if (!o) return KOI_SUCCESS; /* a raw handle (backend parameter types) */
+  if (c && o->ctx != c)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a %s of another context", what, kname, pname,
+                     o->kind == KOI__GOBJ_TEXTURE ? "texture" : "sampler");
+  if (o->kind == KOI__GOBJ_TEXTURE && !o->native)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a texture shaders can't read (an OpenGL ES 2.0 "
+                     "depth or stencil renderbuffer)", what, kname, pname);
+  *h = o->native;
+  return KOI_SUCCESS;
+}
+/* The handles of a launch or draw with generic ones turned into their
+ * backend's. */
+koi_result koi__native_handles(koi_context *c, const koi__kernel *k, void *const *in, void **out) {
+  unsigned nh = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *p = &k->params[i];
+    if (p->kind != KOI__PARAM_TEXTURE && p->kind != KOI__PARAM_STORAGE_TEXTURE && p->kind != KOI__PARAM_SAMPLER)
+      continue;
+    if (nh >= KOI__MAX_HANDLES) break;
+    out[nh] = in[nh];
+    koi_result r = koi__native_handle(c, &out[nh], koi__what(k), k->name, p->name);
+    if (r != KOI_SUCCESS) return r;
+    ++nh;
+  }
+  return KOI_SUCCESS;
+}
+
+/* Frees the generic objects left on a context about to be destroyed. */
+void koi__gobj_forget(koi_context *c) {
+  for (;;) {
+    koi__gobj *o = NULL;
+    pthread_mutex_lock(&koi__gobj_lock);
+    for (size_t i = 0; i < koi__gobj_cap && !o; ++i)
+      if (koi__gobj_tab[i] && koi__gobj_tab[i] != KOI__GOBJ_DEAD && koi__gobj_tab[i]->ctx == c) o = koi__gobj_tab[i];
+    pthread_mutex_unlock(&koi__gobj_lock);
+    if (!o) return;
+    koi_context *prev = koi__tls_ctx;
+    koi__tls_ctx = c;
+    if (o->kind == KOI__GOBJ_TEXTURE) koi_texture_destroy((koi_texture *)o);
+    else koi_sampler_destroy((koi_sampler)o);
+    koi__tls_ctx = prev == c ? c : prev;
+  }
+}
+
+/* The current context, for a generic call. */
+static koi_context *koi__gctx(const char *what, koi_result *r) {
+  koi_context *c = koi__current(r);
+  if (!c) return NULL;
+  unsigned bk = koi__context_backend(c);
+  if (bk == KOI__BK_CPU) {
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures and samplers are not supported on a CPU context", what);
+    return NULL;
+  }
+  return c;
+}
+/* t, if it is a texture of the current context. */
+static koi_texture *koi__gtex(const koi_texture *t, const char *what, koi_result *r) {
+  koi__gobj *o = koi__gobj_get(t, KOI__GOBJ_TEXTURE);
+  if (!o) {
+    *r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: not a koi_texture (or already destroyed)", what);
+    return NULL;
+  }
+  koi_context *c = koi__current(r);
+  if (!c) return NULL;
+  if (o->ctx != c) {
+    *r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture is another context's (make it current first)", what);
+    return NULL;
+  }
+  return (koi_texture *)o;
+}
+
+/* Whether the format can be made on c, with the reason if not. */
+static koi_result koi__format_check(koi_context *c, koi_format f, const char *what) {
+  if ((unsigned)f >= KOI_FORMAT_COUNT) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %d is not a koi_format", what, (int)f);
+  const koi__gfmt *m = &koi__gfmts[f];
+  switch (koi__context_backend(c)) {
+  case KOI__BK_WEBGPU: {
+    const char *feat = NULL;
+    pthread_mutex_lock(&c->lock);
+    int ok = koi__format_supported(c, m->w, &feat);
+    pthread_mutex_unlock(&c->lock);
+    return ok ? KOI_SUCCESS
+              : koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs the WebGPU %s feature, which the device lacks", what,
+                          m->name, feat);
+  }
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: {
+    VkFormatProperties fp;
+    c->vk->f.vkGetPhysicalDeviceFormatProperties(c->vk->pd, (VkFormat)m->v, &fp);
+    if (!fp.optimalTilingFeatures && f == KOI_FORMAT_DEPTH24_PLUS_STENCIL8) {
+      c->vk->f.vkGetPhysicalDeviceFormatProperties(c->vk->pd, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
+    }
+    return fp.optimalTilingFeatures ? KOI_SUCCESS
+                                    : koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the Vulkan device doesn't support %s", what, m->name);
+  }
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL:
+    return KOI_SUCCESS; /* Metal has every format in the table on the devices Koi supports */
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20: {
+    if (!m->gl_format)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no %s textures (it has rgba8unorm, r8unorm, r16float, "
+                       "rgba16float, r32float, rgba32float, depth16unorm, depth24plus, depth24plus-stencil8 and stencil8)",
+                       what, m->name);
+    struct koigles20__ctx *gl = c->gl;
+    if (m->gl_type == KOI__GL_FLOAT && !gl->has_float)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs OES_texture_float", what, m->name);
+    if (m->gl_type == KOI__GL_HALF && !koigles20__ext(gl, "GL_OES_texture_half_float") && gl->float_internal == KOI__GL_RGBA)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs OES_texture_half_float", what, m->name);
+    if (m->gl_format == KOI__GL_D24S8 && !gl->has_depth24)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs OES_packed_depth_stencil", what, m->name);
+    return KOI_SUCCESS;
+  }
+#endif
+  default:
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures are not supported on a %s context", what,
+                     koi__backend_name(koi__context_backend(c)));
+  }
+}
+
+koi_result koi_format_supported(koi_format f) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__gctx("koi_format_supported", &r);
+  return c ? koi__format_check(c, f, "koi_format_supported") : r;
+}
+
+static koi_texture *koi__gtex_new(koi_context *c, const koi_texture_desc *d) {
+  koi_texture *t = calloc(1, sizeof *t);
+  if (!t) return NULL;
+  t->h.kind = KOI__GOBJ_TEXTURE;
+  t->h.bk = koi__context_backend(c);
+  t->h.ctx = c;
+  t->desc = *d;
+  return t;
+}
+static koi_result koi__gtex_register(koi_texture *t, koi_texture **out) {
+  if (!koi__gobj_add(&t->h)) {
+    free(t);
+    return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  }
+  *out = t;
+  return KOI_SUCCESS;
+}
+
+koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
+  static const char what[] = "koi_texture_create";
+  koi_result r = KOI_SUCCESS;
+  if (out) *out = NULL;
+  if (!desc || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: desc and out must not be NULL", what);
+  koi_context *c = koi__gctx(what, &r);
+  if (!c) return r;
+  koi_texture_desc d = *desc;
+  if (!d.width) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: width is 0", what);
+  if (!d.height || d.dimension == KOI_TEXTURE_1D) d.height = 1;
+  if (!d.depth_or_layers) d.depth_or_layers = d.dimension == KOI_TEXTURE_CUBE ? 6 : 1;
+  if (!d.mip_levels) d.mip_levels = 1;
+  if (!d.sample_count) d.sample_count = 1;
+  if ((unsigned)d.dimension > KOI_TEXTURE_1D)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %d is not a koi_texture_dimension", what, (int)d.dimension);
+  if (d.dimension == KOI_TEXTURE_CUBE && (d.width != d.height || d.depth_or_layers % 6))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: cube textures are square, with a multiple of 6 layers", what);
+  if ((r = koi__format_check(c, d.format, what)) != KOI_SUCCESS) return r;
+  const koi__gfmt *m = &koi__gfmts[d.format];
+  unsigned bk = koi__context_backend(c);
+  if ((bk == KOI__BK_VULKAN || bk == KOI__BK_METAL) && d.dimension != KOI_TEXTURE_2D)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures are 2D (and 2D arrays) for now", what, koi__backend_name(bk));
+  if (bk == KOI__BK_GLES20 && (d.dimension == KOI_TEXTURE_3D || d.dimension == KOI_TEXTURE_1D ||
+                               (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1) ||
+                               (d.dimension == KOI_TEXTURE_CUBE && d.depth_or_layers > 6) || d.sample_count > 1))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has 2D and cube textures only (one layer or cube, no "
+                     "multisampling)", what);
+  koi_texture *t = koi__gtex_new(c, &d);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->h.owned = 1;
+  switch (bk) {
+  case KOI__BK_WEBGPU: {
+    koiw_texture_desc wd = {0};
+    wd.dimension = d.dimension == KOI_TEXTURE_3D ? WGPUTextureDimension_3D
+                   : d.dimension == KOI_TEXTURE_1D ? WGPUTextureDimension_1D
+                                                   : WGPUTextureDimension_2D;
+    wd.width = d.width, wd.height = d.height, wd.depth_or_layers = d.depth_or_layers;
+    wd.mip_levels = d.mip_levels, wd.sample_count = d.sample_count;
+    wd.format = m->w;
+    if (d.usage) {
+      wd.usage = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+      if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) wd.usage |= WGPUTextureUsage_TextureBinding;
+      if (d.usage & KOI_TEXTURE_USAGE_STORAGE) wd.usage |= WGPUTextureUsage_StorageBinding;
+      if (d.usage & KOI_TEXTURE_USAGE_RENDER_TARGET) wd.usage |= WGPUTextureUsage_RenderAttachment;
+    }
+    r = koiw_texture_create(&wd, &t->w);
+    t->h.native = t->w.view;
+    break;
+  }
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: {
+    koiv_texture_desc vd = {(VkFormat)m->v, d.width, d.height, d.depth_or_layers, d.mip_levels,
+                            (VkSampleCountFlagBits)d.sample_count, 0};
+    if (d.format == KOI_FORMAT_DEPTH24_PLUS_STENCIL8) {
+      VkFormatProperties fp;
+      c->vk->f.vkGetPhysicalDeviceFormatProperties(c->vk->pd, vd.format, &fp);
+      if (!fp.optimalTilingFeatures) vd.format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+    }
+    if (d.usage) {
+      int ds = m->kind == 'd' || m->kind == 'x' || m->kind == 't';
+      vd.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) vd.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+      if (d.usage & KOI_TEXTURE_USAGE_STORAGE) vd.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+      if (d.usage & KOI_TEXTURE_USAGE_RENDER_TARGET)
+        vd.usage |= ds ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    }
+    r = koiv_texture_create(&vd, &t->v);
+    t->h.native = (void *)t->v.view;
+    break;
+  }
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: {
+    koim_texture_desc md = {m->m, d.width, d.height, d.depth_or_layers, d.mip_levels, d.sample_count, 0};
+    if (d.usage) {
+      if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) md.usage |= MTLTextureUsageShaderRead;
+      if (d.usage & KOI_TEXTURE_USAGE_STORAGE) md.usage |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+      if (d.usage & KOI_TEXTURE_USAGE_RENDER_TARGET) md.usage |= MTLTextureUsageRenderTarget;
+    }
+    r = koim_texture_create(&md, &t->m);
+    t->h.native = t->m.texture;
+    break;
+  }
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20: {
+    koigles20_texture_desc gd = {m->gl_format, m->gl_type, d.width, d.height, d.mip_levels,
+                                 d.dimension == KOI_TEXTURE_CUBE};
+    r = koigles20_texture_create(&gd, &t->g);
+    t->h.native = (void *)(uintptr_t)t->g.texture; /* 0 for renderbuffers */
+    break;
+  }
+#endif
+  default:
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: not supported on this context", what);
+  }
+  if (r != KOI_SUCCESS) {
+    free(t);
+    return r;
+  }
+  return koi__gtex_register(t, out);
+}
+
+static void koi__gtex_free_subs(koi_texture *t) {
+  if (!t->sub) return;
+  for (uint32_t i = 0; i < t->desc.mip_levels * t->desc.depth_or_layers; ++i)
+    if (t->sub[i].view) koiw_texture_destroy(t->sub[i]);
+  free(t->sub);
+  t->sub = NULL;
+}
+
+void koi_texture_destroy(koi_texture *texture) {
+  koi_result r = KOI_SUCCESS;
+  koi_texture *t = texture ? koi__gtex(texture, "koi_texture_destroy", &r) : NULL;
+  if (!t) return;
+  koi__gobj_del(&t->h);
+  koi__gtex_free_subs(t);
+  if (t->h.owned) switch (t->h.bk) {
+    case KOI__BK_WEBGPU: koiw_texture_destroy(t->w); break;
+#ifdef KOI_VULKAN
+    case KOI__BK_VULKAN: koiv_texture_destroy(&t->v); break;
+#endif
+#ifdef KOI_METAL
+    case KOI__BK_METAL: koim_texture_destroy(&t->m); break;
+#endif
+#ifdef KOI_GLES20
+    case KOI__BK_GLES20: koigles20_texture_destroy(&t->g); break;
+#endif
+    default: break;
+    }
+  free(t);
+}
+
+koi_texture_desc koi_texture_get_desc(const koi_texture *texture) {
+  koi__gobj *o = koi__gobj_get(texture, KOI__GOBJ_TEXTURE);
+  koi_texture_desc d = {0};
+  return o ? ((const koi_texture *)o)->desc : d;
+}
+
+/* Rows of n bytes from bytes_per_row apart to tightly packed (or back). */
+static void koi__repack(void *dst, size_t dpitch, const void *src, size_t spitch, size_t n, uint32_t rows) {
+  for (uint32_t y = 0; y < rows; ++y) memcpy((char *)dst + y * dpitch, (const char *)src + y * spitch, n);
+}
+
+static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t layer, void *host, size_t bpr,
+                                 int write, const char *what) {
+  koi_result r = KOI_SUCCESS;
+  koi_texture *t = koi__gtex(texture, what, &r);
+  if (!t) return r;
+  if (!host) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the host pointer must not be NULL", what);
+  const koi_texture_desc *d = &t->desc;
+  int is3d = d->dimension == KOI_TEXTURE_3D;
+  if (level >= d->mip_levels || (is3d ? layer != 0 : layer >= d->depth_or_layers))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u, layer %u is outside the texture (%u levels, %u layers)", what,
+                     level, layer, d->mip_levels, is3d ? 1u : d->depth_or_layers);
+  switch (t->h.bk) {
+  case KOI__BK_WEBGPU: {
+    koiw_texture_region rg = {level, 0, 0, is3d ? 0 : layer, 0, 0, is3d ? 0 : 1, WGPUTextureAspect_All};
+    return write ? koiw_texture_write(t->w, &rg, host, bpr, 0) : koiw_texture_read(host, t->w, &rg, bpr, 0);
+  }
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN:
+    return write ? koiv_texture_write(&t->v, level, layer, host, bpr) : koiv_texture_read(&t->v, level, layer, host, bpr);
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL:
+    return write ? koim_texture_write(&t->m, level, layer, host, bpr) : koim_texture_read(&t->m, level, layer, host, bpr);
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20: {
+    if (!t->g.texture) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 depth and stencil textures can't be copied", what);
+    if (!write && (level || d->format != KOI_FORMAT_RGBA8_UNORM))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 reads level 0 of rgba8unorm textures only", what);
+    uint32_t w = d->width >> level ? d->width >> level : 1, h = d->height >> level ? d->height >> level : 1;
+    size_t row = (size_t)w * koi__gfmts[d->format].size;
+    if (!bpr || bpr == row)
+      return write ? koigles20_texture_write(&t->g, level, layer, host) : koigles20_texture_read(&t->g, layer, host);
+    if (bpr < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row %zu is less than a row (%zu)", what, bpr, row);
+    void *tmp = malloc(row * h);
+    if (!tmp) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    if (write) {
+      koi__repack(tmp, row, host, bpr, row, h);
+      r = koigles20_texture_write(&t->g, level, layer, tmp);
+    } else if ((r = koigles20_texture_read(&t->g, layer, tmp)) == KOI_SUCCESS) {
+      koi__repack(host, bpr, tmp, row, row, h);
+    }
+    free(tmp);
+    return r;
+  }
+#endif
+  default:
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: not supported on this context", what);
+  }
+}
+koi_result koi_texture_write(koi_texture *texture, uint32_t level, uint32_t layer, const void *src, size_t bytes_per_row) {
+  return koi__gtex_copy(texture, level, layer, (void *)(uintptr_t)src, bytes_per_row, 1, "koi_texture_write");
+}
+koi_result koi_texture_read(koi_texture *texture, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row) {
+  return koi__gtex_copy(texture, level, layer, dst, bytes_per_row, 0, "koi_texture_read");
+}
+
+koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value) {
+  static const char what[] = "koi_texture_clear";
+  koi_result r = KOI_SUCCESS;
+  koi_texture *t = koi__gtex(texture, what, &r);
+  if (!t) return r;
+  koi_clear_value z = {{0, 0, 0, 0}, 0, 0};
+  const koi_clear_value *v = value ? value : &z;
+  const koi__gfmt *m = (unsigned)t->desc.format < KOI_FORMAT_COUNT ? &koi__gfmts[t->desc.format] : NULL;
+  int ds = m && (m->kind == 'd' || m->kind == 'x' || m->kind == 't');
+  switch (t->h.bk) {
+  case KOI__BK_WEBGPU: {
+    const koi_texture_desc *d = &t->desc;
+    if (d->dimension == KOI_TEXTURE_3D) {
+      if (value && (v->color[0] || v->color[1] || v->color[2] || v->color[3]))
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: 3D textures clear to zero only", what);
+      for (uint32_t l = 0; l < d->mip_levels && r == KOI_SUCCESS; ++l) {
+        uint32_t w = d->width >> l ? d->width >> l : 1, h = d->height >> l ? d->height >> l : 1;
+        uint32_t dp = d->depth_or_layers >> l ? d->depth_or_layers >> l : 1;
+        size_t n = (size_t)w * h * dp * (m ? m->size : 16);
+        void *zero = calloc(1, n ? n : 1);
+        if (!zero) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+        koiw_texture_region rg = {l, 0, 0, 0, 0, 0, 0, WGPUTextureAspect_All};
+        r = koiw_texture_write(t->w, &rg, zero, 0, 0);
+        free(zero);
+      }
+      return r;
+    }
+    uint32_t n = d->mip_levels * d->depth_or_layers;
+    if (n > 1 && !t->sub) {
+      t->sub = calloc(n, sizeof *t->sub);
+      if (!t->sub) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      for (uint32_t l = 0; l < d->mip_levels && r == KOI_SUCCESS; ++l)
+        for (uint32_t a = 0; a < d->depth_or_layers && r == KOI_SUCCESS; ++a) {
+          koiw_texture_view_desc vd = {l, 1, a, 1, WGPUTextureFormat_Undefined};
+          r = koiw_texture_view(t->w, &vd, &t->sub[l * d->depth_or_layers + a]);
+        }
+      if (r != KOI_SUCCESS) {
+        koi__gtex_free_subs(t);
+        return r;
+      }
+    }
+    for (uint32_t i = 0; i < n && r == KOI_SUCCESS; ++i) {
+      WGPUTextureView view = n > 1 ? t->sub[i].view : t->w.view;
+      if (ds) r = koiw_clear_depth(view, WGPUTextureFormat_Undefined, (float)v->depth, v->stencil);
+      else r = koiw_texture_clear(view, (WGPUColor){v->color[0], v->color[1], v->color[2], v->color[3]});
+    }
+    return r;
+  }
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: {
+    VkClearValue cv;
+    memset(&cv, 0, sizeof cv);
+    if (ds) cv.depthStencil.depth = (float)v->depth, cv.depthStencil.stencil = v->stencil;
+    else
+      for (int i = 0; i < 4; ++i) {
+        if (m && m->kind == 'u') cv.color.uint32[i] = (uint32_t)v->color[i];
+        else if (m && m->kind == 's') cv.color.int32[i] = (int32_t)v->color[i];
+        else cv.color.float32[i] = (float)v->color[i];
+      }
+    return koiv_texture_clear(&t->v, &cv);
+  }
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL:
+    return koim_texture_clear(&t->m, v->color, v->depth, v->stencil);
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20:
+    return koigles20_texture_clear(&t->g, v->color, v->depth, v->stencil);
+#endif
+  default:
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: not supported on this context", what);
+  }
+}
+
+/* ---- samplers */
+koi_result koi_sampler_create(const koi_sampler_desc *desc, koi_sampler *out) {
+  static const char what[] = "koi_sampler_create";
+  koi_result r = KOI_SUCCESS;
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: out must not be NULL", what);
+  *out = NULL;
+  koi_context *c = koi__gctx(what, &r);
+  if (!c) return r;
+  koi_sampler_desc d = {0};
+  if (desc) d = *desc;
+  if ((unsigned)d.compare > KOI_COMPARE_ALWAYS || (unsigned)d.address_u > KOI_ADDRESS_MIRROR_REPEAT ||
+      (unsigned)d.address_v > KOI_ADDRESS_MIRROR_REPEAT || (unsigned)d.address_w > KOI_ADDRESS_MIRROR_REPEAT ||
+      (unsigned)d.mag_filter > KOI_FILTER_LINEAR || (unsigned)d.min_filter > KOI_FILTER_LINEAR ||
+      (unsigned)d.mipmap_filter > KOI_FILTER_LINEAR)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: an enum in the descriptor is out of range", what);
+  float lod_max = d.lod_min == 0 && d.lod_max == 0 ? 32.0f : d.lod_max;
+  struct koi__sampler *s = calloc(1, sizeof *s);
+  if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  s->h.kind = KOI__GOBJ_SAMPLER;
+  s->h.bk = koi__context_backend(c);
+  s->h.ctx = c;
+  s->h.owned = 1;
+  switch (s->h.bk) {
+  case KOI__BK_WEBGPU: {
+    static const WGPUAddressMode am[] = {WGPUAddressMode_ClampToEdge, WGPUAddressMode_Repeat, WGPUAddressMode_MirrorRepeat};
+    WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    sd.addressModeU = am[d.address_u], sd.addressModeV = am[d.address_v], sd.addressModeW = am[d.address_w];
+    sd.magFilter = d.mag_filter ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    sd.minFilter = d.min_filter ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    sd.mipmapFilter = d.mipmap_filter ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
+    sd.lodMinClamp = d.lod_min;
+    sd.lodMaxClamp = lod_max;
+    sd.compare = (WGPUCompareFunction)d.compare; /* the same order, from Undefined */
+    sd.maxAnisotropy = d.max_anisotropy ? d.max_anisotropy : 1;
+    WGPUSampler ws = NULL;
+    r = koiw_sampler_create(&sd, &ws);
+    s->h.native = ws;
+    break;
+  }
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: {
+    static const VkSamplerAddressMode am[] = {VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                                              VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = d.mag_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.minFilter = d.min_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.mipmapMode = d.mipmap_filter ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = am[d.address_u], si.addressModeV = am[d.address_v], si.addressModeW = am[d.address_w];
+    si.anisotropyEnable = d.max_anisotropy > 1;
+    si.maxAnisotropy = d.max_anisotropy > 1 ? d.max_anisotropy : 1;
+    si.compareEnable = d.compare != KOI_COMPARE_NONE;
+    si.compareOp = d.compare ? (VkCompareOp)(d.compare - 1) : VK_COMPARE_OP_NEVER;
+    si.minLod = d.lod_min;
+    si.maxLod = lod_max;
+    koiv_sampler vs = VK_NULL_HANDLE;
+    r = koiv_sampler_create(&si, &vs);
+    s->h.native = (void *)vs;
+    break;
+  }
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: {
+    static const MTLSamplerAddressMode am[] = {MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeRepeat,
+                                               MTLSamplerAddressModeMirrorRepeat};
+    koim_sampler ms = NULL;
+    @autoreleasepool {
+      MTLSamplerDescriptor *sd = [[[MTLSamplerDescriptor alloc] init] autorelease];
+      sd.sAddressMode = am[d.address_u], sd.tAddressMode = am[d.address_v], sd.rAddressMode = am[d.address_w];
+      sd.magFilter = d.mag_filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+      sd.minFilter = d.min_filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+      sd.mipFilter = d.mipmap_filter ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
+      sd.lodMinClamp = d.lod_min;
+      sd.lodMaxClamp = lod_max;
+      sd.maxAnisotropy = d.max_anisotropy > 1 ? d.max_anisotropy : 1;
+      if (d.compare) sd.compareFunction = (MTLCompareFunction)(d.compare - 1); /* Never ... Always */
+      r = koim_sampler_create(sd, &ms);
+    }
+    s->h.native = ms;
+    break;
+  }
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20: {
+    /* Base level only: mipmapped filters need complete mip chains on
+     * OpenGL ES 2.0 (koigles20_sampler_desc gives them). */
+    static const unsigned am[] = {0x812Fu /* GL_CLAMP_TO_EDGE */, 0x2901u /* GL_REPEAT */, 0x8370u /* GL_MIRRORED_REPEAT */};
+    if (d.compare) {
+      r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no comparison samplers", what);
+      break;
+    }
+    koigles20_sampler_desc gd = {d.min_filter ? 0x2601u : 0x2600u, d.mag_filter ? 0x2601u : 0x2600u, am[d.address_u],
+                                 am[d.address_v]};
+    koigles20_sampler gs = NULL;
+    r = koigles20_sampler_create(&gd, &gs);
+    s->h.native = gs;
+    break;
+  }
+#endif
+  default:
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: not supported on this context", what);
+  }
+  if (r == KOI_SUCCESS && !koi__gobj_add(&s->h)) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (r != KOI_SUCCESS) {
+    free(s);
+    return r;
+  }
+  *out = s;
+  return KOI_SUCCESS;
+}
+
+void koi_sampler_destroy(koi_sampler sampler) {
+  koi__gobj *o = koi__gobj_get(sampler, KOI__GOBJ_SAMPLER);
+  if (!o || o->ctx != koi__tls_ctx) return;
+  koi__gobj_del(o);
+  if (o->owned) switch (o->bk) {
+    case KOI__BK_WEBGPU: wgpuSamplerRelease((WGPUSampler)o->native); break;
+#ifdef KOI_VULKAN
+    case KOI__BK_VULKAN: koiv_sampler_destroy((koiv_sampler)o->native); break;
+#endif
+#ifdef KOI_METAL
+    case KOI__BK_METAL: koim_sampler_destroy((koim_sampler)o->native); break;
+#endif
+#ifdef KOI_GLES20
+    case KOI__BK_GLES20: koigles20_sampler_destroy((koigles20_sampler)o->native); break;
+#endif
+    default: break;
+    }
+  free(o);
+}
+
+/* ---- native handles */
+static koi_format koi__gfmt_from(unsigned which, unsigned long native, unsigned gl_type) {
+  for (unsigned f = 0; f < KOI_FORMAT_COUNT; ++f) {
+    const koi__gfmt *m = &koi__gfmts[f];
+    if (f == KOI_FORMAT_DEPTH24_PLUS && which != 0) continue; /* stands in for depth32float elsewhere */
+    if ((which == 0 && (unsigned long)m->w == native) || (which == 1 && m->v == native) || (which == 2 && m->m == native) ||
+        (which == 3 && m->gl_format == native && m->gl_type == gl_type))
+      return (koi_format)f;
+  }
+  return KOI_FORMAT_COUNT;
+}
+static koi_result koi__gwrap_ctx(unsigned bk, const char *what, koi_context **cp) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (koi__context_backend(c) != bk)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s needs a %s context (the current one is %s)", what, koi__backend_name(bk),
+                     koi__backend_name(koi__context_backend(c)));
+  *cp = c;
+  return KOI_SUCCESS;
+}
+static koi_result koi__gsmp_wrap(unsigned bk, void *native, koi_sampler *out, const char *what) {
+  koi_context *c = NULL;
+  if (out) *out = NULL;
+  if (!out || !native) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the sampler and out must not be NULL", what);
+  koi_result r = koi__gwrap_ctx(bk, what, &c);
+  if (r != KOI_SUCCESS) return r;
+  struct koi__sampler *s = calloc(1, sizeof *s);
+  if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  s->h.kind = KOI__GOBJ_SAMPLER, s->h.bk = bk, s->h.ctx = c, s->h.native = native;
+  if (!koi__gobj_add(&s->h)) {
+    free(s);
+    return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  }
+  *out = s;
+  return KOI_SUCCESS;
+}
+static void *koi__gsmp_native(koi_sampler sampler, unsigned bk) {
+  koi__gobj *o = koi__gobj_get(sampler, KOI__GOBJ_SAMPLER);
+  return o && o->bk == bk ? o->native : NULL;
+}
+static const koi_texture *koi__gtex_on(const koi_texture *texture, unsigned bk) {
+  koi__gobj *o = koi__gobj_get(texture, KOI__GOBJ_TEXTURE);
+  return o && o->bk == bk ? (const koi_texture *)o : NULL;
+}
+
+koiw_texture koi_texture_get_koiw(const koi_texture *texture) {
+  const koi_texture *t = koi__gtex_on(texture, KOI__BK_WEBGPU);
+  koiw_texture z = {0};
+  return t ? t->w : z;
+}
+koi_result koi_texture_from_koiw(koiw_texture texture, koi_texture **out) {
+  static const char what[] = "koi_texture_from_koiw";
+  koi_context *c = NULL;
+  if (out) *out = NULL;
+  if (!out || !texture.texture || !texture.view)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture (its texture and view) and out must not be NULL", what);
+  koi_result r = koi__gwrap_ctx(KOI__BK_WEBGPU, what, &c);
+  if (r != KOI_SUCCESS) return r;
+  WGPUTextureDimension dim = wgpuTextureGetDimension(texture.texture);
+  koi_texture_desc d = {0};
+  d.dimension = dim == WGPUTextureDimension_3D ? KOI_TEXTURE_3D : dim == WGPUTextureDimension_1D ? KOI_TEXTURE_1D : KOI_TEXTURE_2D;
+  d.format = koi__gfmt_from(0, (unsigned long)wgpuTextureGetFormat(texture.texture), 0);
+  d.width = wgpuTextureGetWidth(texture.texture), d.height = wgpuTextureGetHeight(texture.texture);
+  d.depth_or_layers = wgpuTextureGetDepthOrArrayLayers(texture.texture);
+  d.mip_levels = wgpuTextureGetMipLevelCount(texture.texture), d.sample_count = wgpuTextureGetSampleCount(texture.texture);
+  koi_texture *t = koi__gtex_new(c, &d);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->w = texture;
+  t->h.native = texture.view;
+  return koi__gtex_register(t, out);
+}
+WGPUSampler koi_sampler_get_koiw(koi_sampler sampler) { return (WGPUSampler)koi__gsmp_native(sampler, KOI__BK_WEBGPU); }
+koi_result koi_sampler_from_koiw(WGPUSampler sampler, koi_sampler *out) {
+  return koi__gsmp_wrap(KOI__BK_WEBGPU, sampler, out, "koi_sampler_from_koiw");
+}
+
+#ifdef KOI_VULKAN
+koiv_texture koi_texture_get_koiv(const koi_texture *texture) {
+  const koi_texture *t = koi__gtex_on(texture, KOI__BK_VULKAN);
+  koiv_texture z;
+  memset(&z, 0, sizeof z);
+  return t ? t->v : z;
+}
+koi_result koi_texture_from_koiv(const koiv_texture *texture, koi_texture **out) {
+  static const char what[] = "koi_texture_from_koiv";
+  koi_context *c = NULL;
+  if (out) *out = NULL;
+  if (!out || !texture || !texture->view)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture (its view) and out must not be NULL", what);
+  koi_result r = koi__gwrap_ctx(KOI__BK_VULKAN, what, &c);
+  if (r != KOI_SUCCESS) return r;
+  koi_texture_desc d = {KOI_TEXTURE_2D, koi__gfmt_from(1, (unsigned long)texture->format, 0), texture->width,
+                        texture->height, texture->layers ? texture->layers : 1, texture->mip_levels ? texture->mip_levels : 1,
+                        texture->samples ? (uint32_t)texture->samples : 1, 0};
+  koi_texture *t = koi__gtex_new(c, &d);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->v = *texture;
+  t->h.native = (void *)texture->view;
+  return koi__gtex_register(t, out);
+}
+koiv_sampler koi_sampler_get_koiv(koi_sampler sampler) { return (koiv_sampler)koi__gsmp_native(sampler, KOI__BK_VULKAN); }
+koi_result koi_sampler_from_koiv(koiv_sampler sampler, koi_sampler *out) {
+  return koi__gsmp_wrap(KOI__BK_VULKAN, (void *)sampler, out, "koi_sampler_from_koiv");
+}
+#endif
+
+#ifdef KOI_METAL
+koim_texture koi_texture_get_koim(const koi_texture *texture) {
+  const koi_texture *t = koi__gtex_on(texture, KOI__BK_METAL);
+  koim_texture z;
+  memset(&z, 0, sizeof z);
+  return t ? t->m : z;
+}
+koi_result koi_texture_from_koim(const koim_texture *texture, koi_texture **out) {
+  static const char what[] = "koi_texture_from_koim";
+  koi_context *c = NULL;
+  if (out) *out = NULL;
+  if (!out || !texture || !texture->texture)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture and out must not be NULL", what);
+  koi_result r = koi__gwrap_ctx(KOI__BK_METAL, what, &c);
+  if (r != KOI_SUCCESS) return r;
+  koi_texture_desc d = {KOI_TEXTURE_2D, koi__gfmt_from(2, texture->format, 0), texture->width, texture->height,
+                        texture->layers ? texture->layers : 1, texture->mip_levels ? texture->mip_levels : 1,
+                        texture->samples ? texture->samples : 1, 0};
+  koi_texture *t = koi__gtex_new(c, &d);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->m = *texture;
+  t->h.native = texture->texture;
+  return koi__gtex_register(t, out);
+}
+koim_sampler koi_sampler_get_koim(koi_sampler sampler) { return (koim_sampler)koi__gsmp_native(sampler, KOI__BK_METAL); }
+koi_result koi_sampler_from_koim(koim_sampler sampler, koi_sampler *out) {
+  return koi__gsmp_wrap(KOI__BK_METAL, (void *)sampler, out, "koi_sampler_from_koim");
+}
+#endif
+
+#ifdef KOI_GLES20
+koigles20_texture koi_texture_get_koigles20(const koi_texture *texture) {
+  const koi_texture *t = koi__gtex_on(texture, KOI__BK_GLES20);
+  koigles20_texture z;
+  memset(&z, 0, sizeof z);
+  return t ? t->g : z;
+}
+koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_texture **out) {
+  static const char what[] = "koi_texture_from_koigles20";
+  koi_context *c = NULL;
+  if (out) *out = NULL;
+  if (!out || !texture || (!texture->texture && !texture->renderbuffer))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture and out must not be NULL", what);
+  koi_result r = koi__gwrap_ctx(KOI__BK_GLES20, what, &c);
+  if (r != KOI_SUCCESS) return r;
+  unsigned fmt = texture->format ? texture->format : KOI__GL_RGBA;
+  unsigned type = texture->renderbuffer ? 0 : texture->type ? texture->type : KOI__GL_UBYTE;
+  koi_texture_desc d = {texture->cube ? KOI_TEXTURE_CUBE : KOI_TEXTURE_2D, koi__gfmt_from(3, fmt, type), texture->width,
+                        texture->height, texture->cube ? 6u : 1u, texture->mip_levels ? texture->mip_levels : 1, 1, 0};
+  if (fmt == KOI__GL_D24S8) d.format = KOI_FORMAT_DEPTH24_PLUS_STENCIL8;
+  koi_texture *t = koi__gtex_new(c, &d);
+  if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  t->g = *texture;
+  t->h.native = (void *)(uintptr_t)texture->texture;
+  return koi__gtex_register(t, out);
+}
+koigles20_sampler koi_sampler_get_koigles20(koi_sampler sampler) {
+  return (koigles20_sampler)koi__gsmp_native(sampler, KOI__BK_GLES20);
+}
+koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *out) {
+  return koi__gsmp_wrap(KOI__BK_GLES20, (void *)sampler, out, "koi_sampler_from_koigles20");
+}
+#endif
+
 #endif /* KOI_IMPLEMENTED */
 
 #endif /* KOI_IMPLEMENTATION */

@@ -13,22 +13,22 @@
 #define N 8
 
 /* Writes a gradient into a storage texture. */
-__compute__ koi_workgroup_size(8, 8, 1) void fill_texture(__texture_format__(rgba8unorm) koi_storage_texture2d out) {
+__compute__ koi_workgroup_size(8, 8, 1) void fill_texture(__texture_format__(rgba8unorm) koiw_storage_texture2d out) {
   koi_u32_3 g = koi_global_id;
   koi_f32_4 c = koi_f32_4_make((float)g.x / 7.0f, (float)g.y / 7.0f, 0.0f, 1.0f);
   koi_storage_texture2d_store(out, koi_i32_2_make((int)g.x, (int)g.y), c);
 }
 
 /* Read-write storage texture: doubles each texel. */
-__compute__ koi_workgroup_size(8, 8, 1) void twice(__texture_format__(r32float) koi_storage_texture2d t) {
+__compute__ koi_workgroup_size(8, 8, 1) void twice(__texture_format__(r32float) koiw_storage_texture2d t) {
   koi_i32_2 p = koi_i32_2_make((int)koi_global_id.x, (int)koi_global_id.y);
   koi_f32_4 v = koi_storage_texture2d_load(t, p);
   koi_storage_texture2d_store(t, p, koi_f32_4_make(v.x * 2.0f, 0.0f, 0.0f, 1.0f));
 }
 
 /* Loads and samples into a buffer; textures passed on to a device function. */
-__device__ koi_f32_4 at(koi_texture2d t, int x, int y) { return koi_texture2d_load(t, koi_i32_2_make(x, y), 0); }
-__compute__ koi_workgroup_size(1, 1, 1) void probe(koi_texture2d t, koi_sampler s, float *out) {
+__device__ koi_f32_4 at(koiw_texture2d t, int x, int y) { return koi_texture2d_load(t, koi_i32_2_make(x, y), 0); }
+__compute__ koi_workgroup_size(1, 1, 1) void probe(koiw_texture2d t, koiw_sampler s, float *out) {
   koi_f32_4 a = at(t, 7, 0);
   koi_f32_4 b = koi_texture2d_sample_level(t, s, koi_f32_2_make(0.5f / 8.0f, 7.5f / 8.0f), 0.0f);
   koi_u32_2 d = koi_texture2d_dimensions(t);
@@ -42,41 +42,41 @@ __compute__ koi_workgroup_size(1, 1, 1) void probe(koi_texture2d t, koi_sampler 
  * sampled texture, a sampler, a write-only storage texture and an array. */
 __compute__ koi_workgroup_size(1, 1, 1) void probe_raw(koi_texture_type(2d, f32) WGPUTextureView t, WGPUSampler s,
                                                      koi_storage_texture_type(2d, r32float, write) WGPUTextureView o,
-                                                     koi_texture2d_array arr, float *out) {
+                                                     koiw_texture2d_array arr, float *out) {
   out[0] = at(t, 7, 0).x;
   out[1] = koi_texture2d_sample_level(t, s, koi_f32_2_make(0.5f / 8.0f, 7.5f / 8.0f), 0.0f).y;
   out[2] = (float)koi_texture2d_array_num_layers(arr);
   koi_storage_texture2d_store(o, koi_i32_2_make(1, 0), koi_f32_4_make(42.0f, 0.0f, 0.0f, 1.0f));
 }
 
-__compute__ koi_workgroup_size(1, 1, 1) void probe_int(koi_utexture2d u, koi_itexture2d_array a, int *out) {
+__compute__ koi_workgroup_size(1, 1, 1) void probe_int(koiw_utexture2d u, koiw_itexture2d_array a, int *out) {
   out[0] = (int)koi_utexture2d_load(u, koi_i32_2_make(1, 0), 0).x;
   out[1] = koi_itexture2d_array_load(a, koi_i32_2_make(0, 0), 1, 0).x;
   out[2] = (int)koi_itexture2d_array_num_layers(a);
 }
 
-__compute__ koi_workgroup_size(1, 1, 1) void probe_depth(koi_depth_texture2d d, koi_sampler_comparison s, float *out) {
+__compute__ koi_workgroup_size(1, 1, 1) void probe_depth(koiw_depth_texture2d d, koiw_sampler_comparison s, float *out) {
   out[0] = koi_depth_texture2d_load(d, koi_i32_2_make(0, 0), 0);
   out[1] = koi_depth_texture2d_sample_compare_level(d, s, koi_f32_2_make(0.5f, 0.5f), 0.75f);
   out[2] = koi_depth_texture2d_sample_compare_level(d, s, koi_f32_2_make(0.5f, 0.5f), 0.25f);
 }
 
 /* A cube: the registry binds a cube view of a 6-layer koiw_texture. */
-__compute__ koi_workgroup_size(1, 1, 1) void probe_cube(koi_texture_cube c, koi_sampler_nonfiltering s, float *out) {
+__compute__ koi_workgroup_size(1, 1, 1) void probe_cube(koiw_texture_cube c, koiw_sampler_nonfiltering s, float *out) {
   out[0] = koi_texture_cube_sample_level(c, s, koi_f32_3_make(1.0f, 0.0f, 0.0f), 0.0f).x;  /* +X: layer 0 */
   out[1] = koi_texture_cube_sample_level(c, s, koi_f32_3_make(0.0f, -1.0f, 0.0f), 0.0f).x; /* -Y: layer 3 */
   out[2] = koi_texture_cube_sample_level(c, s, koi_f32_3_make(0.0f, 0.0f, -1.0f), 0.0f).x; /* -Z: layer 5 */
 }
 
 /* The depth aspect of a depth-stencil texture, and its stencil aspect. */
-__compute__ koi_workgroup_size(1, 1, 1) void probe_ds(koi_depth_texture2d d, koi_utexture2d st, float *out) {
+__compute__ koi_workgroup_size(1, 1, 1) void probe_ds(koiw_depth_texture2d d, koiw_utexture2d st, float *out) {
   out[0] = koi_depth_texture2d_load(d, koi_i32_2_make(1, 1), 0);
   out[1] = (float)koi_utexture2d_load(st, koi_i32_2_make(1, 1), 0).x;
 }
 
 /* An r32float texture sampled with a non-filtering sampler, which needs no
  * float32-filterable feature. */
-__compute__ koi_workgroup_size(1, 1, 1) void probe_r32(koi_texture2d t, koi_sampler_nonfiltering s, float *out) {
+__compute__ koi_workgroup_size(1, 1, 1) void probe_r32(koiw_texture2d t, koiw_sampler_nonfiltering s, float *out) {
   out[0] = koi_texture2d_sample_level(t, s, koi_f32_2_make(2.5f / 4.0f, 0.5f / 4.0f), 0.0f).x;
 }
 __compute__ koi_workgroup_size(1, 1, 1) void probe_r32_raw(koi_texture_type(2d, f32) WGPUTextureView t,
