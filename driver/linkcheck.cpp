@@ -12,6 +12,7 @@
 // When a link fails on a missing link anchor (__koi_devfn_<name>), it names
 // the calls of the missing device function instead.
 #include "linkcheck.h"
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -43,8 +44,10 @@ bool isFile(const std::string &P) {
   return stat(P.c_str(), &St) == 0 && S_ISREG(St.st_mode);
 }
 
+const std::string NoteBegin = "\001KOI-NOTE-1\n", NoteEnd = "\001KOI-END\n";
+
 void notesIn(const std::string &Bytes, const std::string &Obj, std::vector<Line> &Out) {
-  static const std::string Begin = "\001KOI-NOTE-1\n", End = "\001KOI-END\n";
+  const std::string &Begin = NoteBegin, &End = NoteEnd;
   for (size_t P = Bytes.find(Begin); P != std::string::npos; P = Bytes.find(Begin, P + 1)) {
     size_t S = P + Begin.size(), E = Bytes.find(End, S);
     if (E == std::string::npos) break;
@@ -62,9 +65,12 @@ void notesIn(const std::string &Bytes, const std::string &Obj, std::vector<Line>
 }
 
 // The members of an archive (GNU, BSD or thin), with their bytes.
+// An archive with no notes in its bytes (Dawn's) is skipped unread; a thin
+// archive's members are read.
 std::vector<std::pair<std::string, std::string>> members(const std::string &Path) {
   std::vector<std::pair<std::string, std::string>> R;
   std::string A = readFile(Path);
+  if (A.compare(0, 8, "!<arch>\n") == 0 && A.find(NoteBegin) == std::string::npos) return R;
   bool Thin = A.compare(0, 8, "!<thin>\n") == 0;
   if (!Thin && A.compare(0, 8, "!<arch>\n") != 0) return R;
   std::string Long, Dir = Path.rfind('/') == std::string::npos ? "" : Path.substr(0, Path.rfind('/') + 1);
@@ -122,11 +128,20 @@ void diag(const std::string &Loc, const char *Kind, const std::string &Msg) {
 
 } // namespace
 
+// "path/lib.a(member.o)" in a linker map (GNU and Apple). A plain scan: a
+// std::regex over Apple's map, which lists every Dawn member, took 35 s
+// with libc++.
 std::set<std::pair<std::string, std::string>> usedMembers(const std::string &Map) {
   std::set<std::pair<std::string, std::string>> R;
   std::string M = readFile(Map);
-  static const std::regex Re(R"(([^\s():]+\.a)\(([^)\s]+)\))");
-  for (std::sregex_iterator It(M.begin(), M.end(), Re), E; It != E; ++It) R.insert({(*It)[1], (*It)[2]});
+  auto PathChar = [](char C) { return !isspace((unsigned char)C) && C != '(' && C != ')' && C != ':'; };
+  for (size_t P = M.find(".a("); P != std::string::npos; P = M.find(".a(", P + 1)) {
+    size_t S = P, B = P + 3, E = B;
+    while (S > 0 && PathChar(M[S - 1])) --S;
+    while (E < M.size() && M[E] != ')' && !isspace((unsigned char)M[E])) ++E;
+    if (S == P || E == B || E == M.size() || M[E] != ')') continue;
+    R.insert({M.substr(S, P + 2 - S), M.substr(B, E - B)});
+  }
   return R;
 }
 
