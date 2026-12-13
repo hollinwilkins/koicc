@@ -78,6 +78,13 @@ What works:
   `KOI_NO_SIMD`.
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
+- Indirect launches: `koi_launch_indirect(kernel, counts, args...)` takes
+  the workgroup counts from device memory (a `koi_dispatch_indirect_args`,
+  three `uint32_t`), so one kernel can size the next without a trip to the
+  host; zero counts launch nothing. The backend APIs have
+  `koiw_launch_indirect`, `koiv_launch_indirect` and `koim_launch_indirect`.
+  On the CPU runtime and OpenGL ES 2.0 contexts the counts are read when
+  the launch is called.
 - Pointers in device code: pointer variables and arithmetic, `p[i]`, `*p`,
   `p->f`, comparing pointers into the same array, addresses of locals
   (`divmod(a, b, &q, &r)`), and functions taking pointers to buffers,
@@ -420,8 +427,8 @@ and stencil target, which can be read-only; indexed, instanced and
 indirect draws; stencil state per face; viewport and scissor. What a
 backend can't do is `KOI_ERROR_UNSUPPORTED` with the reason: Vulkan draws
 to level 0 and layer 0 of its targets and has no `NEVER` depth compare for
-now; OpenGL ES 2.0 has no indirect draws, first instance, base vertex,
-resolve targets, or min and max blending, at most 4 targets
+now; OpenGL ES 2.0 has no first instance or base vertex (also in indirect
+records, which it reads on the host), resolve targets, or min and max blending, at most 4 targets
 (`EXT_draw_buffers`) and one blend state and write mask for all of them.
 The CPU runtime has no draws. [`examples/basics/triangle.c`](examples/basics/triangle.c)
 draws a textured triangle on any backend.
@@ -556,7 +563,9 @@ koiv_draw_mesh(quad, Varyings, fs_main, ((koi_dim3){n, 1, 1}), koiv_draw_config(
 
 A `__koiv_task__` shader fills a payload (its first parameter, the mesh
 shader's `__koiv_payload__` one) and chooses the mesh grid with
-`koiv_emit_mesh_tasks`; `koiv_draw_mesh_tasks` draws the pair.
+`koiv_emit_mesh_tasks`; `koiv_draw_mesh_tasks` draws the pair. With
+`.indirect` in the config, the grids come from device memory instead
+(`.draw_count` records of three `uint32_t`), on Metal too.
 
 Cooperative matrices (`VK_KHR_cooperative_matrix`) are types such as
 `koiv_coopmat_f16_16x16_a`, which a subgroup holds together and multiplies
@@ -665,7 +674,9 @@ viewports, scissors and culling, in WebGPU's conventions: rows and
 viewports from the top left, depth from 0 to 1, and front faces as on the
 screen, though render targets are drawn upside down so that their row 0 is
 the top. GL errors are only checked with `KOI_DEBUG`. There are no compute
-shaders, 3D, array, multisampled or storage textures, or indirect draws.
+shaders, 3D, array, multisampled or storage textures. Indirect draws
+(`.indirect`, `.draw_count`) read their records on the host as the draw is
+issued.
 
 ## WebAssembly
 

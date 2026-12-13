@@ -242,6 +242,69 @@ void test_gdraw_indexed(void) {
   koi_texture_destroy(rt);
 }
 
+/* Indirect draws: packed records from device memory, one draw per record,
+ * indexed and not; records with a zero count draw nothing. */
+void test_gdraw_indirect(void) {
+  GD_ONLY();
+  koi_texture *rt = gd_target();
+  unsigned char img[W * H * 4];
+  /* two quads, the left and the right half, as triangle lists */
+  GdVertex v[12] = {{{-1, 1}}, {{-1, -1}}, {{0, 1}}, {{0, 1}}, {{-1, -1}}, {{0, -1}},
+                    {{0, 1}},  {{0, -1}},  {{1, 1}}, {{1, 1}}, {{0, -1}},  {{1, -1}}};
+  uint16_t ix[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+  /* {vertex_count, instance_count, first_vertex, first_instance} */
+  uint32_t dr[3][4] = {{6, 1, 0, 0}, {6, 0, 6, 0}, {6, 1, 6, 0}};
+  /* {index_count, instance_count, first_index, base_vertex, first_instance} */
+  uint32_t ir[3][5] = {{0, 1, 0, 0, 0}, {6, 1, 6, 0, 0}, {6, 1, 0, 0, 0}};
+  koi_dptr(GdVertex) dv;
+  koi_dptr(uint16_t) di;
+  koi_dptr(uint32_t) dd, dx;
+  OK(koi_malloc(&dv, sizeof v));
+  OK(koi_malloc(&di, sizeof ix));
+  OK(koi_malloc(&dd, sizeof dr));
+  OK(koi_malloc(&dx, sizeof ir));
+  OK(koi_memcpy(dv, v, sizeof v));
+  OK(koi_memcpy(di, ix, sizeof ix));
+  OK(koi_memcpy(dd, dr, sizeof dr));
+  OK(koi_memcpy(dx, ir, sizeof ir));
+  /* one record: the left half */
+  OK(koi_draw(gdvs_attr, gdfs_yellow, koi_draw_config(.color = {{rt, .clear = 1}}, .indirect = dd), (dv), ()));
+  gd_read(rt, img);
+  GPX(img, 3, 8, 255, 255, 0, 255);
+  GPX(img, 12, 8, 0, 0, 0, 0);
+  /* the second record draws no instances, the third the right half */
+  OK(koi_draw(gdvs_attr, gdfs_yellow, koi_draw_config(.color = {{rt, .clear = 1}}, .indirect = dd + 4, .draw_count = 2),
+              (dv), ()));
+  gd_read(rt, img);
+  GPX(img, 3, 8, 0, 0, 0, 0);
+  GPX(img, 12, 8, 255, 255, 0, 255);
+  /* indexed: no indices, then both halves */
+  OK(koi_draw(gdvs_attr, gdfs_yellow,
+              koi_draw_config(.color = {{rt, .clear = 1}}, .indices = di, .index_format = KOI_INDEX_UINT16,
+                              .indirect = dx, .draw_count = 3),
+              (dv), ()));
+  gd_read(rt, img);
+  GPX(img, 3, 8, 255, 255, 0, 255);
+  GPX(img, 12, 8, 255, 255, 0, 255);
+  /* too few records */
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_draw(gdvs_attr, gdfs_yellow,
+                                           koi_draw_config(.color = {{rt}}, .indirect = dd + 4, .draw_count = 3),
+                                           (dv), ()));
+  if (koitest_gles20()) { /* no base_vertex on OpenGL ES 2.0 */
+    uint32_t bv[5] = {6, 1, 0, 1, 0};
+    OK(koi_memcpy(dx, bv, sizeof bv));
+    EXPECT(KOI_ERROR_UNSUPPORTED, koi_draw(gdvs_attr, gdfs_yellow,
+                                           koi_draw_config(.color = {{rt}}, .indices = di,
+                                                           .index_format = KOI_INDEX_UINT16, .indirect = dx),
+                                           (dv), ()));
+  }
+  OK(koi_free(dv));
+  OK(koi_free(di));
+  OK(koi_free(dd));
+  OK(koi_free(dx));
+  koi_texture_destroy(rt);
+}
+
 /* The stencil test, where the backend has a stencil format. */
 void test_gdraw_stencil(void) {
   GD_ONLY();

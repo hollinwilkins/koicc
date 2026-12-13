@@ -3154,6 +3154,23 @@ koi_result koi__take_launch_result(void);
     __koi_stub_##kernel(__VA_ARGS__);                       \
     koi__take_launch_result();                              \
   }))
+/* koi_launch_indirect(kernel, indirect, args...) launches `kernel` over the
+ * workgroup counts in device memory at `indirect` (three uint32_t, x, y
+ * and z, 4-byte aligned: koi_dispatch_indirect_args), read when the kernel
+ * runs, so a kernel before it can choose the grid without the host waiting.
+ * On the CPU runtime and OpenGL ES 2.0, whose kernels run on the host, the
+ * counts are read at the call. A count of zero launches nothing. */
+typedef struct koi_dispatch_indirect_args {
+  uint32_t x, y, z;
+} koi_dispatch_indirect_args;
+void koi__set_launch_indirect(koi_dptr(const void) indirect, unsigned backend);
+#define koi_launch_indirect(kernel, indirect, ...)          \
+  (__extension__({                                           \
+    extern __typeof__(kernel) __koi_stub_##kernel;          \
+    koi__set_launch_indirect((indirect), 0u);               \
+    __koi_stub_##kernel(__VA_ARGS__);                       \
+    koi__take_launch_result();                              \
+  }))
 
 /* ------------------------------------------------------------- backend APIs
  * Each backend has its own API (koiw_ WebGPU, koiv_ Vulkan; koim_ Metal and
@@ -3174,6 +3191,16 @@ void koi__set_launch_on(koi_dim3 groups, unsigned backend);
 #define koiw_launch(kernel, groups, ...) KOI__LAUNCH_ON(1u /* KOI__BK_WEBGPU */, kernel, groups, __VA_ARGS__)
 #define koiv_launch(kernel, groups, ...) KOI__LAUNCH_ON(2u /* KOI__BK_VULKAN */, kernel, groups, __VA_ARGS__)
 #define koim_launch(kernel, groups, ...) KOI__LAUNCH_ON(8u /* KOI__BK_METAL */, kernel, groups, __VA_ARGS__)
+#define KOI__LAUNCH_INDIRECT_ON(bk, kernel, indirect, ...)   \
+  (__extension__({                                           \
+    extern __typeof__(kernel) __koi_stub_##kernel;          \
+    koi__set_launch_indirect((indirect), (bk));             \
+    __koi_stub_##kernel(__VA_ARGS__);                       \
+    koi__take_launch_result();                              \
+  }))
+#define koiw_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(1u, kernel, indirect, __VA_ARGS__)
+#define koiv_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(2u, kernel, indirect, __VA_ARGS__)
+#define koim_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(8u, kernel, indirect, __VA_ARGS__)
 /* A WebGPU context (the adapter KOI_ADAPTER selects), whatever KOI_BACKEND says. */
 koi_result koiw_init(koi_context **out);
 koi_result koiw_malloc(koi_dptr(void) *dptr, size_t size);
@@ -3359,8 +3386,10 @@ WGPURenderPassEncoder koiw_get_render_pass(void);
  *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
  *   indices: a device pointer to index_count indices of index_format (uint32
  *     by default) makes the draw indexed; base_vertex is added to each
- *   indirect: a device pointer to WebGPU's indirect draw arguments (indexed
- *     if indices is set, which then only supplies the buffer and format)
+ *   indirect: a device pointer to draw_count (0 means 1) packed records of
+ *     WebGPU's indirect draw arguments (four uint32_t; five, the fourth an
+ *     int32_t base vertex, when indices is set, which then only supplies the
+ *     buffer and format), drawn one after another
  *   primitive, depth_stencil, multisample: WebGPU's pipeline state (the
  *     depth_stencil format and multisample count come from the targets; zero
  *     stencil read and write masks and a zero multisample mask mean all
@@ -3379,6 +3408,7 @@ typedef struct koiw_draw_config {
   uint32_t index_count;
   int32_t base_vertex;
   koi_dptr(const void) indirect;
+  uint32_t draw_count;
   WGPUPrimitiveState primitive;
   WGPUDepthStencilState depth_stencil;
   WGPUMultisampleState multisample;
@@ -3634,8 +3664,10 @@ void koiv__draw_mesh_start(const koiv_draw_config *config, koi_dim3 groups);
 /* Mesh shading over a grid of mesh workgroups (a koi_dim3), or of task
  * workgroups that choose the mesh grids. vout is the mesh shader's vertex
  * type, which the fragment shader takes; the config's targets and
- * pipeline state apply, its vertex, index and indirect fields don't. See
- * "Task and mesh shaders". */
+ * pipeline state apply, its vertex and index fields don't. A config
+ * indirect replaces groups with draw_count (0 means 1) packed
+ * VkDrawMeshTasksIndirectCommandEXT records (three uint32_t, the grid of
+ * the first shader), each its own draw. See "Task and mesh shaders". */
 #define KOIV__LEAD2(f, args) KOIV__LEAD2_(f, KOI__UNPAREN args)
 #define KOIV__LEAD2_(f, ...) f(0, 0 __VA_OPT__(,) __VA_ARGS__)
 #define KOIV__LEAD3(f, args) KOIV__LEAD3_(f, KOI__UNPAREN args)
@@ -3887,8 +3919,11 @@ void koim__draw_start(const koim_draw_config *config, int mode);
 /* Mesh shading over a grid of mesh workgroups (a koi_dim3), or of object
  * workgroups that choose the mesh grids. vout is the mesh shader's vertex
  * type, which the fragment shader takes; the config's targets and pipeline
- * state apply, its vertex, index and indirect fields don't. See "Object and
- * mesh shaders". */
+ * state apply, its vertex and index fields don't. A config indirect
+ * replaces groups with draw_count (0 means 1) packed
+ * MTLDispatchThreadgroupsIndirectArguments records (three uint32_t, the
+ * grid of the first shader), each its own draw. See "Object and mesh
+ * shaders". */
 void koim__draw_mesh_start(const koim_draw_config *config, koi_dim3 groups);
 #define KOIM__LEAD(f, args) KOIM__LEAD_(f, KOI__UNPAREN args)
 #define KOIM__LEAD_(f, ...) f(0 __VA_OPT__(,) __VA_ARGS__)
@@ -4074,6 +4109,13 @@ typedef struct koigles20_scissor {
  *   indices: a device pointer to index_count indices of index_type (a GL
  *     enum, 0: GL_UNSIGNED_SHORT; GL_UNSIGNED_INT needs
  *     OES_element_index_uint) makes the draw indexed
+ *   indirect: a device pointer to draw_count (0 means 1) packed records of
+ *     indirect draw arguments, read on the host when the draw is issued:
+ *     four uint32_t (vertex_count, instance_count, first_vertex,
+ *     first_instance), or five for indexed draws (index_count,
+ *     instance_count, first_index, base_vertex, first_instance);
+ *     first_instance and base_vertex must be 0, and the draw's own counts
+ *     are ignored
  *   primitive: a GL enum (0: GL_TRIANGLES; KOIGLES20_POINTS) */
 typedef struct koigles20_draw_config {
   koigles20_color_attachment color[KOIGLES20_MAX_COLOR_ATTACHMENTS];
@@ -4082,6 +4124,8 @@ typedef struct koigles20_draw_config {
   koi_dptr(const void) indices;
   unsigned index_type;
   uint32_t index_count;
+  koi_dptr(const void) indirect;
+  uint32_t draw_count;
   unsigned primitive;
   unsigned cull_mode; /* GL_FRONT, GL_BACK or 0 */
   int front_clockwise;
@@ -4362,8 +4406,9 @@ koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *ou
  * target, no stencil test, no blending, the whole target as viewport and
  * scissor. Clip space and viewports are WebGPU's on every backend (y up in
  * clip space, depth 0 to 1, viewports from the top left). What a backend
- * can't do returns KOI_ERROR_UNSUPPORTED: on OpenGL ES 2.0 indirect draws,
- * multisampling, first_instance, base_vertex, more than 4 targets and the
+ * can't do returns KOI_ERROR_UNSUPPORTED: on OpenGL ES 2.0 multisampling,
+ * first_instance and base_vertex (in indirect records too), more than 4
+ * targets and the
  * min and max blend operations; on Vulkan targets at a level or layer
  * other than 0 for now. */
 #define KOI_MAX_COLOR_TARGETS 8
@@ -4463,7 +4508,7 @@ typedef struct koi_scissor {
  *     WebGPU's (and Vulkan's and Metal's) indirect draw arguments: four
  *     uint32 (vertex_count, instance_count, first_vertex, first_instance),
  *     or five for indexed draws (index_count, instance_count, first_index,
- *     base_vertex, first_instance); WebGPU draws one
+ *     base_vertex, first_instance), drawn one after another
  *   depth_compare: the depth test (0: less)
  *   stencil_test: enables the stencil test with stencil_front and
  *     stencil_back, stencil_reference and the masks (0: 0xff)
@@ -7520,13 +7565,23 @@ static _Thread_local koi_dim3 koi__tls_groups;
 static _Thread_local koi_result koi__tls_launch_result;
 
 static _Thread_local unsigned koi__tls_launch_bk; /* koiw_launch, koiv_launch: the backend asked for */
+static _Thread_local int koi__tls_indirect_on;      /* koi_launch_indirect ... */
+static _Thread_local const void *koi__tls_indirect; /* ... and its device pointer to the counts */
 void koi__set_launch(koi_dim3 groups) {
   koi__tls_groups = groups;
   koi__tls_launch_bk = 0;
+  koi__tls_indirect_on = 0;
 }
 void koi__set_launch_on(koi_dim3 groups, unsigned backend) {
   koi__tls_groups = groups;
   koi__tls_launch_bk = backend;
+  koi__tls_indirect_on = 0;
+}
+void koi__set_launch_indirect(koi_dptr(const void) indirect, unsigned backend) {
+  koi__tls_groups = (koi_dim3){1, 1, 1};
+  koi__tls_launch_bk = backend;
+  koi__tls_indirect_on = 1;
+  koi__tls_indirect = indirect;
 }
 static unsigned koi__context_backend(const koi_context *c) {
   return c->gl ? KOI__BK_GLES20 : c->host ? KOI__BK_CPU : c->vk ? KOI__BK_VULKAN : c->mt ? KOI__BK_METAL : KOI__BK_WEBGPU;
@@ -8199,6 +8254,16 @@ void koi__release_groups(koi__bound_stage *s, WGPUBindGroup bg[4]) {
 static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
                           void *const *handles, const void *frame) {
   koi_dim3 g = koi__tls_groups;
+  const void *ind = koi__tls_indirect_on ? koi__tls_indirect : NULL;
+  if (ind && c->host) { /* the kernel runs now, on the host: read the counts */
+    size_t off;
+    koi__alloc *a = koi__lookup(c, ind, &off);
+    if (!a || off % 4 || off + sizeof g > a->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_launch_indirect: indirect (%p) is not 12 bytes of device memory, "
+                       "4-byte aligned", ind);
+    memcpy(&g, ind, sizeof g);
+    ind = NULL;
+  }
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__launch(c, k, ptrs, args_in, handles, g);
 #endif
@@ -8215,6 +8280,14 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
   koi_result cr = koi__cmd_prep(c, KOI__CMD_RECORD, "kernel launch");
   if (cr != KOI_SUCCESS) return cr;
   unsigned maxg = c->limits.maxComputeWorkgroupsPerDimension;
+  koi__alloc *ia = NULL;
+  size_t ioff = 0;
+  if (ind) { /* WebGPU: counts above the limit launch nothing */
+    ia = koi__lookup(c, ind, &ioff);
+    if (!ia || ioff % 4 || ioff + sizeof g > ia->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_launch_indirect: indirect (%p) is not 12 bytes of device memory, "
+                       "4-byte aligned", ind);
+  }
   if (g.x > maxg || g.y > maxg || g.z > maxg)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of %u workgroups per dimension",
                    k->name, g.x, g.y, g.z, maxg);
@@ -8257,7 +8330,8 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
     for (unsigned g = 0; g < m->ngroups; ++g)
       wgpuComputePassEncoderSetBindGroup(pass, g, bg[g] ? bg[g] : c->empty_bg, 0, NULL);
     if (s->imm) wgpuComputePassEncoderSetImmediates(pass, 0, args, k->args_size);
-    wgpuComputePassEncoderDispatchWorkgroups(pass, g.x, g.y, g.z);
+    if (ia) wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, ia->buf, ioff);
+    else wgpuComputePassEncoderDispatchWorkgroups(pass, g.x, g.y, g.z);
     if (!keep) {
       wgpuComputePassEncoderEnd(pass);
       wgpuComputePassEncoderRelease(pass);
@@ -8276,7 +8350,15 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
   koi_result r = KOI_SUCCESS;
   unsigned bk = koi__tls_launch_bk;
   koi__tls_launch_bk = 0;
-  koi_context *c = bk ? koi__current_on(bk, bk == KOI__BK_WEBGPU ? "koiw_launch" : "koiv_launch", &r) : koi__current(&r);
+  const char *fn = koi__tls_indirect_on ? (bk == KOI__BK_WEBGPU ? "koiw_launch_indirect" : bk == KOI__BK_VULKAN
+                                           ? "koiv_launch_indirect" : "koim_launch_indirect")
+                                        : bk == KOI__BK_WEBGPU ? "koiw_launch" : bk == KOI__BK_VULKAN ? "koiv_launch"
+                                                                                                      : "koim_launch";
+  koi_context *c = bk ? koi__current_on(bk, fn, &r) : koi__current(&r);
+  if (c && koi__tls_indirect_on && !koi__tls_indirect) {
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: indirect is NULL", bk ? fn : "koi_launch_indirect");
+    c = NULL;
+  }
   if (c && bk && !(k->backends & bk)) {
     r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s isn't %s code (declare it __%s_compute__ or __compute__)", k->name,
                   koi__backend_name(bk), koi__backend_prefix(bk));
@@ -8289,6 +8371,7 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
     r = koi__launch_kernel(c, k, ptrs, args, nh, frame);
     pthread_mutex_unlock(&c->lock);
   }
+  koi__tls_indirect_on = 0;
   koi__tls_launch_result = r;
 }
 
@@ -10039,6 +10122,9 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
     ind = koi__lookup(c, cfg->indirect, &indoff);
     if (!ind) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indirect (%p) is not a device pointer", cfg->indirect);
     else if (indoff % 4) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indirect is not 4-byte aligned");
+    else if (indoff + (uint64_t)(cfg->draw_count ? cfg->draw_count : 1) * (cfg->indices ? 20 : 16) > ind->size)
+      r = koi__fail(KOI_ERROR_INVALID_VALUE, "koiw_draw: indirect holds fewer than %u records",
+                    cfg->draw_count ? cfg->draw_count : 1);
   }
   if (r == KOI_SUCCESS && mode != 1) {
     koi__push_scope(c);
@@ -10062,9 +10148,10 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
       if (vs->vb[i].buf) wgpuRenderPassEncoderSetVertexBuffer(pe, i, vs->vb[i].buf, vs->vb[i].off, WGPU_WHOLE_SIZE);
     uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
     if (ia) wgpuRenderPassEncoderSetIndexBuffer(pe, ia->buf, ifmt, ioff, WGPU_WHOLE_SIZE);
-    if (ind) {
-      if (ia) wgpuRenderPassEncoderDrawIndexedIndirect(pe, ind->buf, indoff);
-      else wgpuRenderPassEncoderDrawIndirect(pe, ind->buf, indoff);
+    if (ind) { /* (Dawn's multi-draw is an optional feature: one call per record) */
+      for (uint32_t d = 0, nd = cfg->draw_count ? cfg->draw_count : 1; d < nd; ++d)
+        if (ia) wgpuRenderPassEncoderDrawIndexedIndirect(pe, ind->buf, indoff + d * 20);
+        else wgpuRenderPassEncoderDrawIndirect(pe, ind->buf, indoff + d * 16);
     } else if (ia) {
       wgpuRenderPassEncoderDrawIndexed(pe, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
     } else {
@@ -12973,7 +13060,7 @@ koi_result koi_get_last_error(void) {
   X(vkAllocateCommandBuffers) X(vkFreeCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer)                    \
   X(vkResetCommandBuffer) X(vkQueueSubmit) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkWaitSemaphores)              \
   X(vkGetSemaphoreCounterValue) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline)     \
-  X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCmdUpdateBuffer) X(vkCreateShaderModule) X(vkDestroyShaderModule)                              \
+  X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdUpdateBuffer) X(vkCreateShaderModule) X(vkDestroyShaderModule)                              \
   X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateComputePipelines) X(vkDestroyPipeline)                \
   X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData) X(vkCreateImage) X(vkDestroyImage)   \
   X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler)  \
@@ -13042,6 +13129,7 @@ struct koiv__ctx {
   uint32_t sg_min, sg_max; /* subgroup sizes (VK_EXT_subgroup_size_control's range from Vulkan 1.3) */
   int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry, mesh_shader, task_shader;
   PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
+  PFN_vkCmdDrawMeshTasksIndirectEXT vkCmdDrawMeshTasksIndirectEXT;
   int mesh_ext; /* VK_EXT_mesh_shader is enabled (Koi's own devices) */
   int coopmat_ext; /* VK_KHR_cooperative_matrix is enabled (Koi's own devices) */
   koiv_coopmat_shape *coopmat_shapes; /* the device's subgroup-scope shapes */
@@ -14305,6 +14393,14 @@ static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const
   if (k->stage != KOI__STAGE_COMPUTE)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; draw it with koiv_draw", k->name);
   const uint32_t *maxg = v->props.limits.maxComputeWorkGroupCount;
+  koiv__buf *ib = NULL;
+  size_t ioff = 0;
+  if (koi__tls_indirect_on) { /* counts above the limit are undefined behavior in Vulkan: not checked */
+    ib = koiv__lookup(v, (void *)koi__tls_indirect, &ioff);
+    if (!ib || ioff % 4 || ioff + 12 > ib->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_launch_indirect: indirect (%p) is not 12 bytes of device memory, "
+                       "4-byte aligned", koi__tls_indirect);
+  }
   if (g.x > maxg[0] || g.y > maxg[1] || g.z > maxg[2])
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of (%u, %u, %u) "
                      "workgroups", k->name, g.x, g.y, g.z, maxg[0], maxg[1], maxg[2]);
@@ -14328,7 +14424,8 @@ static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const
   v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
   if (nw) v->vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, nw, w);
   v->f.vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (k->glsl->push_size + 3) & ~3u, pc);
-  v->f.vkCmdDispatch(cb, g.x, g.y, g.z);
+  if (ib) v->f.vkCmdDispatchIndirect(cb, ib->buf, ioff);
+  else v->f.vkCmdDispatch(cb, g.x, g.y, g.z);
   if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);
   return r;
 }
@@ -14603,6 +14700,9 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   v->geometry = f2.features.geometryShader;
   v->vkCmdDrawMeshTasksEXT =
       v->mesh_ext ? (PFN_vkCmdDrawMeshTasksEXT)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdDrawMeshTasksEXT") : NULL;
+  v->vkCmdDrawMeshTasksIndirectEXT =
+      v->mesh_ext ? (PFN_vkCmdDrawMeshTasksIndirectEXT)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdDrawMeshTasksIndirectEXT")
+                  : NULL;
   if (v->coopmat_ext) {
     PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR gp =
         (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)koiv__gipa(
@@ -15832,8 +15932,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       if (q->offset + 1 > nvb) nvb = q->offset + 1;
     }
   }
-  if (ms && (cfg->indices || cfg->indirect))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw_mesh: mesh draws take no indices or indirect records");
+  if (ms && cfg->indices) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw_mesh: mesh draws take no indices");
   koiv__buf *ib = NULL;
   size_t ioff = 0;
   if (cfg->indices && !(ib = koiv__lookup(v, (void *)cfg->indices, &ioff)))
@@ -15847,7 +15946,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
     if (nd > 1 && !v->multi_draw_indirect)
       return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw: the device has no multiDrawIndirect (draw_count %u)", nd);
-    size_t rec = ib ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
+    size_t rec = ms ? sizeof(VkDrawMeshTasksIndirectCommandEXT)
+                 : ib ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
     if (indoff + nd * rec > indb->size)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indirect holds fewer than %u records", nd);
   }
@@ -15927,7 +16027,9 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
   uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
   if (ib) v->f.vkCmdBindIndexBuffer(cb, ib->buf, ioff, cfg->index_type);
-  if (ms)
+  if (ms && indb)
+    v->vkCmdDrawMeshTasksIndirectEXT(cb, indb->buf, indoff, nd, sizeof(VkDrawMeshTasksIndirectCommandEXT));
+  else if (ms)
     v->vkCmdDrawMeshTasksEXT(cb, koiv__tls_mesh.groups.x, koiv__tls_mesh.groups.y, koiv__tls_mesh.groups.z);
   else if (indb && ib)
     v->f.vkCmdDrawIndexedIndirect(cb, indb->buf, indoff, nd, sizeof(VkDrawIndexedIndirectCommand));
@@ -16828,6 +16930,14 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
       (uint64_t)g.y * k->wg[1] > 0xffffffffu || (uint64_t)g.z * k->wg[2] > 0xffffffffu)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of 2^31 - 1 "
                      "workgroups and 2^32 - 1 invocations in each dimension (Metal)", k->name, g.x, g.y, g.z);
+  koim__buf *ib = NULL;
+  size_t ioff = 0;
+  if (koi__tls_indirect_on) {
+    ib = koim__lookup(m, koi__tls_indirect, &ioff);
+    if (!ib || ioff % 4 || ioff + 12 > ib->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_launch_indirect: indirect (%p) is not 12 bytes of device memory, "
+                       "4-byte aligned", koi__tls_indirect);
+  }
   koi_result r = KOI_SUCCESS;
   koim__pipe *p = koim__pipeline(c, k, &r);
   unsigned char stack[512], *pc = stack;
@@ -16858,7 +16968,11 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
     }
     if (r == KOI_SUCCESS) r = koim__bind_handles(k, handles, e, 0);
     if (r == KOI_SUCCESS) {
-      [e dispatchThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
+      if (ib)
+        [e dispatchThreadgroupsWithIndirectBuffer:ib->buf indirectBufferOffset:ioff
+                            threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
+      else
+        [e dispatchThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
       m->ncmds++;
       if (koim__prog(m)) koim__end_encoder(m);
       else if (c->submit_commands && m->ncmds >= c->submit_commands) r = koim__submit(c);
@@ -17391,8 +17505,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
                        "fragment shader");
     if (![m->dev supportsFamily:MTLGPUFamilyApple7] && ![m->dev supportsFamily:MTLGPUFamilyMac2])
       return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_draw_mesh: the Metal device has no mesh shaders (Apple7 or Mac2)");
-    if (cfg->indices || cfg->indirect)
-      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw_mesh: mesh draws take no indices or indirect records");
+    if (cfg->indices) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw_mesh: mesh draws take no indices");
   } else if (mode == 3) {
     if (!vs || vs->k->stage != KOI__STAGE_TILE || n > 1)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_dispatch_tile: expected a tile shader (__koim_tile__)");
@@ -17495,7 +17608,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     if (!(indb = koim__lookup(m, cfg->indirect, &indoff)))
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indirect is not a device pointer");
     if (indoff % 4) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indirect is not 4-byte aligned");
-    size_t rec = ib ? 20 : 16;
+    size_t rec = mesh ? 12 : ib ? 20 : 16;
     if (indoff + nd * rec > indb->size)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indirect holds fewer than %u records", nd);
   }
@@ -17582,9 +17695,14 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     } else if (mesh) {
       koi_dim3 g = koim__tls_mesh.groups;
       const unsigned *ow = os ? os->k->wg : NULL, *mw = vs->k->wg;
-      [e drawMeshThreadgroups:MTLSizeMake(g.x, g.y, g.z)
-          threadsPerObjectThreadgroup:ow ? MTLSizeMake(ow[0], ow[1], ow[2]) : MTLSizeMake(1, 1, 1)
-            threadsPerMeshThreadgroup:MTLSizeMake(mw[0], mw[1], mw[2])];
+      MTLSize ot = ow ? MTLSizeMake(ow[0], ow[1], ow[2]) : MTLSizeMake(1, 1, 1);
+      MTLSize mt = MTLSizeMake(mw[0], mw[1], mw[2]);
+      if (indb)
+        for (uint32_t d = 0; d < nd; ++d)
+          [e drawMeshThreadgroupsWithIndirectBuffer:indb->buf indirectBufferOffset:indoff + d * 12
+                        threadsPerObjectThreadgroup:ot threadsPerMeshThreadgroup:mt];
+      else
+        [e drawMeshThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerObjectThreadgroup:ot threadsPerMeshThreadgroup:mt];
     } else if (indb && ib)
       for (uint32_t d = 0; d < nd; ++d)
         [e drawIndexedPrimitives:pt indexType:it indexBuffer:ib->buf indexBufferOffset:ioff
@@ -19051,6 +19169,28 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   koigles20__prog *p = koigles20__program(c, vk, fk, &r);
   if (!p) return r;
   uint32_t ninst = cfg->instance_count ? cfg->instance_count : 1;
+  /* Indirect records: the context is the host's, so they're read here. */
+  const uint32_t *ir = NULL;
+  uint32_t nd = 1, rw = cfg->indices ? 5 : 4;
+  if (cfg->indirect) {
+    size_t ro;
+    koi__alloc *ia = koi__lookup(c, cfg->indirect, &ro);
+    nd = cfg->draw_count ? cfg->draw_count : 1;
+    if (!ia)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_draw: indirect (%p) is not a device pointer", cfg->indirect);
+    if (ro % 4) return koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_draw: indirect is not 4-byte aligned");
+    if (ro + (uint64_t)nd * rw * 4 > ia->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_draw: indirect holds fewer than %u records", nd);
+    ir = cfg->indirect;
+    ninst = 1;
+    for (uint32_t d = 0; d < nd; ++d) {
+      const uint32_t *q = ir + d * rw;
+      if (q[rw - 1] || (cfg->indices && q[3]))
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw: indirect record %u has a first_instance or "
+                         "base_vertex (OpenGL ES 2.0 has neither)", d);
+      if (q[0] && q[1] > ninst) ninst = q[1];
+    }
+  }
   if ((p->instanced || ninst > 1) && !(g->glVertexAttribDivisor && g->glDrawArraysInstanced))
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw: instancing needs ANGLE_instanced_arrays, "
                      "EXT_instanced_arrays or OpenGL ES 3");
@@ -19253,11 +19393,18 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
       r = koigles20__buffer(c, cfg->indices, 1, "indices", &ibuf, &ioff);
   }
   if (r == KOI_SUCCESS && p->vid_loc >= 0) { /* koi_vertex_index */
-    uint64_t need = (uint64_t)cfg->first_vertex + cfg->vertex_count;
-    if (cfg->indices) {
-      need = 0;
+    uint64_t need = 0;
+    for (uint32_t d = 0; d < nd; ++d) {
+      const uint32_t *q = ir ? ir + d * rw : NULL;
+      uint64_t count = q ? q[0] : cfg->indices ? cfg->index_count : cfg->vertex_count;
+      uint64_t first = q ? q[2] : cfg->indices ? 0 : cfg->first_vertex;
+      if (q && !q[1]) continue;
+      if (!cfg->indices) {
+        if (count && first + count > need) need = first + count;
+        continue;
+      }
       const unsigned char *ix = cfg->indices;
-      for (uint32_t i = 0; i < cfg->index_count; ++i) {
+      for (uint64_t i = first; i < first + count; ++i) {
         uint64_t v = isz == 4 ? ((const uint32_t *)ix)[i] : isz == 2 ? ((const uint16_t *)ix)[i] : ix[i];
         if (v + 1 > need) need = v + 1;
       }
@@ -19285,16 +19432,22 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   if (r == KOI_SUCCESS) {
     unsigned prim = cfg->primitive == KOIGLES20_POINTS ? KOIGLES20__POINTS : cfg->primitive ? cfg->primitive
                                                                                             : KOIGLES20__TRIANGLES;
-    if (ibuf) {
-      g->glBindBuffer(KOIGLES20__ELEMENT_ARRAY_BUFFER, ibuf);
-      if (ninst > 1 || p->instanced)
-        g->glDrawElementsInstanced(prim, (int)cfg->index_count, itype, (const void *)ioff, (int)ninst);
+    if (ibuf) g->glBindBuffer(KOIGLES20__ELEMENT_ARRAY_BUFFER, ibuf);
+    for (uint32_t d = 0; d < nd; ++d) {
+      const uint32_t *q = ir ? ir + d * rw : NULL;
+      uint32_t count = q ? q[0] : ibuf ? cfg->index_count : cfg->vertex_count;
+      uint32_t inst = q ? q[1] : ninst, first = q ? q[2] : ibuf ? 0 : cfg->first_vertex;
+      if (q && (!count || !inst)) continue;
+      int many = inst > 1 || p->instanced;
+      if (ibuf) {
+        const void *at = (const void *)(ioff + (size_t)first * isz);
+        if (many) g->glDrawElementsInstanced(prim, (int)count, itype, at, (int)inst);
+        else g->glDrawElements(prim, (int)count, itype, at);
+      } else if (many)
+        g->glDrawArraysInstanced(prim, (int)first, (int)count, (int)inst);
       else
-        g->glDrawElements(prim, (int)cfg->index_count, itype, (const void *)ioff);
-    } else if (ninst > 1 || p->instanced)
-      g->glDrawArraysInstanced(prim, (int)cfg->first_vertex, (int)cfg->vertex_count, (int)ninst);
-    else
-      g->glDrawArrays(prim, (int)cfg->first_vertex, (int)cfg->vertex_count);
+        g->glDrawArrays(prim, (int)first, (int)count);
+    }
   }
   for (unsigned i = 0; i < nen; ++i) {
     if (g->glVertexAttribDivisor) g->glVertexAttribDivisor(enabled[i], 0);
@@ -20549,8 +20702,6 @@ static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
   unsigned n = 0;
   koi_result r = koi__gdraw_targets(d, &n, KOIW_MAX_COLOR_ATTACHMENTS, "WebGPU");
   if (r != KOI_SUCCESS) return r;
-  if (d->indirect && d->draw_count > 1)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: WebGPU draws one indirect draw at a time (draw_count 1)");
   for (unsigned i = 0; i < n; ++i) {
     const koi_color_target *c = &d->color[i];
     koiw_color_attachment *a = &w->color[i];
@@ -20605,6 +20756,7 @@ static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
   w->index_count = d->index_count;
   w->base_vertex = d->base_vertex;
   w->indirect = d->indirect;
+  w->draw_count = d->draw_count;
   w->primitive.topology = pt[d->primitive];
   if (d->indices && (d->primitive == KOI_PRIMITIVE_TRIANGLE_STRIP || d->primitive == KOI_PRIMITIVE_LINE_STRIP))
     w->primitive.stripIndexFormat = w->index_format;
@@ -20833,7 +20985,6 @@ static koi_result koi__gdraw_gles20(const koi_draw_config *d) {
   unsigned n = 0;
   koi_result r = koi__gdraw_targets(d, &n, KOIGLES20_MAX_COLOR_ATTACHMENTS, "OpenGL ES 2.0");
   if (r != KOI_SUCCESS) return r;
-  if (d->indirect) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no indirect draws");
   if (d->first_instance || d->base_vertex)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no first_instance or base_vertex");
   const koi_blend *b0 = n ? koi__gdraw_blend(d, 0) : d->blend;
@@ -20892,6 +21043,7 @@ static koi_result koi__gdraw_gles20(const koi_draw_config *d) {
   g->indices = d->indices;
   g->index_type = d->index_format == KOI_INDEX_UINT16 ? 0 : 0x1405u /* GL_UNSIGNED_INT */;
   g->index_count = d->index_count;
+  g->indirect = d->indirect, g->draw_count = d->draw_count;
   g->primitive = pt[d->primitive];
   g->cull_mode = cm[d->cull_mode];
   g->front_clockwise = d->front_clockwise;
