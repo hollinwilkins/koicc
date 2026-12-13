@@ -1410,7 +1410,7 @@ public:
   std::string atomic(const AtomicExpr *A) {
     SourceLocation L = A->getExprLoc();
     int64_t Ord = 0, OrdF = 0;
-    if (!memoryOrder(A->getOrder(), Ord) || !memoryOrder(A->getOrderFail(), OrdF)) {
+    if (!memoryOrder(A->getOrder(), Ord) || !memoryOrder(A->isCmpXChg() ? A->getOrderFail() : nullptr, OrdF)) {
       err(L, "an atomic's memory order must be a constant in device code");
       return "0";
     }

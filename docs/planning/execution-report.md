@@ -1109,3 +1109,24 @@ The second of M24's pull requests ([plan](plan.md#m24-metal-backend)): shaders, 
 - `koi.h`: `koim_texture` (create, destroy, write, read, clear, handle), `koim_sampler_create`, `koim_draw`, `koim_draw_prepare`, `koim_draw_depth_only`, `koim_draw_config` with blend presets, depth, stencil, viewport, scissor and indirect draws, `koim_set_command_buffer` and `koim_set_render_encoder`; `koim_texture2d` and the other handle types; generic draws (`koi_draw`) on a Metal context.
 - Tests: `tests/run/mtgraphics.c` (13 tests: generic and `__koim_` shaders, vertex pulling and attributes, depth and several targets, integer targets, blending, stencil and blend constants, sampled and storage textures shared with kernels, built-ins and printf, large arguments, indirect draws, load and clear actions, inline MSL, and the program's command buffer and render encoder). All pass on the M2 Max (macOS 26) with the rest of the Metal runtime suite; Linux CI is unchanged.
 - **Still not built:** feature set 2, binary archives (I24.2), the I24 measurements and evaluation.
+
+## M24: Metal feature set 2
+
+The third of M24's pull requests ([plan](plan.md#m24-metal-backend)): feature set 2 on Metal, as the user approved its design. Binary archives and the I24 measurements follow.
+
+### Decisions
+
+- **Mesh and object shaders mirror Vulkan's** (Claude, from the approved design): `__koim_mesh__` and `__koim_object__`, `koim_mesh_output`, `koim_set_mesh_outputs`, `koim_emit_mesh_tasks`, `__koim_payload__`, `koim_draw_mesh` and `koim_draw_mesh_objects` (Metal's name for task shaders is object shaders). The shader writes its vertices and indices to arrays, as on Vulkan; in MSL they are threadgroup arrays copied to Metal's `mesh<>` output at the end, so every thread must reach the end. Metal caps a mesh at 256 vertices and 512 primitives, a compile error past that. One thread of the object workgroup sets the mesh grid.
+- **SIMD-group matrices are 8x8, f32 and f16** (Claude): `koim_simdgroup_matrix_f32_8x8` and `_f16_8x8`, with `fill`, `load`, `store` and `mul_add` as Vulkan's cooperative matrices, and a row- or column-major layout (`simdgroup_load`'s transpose). Metal has no separate left, right and accumulator types, so neither does Koi's. bfloat16 (Apple9) is left out.
+- **Tile memory: implicit imageblocks only** (Claude): `koim_color_attachment_read(i)` (and `_u`, `_i`) in fragment and tile shaders, and `koim_color_attachment_write(i, v)` in tile shaders, reach the color attachments at the thread's pixel. Explicit imageblock layouts (per-pixel structs that fragment shaders write and tile shaders read) are not supported; the approved design limited imageblocks to what tile shaders need, and attachments cover that.
+- **A tile shader's workgroup size is its tile size** (Claude, found): Metal's tiles are 16x16, 32x16 or 32x32, so those are the sizes; one thread per pixel, with `koi_local_index` row-major (Metal numbers a tile's threads in quads). In a pass of Koi's own the pass takes the shader's tile size and threadgroup memory; the program's pass must set both (`tileWidth`, `tileHeight`, `threadgroupMemoryLength`), and a tile larger than the pass's is an error.
+- **Tile shaders' workgroup variables are one struct** (Claude, found): Metal rejects threadgroup variables declared in tile functions, so a tile shader's `__workgroup__` variables are fields of one struct in a `[[threadgroup(0)]]` buffer, sized from the pipeline's reflection.
+- **A tile dispatch in a pass of Koi's own loads and stores its targets** (Claude): Koi's implicit passes are one render encoder per draw, so tile memory pays off when the draws and the tile shader share the program's render encoder. Koi doesn't merge consecutive draws into one pass.
+- **Fix: compare-exchange's failure order** (found): the MSL and GLSL emitters read an atomic's failure order for every atomic, which for anything but compare-exchange reads past the end of clang's operands. It crashed `koi-device` now and then on `tests/run/atomics.c`. Only compare-exchange has one now.
+
+### Built
+
+- Device pass: the `koi_tile` kind (`__koim_tile__`); `device/msl.cpp` emits `[[mesh]]`, `[[object]]` and tile functions, SIMD-group matrices and color attachment access.
+- `koi.h`: the macros and built-ins above; the Metal runtime builds mesh pipelines (`MTLMeshRenderPipelineDescriptor`) and tile pipelines (`MTLTileRenderPipelineDescriptor`), binds object, mesh and tile arguments and resources, and draws with `drawMeshThreadgroups` and `dispatchThreadsPerTile`.
+- Tests: `tests/run/mtsimdmatrix.c` (3 tests), `test_mtgraphics_mesh`, `test_mtgraphics_tile_memory` and `test_mtgraphics_tile_memory_program_pass`, and `tests/errors/backendapis_metal.c`. The Metal runtime suite (101 tests) passes on the M2 Max with Metal's API validation on.
+- **Still not built:** binary archives (I24.2), the I24 measurements and evaluation; explicit imageblocks and bfloat16 matrices.
