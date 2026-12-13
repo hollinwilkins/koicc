@@ -600,7 +600,8 @@ An OpenGL ES 2.0 context (`koigles20_init`, or `KOI_BACKEND=gles20`) is the
 CPU runtime plus OpenGL ES 2.0 for graphics: kernels run on the CPU, device
 memory is host memory, and `koigles20_draw` draws with GLES. EGL and GLES are
 loaded at run time (`libEGL.so.1` and `libGLESv2.so.2`; ANGLE's dylibs from
-`KOI_ANGLE_DIR` on macOS), so nothing new is linked. On the web it is WebGL 1
+`KOI_ANGLE_DIR` on macOS, which `tools/fetch-deps.sh angle` fetches from
+Chrome for Testing), so nothing new is linked. On the web it is WebGL 1
 through Emscripten. `koigles20_init` wraps the program's current EGL context
 (its window; on the web, its current WebGL context), or makes a headless one
 when none is current: on the GPU's EGL device, or Mesa's software one

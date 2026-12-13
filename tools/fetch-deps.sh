@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [vulkan] [emsdk] [node] [unity] [cmake] [arm64] [browsers]
-#   (default: all but arm64 and browsers; cmake only on macOS; vulkan only on
-#   Linux). `vulkan` fetches the Vulkan headers and glslang (its release
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [vulkan] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
+#   (default: all but arm64 and browsers; cmake and angle only on macOS;
+#   vulkan only on Linux). `angle` (macOS only) takes ANGLE's libEGL.dylib
+#   and libGLESv2.dylib, for OpenGL ES 2.0, from Chrome for Testing
+#   $ANGLE_CHROME, the last release to ship them as libraries (Chrome links
+#   ANGLE in from 152), into angle-<version>/. `vulkan` fetches the Vulkan headers and glslang (its release
 #   build, for compiling GLSL in programs at run time). Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
@@ -25,6 +28,7 @@ UNITY_VERSION=2.7.0
 CMAKE_VERSION=4.2.3
 VULKAN_HEADERS_VERSION=1.4.341
 GLSLANG_VERSION=16.7.0
+ANGLE_CHROME=151.0.7922.138
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) OS=linux; LLVM_ASSET=Linux-X64; DAWN_ASSET=ubuntu-latest ;;
@@ -38,7 +42,7 @@ mkdir -p "$DEPS"
 what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn emsdk node unity)
-  [ "$OS" = macos ] && what+=(cmake)
+  [ "$OS" = macos ] && what+=(cmake angle)
   [ "$OS" = linux ] && what+=(vulkan)
 fi
 
@@ -187,6 +191,20 @@ for w in "${what[@]}"; do
       rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
     fi
     echo "arm64: $d" ;;
+  angle)
+    [ "$OS" = macos ] || { echo "angle: macOS only (Linux uses the system's OpenGL ES)" >&2; exit 1; }
+    d="$DEPS/angle-$ANGLE_CHROME"
+    if ! have "$d"; then
+      echo "fetching ANGLE from Chrome for Testing $ANGLE_CHROME (about 200 MB download)"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL -o "$tmp/chrome.zip" \
+        "https://storage.googleapis.com/chrome-for-testing-public/$ANGLE_CHROME/mac-arm64/chrome-mac-arm64.zip"
+      (cd "$tmp" && unzip -q chrome.zip '*/Libraries/libEGL.dylib' '*/Libraries/libGLESv2.dylib' &&
+         find . -name 'lib*.dylib' -exec mv {} . \; && rm -rf chrome.zip chrome-mac-arm64)
+      [ -f "$tmp/libEGL.dylib" ] && [ -f "$tmp/libGLESv2.dylib" ] || { echo "angle: libraries not found" >&2; exit 1; }
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "angle: $d" ;;
   browsers)
     [ "$OS" = linux ] || { echo "browsers: Linux only for now" >&2; exit 1; }
     v="$(curl -fsSL 'https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions' \

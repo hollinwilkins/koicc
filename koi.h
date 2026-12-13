@@ -16736,7 +16736,12 @@ static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     o.languageVersion = (flags & KOI__MEMORY_MODEL) ? MTLLanguageVersion3_2 : MTLLanguageVersion3_0;
     /* Fast math without the no-NaN and no-infinity assumptions. */
     if (@available(macOS 15.0, *)) o.mathMode = MTLMathModeRelaxed;
-    else o.fastMathEnabled = NO;
+    else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations" /* macOS before 15 */
+      o.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
     NSError *err = nil;
     id<MTLLibrary> lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:src] options:o error:&err];
     [o release];

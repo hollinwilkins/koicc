@@ -305,6 +305,18 @@ if(APPLE)
   koi_unity_test(run.threads.metal native threads "run;metal" --env KOI_BACKEND=metal)
 endif()
 
+# OpenGL ES 2.0 on macOS: ANGLE (on Metal) from tools/fetch-deps.sh angle.
+set(KOI_ANGLE_DIR "${KOI_DEPS_DIR}/angle-151.0.7922.138" CACHE PATH "ANGLE's libEGL and libGLESv2 (macOS)")
+if(APPLE AND EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
+  set(ANGLE_ENV --env KOI_ANGLE_DIR=${KOI_ANGLE_DIR})
+  foreach(i RANGE 1 ${SHARDS})
+    koi_unity_test(run.${i}of${SHARDS}.gles20-angle native runtime "run;gles20" ${ANGLE_ENV} --env KOI_BACKEND=gles20
+                  --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats
+                  --args "--shard ${i}/${SHARDS}")
+  endforeach()
+  koi_unity_test(run.threads.gles20-angle native threads "run;gles20" --env KOI_BACKEND=gles20 ${ANGLE_ENV})
+endif()
+
 # Argument blocks in a storage buffer, as on devices without immediates or
 # uniform_buffer_standard_layout (Firefox).
 koi_adapter_arg(storage_adapter uniform) # lavapipe, or Metal on macOS
@@ -464,9 +476,14 @@ foreach(example multifile)
     set_tests_properties(example.${example}.${adapter} PROPERTIES LABELS "example;${adapter}")
   endforeach()
 endforeach()
-# M26's done check (Linux): the triangle example, built with koicc's
-# defaults, on each backend by KOI_BACKEND alone.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# M26's done check: the triangle example, built with koicc's defaults, on
+# each backend by KOI_BACKEND alone (on macOS, with ANGLE for OpenGL ES 2.0).
+if(APPLE AND EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
+  add_test(NAME example.backends.gpu
+    COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.gpu ${ANGLE_ENV}
+            ${PROJECT_SOURCE_DIR}/examples/basics/triangle.c)
+  set_tests_properties(example.backends.gpu PROPERTIES LABELS "example;gpu")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   foreach(adapter ${RUN_ADAPTERS})
     if(NOT adapter MATCHES "^(gpu|cpu)$")
       continue()

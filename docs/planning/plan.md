@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-12
-**Status:** M1–M25 are planned and built (M25's ANGLE check on the Mac waits for the final Mac cleanup). M26 is built, except its Metal and Mac checks, which wait for the final Mac cleanup; M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -747,7 +747,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 | ID | Investigation |
 |---|---|
 | I22.1 | ~~`hostMappedPointerAlignment` on each GPU, and wrapping pages inside Koi's address reservation.~~ **Done:** 4096 on the RTX 2080, lavapipe and the M2, whose pages are 16 KiB. Koi aligns wrapped allocations to the larger of the two and commits them with `mmap(MAP_FIXED)` inside its reservation. Wrapped buffers take every usage Koi gives device buffers. |
-| I22.2 | Speed of each tier on the M2 against today's path, 1 MiB to 1 GiB. Waits for M24 or the Mac cleanup pass (User: no Mac runs before then). |
+| I22.2 | ~~Speed of each tier on the M2 against today's path, 1 MiB to 1 GiB.~~ **Done** in the final Mac cleanup (`tests/bench/tiers.c`): wrap, the M2's default, moves 1 GiB each way in 20 ms against 123–127 ms through the copy path, about 6 times faster from 16 MiB up; map speeds up only read backs; kernels take the same time on every tier (6 ms for 1 GiB), as the memory is the same. Metal matches wrap ([execution report](execution-report.md#final-mac-cleanup)). |
 | I22.3 | ~~Kernel speed on wrapped memory on the RTX 2080, to confirm it stays opt-in on discrete GPUs.~~ **Done:** saxpy on 16 MiB takes 2.6 ms on wrapped memory against 0.125 ms in device memory, about 20 times slower, while uploads and read backs get 7–10 times faster. It stays opt-in. |
 | I22.4 | ~~Whether direct mapping costs more than it saves for small read backs.~~ **Done** on lavapipe, the only Linux device with `BufferMapExtendedUsages`: a 1 MiB read back takes 0.08 ms mapped against 0.81 ms through staging, and 16 MiB takes 1.6 ms against 23 ms. Not measured on a GPU. |
 | I22.5 | Subgroups in Chrome and Firefox through emdawnwebgpu. In node's `webgpu` package they work on both Linux devices. |
