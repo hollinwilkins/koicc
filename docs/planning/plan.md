@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-10
-**Status:** M1–M24 are planned and built. M25 is planned, M26 in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M24 are planned and built. M25 is being built (the GLES 2.0 emitter and runtime are in), M26 in outline, and M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -856,7 +856,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
 
 - **One combined context** (User): an OpenGL ES 2.0 context is the CPU runtime for compute plus OpenGL ES 2.0 for graphics. `koi_launch` runs kernels on the CPU; `koigles20_draw` draws with GLES. The program creates the window and EGL context (or the canvas on the web) and makes it current; `koigles20_init` wraps it (Claude).
 - **Memory** (Claude): device memory is host memory, as on the CPU runtime. Each allocation gets a GL buffer the first time a draw uses it; launches and copies that write an allocation mark it dirty, and a draw uploads dirty allocations it uses.
-- **Shaders in strict GLSL ES 1.00** (Claude → User). When compiling for OpenGL ES 2.0, a shader that needs more (unsigned integers, bitwise operators, `while` loops, dynamic indexing outside the cases below, writable pointers) is a compile error, and `#ifdef __KOI_BACKEND_GLES20__` gives it a GLES 2.0 version (User, from M23).
+- **Shaders in strict GLSL ES 1.00** (Claude → User). When compiling for OpenGL ES 2.0, a shader that needs more (unsigned integers, bitwise operators, `while` loops, dynamic indexing outside the cases below, writable pointers) is a compile error with `--koi-backends=gles20`, and left out with its reason (drawing it fails) when `gles20` is a default backend (Claude, as for Vulkan and Metal), and `#ifdef __KOI_BACKEND_GLES20__` gives it a GLES 2.0 version (User, from M23).
 - **Shader parameters** (Claude, from R25):
   - `__vertex__` and `__instance__` attribute records become vertex attributes (instancing needs `EXT_instanced_arrays`);
   - by-value parameters, and pointers read as one element, become uniforms, filled from host memory at each draw;

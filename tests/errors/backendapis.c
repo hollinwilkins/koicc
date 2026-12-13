@@ -19,7 +19,7 @@ void kw_ok(int *p) { p[0] = w_only(1); }
 __koim_compute__ koi_workgroup_size(1, 1, 1)
 void km(int *p) { p[0] = 1; } // expected-error {{this is Metal code (__koim_), but this target has no Metal backend}}
 
-__koigles20_fragment__ koi_f32_4 fg(koi_f32_4 pos) { return pos; } // expected-error {{__koigles20_ code needs the OpenGL ES 2.0 backend, which arrives in M25}}
+__koigles20_fragment__ koi_f32_4 fg(koi_f32_4 pos) { return pos; } // expected-error {{this is OpenGL ES 2.0 code (__koigles20_), but this target has no OpenGL ES 2.0 backend}}
 
 __koiw_compute__ koi_workgroup_size(1, 1, 1)
 void kw_glsl(int *p) {
