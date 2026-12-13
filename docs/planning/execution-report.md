@@ -1189,3 +1189,46 @@ The first of M25's pull requests ([plan](plan.md#m25-opengl-es-20-backend)): the
 - `koi.h`: `koigles20_init` and the EGL getters, `koigles20_has_extension`, the memory calls, `koigles20_draw`, `koigles20_draw_prepare`, `koigles20_draw_depth_only` and `koigles20_draw_config` (depth, stencil, blending, several targets, viewport, scissor, culling, indices, instancing), `koigles20_texture` (2D, cube, depth and stencil renderbuffers; create, destroy, write, read, clear, handle), `koigles20_sampler_create`; EGL and GLES loaded with `dlopen` (ANGLE from `KOI_ANGLE_DIR` on macOS); `KOI_BACKEND=gles20`.
 - Tests: `tests/run/glesgraphics.c` (14 tests: generic and `__koigles20_` shaders, viewport and scissor, vertex pulling with data a kernel writes, uniforms with structs and matrices, attributes with instancing and 16- and 32-bit indices, 2D and cube textures and render-to-texture, depth and depth-only draws, blending, stencil, several targets, built-ins and culling, loops and discard, shaders GLES 2.0 can't run). CI runs the runtime suite with `KOI_BACKEND=gles20` on the RTX 2080's EGL device and on llvmpipe; both return OpenGL ES 3.2 contexts, so the strict ES 2.0 check waits for WebGL 1.
 - **Still not built:** WebGL 1, the Linux window example, the I25 investigations.
+
+## M25: WebGL 1, the window example and investigations
+
+The second of M25's pull requests: OpenGL ES 2.0 contexts on the web as WebGL 1, the Linux window example, I25.1–I25.4 and the done check.
+
+### Decisions
+
+- **WebGL 1 without EGL** (Claude): under Emscripten the runtime takes the GL functions from Emscripten's WebGL library (`-lGL`, which koicc adds) and replaces EGL with its html5 WebGL calls: Koi's own context is WebGL 1 on a hidden canvas of its own (`#koi-gles20`) with WebGL's extensions enabled, and a program's current WebGL context is wrapped with the extensions Koi uses enabled. `gles20` joins the web's default backends (`webgpu,gles20,cpu`).
+- **Extension names** (Claude): WebGL's are `GL_WEBGL_draw_buffers` and `GL_ANGLE_instanced_arrays`; Koi accepts them where it looks for `GL_EXT_draw_buffers`. In shaders the directive is still `GL_EXT_draw_buffers`, which WebGL accepts.
+- **Clearing the program's framebuffer** (Claude): a draw without targets clears the current framebuffer with `color[0].clear` (a color attachment without a texture) and `depth.clear`, so a window's frame is one call.
+- **The window example loads Xlib and EGL itself** (Claude, plan's "no new dependency"): the runner has neither X11 nor EGL headers, so `examples/gles/window.c` declares the few functions it uses and loads `libX11.so.6` and `libEGL.so.1` with `dlopen`. Without `$DISPLAY` (or with `--headless`) it draws one frame into a 256x256 pbuffer, checks it and saves `window.ppm`; CI runs that (`example.gles.window`).
+- **WebGL 1 in CI is Chrome's** (Claude): headless Firefox on Linux has no WebGL without a display server ("Exhausted GL driver options", whatever the `webgl.force-enabled`, EGL and sandbox settings), and the runner has no Xvfb. Chrome's WebGL 1 runs on ANGLE, a strict OpenGL ES 2.0 implementation, which is what the test is for.
+
+### Investigations
+
+- **I25.1: strict OpenGL ES 2.0 contexts.** Native drivers return OpenGL ES 3.2 contexts for a version 2 request (NVIDIA 620 and Mesa 26 llvmpipe both), which accept GLSL ES 1.00 shaders but lift ES 2.0's limits (NPOT textures, float textures and 32-bit indices without extensions). Chrome's WebGL 1 is a strict ES 2.0 context on ANGLE, and the GLES suite passes on it (`run.gles20.browser-chrome`: the 14 OpenGL ES 2.0 tests and `test_saxpy`, every one run, several targets included). Firefox's WebGL 1 needs a display server on Linux (above). The Chrome stable package links ANGLE statically, so it has no `libEGL.so`/`libGLESv2.so` to load natively; ANGLE's libraries for macOS come from Chrome for Testing in the final Mac cleanup, as decided.
+- **I25.2: where ANGLE comes from.** Not built: the user chose Chrome for Testing's ANGLE for macOS, checked in the final Mac cleanup. On Linux CI the strict check is WebGL 1 (I25.1), so no ANGLE is fetched for Linux.
+- **I25.3: re-uploading written allocations.** The draw of N points reading N elements, best of 10 on the RTX 2080 (on llvmpipe drawing dominates and the difference is noise):
+
+  | N | data texture, unchanged | data texture, written | attributes, unchanged | attributes, written |
+  |---|---|---|---|---|
+  | 4,096 | 0.05 ms | 0.07 ms | 0.05 ms | 0.05 ms |
+  | 65,536 | 0.09 ms | 0.28 ms | 0.09 ms | 0.17 ms |
+  | 1,048,576 | 0.85 ms | 4.9 ms | 0.84 ms | 2.3 ms |
+
+  Unchanged allocations cost nothing extra (the per-allocation write generation works). A written one is uploaded whole: about 1.4 ms per 8 MB as a buffer and 4 ms per 16 MB as a data texture (repacked to whole texels). Decision (Claude): keep whole-allocation uploads. Tracking written ranges would help only programs that rewrite a small part of a large allocation every frame, and OpenGL ES 2.0's targets are small devices where such buffers are rare.
+- **I25.4: which existing graphics shaders strict GLSL ES 1.00 allows.** With `--koi-backends=webgpu,gles20,cpu`, about half of the generic shaders in `graphics.c` (12), `vkgraphics.c` and `mtgraphics.c` (13 each) compile, and most of those in `vformats.c` (whose one attribute shader fails on its integer formats). What stops the rest: bitwise index math in the full-screen-triangle vertex shader every file shares (`(i << 1) & 2`; `glesgraphics.c` writes it with comparisons), integer and `__flat__` varyings, integer color targets, fragment shaders that write memory or call `printf`, packed `koi_unorm8x4` values, and integer and packed vertex formats. These are what OpenGL ES 2.0 lacks, so the GLES suite is its own (`glesgraphics.c`) rather than these files under `#ifdef`s.
+
+### Built
+
+- `koi.h`: the Emscripten path (WebGL 1 contexts, Emscripten's GL functions, the canvas's drawing buffer as framebuffer 0's size), clears of the program's framebuffer; `driver/koicc.cpp`: `gles20` in the web's default backends, `-lGL`.
+- `examples/gles/window.c` and its Makefile; the `example.gles.window` test.
+- Tests: `run.gles20.browser-chrome` (WebGL 1, with the browser tests), `example.gles.window`.
+
+## M25: Done
+
+Checked against the plan's "done when":
+
+- **The GLES 2.0 graphics tests pass on llvmpipe:** yes, `glesgraphics.c` (14 tests) with the rest of the runtime suite (`run.*.gles20-cpu`), and on the RTX 2080's EGL device (`run.*.gles20-gpu`).
+- **In Chrome and Firefox under WebGL 1:** Chrome yes (`run.gles20.browser-chrome`, every test run). Firefox not in CI: headless Firefox on Linux has no WebGL without a display server (I25.1); it is listed with the unsupported items.
+- **On the Mac through ANGLE:** the final Mac cleanup, as decided.
+- **An example draws to a window on Linux:** `examples/gles/window.c`, an X11 window with EGL, no new dependency; CI builds it and draws headless into a pbuffer (`example.gles.window`).
+- **Investigations:** I25.1–I25.4 above.

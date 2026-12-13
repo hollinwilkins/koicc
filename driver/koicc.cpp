@@ -555,7 +555,7 @@ Args backendsFor(const Toolchain &tc, const Invocation &inv) {
 #else
   Args all = {"webgpu", "vulkan", "gles20", "cpu"};
 #endif
-  if (tc.emcc) all = {"webgpu", "cpu"};
+  if (tc.emcc) all = {"webgpu", "gles20", "cpu"};
   if (inv.backends.empty()) return all;
   Args got;
   std::stringstream ss(inv.backends);
@@ -856,7 +856,8 @@ int main(int argc, char **argv) {
         } else ++it;
       link.push_back("-sJSPI_EXPORTS=" + exports);
     }
-    link.insert(link.end(), {runtimeObject(cfg, tc, link, tmp.path), "--use-port=emdawnwebgpu"});
+    // OpenGL ES 2.0 contexts are WebGL 1 (-lGL: Emscripten's WebGL library).
+    link.insert(link.end(), {runtimeObject(cfg, tc, link, tmp.path), "--use-port=emdawnwebgpu", "-lGL"});
   }
   else {
     link.push_back(runtimeObject(cfg, tc, link, tmp.path));

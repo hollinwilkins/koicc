@@ -376,6 +376,12 @@ if(BROWSER_TOOLCHAINS)
                 --browser firefox --browser-bin ${KOI_FIREFOX})
   koi_host_suite(browser-chrome-asyncify-host web-asyncify 1 "run;browser;browser-chrome-asyncify-host"
                 --browser chrome --browser-bin ${KOI_CHROME})
+  # OpenGL ES 2.0 contexts are WebGL 1 in browsers: the one strict OpenGL
+  # ES 2.0 (GLSL ES 1.00) implementation CI has. Chrome only: headless
+  # Firefox on Linux has no WebGL without a display server (I25.1).
+  koi_unity_test(run.gles20.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles20"
+                --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles20
+                --args "--filter test_glesgraphics,test_saxpy")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.
@@ -458,6 +464,12 @@ foreach(example multifile)
     set_tests_properties(example.${example}.${adapter} PROPERTIES LABELS "example;${adapter}")
   endforeach()
 endforeach()
+# The OpenGL ES 2.0 window (Linux), drawn headless to a pbuffer.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME example.gles.window
+    COMMAND ${RUNNER} example --bin ${BIN} --work ${WORK}/example.gles.window ${PROJECT_SOURCE_DIR}/examples/gles)
+  set_tests_properties(example.gles.window PROPERTIES LABELS "example;gles20")
+endif()
 
 # The plugin form of koi-device, loaded into a distribution Clang 21.
 find_program(KOI_SYSTEM_CLANG21 NAMES clang-21)
