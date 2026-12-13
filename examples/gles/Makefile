@@ -1,15 +1,29 @@
-# An OpenGL ES 2.0 window on Linux (X11 and EGL, loaded at run time).
-#   make CC=koicc && ./window      (or make run: headless, as CI runs it)
+# The OpenGL ES 2.0 API (koigles20_): offscreen.c on a context of Koi's own,
+# and (Linux) window.c in an X11 window with EGL, loaded at run time.
+#   make CC=koicc && ./offscreen && ./window
+#   make run: both headless, as CI runs them (macOS: offscreen, on ANGLE
+#   from KOI_ANGLE_DIR)
 CC ?= koicc
 CFLAGS ?= -O2 -Wall
+ifeq ($(shell uname -s),Linux)
+PROGRAMS = offscreen window
+else
+PROGRAMS = offscreen
+endif
+
+all: $(PROGRAMS)
+
+offscreen: offscreen.c
+	$(CC) $(CFLAGS) -o $@ offscreen.c -lm
 
 window: window.c
 	$(CC) $(CFLAGS) -o $@ window.c -ldl -lm
 
-run: window
-	./window --headless
+run: $(PROGRAMS)
+	./offscreen
+	if [ -x window ]; then ./window --headless; fi
 
 clean:
-	rm -f window window.ppm
+	rm -f offscreen window window.ppm image.ppm
 
-.PHONY: run clean
+.PHONY: all run clean
