@@ -217,30 +217,44 @@ arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.
 
 ## Building Koi
 
-Requirements on Linux (x86_64): CMake 3.20+, Python 3, a Vulkan driver (a
-GPU's, or Mesa's lavapipe for CPU-only machines), and about 12 GB of disk
-for LLVM.
+Requirements: CMake 3.20+, Python 3, `curl`, `git` and 10 to 15 GB of disk
+for the pinned dependencies (most of it LLVM). On Linux (x86_64), a Vulkan
+driver (a GPU's, or Mesa's lavapipe for CPU-only machines); on macOS (Apple
+Silicon), Xcode or its Command Line Tools.
 
 ```sh
-tools/fetch-deps.sh                  # pinned LLVM 21.1.8, zstd, Dawn, Vulkan headers, glslang, emsdk, node webgpu, Unity into ~/.cache/koi-deps
-cmake -S . -B build
-cmake --build build -j               # also builds the test binaries
+cmake -S . -B build                  # fetches what's missing, then configures
+cmake --build build -j               # koicc, koi-device and the test binaries
+cmake --install build --prefix ~/.local/koi
+export PATH="$HOME/.local/koi/bin:$PATH"
+```
+
+Configuring runs `tools/fetch-deps.sh`, which downloads the pinned
+dependencies into `~/.cache/koi-deps` (`KOI_DEPS_DIR`, or the `KOI_DEPS`
+environment variable): LLVM 21.1.8, zstd, Dawn, emsdk, Dawn's node
+bindings and Unity; the Vulkan headers and glslang on Linux; CMake and ANGLE
+on macOS. The first run takes a while (about 3 GB of downloads); later ones
+only check. `-DKOI_FETCH_DEPS=OFF` skips it, for dependencies fetched by
+hand (`tools/fetch-deps.sh [what...]`). A Mac without CMake can bootstrap
+with `brew install cmake`, or `tools/fetch-deps.sh cmake` and then
+`~/.cache/koi-deps/cmake-4.2.3/bin/cmake`.
+
+The install is self-contained (about 90 MB): `koicc`, `koi-device`,
+`koi.h`, Dawn, Clang's resource headers, glslang on Linux and ANGLE on
+macOS, where programs `koicc` links find ANGLE for OpenGL ES 2.0 by an rpath
+to it (or `KOI_ANGLE_DIR`, or next to the program). `build/bin/koicc` also
+works straight from the build tree.
+
+Tests:
+
+```sh
 cd build && ctest -j$(nproc)         # tests run on the GPU, on lavapipe, and as wasm in node
 ```
 
-On macOS (Apple Silicon), with Xcode or its Command Line Tools installed,
-`fetch-deps.sh` also fetches a pinned CMake, and the GPU is Metal (there
-is no lavapipe, so the CPU-adapter tests are not registered). The suite runs
-on WebGPU (Dawn on Metal) and, as `run.*.metal` (`ctest -L metal`), on Koi's
-own Metal backend:
-
-```sh
-tools/fetch-deps.sh                  # as above, macOS builds, plus CMake
-C=~/.cache/koi-deps/cmake-4.2.3/bin
-$C/cmake -S . -B build
-$C/cmake --build build -j
-cd build && $C/ctest -j6
-```
+On macOS the GPU is Metal (there is no lavapipe, so the CPU-adapter tests
+are not registered). The suite runs on WebGPU (Dawn on Metal), on Koi's own
+Metal backend as `run.*.metal` (`ctest -L metal`), and on OpenGL ES 2.0
+through ANGLE as `run.*.gles20-angle`.
 
 Editors using clangd (such as VS Code with the clangd extension) find
 include paths through `.clangd`, which reads `build/compile_commands.json`;
@@ -251,15 +265,14 @@ tests (`tests/run/*.c`, plus the examples in `examples/basics/`), built into
 a few binaries that share one GPU context across tests. To run some directly:
 `build/tests/bin/native/runtime --list`, then `--filter test_math`.
 
-`emsdk` and `node` are optional; without them the wasm runtime and tests are
-skipped.
+Without `emsdk` and `node` (with `-DKOI_FETCH_DEPS=OFF`) the wasm runtime and
+tests are skipped.
 
 The same tests also run in headless Chrome and Firefox (current stable) on
 the machine's GPU:
 
 ```sh
-tools/fetch-deps.sh browsers         # current stable Chrome and Firefox
-cmake -S . -B build -DKOI_BROWSER_TESTS=ON
+cmake -S . -B build -DKOI_BROWSER_TESTS=ON   # also fetches current stable Chrome and Firefox
 cd build && ctest -L browser -j6
 ```
 
@@ -267,9 +280,7 @@ CI runs them on pull requests labeled `gfx`. Chrome runs without its
 sandbox (it cannot start one from an unpacked download on Ubuntu) and with
 every host but 127.0.0.1 unresolvable.
 
-The build uses the pinned Clang from the dependency cache. `build/bin/koicc`
-can be used straight from the build tree, or installed with
-`cmake --install build --prefix <dir>`.
+The build uses the pinned Clang from the dependency cache.
 
 ## Using koicc
 

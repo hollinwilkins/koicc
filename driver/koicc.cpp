@@ -208,6 +208,7 @@ std::string runCapture(const Args &cmd) {
 // ------------------------------------------------------------- configuration
 struct Config {
   std::string device, plugin, resourceDir, include, webgpuInclude, libdir, wasmLibdir;
+  std::string angleDir; // macOS: ANGLE's libEGL and libGLESv2, found by programs through an rpath
   Args linkLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
 };
 
@@ -252,6 +253,7 @@ Config loadConfig() {
   c.webgpuInclude = pathOf("webgpu_include");
   c.libdir = pathOf("libdir");
   if (!kv["wasm_libdir"].empty()) c.wasmLibdir = pathOf("wasm_libdir");
+  if (!kv["angle_dir"].empty()) c.angleDir = pathOf("angle_dir");
   c.linkLibs = splitWords(kv["link_libs"]);
   for (auto &p : splitWords(kv["extra_include"])) c.extraInclude.push_back(p[0] == '/' ? p : dir + "/" + p);
   return c;
@@ -873,6 +875,7 @@ int main(int argc, char **argv) {
     link.push_back(runtimeObject(cfg, tc, link, tmp.path, inv.backends.empty() ? Args{} : backendsFor(tc, inv)));
 #ifdef __APPLE__
     link.insert(link.end(), {"-framework", "Metal", "-framework", "Foundation", "-lobjc"});
+    if (!cfg.angleDir.empty()) link.push_back("-Wl,-rpath," + cfg.angleDir);
 #endif
     link.push_back("-L" + cfg.libdir);
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());

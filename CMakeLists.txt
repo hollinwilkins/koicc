@@ -1,7 +1,43 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Pinned dependencies, downloaded by tools/fetch-deps.sh into a shared cache.
-set(KOI_DEPS_DIR "$ENV{HOME}/.cache/koi-deps" CACHE PATH "Dependency cache (tools/fetch-deps.sh)")
+# Configuring runs it (KOI_FETCH_DEPS), so `cmake -S . -B build` is the
+# whole setup: it fetches what's missing and skips what's there.
+if(DEFINED ENV{KOI_DEPS})
+  set(KOI_DEPS_DEFAULT "$ENV{KOI_DEPS}")
+else()
+  set(KOI_DEPS_DEFAULT "$ENV{HOME}/.cache/koi-deps")
+endif()
+set(KOI_DEPS_DIR "${KOI_DEPS_DEFAULT}" CACHE PATH "Dependency cache (tools/fetch-deps.sh)")
+option(KOI_FETCH_DEPS "Run tools/fetch-deps.sh when configuring (only what's missing is downloaded)" ON)
+if(KOI_FETCH_DEPS)
+  # The script's default set (LLVM, zstd, Dawn, emsdk, node, Unity; Vulkan
+  # headers and glslang on Linux; CMake and ANGLE on macOS), and the
+  # browsers for browser tests.
+  set(KOI_FETCH_WHAT "")
+  if(KOI_BROWSER_TESTS)
+    if(APPLE)
+      set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity cmake angle)
+    else()
+      set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity vulkan)
+      # (the browsers are the current stable ones: checked online, so only fetched once here)
+      if(NOT EXISTS "${KOI_DEPS_DIR}/chrome-stable" OR NOT EXISTS "${KOI_DEPS_DIR}/firefox-stable")
+        list(APPEND KOI_FETCH_WHAT browsers)
+      endif()
+    endif()
+  endif()
+  get_filename_component(KOI_CMAKE_BIN "${CMAKE_COMMAND}" DIRECTORY)
+  message(STATUS "Fetching pinned dependencies into ${KOI_DEPS_DIR} (the first time takes a while: about 3 GB)")
+  execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env "KOI_DEPS=${KOI_DEPS_DIR}" "PATH=${KOI_CMAKE_BIN}:$ENV{PATH}"
+            bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-deps.sh" ${KOI_FETCH_WHAT}
+    RESULT_VARIABLE KOI_FETCH_RESULT)
+  if(NOT KOI_FETCH_RESULT EQUAL 0)
+    message(FATAL_ERROR "tools/fetch-deps.sh failed (${KOI_FETCH_RESULT}); configure with -DKOI_FETCH_DEPS=OFF to "
+                        "use dependencies fetched by hand")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-deps.sh")
+endif()
 set(KOI_LLVM_DIR "${KOI_DEPS_DIR}/llvm-21.1.8" CACHE PATH "LLVM 21.1.8 release")
 
 # The LLVM release's static libraries are LTO bitcode, so koi-device must be

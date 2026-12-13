@@ -1377,3 +1377,12 @@ After the backend examples (User: "We need to add support for indirect dispatch 
 - `koi.h`: `koi_launch_indirect`, `koi_dispatch_indirect_args`, `koiw_`/`koiv_`/`koim_launch_indirect`; indirect dispatch in each backend's launch; `draw_count` in `koiw_draw_config`; `indirect` and `draw_count` in `koigles20_draw_config`; indirect mesh draws on Vulkan and Metal.
 - `device/stub.cpp`: the stub's locals renamed.
 - Tests: `tests/run/indirect.c` (`test_indirect_launch`: a kernel writes the counts another launch uses, zero counts, a record past the first, and the NULL, misaligned and too-short errors; `test_indirect_backend_api`), `test_gdraw_indirect` (several records, empty ones, indexed and not, too few records, and base vertex on OpenGL ES 2.0), and indirect grids in `test_vkgraphics_mesh` and `test_mtgraphics_mesh`.
+
+## Building with CMake alone
+
+After indirect dispatch (User: "Make it so cmake fetches all of the dependencies and can build koicc, including ANGLE.").
+
+### Decisions
+
+- **Configuring fetches** (Claude): `KOI_FETCH_DEPS` (on by default) runs `tools/fetch-deps.sh` before `project()`, since the pinned Clang it fetches is the compiler, so `cmake -S . -B build` is the whole setup. The script stays the one place the pins live; it skips what's there, so a reconfigure takes under a second. It runs the script's default set (on macOS that includes ANGLE), and with `KOI_BROWSER_TESTS` the browsers too, once (they're the current stable ones, looked up online). `KOI_DEPS_DIR` defaults to `$KOI_DEPS`, else `~/.cache/koi-deps`. The CMake the script would fetch on macOS is still needed to start: `brew install cmake` or `tools/fetch-deps.sh cmake`.
+- **ANGLE in the install** (Claude): `cmake --install` puts `libEGL.dylib` and `libGLESv2.dylib` in `lib/koi/angle`; `koicc.cfg` gains `angle_dir`, and `koicc` links native macOS programs with an rpath to it. The runtime looks in `KOI_ANGLE_DIR`, then next to the program (`@executable_path`, which replaces the current directory), then `@rpath`, then the library path. So programs built by an installed `koicc` run OpenGL ES 2.0 with no environment, and a program shipped elsewhere can carry the two libraries beside it. ANGLE is in `THIRD_PARTY_NOTICES.md`.

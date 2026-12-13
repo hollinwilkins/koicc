@@ -8,3 +8,4 @@ extra_include=@CFG_EXTRA_INCLUDE@
 libdir=@CFG_LIBDIR@
 wasm_libdir=@CFG_WASM_LIBDIR@
 link_libs=@CFG_LINK_LIBS@
+angle_dir=@CFG_ANGLE_DIR@
