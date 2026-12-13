@@ -397,58 +397,71 @@ void test_glesgraphics_attributes(void) {
 void test_glesgraphics_textures(void) {
 #ifdef KOI_GLES20
   GG_ONLY();
-  koigles20_texture rt = gtarget(), src;
+  koigles20_texture rt = gtarget();
   unsigned char img[W * H * 4];
-  OK(koigles20_texture_create(koigles20_texture_desc(.width = 2, .height = 2), &src));
+  koi_texture *src; /* the generic API's objects */
+  OK(koi_texture_create(koi_texture_desc(.width = 2, .height = 2), &src));
   unsigned char px[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
-  OK(koigles20_texture_write(&src, 0, 0, px));
-  koigles20_sampler nearest, linear;
-  OK(koigles20_sampler_create(NULL, &nearest));
-  OK(koigles20_sampler_create(koigles20_sampler_desc(.min_filter = GL_LINEAR, .mag_filter = GL_LINEAR), &linear));
+  OK(koi_texture_write(src, 0, 0, px, 0));
+  koi_sampler nearest, linear;
+  OK(koi_sampler_create(NULL, &nearest));
+  OK(koi_sampler_create(koi_sampler_desc(.min_filter = KOI_FILTER_LINEAR, .mag_filter = KOI_FILTER_LINEAR), &linear));
   OK(koigles20_draw(ggvs_full, ggfs_tex, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                    (koigles20_texture_handle(&src), koigles20_sampler_handle(nearest))));
+                    (src, nearest)));
   gread(&rt, img);
   GPX(img, 0, 0, 255, 0, 0, 255);
   GPX(img, 15, 0, 0, 255, 0, 255);
   GPX(img, 0, 15, 0, 0, 255, 255);
   GPX(img, 15, 15, 255, 255, 255, 255);
   OK(koigles20_draw(ggvs_full, ggfs_tex, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                    (koigles20_texture_handle(&src), koigles20_sampler_handle(linear))));
+                    (src, linear)));
   gread(&rt, img);
   GPX(img, 0, 0, 255, 0, 0, 255);  /* (clamped at the edges) */
   GPX(img, 7, 0, 143, 112, 0, 255); /* between red and green */
   OK(koigles20_draw(ggvs_full, ggfs_raw, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                    (koigles20_texture_name(src.texture), koigles20_sampler_handle(nearest))));
+                    (koigles20_texture_name(koi_texture_get_koigles20(src).texture), nearest)));
   gread(&rt, img);
   GPX(img, 15, 15, 255, 255, 255, 255);
   /* a cube texture: face i is (i * 40, 255 - i * 40, 0) */
-  koigles20_texture cube;
-  OK(koigles20_texture_create(koigles20_texture_desc(.width = 2, .height = 2, .cube = 1), &cube));
+  koi_texture *cube;
+  OK(koi_texture_create(koi_texture_desc(.dimension = KOI_TEXTURE_CUBE, .width = 2, .height = 2), &cube));
   for (int f = 0; f < 6; ++f) {
     unsigned char c[16];
     for (int i = 0; i < 4; ++i) c[4 * i] = (unsigned char)(f * 40), c[4 * i + 1] = (unsigned char)(255 - f * 40),
                                 c[4 * i + 2] = 0, c[4 * i + 3] = 255;
-    OK(koigles20_texture_write(&cube, 0, (uint32_t)f, c));
+    OK(koi_texture_write(cube, 0, (uint32_t)f, c, 0));
   }
   koi_f32_3 dirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
   for (int f = 0; f < 6; ++f) {
     OK(koigles20_draw(ggvs_full, ggfs_cube, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                      (koigles20_texture_handle(&cube), koigles20_sampler_handle(nearest), dirs[f])));
+                      (cube, nearest, dirs[f])));
     gread(&rt, img);
     GPX(img, 5, 5, f * 40, 255 - f * 40, 0, 255);
   }
-  /* rendering into a texture, then sampling it */
+  /* rendering into a texture of the OpenGL ES 2.0 API, then sampling it wrapped */
   koigles20_texture mid = gtarget();
+  koi_texture *gmid;
+  OK(koi_texture_from_koigles20(&mid, &gmid));
+  TEST_ASSERT_EQUAL_INT(KOI_FORMAT_RGBA8_UNORM, koi_texture_get_desc(gmid).format);
   OK(koigles20_draw(ggvs_full, ggfs_uv, koigles20_draw_config(.color = {GCOLOR(mid)}, .vertex_count = 3), (0.5f), ()));
   OK(koigles20_draw(ggvs_full, ggfs_tex, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                    (koigles20_texture_handle(&mid), koigles20_sampler_handle(nearest))));
+                    (gmid, nearest)));
   gread(&rt, img);
   GPX(img, 15, 0, 247, 8, 0, 255);
+  /* generic reads and clears */
+  koi_texture *grt;
+  OK(koi_texture_from_koigles20(&rt, &grt));
+  OK(koi_texture_clear(grt, &(koi_clear_value){{0, 1, 0, 1}, 0, 0}));
+  OK(koi_texture_read(grt, 0, 0, img, 0));
+  GPX(img, 3, 3, 0, 255, 0, 255);
+  CHECK(koi_format_supported(KOI_FORMAT_RG8_UNORM) == KOI_ERROR_UNSUPPORTED);
+  koi_texture_destroy(grt); /* the wrappers only */
+  koi_texture_destroy(gmid);
   koigles20_texture_destroy(&mid);
-  koigles20_texture_destroy(&cube);
-  koigles20_sampler_destroy(nearest);
-  koigles20_sampler_destroy(linear);
-  koigles20_texture_destroy(&src);
+  koi_texture_destroy(cube);
+  koi_sampler_destroy(nearest);
+  koi_sampler_destroy(linear);
+  koi_texture_destroy(src);
   koigles20_texture_destroy(&rt);
 #endif
 }

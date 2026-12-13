@@ -163,12 +163,14 @@ What works:
   Windows and swap chains are the program's own; `koi_wait_frame()` paces a
   render loop on the web. See `examples/basics/triangle.c` and
   `examples/basics/triangle_raw.c`.
-- Textures and samplers in kernels and shaders, in any WebGPU format, with
-  `koi_<type>_<op>` functions. Kernels and shaders take WebGPU's own
-  `WGPUTextureView` and `WGPUSampler`, which your program creates and owns;
-  an attribute gives the WGSL type
+- Textures and samplers in kernels and shaders, with `koi_<type>_<op>`
+  functions. Generic parameters (`koi_texture2d`, `koi_sampler`, ...) take
+  Koi's own objects on any backend (see "Generic textures and samplers"
+  below). WebGPU code can take WebGPU's own `WGPUTextureView` and
+  `WGPUSampler` instead, in any WebGPU format, which your program creates
+  and owns; an attribute gives the WGSL type
   (`koi_texture_type(cube, f32) WGPUTextureView env`), or a shorthand such as
-  `koi_texture2d` or `koi_sampler` does. Copies between textures and host or
+  `koiw_texture2d` or `koiw_sampler` does. Copies between textures and host or
   device memory take `WGPUTexelCopyTextureInfo`. `KOI_VALIDATE=1` names
   the parameter a raw view or sampler doesn't fit.
 - `koiw_texture`, an opt-in convenience layer: a `{texture, view}` pair that
@@ -321,8 +323,52 @@ function is a compile error. `koiw_launch`, `koiv_launch`, `koiw_malloc`,
 `koiv_memcpy` and the like are the generic calls for one backend: they
 check that the current context and the kernel are that backend's.
 `koiw_init` makes a WebGPU context whatever `KOI_BACKEND` says. The
-generic API (`__compute__`, `koi_launch`, `koi_texture2d`) keeps working
-and becomes a layer over the four backend APIs in M26.
+generic API (`__compute__`, `koi_launch`, `koi_texture2d`) is a layer over
+the four backend APIs.
+
+### Generic textures and samplers
+
+`koi_texture_create` and `koi_sampler_create` make Koi objects on the
+current context's backend, through its high-level layer. A `koi_texture *`
+is what generic texture parameters take (`koi_texture2d`,
+`koi_storage_texture2d`, `koi_texture_cube`, ...), and a `koi_sampler` what
+sampler parameters take; each launch and draw passes the backend's own
+handle. Formats are Koi's (`koi_format`: `KOI_FORMAT_RGBA8_UNORM`, the
+default, through the 8-, 16- and 32-bit color formats, `RGB10A2`,
+`BGRA8` and the depth and stencil formats), as are filters, address modes
+and comparisons:
+
+```c
+__compute__ koi_workgroup_size(8, 8, 1) void fill(__texture_format__(rgba8unorm) koi_storage_texture2d t) { ... }
+__compute__ koi_workgroup_size(1, 1, 1) void blur(koi_texture2d src, koi_sampler s, float *out) { ... }
+
+koi_texture *tex;
+koi_sampler lin;
+koi_texture_create(koi_texture_desc(.width = 256, .height = 256), &tex);   /* rgba8unorm, every usage */
+koi_sampler_create(koi_sampler_desc(.min_filter = KOI_FILTER_LINEAR, .mag_filter = KOI_FILTER_LINEAR), &lin);
+koi_texture_write(tex, 0, 0, pixels, 0);       /* level 0, layer 0, tightly packed rows */
+koi_launch(fill, koi_dim3_make(32, 32, 1), tex);
+koi_launch(blur, koi_dim3_make(1, 1, 1), tex, lin, out);
+koi_texture_clear(tex, &(koi_clear_value){{0, 0, 0, 1}});
+koi_texture_read(tex, 0, 0, pixels, 0);
+koi_texture_destroy(tex);
+koi_sampler_destroy(lin);
+```
+
+What a backend can't make returns `KOI_ERROR_UNSUPPORTED` with the reason,
+and `koi_format_supported(format)` checks first. WebGPU has every format
+and dimension; Vulkan and Metal have 2D textures and 2D arrays for now;
+OpenGL ES 2.0 has 2D and cube textures in `rgba8unorm`, `r8unorm`,
+`r16float`, `rgba16float`, `r32float` and `rgba32float` (the float formats
+with their extensions) and depth and stencil renderbuffers, samples the base
+level only, has no comparison samplers and reads back level 0 of
+`rgba8unorm` textures. The CPU runtime has no textures.
+
+Native objects go both ways: `koi_texture_get_koiw` (`_koiv`, `_koim`,
+`_koigles20`) gives the backend's texture of a `koi_texture`, and
+`koi_texture_from_koiw` (and the rest) wraps a backend texture of the
+current context for generic parameters without taking it over; likewise
+`koi_sampler_get_*` and `koi_sampler_from_*`.
 
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
 `__KOI_BACKEND_VULKAN__`, `__KOI_BACKEND_METAL__`, `__KOI_BACKEND_GLES20__`
@@ -369,8 +415,8 @@ koim_draw(vs_main, fs_main, koim_draw_config(.color = {{rt.texture, .blend = koi
 koim_texture_read(&rt, 0, 0, pixels, 0);
 ```
 
-Generic shaders draw on Metal too (`koim_texture_handle`,
-`koim_sampler_handle`), and `koim_msl("...")` is inline MSL for Metal code.
+Generic shaders draw on Metal too (with `koi_texture_from_koim` and
+`koi_sampler_from_koim`), and `koim_msl("...")` is inline MSL for Metal code.
 Each shader is its own Metal library; render pipelines and depth-stencil
 states are cached by their state. `koim_draw_config` also has depth, stencil,
 several targets, blend constants, viewports, scissors and indirect draws.
@@ -404,7 +450,8 @@ koiv_texture_read(&rt, 0, 0, pixels, 0);
 ```
 
 Generic shaders (`__fragment__` with `koi_texture2d`) draw on Vulkan too,
-given `koiv_texture_handle(&tex)` and `koiv_sampler_handle(sampler)`.
+given generic textures and samplers (`koi_texture_from_koiv` wraps a
+`koiv_texture`).
 `koiv_glsl("...")` is inline GLSL for Vulkan code, as `koiw_wgsl` is WGSL
 for WebGPU code. Clip space is y-up and front faces are counter-clockwise,
 as on WebGPU. Koi's images stay in `VK_IMAGE_LAYOUT_GENERAL`; descriptors
@@ -543,7 +590,7 @@ koi_launch(make_vertices, koi_dim3_make(1, 1, 1), verts);                       
 koigles20_draw(vs_main, fs_main,
                koigles20_draw_config(.color = {{rt.texture, .clear = 1}}, .vertex_count = 3,
                                      .blend = koigles20_blend_alpha),
-               (verts), (koigles20_texture_handle(&tex), koigles20_sampler_handle(sampler)));
+               (verts), (tex, sampler));       /* a koi_texture * and a koi_sampler */
 koigles20_texture_read(&rt, 0, pixels);
 ```
 

@@ -94,7 +94,7 @@ __fragment__ void fs_count(Varyings in, unsigned *hits) {
 }
 
 /* Sampling a texture. */
-__fragment__ koi_f32_4 fs_tex(Varyings in, koi_texture2d t, koi_sampler s) {
+__fragment__ koi_f32_4 fs_tex(Varyings in, koiw_texture2d t, koiw_sampler s) {
   return koi_texture2d_sample(t, s, in.uv);
 }
 /* The same with raw WebGPU types. */
@@ -114,7 +114,7 @@ __compute__ koi_workgroup_size(1, 1, 1) void make_tri(koi_f32_2 *pos) {
   pos[1] = koi_f32_2_make(1, 1);
   pos[2] = koi_f32_2_make(-1, -1);
 }
-__compute__ koi_workgroup_size(1, 1, 1) void read_px(koi_texture2d t, float *out) {
+__compute__ koi_workgroup_size(1, 1, 1) void read_px(koiw_texture2d t, float *out) {
   out[0] = koi_texture2d_load(t, koi_i32_2_make(2, 2), 0).x;
   out[1] = koi_texture2d_load(t, koi_i32_2_make(13, 13), 0).x;
 }
@@ -394,7 +394,7 @@ void test_graphics_sampling(void) {
   OK(koiw_texture_create(&(koiw_texture_desc){.width = 2, .height = 2, .format = WGPUTextureFormat_RGBA8Unorm}, &chk));
   unsigned char checker[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
   OK(koiw_texture_write(chk, NULL, checker, 0, 0));
-  koi_sampler nearest, linear;
+  koiw_sampler nearest, linear;
   OK(koiw_sampler_create(NULL, &nearest));
   OK(koiw_sampler_create(&(WGPUSamplerDescriptor){.magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear},
                          &linear));

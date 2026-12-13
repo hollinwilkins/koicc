@@ -25,7 +25,7 @@ typedef struct {
 
 /* A checkerboard, written by a kernel. */
 __compute__ koi_workgroup_size(8, 8, 1)
-void checker(__texture_format__(rgba8unorm) koi_storage_texture2d tex) {
+void checker(__texture_format__(rgba8unorm) koiw_storage_texture2d tex) {
   koi_u32_3 g = koi_global_id;
   float c = ((g.x / 8 + g.y / 8) & 1) ? 1.0f : 0.25f;
   koi_storage_texture2d_store(tex, koi_i32_2_make((int)g.x, (int)g.y), koi_f32_4_make(c, c, c, 1.0f));
@@ -39,7 +39,7 @@ __vertex__ Varyings vs(__vertex__ const Vertex *v, float scale) {
   return o;
 }
 
-__fragment__ koi_f32_4 fs(Varyings in, koi_texture2d tex, koi_sampler s) {
+__fragment__ koi_f32_4 fs(Varyings in, koiw_texture2d tex, koiw_sampler s) {
   koi_f32_4 t = koi_texture2d_sample(tex, s, in.uv);
   return koi_f32_4_make(t.x * in.color.x, t.y * in.color.y, t.z * in.color.z, 1.0f);
 }
@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
   CHECK(koiw_texture_create(&(koiw_texture_desc){.width = 64, .height = 64, .format = WGPUTextureFormat_RGBA8Unorm}, &tex));
   CHECK(koi_launch(checker, koi_dim3_make(8, 8, 1), tex.view));
   CHECK(koiw_texture_create(&(koiw_texture_desc){.width = W, .height = H, .format = WGPUTextureFormat_RGBA8Unorm}, &target));
-  koi_sampler s;
+  koiw_sampler s;
   CHECK(koiw_sampler_create(&(WGPUSamplerDescriptor){.magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear},
                             &s));
 

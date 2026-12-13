@@ -74,7 +74,7 @@ void k_fill(koiw_binding(1, 0) int *out, koiw_binding(1, 1) int v) {
 
 /* A storage texture written from inline WGSL. */
 __compute__ koi_workgroup_size(8, 8, 1)
-void k_tex(float v, __texture_format__(rgba8unorm) koi_storage_texture2d out) {
+void k_tex(float v, __texture_format__(rgba8unorm) koiw_storage_texture2d out) {
   koi_u32_3 g = koi_global_id;
   (void)g, (void)v; /* used only in WGSL */
   koiw_wgsl("textureStore($out, vec2<i32>($g.xy), vec4<f32>($v, f32($g.x) / 7.0, 0.0, 1.0));");
