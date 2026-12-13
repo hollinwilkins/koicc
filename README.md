@@ -468,6 +468,32 @@ Devices support only a few shapes (16x16x16 and others on NVIDIA, 8x8x8 on
 lavapipe): `koiv_coopmat_shapes` lists them, and a kernel multiplying a
 shape the device lacks fails its launch with `KOI_ERROR_UNSUPPORTED`.
 
+Metal has the same kinds of features under its own names. `__koim_mesh__`
+and `__koim_object__` shaders work as Vulkan's mesh and task shaders
+(`koim_mesh_output`, `koim_set_mesh_outputs`, `koim_emit_mesh_tasks`,
+`__koim_payload__`), drawn with `koim_draw_mesh` and
+`koim_draw_mesh_objects`; a mesh has at most 256 vertices and 512
+primitives. SIMD-group matrices are 8x8 (`koim_simdgroup_matrix_f32_8x8`,
+`_f16_8x8`) with `koim_simdgroup_matrix_fill`, `_load`, `_store` and
+`_mul_add`, as above. Tile memory is Apple GPUs' own: a fragment shader
+reads its targets with `koim_color_attachment_read(i)` (blending of its
+own), and a `__koim_tile__` shader runs once per pixel of each tile inside a
+render pass, reading and writing the targets in tile memory and sharing
+`__workgroup__` memory across the tile:
+
+```c
+__koim_tile__ koi_workgroup_size(16, 16, 1)   /* the tile size: 16x16, 32x16 or 32x32 */
+void darken(float k) {
+  koi_f32_4 c = koim_color_attachment_read(0);
+  koim_color_attachment_write(0, koi_f32_4_make(c.x * k, c.y * k, c.z * k, c.w));
+}
+koim_dispatch_tile(darken, koim_draw_config(.color = {{rt.texture}}), (0.5f));
+```
+
+In a pass of Koi's own, the targets are loaded and stored around the tile
+shader; in the program's render encoder (`koim_set_render_encoder`) the
+draws and the tile shader share tile memory, as the hardware intends.
+
 ## WebAssembly
 
 ```sh

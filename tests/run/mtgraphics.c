@@ -172,6 +172,70 @@ __koim_compute__ koi_workgroup_size(32, 1, 1) void mt_msl(unsigned *p, unsigned 
 }
 #endif
 
+/* Mesh shading (feature set 2): each mesh workgroup writes a quad (4
+ * vertices, 2 triangles), one vertex per thread, colored from a buffer;
+ * with object shaders, each object workgroup fills a payload for one mesh
+ * workgroup. A third mesh shader draws points. */
+#ifdef KOI_METAL
+typedef struct {
+  koi_f32_4 pos __position__;
+  koi_f32_4 color;
+} MgMesh;
+typedef struct {
+  koi_f32_4 color;
+  float x0;
+} MgPayload;
+__koim_mesh__ koi_workgroup_size(4, 1, 1) koim_mesh_output(4, 2) void mtms_quad(MgMesh *verts, koi_u32_3 *tris,
+                                                                               const koi_f32_4 *colors) {
+  unsigned i = koi_local_index, g = koi_workgroup_id.x;
+  koim_set_mesh_outputs(4u, 2u);
+  float x0 = g == 0u ? -1.0f : 0.0f;
+  verts[i].pos = koi_f32_4_make(x0 + (float)(i & 1u), (i & 2u) ? 0.0f : 1.0f, 0.0f, 1.0f);
+  verts[i].color = colors[g];
+  if (i < 2u) tris[i] = i == 0u ? koi_u32_3_make(0u, 1u, 2u) : koi_u32_3_make(2u, 1u, 3u);
+}
+__koim_object__ koi_workgroup_size(1, 1, 1) void mtos(MgPayload *pl, float shade) {
+  unsigned g = koi_workgroup_id.x;
+  pl->color = koi_f32_4_make(g == 0u ? shade : 0.0f, g == 1u ? shade : 0.0f, 0.0f, 1.0f);
+  pl->x0 = g == 0u ? -1.0f : 0.0f;
+  koim_emit_mesh_tasks(1u, 1u, 1u);
+}
+__koim_mesh__ koi_workgroup_size(4, 1, 1) koim_mesh_output(4, 2) void mtms_payload(__koim_payload__ const MgPayload *pl,
+                                                                                  MgMesh *verts, koi_u32_3 *tris) {
+  unsigned i = koi_local_index;
+  koim_set_mesh_outputs(4u, 2u);
+  verts[i].pos = koi_f32_4_make(pl->x0 + (float)(i & 1u), (i & 2u) ? -1.0f : 0.0f, 0.0f, 1.0f);
+  verts[i].color = pl->color;
+  if (i < 2u) tris[i] = i == 0u ? koi_u32_3_make(0u, 1u, 2u) : koi_u32_3_make(2u, 1u, 3u);
+}
+/* One point per thread, at pixel centers (x, 1) for x in 0..3. */
+__koim_mesh__ koi_workgroup_size(4, 1, 1) koim_mesh_output(4, 4) void mtms_points(MgMesh *verts, unsigned *pts) {
+  unsigned i = koi_local_index;
+  koim_set_mesh_outputs(4u, 4u);
+  verts[i].pos = koi_f32_4_make(((float)i + 0.5f) / 8.0f - 1.0f, 1.0f - 1.5f / 8.0f, 0.0f, 1.0f);
+  verts[i].color = koi_f32_4_make(1.0f, 1.0f, 0.0f, 1.0f);
+  pts[i] = i;
+}
+__koim_fragment__ koi_f32_4 mtfs_mesh(MgMesh in) { return in.color; }
+
+/* Tile memory: a fragment shader blending by reading its target, and a
+ * tile shader over 16x16 tiles that reads the target, writes it back and
+ * counts its tile's threads in workgroup memory. */
+__koim_fragment__ koi_f32_4 mtfs_double(MgVaryings in) {
+  koi_f32_4 c = koim_color_attachment_read(0);
+  return koi_f32_4_make(c.x * 2.0f, c.y * 2.0f, c.z * 2.0f, 1.0f);
+}
+__koim_tile__ koi_workgroup_size(16, 16, 1) void mttile(float step) {
+  __workgroup__ unsigned seen[256];
+  seen[koi_local_index] = 1u;
+  koi_workgroup_barrier();
+  unsigned n = 0;
+  for (unsigned i = 0; i < 256u; ++i) n += seen[i];
+  koi_f32_4 c = koim_color_attachment_read(0);
+  koim_color_attachment_write(0, koi_f32_4_make((float)koi_local_id.x * step, c.y, n == 256u ? 1.0f : 0.0f, 1.0f));
+}
+#endif
+
 /* ------------------------------------------------------------- helpers */
 #ifdef KOI_METAL
 #define MT_ONLY()                                                         \
@@ -632,6 +696,94 @@ void test_mtgraphics_command_buffer(void) {
   OK(koi_memcpy(&mark, d, sizeof mark));
   TEST_ASSERT_EQUAL_UINT(77, mark);
   OK(koi_free(d));
+  koim_texture_destroy(&rt);
+#endif
+}
+
+/* Mesh shading: two mesh workgroups draw the top half; two object
+ * workgroups, each launching one mesh workgroup with its payload, the
+ * bottom half; then four points on row 1. */
+void test_mtgraphics_mesh(void) {
+#ifdef KOI_METAL
+  MT_ONLY();
+  unsigned char img[W * H * 4];
+  koim_texture rt = mtarget(MT_RGBA8_UNORM);
+  mclear(&rt, 0, 0, 0, 1);
+  koi_f32_4 colors[2] = {{1, 0, 1, 1}, {0, 1, 1, 1}};
+  koi_dptr(koi_f32_4) dc;
+  OK(koi_malloc(&dc, sizeof colors));
+  OK(koi_memcpy(dc, colors, sizeof colors));
+  OK(koim_draw_mesh(mtms_quad, MgMesh, mtfs_mesh, ((koi_dim3){2, 1, 1}), koim_draw_config(.color = {{rt.texture}}),
+                    (dc), ()));
+  OK(koim_draw_mesh_objects(mtos, mtms_payload, MgMesh, mtfs_mesh, ((koi_dim3){2, 1, 1}),
+                            koim_draw_config(.color = {{rt.texture}}), (0.5f), (), ()));
+  OK(koim_texture_read(&rt, 0, 0, img, 0));
+  MPX(img, 4, 4, 255, 0, 255, 255);
+  MPX(img, 12, 4, 0, 255, 255, 255);
+  MPX(img, 4, 12, 128, 0, 0, 255);
+  MPX(img, 12, 12, 0, 128, 0, 255);
+  mclear(&rt, 0, 0, 0, 1);
+  OK(koim_draw_mesh(mtms_points, MgMesh, mtfs_mesh, ((koi_dim3){1, 1, 1}), koim_draw_config(.color = {{rt.texture}}),
+                    (), ()));
+  OK(koim_texture_read(&rt, 0, 0, img, 0));
+  for (int x = 0; x < 4; ++x) MPX(img, x, 1, 255, 255, 0, 255);
+  MPX(img, 4, 1, 0, 0, 0, 255);
+  MPX(img, 0, 0, 0, 0, 0, 255);
+  MPX(img, 0, 2, 0, 0, 0, 255);
+  OK(koi_free(dc));
+  koim_texture_destroy(&rt);
+#endif
+}
+
+void test_mtgraphics_tile_memory(void) {
+#ifdef KOI_METAL
+  MT_ONLY();
+  unsigned char img[W * H * 4];
+  koim_texture rt = mtarget(MT_RGBA8_UNORM);
+  mclear(&rt, 64.0 / 255, 32.0 / 255, 0, 1);
+  OK(koim_draw(mtvs_full, mtfs_double, koim_draw_config(.color = {{rt.texture}}, .vertex_count = 3), (0.0f), ()));
+  OK(koim_texture_read(&rt, 0, 0, img, 0));
+  MPX(img, 3, 3, 128, 64, 0, 255);
+  OK(koim_dispatch_tile(mttile, koim_draw_config(.color = {{rt.texture}}), (16.0f / 255.0f)));
+  OK(koim_texture_read(&rt, 0, 0, img, 0));
+  for (int y = 0; y < H; y += 5)
+    for (int x = 0; x < W; ++x) MPX(img, x, y, x * 16, 64, 255, 255);
+  koim_texture_destroy(&rt);
+#endif
+}
+
+/* Tile memory in the program's render pass: a blending draw and a tile
+ * shader, without the target leaving tile memory between them. */
+void test_mtgraphics_tile_memory_program_pass(void) {
+#ifdef MT_OBJC
+  MT_ONLY();
+  mt_id queue = koim_context_get_queue(koi_get_context());
+  mt_id cb = mt_send(queue, "commandBuffer");
+  koim_texture rt = mtarget(MT_RGBA8_UNORM);
+  mclear(&rt, 64.0 / 255, 32.0 / 255, 0, 1);
+  OK(koim_set_command_buffer(cb));
+  mt_id rpd = mt_send((mt_id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
+  mt_id ca = mt_at(mt_send(rpd, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+  MSG(void, mt_id)(ca, sel_registerName("setTexture:"), rt.texture);
+  MSG(void, unsigned long)(ca, sel_registerName("setLoadAction:"), 1 /* load */);
+  MSG(void, unsigned long)(ca, sel_registerName("setStoreAction:"), 1 /* store */);
+  MSG(void, unsigned long)(rpd, sel_registerName("setTileWidth:"), 16);
+  MSG(void, unsigned long)(rpd, sel_registerName("setTileHeight:"), 16);
+  MSG(void, unsigned long)(rpd, sel_registerName("setThreadgroupMemoryLength:"), 2048);
+  mt_id enc = MSG(mt_id, mt_id)(cb, sel_registerName("renderCommandEncoderWithDescriptor:"), rpd);
+  TEST_ASSERT_NOT_NULL(enc);
+  OK(koim_set_render_encoder(enc, &(koim_render_targets){.color = {MT_RGBA8_UNORM}}));
+  OK(koim_draw(mtvs_full, mtfs_double, koim_draw_config(.vertex_count = 3), (0.0f), ()));
+  OK(koim_dispatch_tile(mttile, koim_draw_config(), (16.0f / 255.0f)));
+  OK(koim_set_render_encoder(NULL, NULL));
+  mt_send(enc, "endEncoding");
+  OK(koim_set_command_buffer(NULL));
+  mt_send(cb, "commit");
+  mt_send(cb, "waitUntilCompleted");
+  unsigned char img[W * H * 4];
+  OK(koim_texture_read(&rt, 0, 0, img, 0));
+  for (int y = 0; y < H; y += 5)
+    for (int x = 0; x < W; ++x) MPX(img, x, y, x * 16, 64, 255, 255);
   koim_texture_destroy(&rt);
 #endif
 }

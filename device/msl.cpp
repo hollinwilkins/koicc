@@ -175,6 +175,8 @@ public:
         return V;
       }
       StringRef RN = RT->getDecl()->getName();
+      if (RN == "koim_simdgroup_matrix_f32_8x8") return "simdgroup_float8x8";
+      if (RN == "koim_simdgroup_matrix_f16_8x8") return "simdgroup_half8x8";
       if (RN.starts_with("koiv_coopmat_")) {
         err(L, "'" + RN.str() + "' is a Vulkan type (Metal has koim_simdgroup_matrix types)");
         return "int";
@@ -380,6 +382,60 @@ public:
     SavedErr.swap(CurErr);
     CurDeps.insert(N);
     return N;
+  }
+
+  // ---- SIMD-group matrices: koim_simdgroup_matrix_{f32,f16}_8x8
+  // koim_simdgroup_matrix_fill(m, x), _load(m, p, stride, layout),
+  // _store(m, p, stride, layout), _mul_add(d, a, b, c): the destination (or
+  // the matrix stored) first. Calls are __koim_simdgroup_matrix_<op>(0, ...).
+  static std::string simdElem(QualType T) {
+    auto *RT = T.getCanonicalType()->getAs<RecordType>();
+    if (!RT) return "";
+    StringRef N = RT->getDecl()->getName();
+    return N == "koim_simdgroup_matrix_f32_8x8" ? "float" : N == "koim_simdgroup_matrix_f16_8x8" ? "half" : "";
+  }
+  std::string simdgroupCall(const CallExpr *Call, const std::string &Op, SourceLocation L) {
+    auto arg = [&](unsigned i) { return Call->getArg(i + 1)->IgnoreImpCasts(); };
+    unsigned NA = Call->getNumArgs() - 1;
+    std::string El = NA >= 2 ? simdElem(arg(0)->getType()) : "";
+    if (El.empty()) {
+      err(L, "koim_simdgroup_matrix_" + Op + "'s first argument is a SIMD-group matrix (koim_simdgroup_matrix_f32_8x8, ...)");
+      return "0";
+    }
+    std::string M = expr(arg(0));
+    if (Op == "fill" && NA == 2)
+      return M + " = make_filled_simdgroup_matrix<" + El + ", 8, 8>(" + El + "(" + expr(arg(1)) + "))";
+    if ((Op == "load" || Op == "store") && NA == 4) {
+      const Expr *P = Call->getArg(2); // (arrays decayed: no IgnoreImpCasts)
+      if (!P->getType()->isPointerType()) {
+        err(L, "koim_simdgroup_matrix_" + Op + " takes a pointer to the matrix's elements");
+        return "0";
+      }
+      std::string ET = type(P->getType()->getPointeeType().getUnqualifiedType(), L);
+      if (ET != El) {
+        err(L, "koim_simdgroup_matrix_" + Op + ": the pointer's elements are " +
+                   P->getType()->getPointeeType().getAsString() + " but the matrix's are " + El);
+        return "0";
+      }
+      auto Lay = arg(3)->getIntegerConstantExpr(Ctx);
+      if (!Lay || (*Lay != 0 && *Lay != 1)) {
+        err(L, "koim_simdgroup_matrix_" + Op +
+                   "'s layout is KOIM_SIMDGROUP_MATRIX_ROW_MAJOR or KOIM_SIMDGROUP_MATRIX_COL_MAJOR");
+        return "0";
+      }
+      std::string Rest = expr(P) + ", ulong(" + expr(arg(2)) + "), ulong2(0), " + (*Lay != 0 ? "true" : "false") + ")";
+      return "simdgroup_" + Op + "(" + M + ", " + Rest;
+    }
+    if (Op == "mul_add" && NA == 4) {
+      if (simdElem(arg(1)->getType()).empty() || simdElem(arg(2)->getType()).empty() ||
+          simdElem(arg(3)->getType()).empty()) {
+        err(L, "koim_simdgroup_matrix_mul_add(d, a, b, c) takes four SIMD-group matrices");
+        return "0";
+      }
+      return "simdgroup_multiply_accumulate(" + M + ", " + expr(arg(1)) + ", " + expr(arg(2)) + ", " + expr(arg(3)) + ")";
+    }
+    err(L, "koim_simdgroup_matrix_" + Op + ": wrong arguments");
+    return "0";
   }
 
   // ---- literals
@@ -742,7 +798,7 @@ public:
   std::string atomic(const AtomicExpr *A) {
     SourceLocation L = A->getExprLoc();
     int64_t Ord = 0, OrdF = 0;
-    if (!memoryOrder(A->getOrder(), Ord) || !memoryOrder(A->getOrderFail(), OrdF)) {
+    if (!memoryOrder(A->getOrder(), Ord) || !memoryOrder(A->isCmpXChg() ? A->getOrderFail() : nullptr, OrdF)) {
       err(L, "an atomic's memory order must be a constant in device code");
       return "0";
     }
@@ -948,6 +1004,14 @@ public:
   std::string translateTemplate(const std::string &FnName, std::string T) {
     static const std::map<std::string, std::string> Over = {
         {"koi_workgroup_barrier", "threadgroup_barrier(mem_flags::mem_threadgroup)"},
+        {"koim_set_mesh_outputs", "(koi_c.mo[0] = $0, koi_c.mo[1] = $1)"},
+        {"koim_color_attachment_read", "as_type<float4>(koi_c.ca[$0])"},
+        {"koim_color_attachment_read_u", "koi_c.ca[$0]"},
+        {"koim_color_attachment_read_i", "as_type<int4>(koi_c.ca[$0])"},
+        {"koim_color_attachment_write", "(koi_c.ca[$0] = as_type<uint4>(float4($1)))"},
+        {"koim_color_attachment_write_u", "(koi_c.ca[$0] = uint4($1))"},
+        {"koim_color_attachment_write_i", "(koi_c.ca[$0] = as_type<uint4>(int4($1)))"},
+        {"koim_emit_mesh_tasks", "koi_emit_mesh_tasks(koi_c, $0, $1, $2)"},
         {"koi_storage_barrier", "threadgroup_barrier(mem_flags::mem_device)"},
         {"koi_f32_as_u32", "as_type<uint>($0)"}, {"koi_f32_as_i32", "as_type<int>($0)"},
         {"koi_u32_as_f32", "as_type<float>($0)"}, {"koi_i32_as_f32", "as_type<float>($0)"},
@@ -1053,6 +1117,7 @@ public:
       err(L, "koim_msl is a statement");
       return "0";
     }
+    if (N.compare(0, 23, "__koim_simdgroup_matrix") == 0) return simdgroupCall(C, N.substr(24), L);
     if (N == "__koi_glsl" || N.compare(0, 7, "__koiv_") == 0) {
       err(L, "'" + N + "' is Vulkan-only: use it in __koiv_ code or under #ifdef __KOI_BACKEND_VULKAN__");
       return "0";
@@ -1817,6 +1882,16 @@ public:
       if (const FunctionDecl *FD = C->getDirectCallee()) {
         std::string N = FD->getName().str();
         if (N.find("subgroup") != std::string::npos) U.insert("koi_c.sglane");
+        if (N.compare(0, 21, "koim_color_attachment") == 0 && C->getNumArgs() >= 1) {
+          // "ca<i><f|u|i><r|w>": attachment i read or written as float, uint or int
+          auto I = C->getArg(0)->getIntegerConstantExpr(Ctx);
+          if (!I || *I < 0 || *I >= 8)
+            err(C->getExprLoc(), N + "'s attachment is a constant from 0 to 7");
+          else {
+            char T = N.back() == 'u' && N[N.size() - 2] == '_' ? 'u' : N.back() == 'i' && N[N.size() - 2] == '_' ? 'i' : 'f';
+            U.insert("ca" + std::to_string(I->getExtValue()) + T + (N.find("_write") != std::string::npos ? 'w' : 'r'));
+          }
+        }
         if (const FunctionDecl *Def = FD->getDefinition(); Def && Seen.insert(Def).second) uses(Def->getBody(), U, Seen);
       }
     for (const Stmt *Ch : S->children()) uses(Ch, U, Seen);
@@ -1826,9 +1901,9 @@ public:
     if (hasAnnotation(FD, NWgslFile))
       return unsupported(FD, "kernels with a koiw_wgsl_file body are WebGPU-only: declare them under #ifdef "
                              "__KOI_BACKEND_WEBGPU__");
-    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment) {
-      const char *SN = Stage == StageGeometry ? "geometry" : Stage == StageTessControl ? "tess_control"
-                       : Stage == StageTessEval ? "tess_eval" : Stage == StageTask ? "task" : "mesh";
+    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment && Stage != StageTask &&
+        Stage != StageMesh && Stage != StageTile) {
+      const char *SN = Stage == StageGeometry ? "geometry" : Stage == StageTessControl ? "tess_control" : "tess_eval";
       return unsupported(FD, std::string(SN) + " shaders are Vulkan's (__koiv_" + SN + "__)");
     }
     beginFn(FD);
@@ -1840,7 +1915,10 @@ public:
     K.Loc = FD->getLocation();
     std::string Wg;
     if (hasAnnotation(FD, NWorkgroupSize, &Wg)) sscanf(Wg.c_str(), "koi_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
-    const bool Shader = Stage != StageCompute;
+    // Object and mesh shaders run in workgroups, as kernels do: the body is
+    // koi_main's.
+    const bool Shader = Stage == StageVertex || Stage == StageFragment;
+    const bool Grid = !Shader;
     // The argument struct (bound at buffer 0 of the stage): each parameter
     // at its C offset, pointers as device pointers; the print buffer last.
     // Textures and samplers are entry point parameters, numbered in order.
@@ -1858,6 +1936,97 @@ public:
       Sig += ", " + TP + " " + PN;
       Args += ", " + PN;
     };
+    // Object and mesh shaders' leading parameters: the payload (an object
+    // shader's first; a mesh shader's when marked __koim_payload__), then a
+    // mesh shader's vertex and index arrays, staged in threadgroup memory
+    // and copied to the mesh at the end. The stub ignores them.
+    std::string LeadSig, LeadInit, MeshDecls, MeshCopy;
+    if (Stage == StageTask || Stage == StageMesh) {
+      auto lead = [&](unsigned i, const std::string &What) -> QualType {
+        const ParmVarDecl *P = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
+        if (!P || !P->getType()->isPointerType()) {
+          err(P ? P->getLocation() : FD->getLocation(), What);
+          return QualType();
+        }
+        ++K.NLead;
+        return P->getType()->getPointeeType();
+      };
+      bool Payload = Stage == StageTask || (FD->getNumParams() && hasOwnAnnotation(FD->getParamDecl(0), NPayload));
+      if (Payload) {
+        QualType E = lead(0, "an object shader's first parameter is its payload, a pointer to a struct the mesh "
+                             "shaders read (__koim_payload__ const Payload *)");
+        if (!E.isNull()) {
+          std::string PT = type(E.getUnqualifiedType(), FD->getLocation());
+          std::string C = Stage == StageMesh || E.isConstQualified() ? "const " : "";
+          LeadSig += C + "object_data " + PT + " &koi_pl [[payload]], ";
+          LeadInit += "  " + C + "object_data " + PT + " *" + name(FD->getParamDecl(0)) + " = &koi_pl;\n";
+        }
+        First = 1;
+      }
+      if (Stage == StageTask) LeadSig += "mesh_grid_properties koi_mgp, ", LeadInit += "  koi_c.mgp = &koi_mgp;\n";
+      if (Stage == StageMesh) {
+        std::string Need = "a mesh shader's parameters start with its outputs: a pointer to its vertex type and one "
+                           "to its indices (unsigned, koi_u32_2 or koi_u32_3), after the payload if any";
+        QualType VT = lead(First, Need), IT = lead(First + 1, Need);
+        std::string MO, IG = IT.isNull() ? "" : type(IT.getUnqualifiedType(), FD->getLocation());
+        unsigned MaxV = 0, MaxP = 0;
+        std::string MA;
+        if (!hasAnnotation(FD, NMeshOutput, &MA))
+          err(FD->getLocation(), "a mesh shader needs koim_mesh_output(max_vertices, max_primitives)");
+        else if (MA.size() <= strlen(NMeshOutput) ||
+                 sscanf(MA.c_str() + strlen(NMeshOutput) + 1, "%u,%u", &MaxV, &MaxP) != 2 || !MaxV || !MaxP)
+          err(FD->getLocation(), "koim_mesh_output takes positive integer literals");
+        else if (MaxV > 256 || MaxP > 512)
+          err(FD->getLocation(), "koim_mesh_output: Metal meshes have at most 256 vertices and 512 primitives");
+        unsigned NI = IG == "uint" ? 1 : IG == "uint2" ? 2 : IG == "uint3" ? 3 : 0;
+        if (!IT.isNull() && !NI)
+          err(FD->getParamDecl(First + 1)->getLocation(), "a mesh shader's indices are unsigned (points), koi_u32_2 "
+                                                          "(lines) or koi_u32_3 (triangles)");
+        if (!VT.isNull() && NI && MaxV && MaxP) {
+          QualType V = VT.getUnqualifiedType();
+          std::string VTy = type(V, FD->getLocation()), Out, Writes;
+          K.IoType = VTy;
+          bool Pos = false;
+          for (auto &X : ioVars(V, false, FD->getLocation())) {
+            std::string Src = X.F ? member("koi_r", V, X.F) : "koi_r";
+            std::string N = X.Builtin.empty() ? "o" + std::to_string(X.Loc) : "pos";
+            if (X.Builtin.empty()) Out += "  " + X.Type + " " + N + " [[user(locn" + std::to_string(X.Loc) + ")]];\n";
+            else if (!Pos) Out += "  float4 pos [[position]];\n", Pos = true;
+            else continue;
+            Writes += "    koi_o." + N + " = " + Src + ";\n";
+          }
+          if (!Pos) err(FD->getParamDecl(First)->getLocation(), "a mesh shader's vertex type is koi_f32_4 or a struct "
+                                                                "with a __position__ field");
+          if (NI == 1) Out += "  float psize [[point_size]];\n", Writes += "    koi_o.psize = 1.0f;\n";
+          const char *Topo = NI == 1 ? "point" : NI == 2 ? "line" : "triangle";
+          MeshDecls = "struct KoiOut {\n" + Out + "};\nusing KoiMesh = metal::mesh<KoiOut, void, " +
+                      std::to_string(MaxV) + ", " + std::to_string(MaxP) + ", topology::" + Topo + ">;\n";
+          LeadSig += "KoiMesh koi_mo, ";
+          LeadInit += "  threadgroup " + VTy + " koi_mv[" + std::to_string(MaxV) + "];\n  threadgroup " + IG +
+                      " koi_mp[" + std::to_string(MaxP) + "];\n  threadgroup uint koi_mn[2];\n"
+                      "  if (koi_lidx == 0u) koi_mn[0] = koi_mn[1] = 0u;\n"
+                      "  threadgroup_barrier(mem_flags::mem_threadgroup);\n  koi_c.mo = koi_mn;\n"
+                      "  threadgroup " + VTy + " *" + name(FD->getParamDecl(First)) + " = koi_mv;\n"
+                      "  threadgroup " + IG + " *" + name(FD->getParamDecl(First + 1)) + " = koi_mp;\n";
+          std::string WG = std::to_string(K.Wg[0] * K.Wg[1] * K.Wg[2]) + "u";
+          MeshCopy = "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+                     "  uint koi_nv = min(koi_mn[0], " + std::to_string(MaxV) + "u), koi_np = min(koi_mn[1], " +
+                     std::to_string(MaxP) + "u);\n"
+                     "  if (koi_lidx == 0u) koi_mo.set_primitive_count(koi_np);\n"
+                     "  for (uint i = koi_lidx; i < koi_nv; i += " + WG + ") {\n    " + VTy + " koi_r = koi_mv[i];\n"
+                     "    KoiOut koi_o;\n" + Writes + "    koi_mo.set_vertex(i, koi_o);\n  }\n"
+                     "  for (uint i = koi_lidx; i < koi_np; i += " + WG + ") {\n";
+          if (NI == 1) MeshCopy += "    koi_mo.set_index(i, uchar(koi_mp[i]));\n";
+          else
+            for (unsigned c = 0; c < NI; ++c)
+              MeshCopy += "    koi_mo.set_index(i * " + std::to_string(NI) + "u + " + std::to_string(c) +
+                          "u, uchar(koi_mp[i]." + "xyz"[c] + "));\n";
+          MeshCopy += "  }\n";
+        }
+        First += 2;
+      }
+      First = std::min<unsigned>(First, FD->getNumParams());
+    }
     if (Stage == StageFragment && FD->getNumParams() > 0) {
       // the input: the vertex shader's output, field by field
       const ParmVarDecl *P = FD->getParamDecl(0);
@@ -2068,10 +2237,60 @@ public:
                "#define KOI_WGVAR(T, N, D) threadgroup T (*N) D;\n"
                "struct KoiC {\n  uint3 gid, lid, wgid, nwg;\n  uint lidx, sgsize, sglane;\n  device uint *print;\n"
                "  uint vid, iid, sid, smask;\n  float4 fcoord;\n  bool front;\n"
+               "  threadgroup uint *mo;\n  thread mesh_grid_properties *mgp;\n  uint4 ca[8];\n"
                "  KOI_WG_LIST\n};\n#undef KOI_WGVAR\n";
-    if (!Shader) {
-      KC.Body = "[[max_total_threads_per_threadgroup(" + Wgs + ")]]\n"
-                "kernel void koi_main(constant KoiArgs &koi_pc [[buffer(0)]],\n"
+    // Color attachments read (fragment and tile shaders) and written (tile
+    // shaders), from uses(): index -> 'f', 'u' or 'i'.
+    std::set<std::string> U;
+    std::set<const FunctionDecl *> Seen;
+    uses(FD->getBody(), U, Seen);
+    std::map<unsigned, char> CaType;
+    bool CaWrite = false;
+    for (auto &X : U) {
+      if (X.size() != 5 || X.compare(0, 2, "ca") != 0) continue;
+      unsigned I = X[2] - '0';
+      if (CaType.count(I) && CaType[I] != X[3])
+        err(FD->getLocation(), "color attachment " + std::to_string(I) + " is read or written as two types");
+      CaType[I] = X[3];
+      CaWrite |= X[4] == 'w';
+    }
+    auto caTy = [](char T) { return std::string(T == 'u' ? "uint4" : T == 'i' ? "int4" : "float4"); };
+    if (!CaType.empty() && Stage != StageFragment && Stage != StageTile)
+      err(FD->getLocation(), "koim_color_attachment_read and _write are for fragment and tile shaders");
+    if (CaWrite && Stage == StageFragment)
+      err(FD->getLocation(), "fragment shaders write color attachments through their outputs, not "
+                             "koim_color_attachment_write");
+    std::string TileIn, TileOut;
+    if (Stage == StageTile && !CaType.empty()) {
+      std::string IO;
+      for (auto &[I, T] : CaType) {
+        std::string N = std::to_string(I);
+        IO += "  " + caTy(T) + " c" + N + " [[color(" + N + ")]];\n";
+        TileIn += "  koi_c.ca[" + N + "] = as_type<uint4>(koi_px.c" + N + ");\n";
+        TileOut += "  koi_px.c" + N + " = as_type<" + caTy(T) + ">(koi_c.ca[" + N + "]);\n";
+      }
+      KC.Decls += "struct KoiTileIO {\n" + IO + "};\n";
+      LeadSig += "imageblock<KoiTileIO, imageblock_layout_implicit> koi_ib, ";
+      TileIn = "  KoiTileIO koi_px = koi_ib.read(ushort2(koi_lid.xy));\n" + TileIn;
+      TileOut = CaWrite ? TileOut + "  koi_ib.write(koi_px, ushort2(koi_lid.xy));\n" : "";
+    }
+    if (Grid) {
+      std::string Attr = Stage == StageTask ? "[[object]] void" : Stage == StageMesh ? "[[mesh]] void" : "kernel void";
+      KC.Decls += MeshDecls;
+      // Tile shaders declare no threadgroup variables: theirs are one struct
+      // in a threadgroup buffer, whose size the runtime reads from the
+      // pipeline's reflection.
+      std::string WgVar = "threadgroup T N D; koi_c.N = &N;";
+      if (Stage == StageTile) {
+        // (Metal numbers a tile's threads in quads: koi_local_index is row-major, as elsewhere)
+        LeadInit = "  koi_c.lidx = koi_lid.y * " + std::to_string(K.Wg[0]) + "u + koi_lid.x;\n" + LeadInit;
+        KC.Decls += "#define KOI_WGVAR(T, N, D) T N D;\nstruct KoiTG {\n  KOI_WG_LIST\n  uint koi_pad;\n};\n"
+                    "#undef KOI_WGVAR\n";
+        LeadSig += "threadgroup KoiTG &koi_tg [[threadgroup(0)]], ";
+        WgVar = "koi_c.N = &koi_tg.N;";
+      }
+      KC.Body = (Stage == StageCompute ? "[[max_total_threads_per_threadgroup(" + Wgs + ")]]\n" : std::string()) +
+                Attr + " koi_main(" + LeadSig + "constant KoiArgs &koi_pc [[buffer(0)]],\n"
                 "    uint3 koi_gid [[thread_position_in_grid]], uint3 koi_lid [[thread_position_in_threadgroup]],\n"
                 "    uint3 koi_wgid [[threadgroup_position_in_grid]], uint3 koi_nwg [[threadgroups_per_grid]],\n"
                 "    uint koi_lidx [[thread_index_in_threadgroup]], uint koi_sgsize [[threads_per_simdgroup]],\n"
@@ -2080,10 +2299,10 @@ public:
                 "  koi_c.gid = koi_gid; koi_c.lid = koi_lid; koi_c.wgid = koi_wgid; koi_c.nwg = koi_nwg;\n"
                 "  koi_c.lidx = koi_lidx; koi_c.sgsize = koi_sgsize; koi_c.sglane = koi_sglane;\n"
                 "  koi_c.print = koi_pc.koi_print;\n"
-                "#define KOI_WGVAR(T, N, D) threadgroup T N D; koi_c.N = &N; koi_tg_zero((threadgroup uchar *)&N, sizeof(N), koi_lidx, " +
+                "#define KOI_WGVAR(T, N, D) " + WgVar + " koi_tg_zero((threadgroup uchar *)koi_c.N, sizeof(*koi_c.N), koi_lidx, " +
                 Wgs + "u);\n"
-                "  KOI_WG_LIST\n#undef KOI_WGVAR\n  KOI_WG_BARRIER\n" +
-                Prologue + join(B) + "}\n";
+                "  KOI_WG_LIST\n#undef KOI_WGVAR\n  KOI_WG_BARRIER\n" + LeadInit + TileIn +
+                Prologue + join(B) + MeshCopy + TileOut + "}\n";
     } else {
       QualType RQ = FD->getReturnType();
       std::string RT = RQ->isVoidType() ? "void" : type(RQ, FD->getLocation());
@@ -2091,9 +2310,6 @@ public:
       std::string Tail;
       if (RT != "void" && !endsInReturn(FD->getBody())) Tail = "  return " + zero(RQ, FD->getLocation()) + ";\n";
       std::string Entry = Tmpl + ">\n" + RT + " koi_entry(" + Sig + ") {\n" + join(B) + Tail + "}\n";
-      std::set<std::string> U;
-      std::set<const FunctionDecl *> Seen;
-      uses(FD->getBody(), U, Seen);
       std::string Init = "  KoiC koi_c;\n  koi_c.gid = koi_c.lid = koi_c.wgid = koi_c.nwg = uint3(0u);\n"
                          "  koi_c.lidx = koi_c.sgsize = koi_c.sglane = 0u;\n  koi_c.print = koi_pc.koi_print;\n"
                          "  koi_c.vid = koi_c.iid = koi_c.sid = koi_c.smask = 0u;\n  koi_c.fcoord = float4(0.0f);\n"
@@ -2141,6 +2357,11 @@ public:
         std::string In = VIn.empty() ? "" : "KoiVIn koi_in [[stage_in]], ";
         std::string Ex;
         if (U.count("koi_c.sid")) Ex += ", uint koi_sid [[sample_id]]", Init += "  koi_c.sid = koi_sid;\n";
+        for (auto &[I, T] : CaType) {
+          std::string N = std::to_string(I);
+          Ex += ", " + caTy(T) + " koi_ca" + N + " [[color(" + N + ")]]";
+          Init += "  koi_c.ca[" + N + "] = as_type<uint4>(koi_ca" + N + ");\n";
+        }
         if (U.count("koi_c.smask")) Ex += ", uint koi_smi [[sample_mask]]", Init += "  koi_c.smask = koi_smi;\n";
         if (U.count("koi_c.sglane") || U.count("koi_c.sgsize"))
           Ex += ", uint koi_sgsize [[threads_per_simdgroup]], uint koi_sglane [[thread_index_in_simdgroup]]",
@@ -2228,6 +2449,7 @@ void emitMsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict
     else if (K == KTessEval) Em.entry(FD, StageTessEval);
     else if (K == KTask) Em.entry(FD, StageTask);
     else if (K == KMesh) Em.entry(FD, StageMesh);
+    else if (K == KTile) Em.entry(FD, StageTile);
     else if (onDevice(K)) Em.deviceFn(FD);
     Em.drain();
   }

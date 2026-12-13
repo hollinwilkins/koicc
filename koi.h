@@ -2184,6 +2184,9 @@ extern "C" {
 #define __koim_vertex__   KOI__BK_ATTR(koi_vertex, "metal")
 #define __koim_fragment__ KOI__BK_ATTR(koi_fragment, "metal")
 #define __koim_device__   KOI__BK_ATTR(koi_device, "metal")
+#define __koim_object__   KOI__BK_ATTR(koi_task, "metal")
+#define __koim_mesh__     KOI__BK_ATTR(koi_mesh, "metal")
+#define __koim_tile__     KOI__BK_ATTR(koi_tile, "metal")
 #define __koigles20_vertex__   KOI__BK_ATTR(koi_vertex, "gles20") /* (no compute on OpenGL ES 2.0) */
 #define __koigles20_fragment__ KOI__BK_ATTR(koi_fragment, "gles20")
 #define __koigles20_device__   KOI__BK_ATTR(koi_device, "gles20")
@@ -2367,6 +2370,104 @@ __attribute__((koi_device, koi_host)) void __koiv_coopmat_mul_add(int, ...);
 #  define koiv_coopmat_load(m, p, stride, layout) ((void)&(m), (void)(p), (void)(stride), (void)(layout))
 #  define koiv_coopmat_store(m, p, stride, layout) ((void)&(m), (void)(p), (void)(stride), (void)(layout))
 #  define koiv_coopmat_mul_add(d, a, b, c) ((void)&(d), (void)&(a), (void)&(b), (void)&(c))
+#endif
+
+/* SIMD-group matrices (Metal): a SIMD-group's threads hold one 8x8 matrix
+ * together and multiply them on the GPU's matrix hardware, as Vulkan's
+ * cooperative matrices do. koim_simdgroup_matrix_f32_8x8 and _f16_8x8 are
+ * the types (any use: left, right or accumulator):
+ *
+ *   koim_simdgroup_matrix_f16_8x8 a, b;  koim_simdgroup_matrix_f32_8x8 c;
+ *   koim_simdgroup_matrix_fill(c, 0.0f);
+ *   koim_simdgroup_matrix_load(a, p, stride, KOIM_SIMDGROUP_MATRIX_ROW_MAJOR);
+ *   koim_simdgroup_matrix_mul_add(c, a, b, c);              (c = a * b + c)
+ *   koim_simdgroup_matrix_store(c, q, stride, KOIM_SIMDGROUP_MATRIX_ROW_MAJOR);
+ *
+ * The first argument is the matrix written (stored, for _store). Pointers
+ * are device memory or __workgroup__ arrays of the matrix's elements, with
+ * stride elements between rows (columns, column-major). Every thread of the
+ * SIMD-group must make the same calls. */
+typedef struct koim_simdgroup_matrix_f32_8x8 { int koi__opaque_; } koim_simdgroup_matrix_f32_8x8;
+typedef struct koim_simdgroup_matrix_f16_8x8 { int koi__opaque_; } koim_simdgroup_matrix_f16_8x8;
+#define KOIM_SIMDGROUP_MATRIX_ROW_MAJOR 0
+#define KOIM_SIMDGROUP_MATRIX_COL_MAJOR 1
+#ifdef __KOI_DEVICE__
+__attribute__((koi_device, koi_host)) void __koim_simdgroup_matrix_fill(int, ...);
+__attribute__((koi_device, koi_host)) void __koim_simdgroup_matrix_load(int, ...);
+__attribute__((koi_device, koi_host)) void __koim_simdgroup_matrix_store(int, ...);
+__attribute__((koi_device, koi_host)) void __koim_simdgroup_matrix_mul_add(int, ...);
+#  define koim_simdgroup_matrix_fill(m, x) __koim_simdgroup_matrix_fill(0, m, x)
+#  define koim_simdgroup_matrix_load(m, p, stride, layout) __koim_simdgroup_matrix_load(0, m, p, stride, layout)
+#  define koim_simdgroup_matrix_store(m, p, stride, layout) __koim_simdgroup_matrix_store(0, m, p, stride, layout)
+#  define koim_simdgroup_matrix_mul_add(d, a, b, c) __koim_simdgroup_matrix_mul_add(0, d, a, b, c)
+#else
+#  define koim_simdgroup_matrix_fill(m, x) ((void)&(m), (void)(x))
+#  define koim_simdgroup_matrix_load(m, p, stride, layout) ((void)&(m), (void)(p), (void)(stride), (void)(layout))
+#  define koim_simdgroup_matrix_store(m, p, stride, layout) ((void)&(m), (void)(p), (void)(stride), (void)(layout))
+#  define koim_simdgroup_matrix_mul_add(d, a, b, c) ((void)&(d), (void)&(a), (void)&(b), (void)&(c))
+#endif
+
+/* Object and mesh shaders (Metal, Apple7 and later) run in workgroups, as
+ * kernels do (koi_workgroup_size, koi_local_index, __workgroup__ memory,
+ * barriers), drawn over a grid with koim_draw_mesh or
+ * koim_draw_mesh_objects, as Vulkan's task and mesh shaders:
+ *
+ *   __koim_mesh__ koi_workgroup_size(32, 1, 1) koim_mesh_output(64, 32)
+ *   void ms(vout *verts, koi_u32_3 *tris, const float *data)
+ *     writes up to 64 vertices (at most 256) into verts and 32 triangles
+ *     (at most 512; indices into verts) into tris, and calls
+ *     koim_set_mesh_outputs(nverts, ntris); the workgroup's threads share
+ *     both arrays. Indices of koi_u32_2 make lines, of unsigned points.
+ *     Every thread must reach the end.
+ *   __koim_object__ koi_workgroup_size(32, 1, 1)
+ *   void os(Payload *payload, ...)
+ *     fills the payload its mesh workgroups read and calls
+ *     koim_emit_mesh_tasks(x, y, z), the grid of mesh workgroups to run;
+ *     the mesh shader then takes __koim_payload__ const Payload *payload
+ *     before its outputs. */
+#ifdef __KOI_DEVICE__
+#  define koim_mesh_output(max_vertices, max_primitives) \
+    __attribute__((__koiv_mesh_output__(KOI__ATTR_STR(max_vertices) "," KOI__ATTR_STR(max_primitives))))
+#  define __koim_payload__ __attribute__((koiv_payload))
+KOI__INTRINSIC("koim_set_mesh_outputs") void koim_set_mesh_outputs(unsigned vertices, unsigned primitives);
+KOI__INTRINSIC("koim_emit_mesh_tasks") void koim_emit_mesh_tasks(unsigned x, unsigned y, unsigned z);
+#else
+#  define koim_mesh_output(max_vertices, max_primitives)
+#  define __koim_payload__
+static inline void koim_set_mesh_outputs(unsigned vertices, unsigned primitives) { (void)vertices; (void)primitives; }
+static inline void koim_emit_mesh_tasks(unsigned x, unsigned y, unsigned z) { (void)x; (void)y; (void)z; }
+#endif
+
+/* Tile memory (Metal, Apple GPUs). A fragment shader reads the color
+ * attachments' current values at its pixel with
+ * koim_color_attachment_read(i) (koi_f32_4; _u and _i for integer
+ * formats; i a constant), for blending of its own. A __koim_tile__ shader
+ * runs inside a render pass, one thread per pixel of a tile (its
+ * koi_workgroup_size, which is the pass's tile size: (16, 16, 1),
+ * (32, 16, 1) or (32, 32, 1)), reading and writing
+ * the attachments in tile memory with koim_color_attachment_read and
+ * koim_color_attachment_write(i, v), and sharing __workgroup__ memory
+ * across the tile; koi_local_id is the pixel in the tile and
+ * koi_workgroup_id the tile. Every thread must reach the end. Dispatch it
+ * with koim_dispatch_tile, into a pass of its own or the program's render
+ * encoder, after the draws it reads, without the attachments leaving tile
+ * memory. A program's render pass needs the shader's tile size and a
+ * threadgroupMemoryLength covering its __workgroup__ variables. Explicit
+ * imageblock layouts are not supported. */
+#ifdef __KOI_DEVICE__
+KOI__INTRINSIC("koim_color_attachment_read") koi_f32_4 koim_color_attachment_read(unsigned i);
+KOI__INTRINSIC("koim_color_attachment_read_u") koi_u32_4 koim_color_attachment_read_u(unsigned i);
+KOI__INTRINSIC("koim_color_attachment_read_i") koi_i32_4 koim_color_attachment_read_i(unsigned i);
+KOI__INTRINSIC("koim_color_attachment_write") void koim_color_attachment_write(unsigned i, koi_f32_4 v);
+KOI__INTRINSIC("koim_color_attachment_write_u") void koim_color_attachment_write_u(unsigned i, koi_u32_4 v);
+KOI__INTRINSIC("koim_color_attachment_write_i") void koim_color_attachment_write_i(unsigned i, koi_i32_4 v);
+#else
+static inline koi_f32_4 koim_color_attachment_read(unsigned i) { (void)i; return (koi_f32_4){0, 0, 0, 0}; }
+static inline koi_u32_4 koim_color_attachment_read_u(unsigned i) { (void)i; return (koi_u32_4){0, 0, 0, 0}; }
+static inline koi_i32_4 koim_color_attachment_read_i(unsigned i) { (void)i; return (koi_i32_4){0, 0, 0, 0}; }
+static inline void koim_color_attachment_write(unsigned i, koi_f32_4 v) { (void)i; (void)v; }
+static inline void koim_color_attachment_write_u(unsigned i, koi_u32_4 v) { (void)i; (void)v; }
+static inline void koim_color_attachment_write_i(unsigned i, koi_i32_4 v) { (void)i; (void)v; }
 #endif
 
 KOI__BUILTIN unsigned __koi_builtin_invocation_id;
@@ -3722,6 +3823,50 @@ void koim__draw_start(const koim_draw_config *config, int mode);
  * koiw_draw. koim_draw_prepare makes the pipeline without drawing. */
 #define koim_draw(vs, fs, config, vargs, fargs) KOIM__DRAW(0, vs, fs, config, vargs, fargs)
 #define koim_draw_prepare(vs, fs, config, vargs, fargs) KOIM__DRAW(1, vs, fs, config, vargs, fargs)
+/* Mesh shading over a grid of mesh workgroups (a koi_dim3), or of object
+ * workgroups that choose the mesh grids. vout is the mesh shader's vertex
+ * type, which the fragment shader takes; the config's targets and pipeline
+ * state apply, its vertex, index and indirect fields don't. See "Object and
+ * mesh shaders". */
+void koim__draw_mesh_start(const koim_draw_config *config, koi_dim3 groups);
+#define KOIM__LEAD(f, args) KOIM__LEAD_(f, KOI__UNPAREN args)
+#define KOIM__LEAD_(f, ...) f(0 __VA_OPT__(,) __VA_ARGS__)
+#define KOIM__LEAD2(f, args) KOIM__LEAD2_(f, KOI__UNPAREN args)
+#define KOIM__LEAD2_(f, ...) f(0, 0 __VA_OPT__(,) __VA_ARGS__)
+#define KOIM__LEAD3(f, args) KOIM__LEAD3_(f, KOI__UNPAREN args)
+#define KOIM__LEAD3_(f, ...) f(0, 0, 0 __VA_OPT__(,) __VA_ARGS__)
+#define koim_draw_mesh(ms, vout, fs, groups, config, margs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(ms) __koi_stub_##ms;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static vout koi_vout_;                                        \
+    koim__draw_mesh_start((config), (groups));                    \
+    KOIM__LEAD2(__koi_stub_##ms, margs);                          \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koim_draw_mesh_objects(os, ms, vout, fs, groups, config, oargs, margs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(os) __koi_stub_##os;                        \
+    extern __typeof__(ms) __koi_stub_##ms;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static vout koi_vout_;                                        \
+    koim__draw_mesh_start((config), (groups));                    \
+    KOIM__LEAD(__koi_stub_##os, oargs);                           \
+    KOIM__LEAD3(__koi_stub_##ms, margs);                          \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+/* Runs a __koim_tile__ shader over every tile of the config's targets (or
+ * of the program's render encoder, whose pass has the shader's workgroup
+ * size as its tile size), after the work before it. */
+#define koim_dispatch_tile(ts, config, args)                       \
+  (__extension__({                                                 \
+    extern __typeof__(ts) __koi_stub_##ts;                        \
+    koim__draw_start((config), 3);                                \
+    __koi_stub_##ts args;                                         \
+    koi__draw_finish();                                           \
+  }))
 #define koim_draw_depth_only(vs, config, vargs)                    \
   (__extension__({                                                 \
     extern __typeof__(vs) __koi_stub_##vs;                        \
@@ -3985,7 +4130,8 @@ typedef struct koi__param {
 
 enum koi__stage { KOI__STAGE_COMPUTE = 0, KOI__STAGE_VERTEX = 1, KOI__STAGE_FRAGMENT = 2,
                   KOI__STAGE_TESS_CONTROL = 3, KOI__STAGE_TESS_EVAL = 4, KOI__STAGE_GEOMETRY = 5,
-                  KOI__STAGE_TASK = 6, KOI__STAGE_MESH = 7 /* Vulkan */ };
+                  KOI__STAGE_TASK = 6, KOI__STAGE_MESH = 7 /* Vulkan */,
+                  KOI__STAGE_TILE = 8 /* Metal */ };
 
 /* A kernel or shader. Bind groups: compute uses group 0 (buffers, then the
  * argument block) and group 1 (handles); vertex shaders groups 0 and 1, and
@@ -15592,6 +15738,7 @@ static koi_result koim__set_print_size(koi_context *c, size_t bytes) {
 /* Helpers the MSL emitter's output uses (device/msl.cpp). */
 static const char koim__prelude[] =
     "#include <metal_stdlib>\n"
+    "#include <metal_simdgroup_matrix>\n"
     "using namespace metal;\n"
     "#define KOI_INF as_type<float>(0x7f800000u)\n"
     "#define KOI_NAN as_type<float>(0x7fc00000u)\n"
@@ -15750,6 +15897,9 @@ static const char koim__prelude[] =
     "template <class T, class S, class C> auto koi_gather_a(T t, S s, C c, uint l, int k) { KOI_GATHER(0, s, c, l, int2(0),) }\n"
     "template <class T, class S, class C> auto koi_gather_c(T t, S s, C c, int k) { KOI_GATHER(0, s, c,) }\n"
     "template <class T, class S, class C> auto koi_gather_ca(T t, S s, C c, uint l, int k) { KOI_GATHER(0, s, c, l,) }\n"
+    "template <class C> inline void koi_emit_mesh_tasks(thread C &c, uint x, uint y, uint z) {\n"
+    "  if (c.lidx == 0u) c.mgp->set_threadgroups_per_grid(uint3(x, y, z));\n"
+    "}\n"
     "inline void koi_tg_zero(threadgroup uchar *p, uint n, uint i, uint step) {\n"
     "  for (uint k = i; k < n; k += step) p[k] = 0;\n"
     "}\n";
@@ -16135,12 +16285,18 @@ static koi_result koim__bind_handles(const koi__kernel *k, void *const *handles,
       id<MTLSamplerState> x = (id<MTLSamplerState>)h;
       if (stage == 0) [(id<MTLComputeCommandEncoder>)enc setSamplerState:x atIndex:ns];
       else if (stage == 1) [(id<MTLRenderCommandEncoder>)enc setVertexSamplerState:x atIndex:ns];
+      else if (stage == 3) [(id<MTLRenderCommandEncoder>)enc setObjectSamplerState:x atIndex:ns];
+      else if (stage == 4) [(id<MTLRenderCommandEncoder>)enc setMeshSamplerState:x atIndex:ns];
+      else if (stage == 5) [(id<MTLRenderCommandEncoder>)enc setTileSamplerState:x atIndex:ns];
       else [(id<MTLRenderCommandEncoder>)enc setFragmentSamplerState:x atIndex:ns];
       ++ns;
     } else {
       id<MTLTexture> x = (id<MTLTexture>)h;
       if (stage == 0) [(id<MTLComputeCommandEncoder>)enc setTexture:x atIndex:nt];
       else if (stage == 1) [(id<MTLRenderCommandEncoder>)enc setVertexTexture:x atIndex:nt];
+      else if (stage == 3) [(id<MTLRenderCommandEncoder>)enc setObjectTexture:x atIndex:nt];
+      else if (stage == 4) [(id<MTLRenderCommandEncoder>)enc setMeshTexture:x atIndex:nt];
+      else if (stage == 5) [(id<MTLRenderCommandEncoder>)enc setTileTexture:x atIndex:nt];
       else [(id<MTLRenderCommandEncoder>)enc setFragmentTexture:x atIndex:nt];
       ++nt;
     }
@@ -16234,7 +16390,7 @@ const koim_blend koim_blend_premultiplied_state = {1, MTLBlendOperationAdd, MTLB
 /* A render pipeline, for one combination of shaders, target formats and
  * blending. */
 typedef struct koim__rkey {
-  const koi__kernel *vs, *fs;
+  const koi__kernel *vs, *fs, *os; /* vs: the vertex or mesh shader; os: the object shader */
   unsigned long color[KOIM_MAX_COLOR_ATTACHMENTS];
   unsigned ncolor;
   unsigned long depth, stencil;
@@ -16245,6 +16401,7 @@ typedef struct koim__rpipe {
   koim__rkey key;
   id<MTLRenderPipelineState> pso;
   unsigned flags;
+  unsigned tgmem; /* tile shaders: their threadgroup memory */
   struct koim__rpipe *next;
 } koim__rpipe;
 typedef struct koim__dskey {
@@ -16277,14 +16434,58 @@ static koim__rpipe *koim__render_pipeline(koi_context *c, const koim__rkey *key,
   struct koim__ctx *m = c->mt;
   for (koim__rpipe *p = m->rpipes; p; p = p->next)
     if (!memcmp(&p->key, key, sizeof *key)) return p;
-  koim__pipe *vp = koim__pipeline(c, key->vs, r), *fp = NULL;
+  koim__pipe *vp = koim__pipeline(c, key->vs, r), *fp = NULL, *op = NULL;
   if (!vp) return NULL;
   if (key->fs && !(fp = koim__pipeline(c, key->fs, r))) return NULL;
+  if (key->os && !(op = koim__pipeline(c, key->os, r))) return NULL;
+  int mesh = key->vs->stage == KOI__STAGE_MESH, tile = key->vs->stage == KOI__STAGE_TILE;
   koim__rpipe *p = NULL;
+  if (tile) {
+    @autoreleasepool {
+      MTLTileRenderPipelineDescriptor *td = [[MTLTileRenderPipelineDescriptor alloc] init];
+      td.tileFunction = vp->fn;
+      td.rasterSampleCount = key->samples;
+      td.threadgroupSizeMatchesTileSize = NO;
+      for (unsigned i = 0; i < key->ncolor; ++i) td.colorAttachments[i].pixelFormat = (MTLPixelFormat)key->color[i];
+      NSError *err = nil;
+      MTLRenderPipelineReflection *refl = nil;
+      id<MTLRenderPipelineState> pso = [m->dev newRenderPipelineStateWithTileDescriptor:td
+                                                                               options:MTLPipelineOptionBindingInfo
+                                                                            reflection:&refl error:&err];
+      unsigned tgmem = 0;
+      for (id<MTLBinding> b in refl.tileBindings)
+        if (b.type == MTLBindingTypeThreadgroupMemory)
+          tgmem = (unsigned)((id<MTLThreadgroupBinding>)b).threadgroupMemoryDataSize;
+      [td release];
+      if (!pso)
+        *r = koi__fail(KOI_ERROR_INVALID_VALUE, "koim_dispatch_tile: %s doesn't make a Metal tile pipeline for these "
+                       "targets: %s", key->vs->name, err ? [[err localizedDescription] UTF8String] : "unknown error");
+      else if (!(p = calloc(1, sizeof *p))) {
+        [pso release];
+        *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      } else {
+        p->key = *key;
+        p->pso = pso;
+        p->flags = vp->flags;
+        p->tgmem = (tgmem + 15) & ~15u;
+        p->next = m->rpipes;
+        m->rpipes = p;
+      }
+    }
+    return p;
+  }
   @autoreleasepool {
-    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
-    d.vertexFunction = vp->fn;
-    d.fragmentFunction = fp ? fp->fn : nil;
+    MTLRenderPipelineDescriptor *d = mesh ? nil : [[MTLRenderPipelineDescriptor alloc] init];
+    MTLMeshRenderPipelineDescriptor *md = mesh ? [[MTLMeshRenderPipelineDescriptor alloc] init] : nil;
+    MTLRenderPipelineColorAttachmentDescriptorArray *cas = mesh ? md.colorAttachments : d.colorAttachments;
+    if (mesh) {
+      md.objectFunction = op ? op->fn : nil;
+      md.meshFunction = vp->fn;
+      md.fragmentFunction = fp ? fp->fn : nil;
+    } else {
+      d.vertexFunction = vp->fn;
+      d.fragmentFunction = fp ? fp->fn : nil;
+    }
     /* Vertex attribute records: buffer 1 + their slot. */
     const koi__kernel *vk = key->vs;
     MTLVertexDescriptor *vd = nil;
@@ -16316,7 +16517,7 @@ static koim__rpipe *koim__render_pipeline(koi_context *c, const koim__rkey *key,
     if (vd) d.vertexDescriptor = vd;
     unsigned nt = key->fs ? key->fs->ntargets : 0;
     for (unsigned i = 0; i < key->ncolor; ++i) {
-      MTLRenderPipelineColorAttachmentDescriptor *ca = d.colorAttachments[i];
+      MTLRenderPipelineColorAttachmentDescriptor *ca = cas[i];
       const koim_blend *b = &key->blend[i];
       ca.pixelFormat = (MTLPixelFormat)key->color[i];
       ca.blendingEnabled = b->enabled != 0;
@@ -16329,23 +16530,34 @@ static koim__rpipe *koim__render_pipeline(koi_context *c, const koim__rkey *key,
       ca.writeMask = i >= nt || b->write_mask == KOIM_WRITE_NONE ? MTLColorWriteMaskNone
                      : b->write_mask ? (MTLColorWriteMask)b->write_mask : MTLColorWriteMaskAll;
     }
-    d.depthAttachmentPixelFormat = (MTLPixelFormat)key->depth;
-    d.stencilAttachmentPixelFormat = (MTLPixelFormat)key->stencil;
-    d.rasterSampleCount = key->samples;
     NSError *err = nil;
     id<MTLRenderPipelineState> pso = nil;
-    if (*r == KOI_SUCCESS && !(pso = [m->dev newRenderPipelineStateWithDescriptor:d error:&err]))
+    if (mesh) {
+      md.depthAttachmentPixelFormat = (MTLPixelFormat)key->depth;
+      md.stencilAttachmentPixelFormat = (MTLPixelFormat)key->stencil;
+      md.rasterSampleCount = key->samples;
+      if (*r == KOI_SUCCESS)
+        pso = [m->dev newRenderPipelineStateWithMeshDescriptor:md options:MTLPipelineOptionNone reflection:nil
+                                                         error:&err];
+    } else {
+      d.depthAttachmentPixelFormat = (MTLPixelFormat)key->depth;
+      d.stencilAttachmentPixelFormat = (MTLPixelFormat)key->stencil;
+      d.rasterSampleCount = key->samples;
+      if (*r == KOI_SUCCESS) pso = [m->dev newRenderPipelineStateWithDescriptor:d error:&err];
+    }
+    if (*r == KOI_SUCCESS && !pso)
       *r = koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: %s and %s don't make a Metal render pipeline for these "
                      "targets: %s", vk->name, key->fs ? key->fs->name : "(no fragment shader)",
                      err ? [[err localizedDescription] UTF8String] : "unknown error");
     [d release];
+    [md release];
     if (pso && !(p = calloc(1, sizeof *p))) {
       [pso release];
       *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     } else if (pso) {
       p->key = *key;
       p->pso = pso;
-      p->flags = vp->flags | (fp ? fp->flags : 0);
+      p->flags = vp->flags | (fp ? fp->flags : 0) | (op ? op->flags : 0);
       p->next = m->rpipes;
       m->rpipes = p;
     }
@@ -16403,13 +16615,15 @@ static void koim__use_all(struct koim__ctx *m, id<MTLRenderCommandEncoder> e) {
   for (size_t i = 0; i < m->nallocs; ++i) rs[n++] = m->allocs[i].buf;
   if (m->print.buf) rs[n++] = m->print.buf;
   [e useResources:rs count:n usage:MTLResourceUsageRead | MTLResourceUsageWrite
-           stages:MTLRenderStageVertex | MTLRenderStageFragment];
+           stages:MTLRenderStageVertex | MTLRenderStageFragment | MTLRenderStageObject | MTLRenderStageMesh |
+                  MTLRenderStageTile];
   free(rs);
 }
 
 /* Sets one stage's argument struct at buffer 0. */
+/* stage: 0 vertex, 1 fragment, 2 object, 3 mesh, 4 tile */
 static koi_result koim__stage_args(koi_context *c, koi__shader_call *s, unsigned flags, id<MTLRenderCommandEncoder> e,
-                                   int frag) {
+                                   int stage) {
   struct koim__ctx *m = c->mt;
   const koi__kernel *k = s->k;
   unsigned n = k->msl->push_size;
@@ -16420,13 +16634,19 @@ static koi_result koim__stage_args(koi_context *c, koi__shader_call *s, unsigned
   if (r == KOI_SUCCESS && (flags & KOI__PRINT)) memcpy(pc + k->msl->print_offset, &m->print.addr, 8);
   if (r == KOI_SUCCESS) {
     if (n <= 4096) {
-      if (frag) [e setFragmentBytes:pc length:n atIndex:0];
+      if (stage == 1) [e setFragmentBytes:pc length:n atIndex:0];
+      else if (stage == 2) [e setObjectBytes:pc length:n atIndex:0];
+      else if (stage == 3) [e setMeshBytes:pc length:n atIndex:0];
+      else if (stage == 4) [e setTileBytes:pc length:n atIndex:0];
       else [e setVertexBytes:pc length:n atIndex:0];
     } else {
       id<MTLBuffer> ab = [m->dev newBufferWithBytes:pc length:n options:MTLResourceStorageModeShared];
       if (!ab) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for arguments");
       else {
-        if (frag) [e setFragmentBuffer:ab offset:0 atIndex:0];
+        if (stage == 1) [e setFragmentBuffer:ab offset:0 atIndex:0];
+        else if (stage == 2) [e setObjectBuffer:ab offset:0 atIndex:0];
+        else if (stage == 3) [e setMeshBuffer:ab offset:0 atIndex:0];
+        else if (stage == 4) [e setTileBuffer:ab offset:0 atIndex:0];
         else [e setVertexBuffer:ab offset:0 atIndex:0];
         [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
           (void)cb;
@@ -16435,7 +16655,7 @@ static koi_result koim__stage_args(koi_context *c, koi__shader_call *s, unsigned
       }
     }
   }
-  if (r == KOI_SUCCESS) r = koim__bind_handles(k, s->handles, e, frag ? 2 : 1);
+  if (r == KOI_SUCCESS) r = koim__bind_handles(k, s->handles, e, stage + 1);
   if (pc != stack) free(pc);
   return r;
 }
@@ -16450,10 +16670,20 @@ static MTLStoreAction koim__store(unsigned long a, int resolve) {
   return s;
 }
 
+static _Thread_local struct {
+  int on; /* the draw is koim_draw_mesh's */
+  koi_dim3 groups;
+} koim__tls_mesh;
 void koim__draw_start(const koim_draw_config *config, int mode) {
   koi__draw_start(NULL, mode);
   koi__tls_draw.mt = 1;
   koi__tls_draw.vcfg = config;
+  koim__tls_mesh.on = 0;
+}
+void koim__draw_mesh_start(const koim_draw_config *config, koi_dim3 groups) {
+  koim__draw_start(config, 0);
+  koim__tls_mesh.on = 1;
+  koim__tls_mesh.groups = groups;
 }
 
 /* A draw: the shaders' calls are in koi__tls_draw (caller holds the lock). */
@@ -16462,20 +16692,38 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
   koim_draw_config zero;
   memset(&zero, 0, sizeof zero);
   const koim_draw_config *cfg = cfg_ ? cfg_ : &zero;
-  int n = koi__tls_draw.n;
-  koi__shader_call *vs = n > 0 ? &koi__tls_draw.call[0] : NULL, *fs = n > 1 ? &koi__tls_draw.call[1] : NULL;
-  if (!vs || vs->k->stage != KOI__STAGE_VERTEX || (fs && fs->k->stage != KOI__STAGE_FRAGMENT) || (!fs && mode != 2) ||
-      n > 2)
+  int n = koi__tls_draw.n, mesh = koim__tls_mesh.on;
+  koi__shader_call *os = mesh && n == 3 ? &koi__tls_draw.call[0] : NULL;
+  koi__shader_call *vs = n > (os ? 1 : 0) ? &koi__tls_draw.call[os ? 1 : 0] : NULL;
+  koi__shader_call *fs = n > (os ? 2 : 1) ? &koi__tls_draw.call[os ? 2 : 1] : NULL;
+  if (mesh) {
+    if (!vs || vs->k->stage != KOI__STAGE_MESH || !fs || fs->k->stage != KOI__STAGE_FRAGMENT ||
+        (os && os->k->stage != KOI__STAGE_TASK) || n > 3)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw_mesh: expected [an object shader,] a mesh shader and a "
+                       "fragment shader");
+    if (![m->dev supportsFamily:MTLGPUFamilyApple7] && ![m->dev supportsFamily:MTLGPUFamilyMac2])
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_draw_mesh: the Metal device has no mesh shaders (Apple7 or Mac2)");
+    if (cfg->indices || cfg->indirect)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw_mesh: mesh draws take no indices or indirect records");
+  } else if (mode == 3) {
+    if (!vs || vs->k->stage != KOI__STAGE_TILE || n > 1)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_dispatch_tile: expected a tile shader (__koim_tile__)");
+    if (![m->dev supportsFamily:MTLGPUFamilyApple4])
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_dispatch_tile: the Metal device has no tile shaders (Apple4)");
+  } else if (!vs || vs->k->stage != KOI__STAGE_VERTEX || (fs && fs->k->stage != KOI__STAGE_FRAGMENT) ||
+             (!fs && mode != 2) || n > 2)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: expected a vertex shader and a fragment shader");
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   koi_result r = koim__check(c, vs->k, NULL, NULL);
   if (r == KOI_SUCCESS && fs) r = koim__check(c, fs->k, NULL, NULL);
+  if (r == KOI_SUCCESS && os) r = koim__check(c, os->k, NULL, NULL);
   if (r != KOI_SUCCESS) return r;
   koim__rkey key;
   memset(&key, 0, sizeof key);
   key.vs = vs->k;
   key.fs = fs ? fs->k : NULL;
+  key.os = os ? os->k : NULL;
   key.samples = 1;
   int own = cfg->color[0].texture || cfg->depth.texture; /* else the program's render encoder */
   id<MTLTexture> dt = (id<MTLTexture>)cfg->depth.texture;
@@ -16513,7 +16761,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
   koim__rpipe *p = koim__render_pipeline(c, &key, &r);
   if (!p) return r;
   id<MTLDepthStencilState> ds = nil;
-  if (key.depth || key.stencil) {
+  if ((key.depth || key.stencil) && mode != 3) {
     koim__dskey dk;
     memset(&dk, 0, sizeof dk);
     dk.compare = key.depth ? koim__compare(cfg->depth.compare, MTLCompareFunctionLess) : MTLCompareFunctionAlways;
@@ -16526,6 +16774,10 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     if (!(ds = koim__depth_stencil(m, &dk, &r))) return r;
   }
   if (mode == 1) return KOI_SUCCESS;
+  const unsigned *twg = vs->k->wg;
+  if (mode == 3 && !(twg[2] == 1 && ((twg[0] == 16 && twg[1] == 16) || (twg[0] == 32 && (twg[1] == 16 || twg[1] == 32)))))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_dispatch_tile: %s's workgroup size is its tile size: (16, 16, 1), "
+                     "(32, 16, 1) or (32, 32, 1)", vs->k->name);
   /* Vertex buffers, indices and indirect records. */
   id<MTLBuffer> vbuf[31] = {nil};
   NSUInteger voff[31] = {0};
@@ -16595,12 +16847,17 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
         x.storeAction = koim__store(cfg->depth.stencil_store_action, 0);
         x.clearStencil = cfg->depth.clear_stencil;
       }
+      if (mode == 3) rp.tileWidth = twg[0], rp.tileHeight = twg[1], rp.threadgroupMemoryLength = p->tgmem;
       e = [[koim__cb(m) renderCommandEncoderWithDescriptor:rp] retain];
     }
     if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: Metal could not begin a render pass on these targets");
     koim__use_all(m, e);
   } else {
     e = koim__tls_prog.renc;
+    if (mode == 3 && (twg[0] > [e tileWidth] || twg[1] > [e tileHeight]))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_dispatch_tile: %s's workgroup size (%ux%u) is larger than the "
+                       "pass's tiles (%lux%lu)", vs->k->name, twg[0], twg[1], (unsigned long)[e tileWidth],
+                       (unsigned long)[e tileHeight]);
     if (koim__tls_prog.gen != m->alloc_gen) {
       koim__use_all(m, e);
       koim__tls_prog.gen = m->alloc_gen;
@@ -16622,15 +16879,25 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
   if (key.stencil) [e setStencilReferenceValue:cfg->stencil_reference];
   [e setBlendColorRed:cfg->blend_constant[0] green:cfg->blend_constant[1] blue:cfg->blend_constant[2]
                 alpha:cfg->blend_constant[3]];
-  r = koim__stage_args(c, vs, p->flags, e, 0);
+  r = koim__stage_args(c, vs, p->flags, e, mode == 3 ? 4 : mesh ? 3 : 0);
   if (r == KOI_SUCCESS && fs) r = koim__stage_args(c, fs, p->flags, e, 1);
+  if (r == KOI_SUCCESS && os) r = koim__stage_args(c, os, p->flags, e, 2);
   for (unsigned i = 1; r == KOI_SUCCESS && i < 31; ++i)
     if (vbuf[i]) [e setVertexBuffer:vbuf[i] offset:voff[i] atIndex:i];
   if (r == KOI_SUCCESS) {
     MTLPrimitiveType pt = cfg->primitive_type == KOIM_PRIMITIVE_POINT ? MTLPrimitiveTypePoint
                           : cfg->primitive_type ? (MTLPrimitiveType)cfg->primitive_type : MTLPrimitiveTypeTriangle;
     uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
-    if (indb && ib)
+    if (mode == 3) {
+      if (p->tgmem) [e setThreadgroupMemoryLength:p->tgmem offset:0 atIndex:0];
+      [e dispatchThreadsPerTile:MTLSizeMake(twg[0], twg[1], 1)];
+    } else if (mesh) {
+      koi_dim3 g = koim__tls_mesh.groups;
+      const unsigned *ow = os ? os->k->wg : NULL, *mw = vs->k->wg;
+      [e drawMeshThreadgroups:MTLSizeMake(g.x, g.y, g.z)
+          threadsPerObjectThreadgroup:ow ? MTLSizeMake(ow[0], ow[1], ow[2]) : MTLSizeMake(1, 1, 1)
+            threadsPerMeshThreadgroup:MTLSizeMake(mw[0], mw[1], mw[2])];
+    } else if (indb && ib)
       for (uint32_t d = 0; d < nd; ++d)
         [e drawIndexedPrimitives:pt indexType:it indexBuffer:ib->buf indexBufferOffset:ioff
                   indirectBuffer:indb->buf indirectBufferOffset:indoff + d * 20];
