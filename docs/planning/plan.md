@@ -868,7 +868,7 @@ Tests and CI run on the MacBook only while Metal features are developed, plus on
   - Linux: the system's EGL and GLES (Mesa, NVIDIA);
   - the web: WebGL 1 through Emscripten;
   - macOS: ANGLE on Metal, shipped by Koi (User). ANGLE has no official binaries, so `fetch-deps.sh` takes `libEGL` and `libGLESv2` from a pinned Chrome for Testing build, or builds a pinned ANGLE if those can't give a strict ES 2.0 context (Claude → User, I25.2).
-- **Not available:** compute shaders (kernels run on the CPU), multisampled render-to-texture, 3D and array textures, storage textures, indirect draws.
+- **Not available:** compute shaders (kernels run on the CPU), multisampled render-to-texture, 3D and array textures, storage textures. (Indirect draws were added after M26: the records are read on the host.)
 - **Tests** (Claude): the graphics tests that strict GLSL ES 1.00 allows, on llvmpipe (headless EGL) in CI and in both browsers under WebGL 1, which is the only strict GLES 2.0 implementation in CI (desktop drivers hand back GLES 3.x contexts); a program whose CPU kernel writes vertex data that the next draw uses; diagnostic tests for shaders GLES 2.0 can't run.
 
 **Done when:** the GLES 2.0 graphics tests pass on llvmpipe, in Chrome and Firefox under WebGL 1, and on the Mac through ANGLE (checked in the final Mac cleanup, Claude → User); and an example draws to a window on Linux (EGL with Xlib or Wayland, no new dependency; CI builds it and draws headless, Claude → User).

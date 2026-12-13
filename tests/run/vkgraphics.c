@@ -858,6 +858,29 @@ void test_vkgraphics_mesh(void) {
   VPX(img, 12, 4, 0, 255, 255, 255);
   VPX(img, 4, 12, 128, 0, 0, 255);
   VPX(img, 12, 12, 0, 128, 0, 255);
+  /* indirect: the grids come from device memory, one draw per record */
+  uint32_t recs[3][3] = {{2, 1, 1}, {0, 1, 1}, {1, 1, 1}};
+  koi_dptr(uint32_t) dr;
+  OK(koi_malloc(&dr, sizeof recs));
+  OK(koi_memcpy(dr, recs, sizeof recs));
+  vclear(&rt, 0, 0, 0, 1);
+  OK(koiv_draw_mesh(vkms_quad, VgMesh, vkfs_mesh, ((koi_dim3){0, 0, 0}),
+                    koiv_draw_config(.color = {{rt.view}}, .indirect = dr, .draw_count = 2), (dc), ()));
+  OK(koiv_draw_mesh_tasks(vkts, vkms_payload, VgMesh, vkfs_mesh, ((koi_dim3){0, 0, 0}),
+                          koiv_draw_config(.color = {{rt.view, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD}},
+                                           .indirect = dr + 6),
+                          (0.5f), (), ()));
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 4, 4, 255, 0, 255, 255);
+  VPX(img, 12, 4, 0, 255, 255, 255);
+  VPX(img, 4, 12, 128, 0, 0, 255);
+  VPX(img, 12, 12, 0, 0, 0, 255);
+  TEST_ASSERT_EQUAL(KOI_ERROR_INVALID_VALUE,
+                    koiv_draw_mesh(vkms_quad, VgMesh, vkfs_mesh, ((koi_dim3){0, 0, 0}),
+                                   koiv_draw_config(.color = {{rt.view}}, .indirect = dr + 6, .draw_count = 2), (dc),
+                                   ()));
+  koi_get_last_error();
+  OK(koi_free(dr));
   OK(koi_free(dc));
   koiv_texture_destroy(&rt);
 #endif

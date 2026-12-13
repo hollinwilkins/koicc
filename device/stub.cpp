@@ -229,25 +229,25 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     OS << Ret << " __koi_stub_" << K.Name << "(" << (Sig.empty() ? "void" : Sig) << ") {\n";
     if (!K.InputCType.empty()) OS << "  (void)koi_in_;\n";
     for (unsigned i = 0; i < K.NLead; ++i) OS << "  (void)koi_lead" << i << ";\n";
-    OS << "  void *const ptrs[" << (NPtr ? NPtr : 1) << "] = {" << (NPtr ? Ptrs : "0") << "};\n";
-    OS << "  void *const handles[" << (NHandle ? NHandle : 1) << "] = {" << (NHandle ? Handles : "0") << "};\n";
-    OS << "  unsigned char args[" << (K.ArgsSize ? K.ArgsSize : 1) << "] = {0};\n";
+    OS << "  void *const koi__ptrs[" << (NPtr ? NPtr : 1) << "] = {" << (NPtr ? Ptrs : "0") << "};\n";
+    OS << "  void *const koi__handles[" << (NHandle ? NHandle : 1) << "] = {" << (NHandle ? Handles : "0") << "};\n";
+    OS << "  unsigned char koi__args[" << (K.ArgsSize ? K.ArgsSize : 1) << "] = {0};\n";
     for (auto &Q : K.Params)
-      if (Q.Kind == PScalar) OS << "  memcpy(args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
+      if (Q.Kind == PScalar) OS << "  memcpy(koi__args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
     if (K.Stage == StageCompute) {
       if (Host) {
-        OS << "  koi__fr_" << K.Name << " frame = {";
+        OS << "  koi__fr_" << K.Name << " koi__frame = {";
         bool First = true;
         for (auto &Q : K.Params)
           if (!Q.NoSig) OS << (First ? "" : ", ") << Q.Name, First = false;
         if (First) OS << "0";
-        OS << "};\n  koi__launch(&koi__k_" << K.Name << ", ptrs, args, handles, &frame);\n}\n";
+        OS << "};\n  koi__launch(&koi__k_" << K.Name << ", koi__ptrs, koi__args, koi__handles, &koi__frame);\n}\n";
       } else {
-        OS << "  koi__launch(&koi__k_" << K.Name << ", ptrs, args, handles, 0);\n}\n";
+        OS << "  koi__launch(&koi__k_" << K.Name << ", koi__ptrs, koi__args, koi__handles, 0);\n}\n";
       }
     } else {
-      OS << "  koi__shader_args(&koi__k_" << K.Name << ", ptrs, args, handles);\n";
-      if (!K.RetCType.empty()) OS << "  " << Ret << " r;\n  memset(&r, 0, sizeof r);\n  return r;\n";
+      OS << "  koi__shader_args(&koi__k_" << K.Name << ", koi__ptrs, koi__args, koi__handles);\n";
+      if (!K.RetCType.empty()) OS << "  " << Ret << " koi__r;\n  memset(&koi__r, 0, sizeof koi__r);\n  return koi__r;\n";
       OS << "}\n";
     }
   }

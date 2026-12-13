@@ -732,6 +732,27 @@ void test_mtgraphics_mesh(void) {
   MPX(img, 12, 4, 0, 255, 255, 255);
   MPX(img, 4, 12, 128, 0, 0, 255);
   MPX(img, 12, 12, 0, 128, 0, 255);
+  /* indirect: the grids come from device memory, one draw per record */
+  uint32_t recs[3][3] = {{2, 1, 1}, {0, 1, 1}, {1, 1, 1}};
+  koi_dptr(uint32_t) dr;
+  OK(koi_malloc(&dr, sizeof recs));
+  OK(koi_memcpy(dr, recs, sizeof recs));
+  mclear(&rt, 0, 0, 0, 1);
+  OK(koim_draw_mesh(mtms_quad, MgMesh, mtfs_mesh, ((koi_dim3){0, 0, 0}),
+                    koim_draw_config(.color = {{rt.texture}}, .indirect = dr, .draw_count = 2), (dc), ()));
+  OK(koim_draw_mesh_objects(mtos, mtms_payload, MgMesh, mtfs_mesh, ((koi_dim3){0, 0, 0}),
+                            koim_draw_config(.color = {{rt.texture}}, .indirect = dr + 6), (0.5f), (), ()));
+  OK(koim_texture_read(&rt, 0, 0, img, 0));
+  MPX(img, 4, 4, 255, 0, 255, 255);
+  MPX(img, 12, 4, 0, 255, 255, 255);
+  MPX(img, 4, 12, 128, 0, 0, 255);
+  MPX(img, 12, 12, 0, 0, 0, 255);
+  TEST_ASSERT_EQUAL(KOI_ERROR_INVALID_VALUE,
+                    koim_draw_mesh(mtms_quad, MgMesh, mtfs_mesh, ((koi_dim3){0, 0, 0}),
+                                   koim_draw_config(.color = {{rt.texture}}, .indirect = dr + 6, .draw_count = 2),
+                                   (dc), ()));
+  koi_get_last_error();
+  OK(koi_free(dr));
   mclear(&rt, 0, 0, 0, 1);
   OK(koim_draw_mesh(mtms_points, MgMesh, mtfs_mesh, ((koi_dim3){1, 1, 1}), koim_draw_config(.color = {{rt.texture}}),
                     (), ()));
