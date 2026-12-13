@@ -2788,6 +2788,17 @@ koi_result koi_init(const koi_backend *order, koi_context **out);
 /* The context's backend (ctx NULL: the current context's; KOI_BACKEND_NONE
  * without one). */
 koi_backend koi_context_get_backend(koi_context *ctx);
+/* The device's limits, for choosing sizes at run time. */
+typedef struct koi_limits {
+  uint32_t max_texture_2d;            /* the largest 2D texture's width and height (0: no textures) */
+  uint32_t max_workgroup_size[3];     /* per dimension */
+  uint32_t max_workgroup_invocations; /* the product of the three */
+  uint32_t max_workgroup_memory;      /* bytes of __shared__ memory */
+  uint32_t min_subgroup_size, max_subgroup_size; /* 0 when kernels have no subgroup operations */
+  uint64_t max_buffer_size;           /* the largest koi_malloc */
+} koi_limits;
+/* ctx NULL: the current context's. */
+koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out);
 /* "WebGPU", "Vulkan", "Metal", "OpenGL ES 2.0", "CPU". */
 const char *koi_backend_name(koi_backend backend);
 /* Wraps a device the program created itself. The context does not take
@@ -13028,6 +13039,7 @@ struct koiv__ctx {
   VkPhysicalDeviceMemoryProperties mp;
   uint32_t mt_device, mt_upload, mt_readback; /* memory types */
   int mapped;      /* allocations are host-visible and mapped (unified memory) */
+  uint32_t sg_min, sg_max; /* subgroup sizes (VK_EXT_subgroup_size_control's range from Vulkan 1.3) */
   int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry, mesh_shader, task_shader;
   PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
   int mesh_ext; /* VK_EXT_mesh_shader is enabled (Koi's own devices) */
@@ -14571,9 +14583,13 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
   VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
   v->f.vkGetPhysicalDeviceFeatures2(v->pd, &f2);
-  VkPhysicalDeviceSubgroupProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+  VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+  VkPhysicalDeviceSubgroupProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+                                           v->props.apiVersion >= VK_API_VERSION_1_3 ? &p13 : NULL};
   VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
   v->f.vkGetPhysicalDeviceProperties2(v->pd, &p2);
+  v->sg_min = p13.minSubgroupSize ? p13.minSubgroupSize : sp.subgroupSize;
+  v->sg_max = p13.maxSubgroupSize ? p13.maxSubgroupSize : sp.subgroupSize;
   c->f16 = f12.shaderFloat16 && f11.storageBuffer16BitAccess && !getenv("KOI_NO_F16");
   c->subgroups = (sp.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
                  (sp.supportedOperations & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
@@ -20881,6 +20897,81 @@ static koi_result koi__gdraw_gles20(const koi_draw_config *d) {
   return KOI_SUCCESS;
 }
 #endif
+
+/* ------------------------------------------------------------- limits */
+koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_context_get_limits: out must not be NULL");
+  memset(out, 0, sizeof *out);
+  if (!ctx) ctx = koi_get_context();
+  if (!ctx) return koi__fail(KOI_ERROR_NO_CONTEXT, "koi_context_get_limits: no current Koi context on this thread");
+  unsigned bk = koi__context_backend(ctx);
+  if (bk == KOI__BK_WEBGPU) {
+    const WGPULimits *l = &ctx->limits;
+    out->max_texture_2d = l->maxTextureDimension2D;
+    out->max_workgroup_size[0] = l->maxComputeWorkgroupSizeX;
+    out->max_workgroup_size[1] = l->maxComputeWorkgroupSizeY;
+    out->max_workgroup_size[2] = l->maxComputeWorkgroupSizeZ;
+    out->max_workgroup_invocations = l->maxComputeInvocationsPerWorkgroup;
+    out->max_workgroup_memory = l->maxComputeWorkgroupStorageSize;
+    out->max_buffer_size = l->maxBufferSize;
+    if (ctx->subgroups) {
+      WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+      if (wgpuDeviceGetAdapterInfo(ctx->device, &info) == WGPUStatus_Success) {
+        out->min_subgroup_size = info.subgroupMinSize;
+        out->max_subgroup_size = info.subgroupMaxSize;
+        wgpuAdapterInfoFreeMembers(info);
+      }
+    }
+    return KOI_SUCCESS;
+  }
+  /* The CPU runtime (and OpenGL ES 2.0's kernels): no fixed limits, so
+   * WebGPU's portable ones, and subgroups of one invocation. */
+  out->max_workgroup_size[0] = out->max_workgroup_size[1] = 256;
+  out->max_workgroup_size[2] = 64;
+  out->max_workgroup_invocations = 256;
+  out->max_workgroup_memory = 16384;
+  out->min_subgroup_size = out->max_subgroup_size = 1;
+  out->max_buffer_size = (uint64_t)SIZE_MAX / 2;
+  switch (bk) {
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: {
+    struct koiv__ctx *v = ctx->vk;
+    const VkPhysicalDeviceLimits *l = &v->props.limits;
+    out->max_texture_2d = l->maxImageDimension2D;
+    for (int i = 0; i < 3; ++i) out->max_workgroup_size[i] = l->maxComputeWorkGroupSize[i];
+    out->max_workgroup_invocations = l->maxComputeWorkGroupInvocations;
+    out->max_workgroup_memory = l->maxComputeSharedMemorySize;
+    out->min_subgroup_size = ctx->subgroups ? v->sg_min : 0;
+    out->max_subgroup_size = ctx->subgroups ? v->sg_max : 0;
+    out->max_buffer_size = l->maxStorageBufferRange > ((uint64_t)1 << 32) - 4 ? l->maxStorageBufferRange
+                                                                           : ((uint64_t)1 << 32) - 4;
+    break;
+  }
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: {
+    struct koim__ctx *m = ctx->mt;
+    MTLSize t = [m->dev maxThreadsPerThreadgroup];
+    out->max_texture_2d = 16384; /* every Mac GPU Metal 3 runs on */
+    out->max_workgroup_size[0] = (uint32_t)t.width;
+    out->max_workgroup_size[1] = (uint32_t)t.height;
+    out->max_workgroup_size[2] = (uint32_t)t.depth;
+    out->max_workgroup_invocations = 1024;
+    out->max_workgroup_memory = (uint32_t)[m->dev maxThreadgroupMemoryLength];
+    /* Apple GPUs' SIMD groups are 32 wide; Intel and AMD Macs' 8 to 64. */
+    out->min_subgroup_size = ctx->subgroups ? (m->apple_family ? 32 : 8) : 0;
+    out->max_subgroup_size = ctx->subgroups ? (m->apple_family ? 32 : 64) : 0;
+    out->max_buffer_size = (uint64_t)[m->dev maxBufferLength];
+    break;
+  }
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20: out->max_texture_2d = (uint32_t)ctx->gl->max_tex; break;
+#endif
+  default: break;
+  }
+  return KOI_SUCCESS;
+}
 
 void koi__gdraw_start(const koi_draw_config *config, int mode) {
   koi_result r = KOI_SUCCESS;

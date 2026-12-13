@@ -1285,3 +1285,20 @@ The third of M26's pull requests: `koi_draw`, `koi_draw_prepare` and `koi_draw_d
 
 - `koi.h`: `koi_draw_config`, `koi_color_target`, `koi_depth_target`, `koi_blend`, `koi_blend_component` with `koi_blend_alpha`, `_additive` and `_premultiplied`, `koi_primitive`, `koi_cull_mode`, `koi_index_format`, `koi_blend_op`, `koi_blend_factor`, `koi_stencil_op`, `koi_stencil_face`, `koi_viewport`, `koi_scissor`, `KOI_COLOR_WRITE_*`, `KOI_MAX_COLOR_TARGETS`, and `koi_draw` / `koi_draw_prepare` / `koi_draw_depth_only`, translated for WebGPU, Vulkan, Metal and OpenGL ES 2.0.
 - Tests: `tests/run/gdraw.c`, run on WebGPU (RTX 2080 and lavapipe), Vulkan (both), OpenGL ES 2.0 (both, and WebGL 1 in Chrome) and the CPU runtime (unsupported); `test_example_triangle` on every backend.
+
+## M26: Done
+
+The last of M26's pull requests: limits, the README and examples on the generic API, and the done check.
+
+### Decisions
+
+- **`koi_context_get_limits`** (Claude): a `koi_limits` of the largest 2D texture, the workgroup size per dimension, invocations and `__shared__` bytes, the range of subgroup sizes (0 when kernels have no subgroup operations), and the largest allocation. WebGPU reports the device's limits and the adapter's subgroup range; Vulkan its device limits, and the subgroup range from Vulkan 1.3's properties (the fixed subgroup size before 1.3; Koi doesn't ask for a size, so a pipeline may get any in the range); Metal the device's threadgroup limits, 16384 for textures, and 32 for Apple GPUs' SIMD groups (8 to 64 on Intel and AMD Macs); OpenGL ES 2.0 `GL_MAX_TEXTURE_SIZE`, with the CPU runtime's values for kernels. The CPU runtime has no fixed limits, so it reports WebGPU's portable ones (256 × 256 × 64, 256 invocations, 16384 bytes) and subgroups of one, so that sizes chosen from them work on every backend.
+- **Examples of a backend's own API stay on it** (Claude): every example uses the generic API except `triangle_raw.c` (WebGPU's objects, beside the generic `triangle.c`) and `gles/window.c`, which draws into the program's own EGL window, framebuffer 0, which generic draws have no target for (window surfaces are not part of the generic API).
+- **The done check** (Claude): `example.backends.gpu` and `.cpu` build `examples/basics/triangle.c` with koicc's defaults and run the one binary with `KOI_BACKEND=webgpu`, `vulkan`, `gles20`, unset (Vulkan, the native default), and `cpu` (which fails with `KOI_ERROR_UNSUPPORTED` and the reason, as the CPU runtime has no textures). The generic suites (`gtextures.c`, `gdraw.c`) and the examples already ran in every Linux variant of the runtime binary (WebGPU, Vulkan and OpenGL ES 2.0 on the RTX 2080 and on lavapipe or llvmpipe, the CPU runtime, wasm and WebGL 1 in Chrome), which is the generic test matrix in CI.
+- **Done when**: met on Linux. The Metal side (generic textures and draws, limits) and WebGPU on the Mac wait for the final Mac cleanup, as decided.
+
+### Built
+
+- `koi.h`: `koi_limits` and `koi_context_get_limits` for WebGPU, Vulkan, Metal, OpenGL ES 2.0 and the CPU runtime.
+- Tests: `test_gtextures_limits` (portable minimums, and a texture of the largest size); `example.backends.*` in `tests/CMakeLists.txt` with `runner.py backends`.
+- README: the backends, status and introduction describe every backend and the generic API.

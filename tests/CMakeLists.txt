@@ -464,6 +464,20 @@ foreach(example multifile)
     set_tests_properties(example.${example}.${adapter} PROPERTIES LABELS "example;${adapter}")
   endforeach()
 endforeach()
+# M26's done check (Linux): the triangle example, built with koicc's
+# defaults, on each backend by KOI_BACKEND alone.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  foreach(adapter ${RUN_ADAPTERS})
+    if(NOT adapter MATCHES "^(gpu|cpu)$")
+      continue()
+    endif()
+    koi_adapter_arg(aarg ${adapter})
+    add_test(NAME example.backends.${adapter}
+      COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.${adapter} ${aarg}
+              ${PROJECT_SOURCE_DIR}/examples/basics/triangle.c)
+    set_tests_properties(example.backends.${adapter} PROPERTIES LABELS "example;${adapter}")
+  endforeach()
+endif()
 # The OpenGL ES 2.0 window (Linux), drawn headless to a pbuffer.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME example.gles.window

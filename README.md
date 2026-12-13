@@ -2,14 +2,18 @@
 
 # Koi
 
-CUDA-style GPU programming in plain C11, running on WebGPU and Vulkan.
+CUDA-style GPU programming in plain C11, running on Vulkan, Metal, WebGPU,
+OpenGL ES 2.0 and the CPU.
 
 Write device functions, kernels and shaders in ordinary C, mark them with
 `__device__`, `__compute__`, `__vertex__` or `__fragment__`, and build with
 `koicc`, a drop-in replacement for `cc`. Device code is translated to WGSL at compile time and runs through
 [Dawn](https://dawn.googlesource.com/dawn) on Vulkan, Metal or D3D12, and
-in the browser through WebAssembly. On Linux it is also translated to GLSL
-and runs on Vulkan directly, with real pointers.
+in the browser through WebAssembly. It is also translated to GLSL for
+Vulkan (with real pointers), to the Metal Shading Language on macOS, and to
+GLSL ES 1.00 for OpenGL ES 2.0 and WebGL 1, and compiled as C for the CPU.
+One program runs on whichever backend starts, or the one `KOI_BACKEND`
+names.
 
 ```c
 #include <koi.h>
@@ -49,8 +53,9 @@ checks), M14 (inline WGSL), M15 (SIMD vector math on the host), M16
 (single-header `koi.h`), M17 (raw WebGPU textures and samplers), M18
 (command encoders on the thread), M19 (the rename to Koi), M20 (the
 device pointer type), M21 (macOS), M22 (native WebGPU features), M23
-(Vulkan: compute, then shaders, textures and `koiv_draw`), M24 (Metal) and
-M25 (OpenGL ES 2.0 and WebGL 1).
+(Vulkan: compute, then shaders, textures and `koiv_draw`), M24 (Metal),
+M25 (OpenGL ES 2.0 and WebGL 1) and M26 (the generic API: one program on
+every backend, with generic textures, samplers and draws).
 Linux x86_64 and macOS (Apple Silicon) hosts; native and WebAssembly
 targets.
 What works:
@@ -296,7 +301,12 @@ that starts; `order` NULL means native first: Vulkan, WebGPU, OpenGL ES
 2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 2.0, CPU on macOS; WebGPU,
 WebGL 1, CPU on the web. Backends the program wasn't compiled for are
 skipped, and `KOI_BACKEND=vulkan`, `metal`, `gles20`, `webgpu` or `cpu`
-picks one instead. `koi_context_get_backend` says which it is. `koiw_init`,
+picks one instead. `koi_context_get_backend` says which it is, and
+`koi_context_get_limits` gives the device's limits for choosing sizes at
+run time: the largest 2D texture, the workgroup size, invocations and
+memory, the range of subgroup sizes, and the largest allocation (the CPU
+runtime, which has no fixed limits, reports WebGPU's portable ones).
+`koiw_init`,
 `koiv_init`, `koim_init` and `koigles20_init` make one backend's context
 directly (`koiv_context_create` and `koim_context_create` wrap the
 program's own device).

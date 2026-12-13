@@ -432,6 +432,30 @@ def cmd_example(a):
     print("PASS")
 
 
+def cmd_backends(a):
+    """M26's done check: one program, built with koicc's defaults, runs on
+    each backend by KOI_BACKEND alone (and on the native one without it); on
+    the CPU runtime, which has no textures, it fails with the reason."""
+    work = fresh(a.work)
+    exe = os.path.join(work, "triangle")
+    sh([os.path.join(a.bin, "koicc"), "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
+    for backend, name in [("webgpu", "WebGPU"), ("vulkan", "Vulkan"), ("gles20", "OpenGL ES 2.0"), ("", "Vulkan"),
+                          ("cpu", None)]:
+        env = adapter_env(dict(os.environ), a.adapter)
+        if backend:
+            env["KOI_BACKEND"] = backend
+        else:
+            del env["KOI_BACKEND"]
+        r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print("KOI_BACKEND=%s: %s" % (backend or "(unset)", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""))
+        if name is None:
+            if r.returncode == 0 or "KOI_ERROR_UNSUPPORTED" not in r.stdout:
+                sys.exit("expected KOI_ERROR_UNSUPPORTED on the CPU runtime:\n" + r.stdout)
+        elif r.returncode != 0 or ("triangle: ok (%s)" % name) not in r.stdout:
+            sys.exit("expected 'triangle: ok (%s)':\n%s" % (name, r.stdout))
+    print("PASS")
+
+
 SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
@@ -522,7 +546,7 @@ def cmd_simd(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "simd", "header"])
+    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "simd", "header"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -560,6 +584,8 @@ def main():
         cmd_simd(a)
     elif a.mode == "header":
         cmd_header(a)
+    elif a.mode == "backends":
+        cmd_backends(a)
     else:
         a.example = a.src[0]
         cmd_example(a)
