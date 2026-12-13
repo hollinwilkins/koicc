@@ -266,3 +266,31 @@ void test_gtextures_native(void) {
   if (b == KOI_BACKEND_GLES20)
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_RG8_UNORM, .width = 4), &x));
 }
+
+/* ------------------------------------------------------------- limits */
+/* koi_context_get_limits: at least WebGPU's guaranteed limits (the CPU
+ * runtime reports them exactly), and a texture of the largest size. */
+void test_gtextures_limits(void) {
+  koi_limits l;
+  OK(koi_context_get_limits(NULL, &l));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_context_get_limits(NULL, NULL));
+  koi_backend b = koi_context_get_backend(NULL);
+  printf("limits (%s): 2D %u, workgroup %u x %u x %u, %u invocations, %u bytes, subgroups %u..%u, buffers %llu\n",
+         koi_backend_name(b), l.max_texture_2d, l.max_workgroup_size[0], l.max_workgroup_size[1],
+         l.max_workgroup_size[2], l.max_workgroup_invocations, l.max_workgroup_memory, l.min_subgroup_size,
+         l.max_subgroup_size, (unsigned long long)l.max_buffer_size);
+  TEST_ASSERT_TRUE(l.max_workgroup_size[0] >= 256 && l.max_workgroup_size[1] >= 256 && l.max_workgroup_size[2] >= 64);
+  TEST_ASSERT_TRUE(l.max_workgroup_invocations >= 128); /* WebGL-era GPUs and lavapipe may have less than 256 */
+  TEST_ASSERT_TRUE(l.max_workgroup_memory >= 16384);
+  TEST_ASSERT_TRUE(l.min_subgroup_size <= l.max_subgroup_size);
+  TEST_ASSERT_TRUE(l.max_buffer_size >= (128u << 20));
+  if (b == KOI_BACKEND_CPU || b == KOI_BACKEND_GLES20) TEST_ASSERT_EQUAL_UINT(1, l.max_subgroup_size);
+  if (b == KOI_BACKEND_CPU) {
+    TEST_ASSERT_EQUAL_UINT(0, l.max_texture_2d);
+    return;
+  }
+  TEST_ASSERT_TRUE(l.max_texture_2d >= 2048);
+  koi_texture *t;
+  OK(koi_texture_create(koi_texture_desc(.width = l.max_texture_2d, .height = 1, .usage = KOI_TEXTURE_USAGE_SAMPLED), &t));
+  koi_texture_destroy(t);
+}
