@@ -306,8 +306,7 @@ __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p)
 ```
 
 The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
-and `__koiw_device__`, and the same with `__koiv_` and `__koim_` (Metal
-runs kernels so far; its shaders follow). A function may carry
+and `__koiw_device__`, and the same with `__koiv_` and `__koim_`. A function may carry
 several backends' keywords; it is compiled for those the target has.
 Namespaced code has no CPU version, and calling another backend's device
 function is a compile error. `koiw_launch`, `koiv_launch`, `koiw_malloc`,
@@ -343,6 +342,33 @@ on Metal differs from the device pointer). 64-bit atomics are min and max
 only (Apple8, M2, and later); acquire and release atomics and fences need
 macOS 15. `koim_get_buffer` gives the `id<MTLBuffer>` behind a pointer;
 Metal handles are `void *` in the C API.
+Graphics on Metal follow Vulkan's two layers. The raw layer takes Metal's
+objects as `void *`: `koim_draw` attachments are `id<MTLTexture>`s with
+Metal's load and store actions, clear values, resolve and blend state; texture
+and sampler parameters of `__koim_` shaders and kernels (`koim_texture2d`,
+`koim_sampler`, ...) take an `id<MTLTexture>` and an `id<MTLSamplerState>`;
+and `koim_set_command_buffer` and `koim_set_render_encoder` make Koi record
+into the program's command buffer and render encoder, which the program ends
+and commits. The high-level layer is `koim_texture` (create, write, read,
+clear) and `koim_sampler_create`:
+
+```c
+koim_texture rt;
+koim_texture_create(koim_texture_desc(.format = MTLPixelFormatRGBA8Unorm, .width = 256, .height = 256), &rt);
+koim_draw(vs_main, fs_main, koim_draw_config(.color = {{rt.texture, .blend = koim_blend_alpha}}, .vertex_count = 3),
+          (vertices), (tex.texture, sampler));     /* __koim_fragment__ fs_main(..., koim_texture2d t, koim_sampler s) */
+koim_texture_read(&rt, 0, 0, pixels, 0);
+```
+
+Generic shaders draw on Metal too (`koim_texture_handle`,
+`koim_sampler_handle`), and `koim_msl("...")` is inline MSL for Metal code.
+Each shader is its own Metal library; render pipelines and depth-stencil
+states are cached by their state. `koim_draw_config` also has depth, stencil,
+several targets, blend constants, viewports, scissors and indirect draws.
+Zero means Metal's usual default (load, store, less, triangles, every
+channel), and `KOIM_DONT_CARE`, `KOIM_NEVER` and the like name the values
+that are zero in Metal. Textures are `MTLStorageModePrivate`, written and
+read through staging buffers.
 Kernels are compiled at run time with glslang (linked in); the SPIR-V and
 Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
 device addresses, timeline semaphores, 8/16/64-bit integers and scalar

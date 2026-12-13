@@ -1754,6 +1754,10 @@ public:
       err(L, "koiv_glsl is a statement");
       return "0";
     }
+    if (N == "__koi_msl") {
+      err(L, "koim_msl is Metal-only: use it in __koim_ code or under #ifdef __KOI_BACKEND_METAL__");
+      return "0";
+    }
     if (N.compare(0, 15, "__koiv_coopmat_") == 0) return coopmatCall(C, N.substr(15), L);
     if (N == "__koiv_emit_vertex") {
       if (CurStage != StageGeometry || CurFn != CurEntry || C->getNumArgs() != 2) {

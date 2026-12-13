@@ -135,7 +135,7 @@ const std::map<std::string, HandleInfo> &handleMap() {
     std::vector<std::pair<std::string, HandleInfo>> W;
     for (auto &[N, H] : R)
       if (StringRef(N).starts_with("koi_"))
-        for (unsigned Bk : {BkWebgpu, BkVulkan}) {
+        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal}) {
           HandleInfo B = H;
           B.Api = Bk;
           W.push_back({std::string(backendPrefix(Bk)) + "_" + N.substr(4), B});
@@ -2560,6 +2560,10 @@ public:
     }
     if (FD->getName() == "__koi_glsl") {
       err(L, "koiv_glsl is Vulkan-only: use it in __koiv_ code or under #ifdef __KOI_BACKEND_VULKAN__");
+      return "0i";
+    }
+    if (FD->getName() == "__koi_msl") {
+      err(L, "koim_msl is Metal-only: use it in __koim_ code or under #ifdef __KOI_BACKEND_METAL__");
       return "0i";
     }
     if (FD->getName() == "printf" || FD->getName() == "__assert_fail" || FD->getName() == "__assert_rtn") {

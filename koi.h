@@ -1338,8 +1338,8 @@ typedef WGPUSampler koi_sampler, koi_sampler_nonfiltering, koi_sampler_compariso
  * (WebGPU's, or the Vulkan API's VkImageView and VkSampler); only the
  * device versions read them. */
 #ifndef __KOI_DEVICE__
-typedef union { WGPUTextureView w; struct VkImageView_T *v; } koi__texture_arg __attribute__((transparent_union));
-typedef union { WGPUSampler w; struct VkSampler_T *v; } koi__sampler_arg __attribute__((transparent_union));
+typedef union { WGPUTextureView w; struct VkImageView_T *v; struct koim__texture *m; } koi__texture_arg __attribute__((transparent_union));
+typedef union { WGPUSampler w; struct VkSampler_T *v; struct koim__sampler *m; } koi__sampler_arg __attribute__((transparent_union));
 #endif
 
 typedef WGPUTextureView koi_texture1d, koi_texture2d, koi_texture2d_array, koi_texture3d;
@@ -2618,6 +2618,13 @@ koi_result koi_get_last_error(void);
  *     r = __builtin_popcount(x);
  *   #endif
  */
+/* Inline MSL, for Metal code: koim_msl("text") is a statement in __koim_
+ * code (or in generic code under #ifdef __KOI_BACKEND_METAL__), copied into
+ * the generated MSL 3. $name names parameters and locals (pointers are MSL
+ * device pointers: $p[i]), textures and samplers, built-ins, file-scope
+ * constants and __workgroup__ variables, types and device functions
+ * ($f(x) calls f with Koi's context first). Struct fields are named
+ * m_<field> in MSL. */
 /* Inline GLSL, for Vulkan code: koiv_glsl("text") is a statement in __koiv_
  * code (or in generic code under #ifdef __KOI_BACKEND_VULKAN__), copied into
  * the generated GLSL 4.60. $name works as in koiw_wgsl, for parameters and
@@ -2628,14 +2635,17 @@ koi_result koi_get_last_error(void);
 #ifdef __KOI_DEVICE__
 __attribute__((koi_device, koi_host)) void __koi_wgsl(const char *text);
 __attribute__((koi_device, koi_host)) void __koi_glsl(const char *text);
+__attribute__((koi_device, koi_host)) void __koi_msl(const char *text);
 #  define koiw_wgsl(text) __koi_wgsl(text)
 #  define koiv_glsl(text) __koi_glsl(text)
+#  define koim_msl(text) __koi_msl(text)
 #  define koiw_wgsl_file(path) __attribute__((koiw_wgsl_file(path)))
 #  define koiw_binding(group, binding) __attribute__((koiw_binding(group, binding)))
 #else
 void koi__wgsl_host(const char *file, int line);
 #  define koiw_wgsl(text) koi__wgsl_host(__FILE__, __LINE__)
 #  define koiv_glsl(text) koi__wgsl_host(__FILE__, __LINE__)
+#  define koim_msl(text) koi__wgsl_host(__FILE__, __LINE__)
 #  define koiw_wgsl_file(path)
 #  define koiw_binding(group, binding)
 #endif
@@ -3512,6 +3522,215 @@ void koiv__draw_mesh_start(const koiv_draw_config *config, koi_dim3 groups);
   }))
 #endif
 
+/* -------------------------------------------------------------- Metal API
+ * Raw layer: native objects, passed as opaque pointers so C programs can
+ * hold them.
+ *   Resource parameters are Metal objects: koim_texture2d and the other
+ *   koim_ texture types are id<MTLTexture> and koim_sampler an
+ *   id<MTLSamplerState> (cast from void *, or from id with __bridge-free
+ *   casts in Objective-C without ARC).
+ *   koim_draw targets are id<MTLTexture>s (koim_color_attachment,
+ *   koim_depth_attachment); the pipeline state takes their formats and
+ *   sample counts.
+ *   koim_set_command_buffer and koim_set_render_encoder record into the
+ *   program's own command buffer and render command encoder.
+ * High-level layer: koim_texture and samplers, made and freed by Koi.
+ * Generic parameters (koi_texture2d, koi_sampler) take koim_texture_handle
+ * and koim_sampler_handle, until the generic API's own handles. */
+typedef struct koim__sampler *koim_sampler, *koim_sampler_nonfiltering, *koim_sampler_comparison;
+typedef struct koim__texture *koim_texture1d, *koim_texture2d, *koim_texture2d_array, *koim_texture3d;
+typedef struct koim__texture *koim_texture_cube, *koim_texture_cube_array, *koim_texture2d_ms, *koim_itexture1d;
+typedef struct koim__texture *koim_itexture2d, *koim_itexture2d_array, *koim_itexture3d, *koim_itexture_cube;
+typedef struct koim__texture *koim_itexture_cube_array, *koim_itexture2d_ms, *koim_utexture1d, *koim_utexture2d;
+typedef struct koim__texture *koim_utexture2d_array, *koim_utexture3d, *koim_utexture_cube, *koim_utexture_cube_array;
+typedef struct koim__texture *koim_utexture2d_ms, *koim_depth_texture2d, *koim_depth_texture2d_array, *koim_depth_texture_cube;
+typedef struct koim__texture *koim_depth_texture_cube_array, *koim_depth_texture2d_ms, *koim_storage_texture1d, *koim_storage_texture2d;
+typedef struct koim__texture *koim_storage_texture2d_array, *koim_storage_texture3d, *koim_istorage_texture1d, *koim_istorage_texture2d;
+typedef struct koim__texture *koim_istorage_texture2d_array, *koim_istorage_texture3d, *koim_ustorage_texture1d, *koim_ustorage_texture2d;
+typedef struct koim__texture *koim_ustorage_texture2d_array, *koim_ustorage_texture3d;
+
+#ifdef KOI_METAL
+/* -- high-level: textures and samplers */
+typedef struct koim_texture {
+  void *texture;        /* id<MTLTexture> */
+  unsigned long format; /* MTLPixelFormat */
+  uint32_t width, height, layers, mip_levels, samples;
+} koim_texture;
+/* format (an MTLPixelFormat), width and height are required; layers,
+ * mip_levels and samples default to 1. The texture is 2D (2D array with
+ * layers > 1, multisampled with samples > 1), in private GPU memory, and
+ * usage (MTLTextureUsage) defaults to shader reads, render targets and,
+ * for color formats that aren't multisampled, shader writes. */
+typedef struct koim_texture_desc {
+  unsigned long format;
+  uint32_t width, height, layers, mip_levels, samples;
+  unsigned long usage;
+} koim_texture_desc;
+#define koim_texture_desc(...) (&(const koim_texture_desc){__VA_ARGS__})
+koi_result koim_texture_create(const koim_texture_desc *desc, koim_texture *out);
+void koim_texture_destroy(koim_texture *texture);
+/* Copies a whole mip level of one layer from or to host memory; rows are
+ * bytes_per_row apart (0: tightly packed). Reads block, like koi_memcpy. */
+koi_result koim_texture_write(const koim_texture *texture, uint32_t level, uint32_t layer, const void *src,
+                              size_t bytes_per_row);
+koi_result koim_texture_read(const koim_texture *texture, uint32_t level, uint32_t layer, void *dst,
+                             size_t bytes_per_row);
+/* Clears every level and layer: color formats to color, depth and stencil
+ * formats to depth and stencil. */
+koi_result koim_texture_clear(const koim_texture *texture, const double color[4], double depth, uint32_t stencil);
+/* The handle for a generic texture parameter (koi_texture2d and so on). */
+WGPUTextureView koim_texture_handle(const koim_texture *texture);
+
+/* An id<MTLSamplerState> from descriptor (an MTLSamplerDescriptor *; NULL:
+ * nearest filtering, clamp to edge). */
+koi_result koim_sampler_create(const void *descriptor, koim_sampler *out);
+void koim_sampler_destroy(koim_sampler sampler);
+/* The handle for a generic sampler parameter (koi_sampler and so on). */
+WGPUSampler koim_sampler_handle(koim_sampler sampler);
+
+/* -- raw: draws
+ * Metal enums whose zero value isn't the default are given with these:
+ * KOIM_DONT_CARE for MTLLoadActionDontCare and MTLStoreActionDontCare,
+ * KOIM_NEVER for MTLCompareFunctionNever, KOIM_PRIMITIVE_POINT for
+ * MTLPrimitiveTypePoint. */
+#define KOIM_MAX_COLOR_ATTACHMENTS 8
+#define KOIM_DONT_CARE 0x7fffffffUL
+#define KOIM_NEVER 0x7fffffffUL
+#define KOIM_PRIMITIVE_POINT 0x7fffffffUL
+/* Blending of a color target (MTLRenderPipelineColorAttachmentDescriptor):
+ * operations are MTLBlendOperation (0: add), factors MTLBlendFactor, and
+ * write_mask an MTLColorWriteMask (0: all channels; KOIM_WRITE_NONE: none). */
+#define KOIM_WRITE_NONE 0x7fffffffUL
+typedef struct koim_blend {
+  int enabled;
+  unsigned long rgb_op, alpha_op;
+  unsigned long src_rgb, dst_rgb, src_alpha, dst_alpha;
+  unsigned long write_mask;
+} koim_blend;
+extern const koim_blend koim_blend_alpha_state, koim_blend_additive_state, koim_blend_premultiplied_state;
+#define koim_blend_alpha (&koim_blend_alpha_state)
+#define koim_blend_additive (&koim_blend_additive_state)
+#define koim_blend_premultiplied (&koim_blend_premultiplied_state)
+/* A color target: an id<MTLTexture> at a mip level and slice. Zero actions
+ * mean load and store (MTLLoadAction and MTLStoreAction otherwise; Clear
+ * uses clear_color). resolve_texture, when set, receives the average of a
+ * multisampled target. A NULL blend writes all channels unblended. */
+typedef struct koim_color_attachment {
+  void *texture;
+  uint32_t level, slice;
+  unsigned long load_action, store_action;
+  double clear_color[4];
+  void *resolve_texture;
+  const koim_blend *blend;
+} koim_color_attachment;
+/* The depth, depth-stencil or stencil target, likewise. read_only keeps
+ * depth unchanged; compare is the depth test (MTLCompareFunction, 0: less);
+ * the stencil aspect has its own actions. */
+typedef struct koim_depth_attachment {
+  void *texture;
+  uint32_t level, slice;
+  unsigned long load_action, store_action;
+  double clear_depth;
+  uint32_t clear_stencil;
+  int read_only;
+  unsigned long compare;
+  unsigned long stencil_load_action, stencil_store_action;
+} koim_depth_attachment;
+/* One face's stencil test: compare is an MTLCompareFunction (0: always),
+ * the operations MTLStencilOperation (0: keep); masks of 0 mean 0xff. */
+typedef struct koim_stencil {
+  unsigned long compare, fail, depth_fail, pass;
+  uint32_t read_mask, write_mask;
+} koim_stencil;
+typedef struct koim_viewport {
+  double x, y, width, height, znear, zfar; /* znear = zfar = 0 means 0 to 1 */
+} koim_viewport;
+typedef struct koim_scissor {
+  uint32_t x, y, width, height;
+} koim_scissor;
+/* What a draw into the program's render encoder needs to know about its
+ * targets (koim_set_render_encoder): MTLPixelFormats. */
+typedef struct koim_render_targets {
+  unsigned long color[KOIM_MAX_COLOR_ATTACHMENTS]; /* used up to the first 0 */
+  unsigned long depth, stencil;                    /* or 0 */
+  uint32_t samples;                                /* 0 means 1 */
+} koim_render_targets;
+
+/* What to draw, where, and the pipeline state; zero fields take the
+ * defaults (triangles, counter-clockwise front faces as on WebGPU, no
+ * culling, the whole target as viewport and scissor).
+ *   color[i], depth: the targets (up to the first color target without a
+ *     texture); none: the program's render encoder (koim_set_render_encoder)
+ *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
+ *   indices: a device pointer to index_count indices of index_type
+ *     (MTLIndexType: 0 is 16-bit) makes the draw indexed; base_vertex is
+ *     added to each
+ *   primitive_type: MTLPrimitiveType (0: triangles; KOIM_PRIMITIVE_POINT)
+ *   stencil_test: enables the stencil test with stencil_front and
+ *     stencil_back, on a target with a stencil aspect
+ *   indirect: a device pointer to draw_count (0 means 1) packed
+ *     MTLDrawPrimitivesIndirectArguments records, or
+ *     MTLDrawIndexedPrimitivesIndirectArguments ones with indices */
+typedef struct koim_draw_config {
+  koim_color_attachment color[KOIM_MAX_COLOR_ATTACHMENTS];
+  koim_depth_attachment depth;
+  uint32_t vertex_count, instance_count, first_vertex, first_instance;
+  koi_dptr(const void) indices;
+  unsigned long index_type;
+  uint32_t index_count;
+  int32_t base_vertex;
+  unsigned long primitive_type;
+  unsigned long cull_mode; /* MTLCullMode */
+  int front_clockwise;     /* clockwise front faces */
+  koim_viewport viewport;  /* zero width: the whole target */
+  koim_scissor scissor;    /* zero width: the whole target */
+  int stencil_test;
+  koim_stencil stencil_front, stencil_back;
+  uint32_t stencil_reference;
+  float blend_constant[4];
+  koi_dptr(const void) indirect;
+  uint32_t draw_count;
+} koim_draw_config;
+#define koim_draw_config(...) (&(const koim_draw_config){__VA_ARGS__})
+
+/* Makes the program's own command buffer (an id<MTLCommandBuffer>) current
+ * on this thread (NULL clears it), after submitting Koi's pending work.
+ * Koi encodes launches, draws, texture clears and writes, device-to-device
+ * copies, memsets and uploads into it, each with its own encoder that it
+ * ends before returning, and never commits it. Calls that need finished
+ * work (downloads, texture reads, koi_device_synchronize) return
+ * KOI_ERROR_INVALID_VALUE while it is current. */
+koi_result koim_set_command_buffer(void *command_buffer);
+/* The program's render command encoder (an id<MTLRenderCommandEncoder>,
+ * NULL ends Koi's use of it): koim_draw calls without targets draw into
+ * it. Koi sets only pipeline, depth-stencil, resource, viewport, scissor
+ * and draw state while it is set. */
+koi_result koim_set_render_encoder(void *encoder, const koim_render_targets *targets);
+
+void koim__draw_start(const koim_draw_config *config, int mode);
+#define KOIM__DRAW(mode, vs, fs, config, vargs, fargs)             \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static __typeof__(vs vargs) koi_vout_;                        \
+    koim__draw_start((config), (mode));                           \
+    __koi_stub_##vs vargs;                                        \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+/* Draws with a vertex and a fragment shader (generic or __koim_), as
+ * koiw_draw. koim_draw_prepare makes the pipeline without drawing. */
+#define koim_draw(vs, fs, config, vargs, fargs) KOIM__DRAW(0, vs, fs, config, vargs, fargs)
+#define koim_draw_prepare(vs, fs, config, vargs, fargs) KOIM__DRAW(1, vs, fs, config, vargs, fargs)
+#define koim_draw_depth_only(vs, config, vargs)                    \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    koim__draw_start((config), 2);                                \
+    __koi_stub_##vs vargs;                                        \
+    koi__draw_finish();                                           \
+  }))
+#endif
+
 /* Textures and samplers.
  *
  * Kernels and shaders take WebGPU's own WGPUTextureView and WGPUSampler
@@ -4160,6 +4379,7 @@ static koi_result koiv__arena_reset(koi_context *c, const void *state);
 #ifdef KOI_METAL
 /* The Metal backend (the metal section at the end). */
 static koi_result koim__malloc(koi_context *c, void **dptr, size_t size);
+static koi_result koim__draw(koi_context *c, int mode, const void *cfg);
 static koi_result koim__free(koi_context *c, void *dptr);
 static koi_result koim__memcpy(koi_context *c, void *dst, const void *src, size_t n);
 static koi_result koim__memset(koi_context *c, void *dptr, int value, size_t n);
@@ -8870,8 +9090,9 @@ typedef struct {
 static _Thread_local struct {
   int active, mode, n;
   const koiw_draw_config *cfg;
-  const void *vcfg; /* koiv_draw: its koiv_draw_config */
+  const void *vcfg; /* koiv_draw, koim_draw: its config */
   int vk;           /* koiv_draw */
+  int mt;           /* koim_draw */
   koi__shader_call call[5]; /* vertex, [tessellation control, evaluation,] [geometry,] fragment */
   koi_result err;
 } koi__tls_draw;
@@ -8882,6 +9103,7 @@ void koi__draw_start(const koiw_draw_config *config, int mode) {
   koi__tls_draw.n = 0;
   koi__tls_draw.cfg = config;
   koi__tls_draw.vk = 0;
+  koi__tls_draw.mt = 0;
   koi__tls_draw.err = KOI_SUCCESS;
 }
 #ifdef KOI_VULKAN
@@ -9058,6 +9280,17 @@ koi_result koi__draw_finish(void) {
     }
 #endif
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw needs a Vulkan context");
+  }
+  if (koi__tls_draw.mt) {
+#ifdef KOI_METAL
+    if (c->mt) {
+      pthread_mutex_lock(&c->lock);
+      r = koim__draw(c, mode, koi__tls_draw.vcfg);
+      pthread_mutex_unlock(&c->lock);
+      return r;
+    }
+#endif
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_draw needs a Metal context");
   }
   if (c->host) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is not supported on a CPU context");
   if (c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Vulkan context; use koiv_draw)");
@@ -14907,7 +15140,8 @@ typedef struct koim__buf {
 
 typedef struct koim__pipe {
   const koi__kernel *k;
-  id<MTLComputePipelineState> pso;
+  id<MTLFunction> fn;               /* koi_main */
+  id<MTLComputePipelineState> pso; /* kernels */
   unsigned flags;
   struct koim__pipe *next;
 } koim__pipe;
@@ -14919,11 +15153,15 @@ struct koim__ctx {
   koim__buf *allocs; /* sorted by address */
   size_t nallocs, cap_allocs;
   id<MTLCommandBuffer> cb;            /* being recorded, or nil */
-  id<MTLComputeCommandEncoder> enc;   /* open in cb, or nil */
+  id<MTLComputeCommandEncoder> enc;   /* open in enc_cb (cb or the program's), or nil */
+  id<MTLCommandBuffer> enc_cb;
   id<MTLCommandBuffer> last;          /* the last one committed */
   uint64_t ncmds;
   koim__buf print;
   koim__pipe *pipes;
+  struct koim__rpipe *rpipes;         /* render pipelines */
+  struct koim__ds *dss;               /* depth-stencil states */
+  uint64_t alloc_gen;                 /* changes when an allocation is made or freed */
   int apple_family; /* the highest MTLGPUFamilyAppleN the device supports */
   int msl32;        /* MSL 3.2 (atomic_thread_fence) */
 };
@@ -14971,7 +15209,22 @@ static void koim__end_encoder(struct koim__ctx *m) {
   m->enc = nil;
 }
 
+/* The program's command buffer and render encoder on this thread
+ * (koim_set_command_buffer, koim_set_render_encoder). */
+static _Thread_local struct {
+  struct koim__ctx *m;
+  id<MTLCommandBuffer> cb;
+  struct koim__ctx *rm;
+  id<MTLRenderCommandEncoder> renc;
+  koim_render_targets rt;
+  uint64_t gen; /* m->alloc_gen when renc last declared the allocations */
+} koim__tls_prog;
+static int koim__prog(struct koim__ctx *m) { return koim__tls_prog.cb && koim__tls_prog.m == m; }
+/* The GPU has no work of Koi's that host access must wait for. */
+static int koim__quiet(koi_context *c) { return !c->mt->cb && !c->busy && !koim__prog(c->mt); }
+
 static id<MTLCommandBuffer> koim__cb(struct koim__ctx *m) {
+  if (koim__prog(m)) return koim__tls_prog.cb;
   if (!m->cb) {
     m->cb = [[m->queue commandBufferWithUnretainedReferences] retain];
     m->ncmds = 0;
@@ -14981,9 +15234,11 @@ static id<MTLCommandBuffer> koim__cb(struct koim__ctx *m) {
 
 /* The compute encoder to record a dispatch into. */
 static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) {
-  if (m->enc) return m->enc;
   id<MTLCommandBuffer> cb = koim__cb(m);
+  if (m->enc && m->enc_cb != cb) koim__end_encoder(m);
+  if (m->enc) return m->enc;
   m->enc = [[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial] retain];
+  m->enc_cb = cb;
   if (m->nallocs || m->print.buf) {
     id<MTLResource> *rs = malloc((m->nallocs + 1) * sizeof *rs);
     if (rs) {
@@ -15004,8 +15259,8 @@ static id<MTLBlitCommandEncoder> koim__blit(struct koim__ctx *m) {
 
 static koi_result koim__submit(koi_context *c) {
   struct koim__ctx *m = c->mt;
-  if (!m->cb) return KOI_SUCCESS;
   koim__end_encoder(m);
+  if (!m->cb) return KOI_SUCCESS;
   [m->cb commit];
   if (m->last) [m->last release];
   m->last = m->cb;
@@ -15017,6 +15272,9 @@ static koi_result koim__submit(koi_context *c) {
 /* Submits and waits for all work. */
 static koi_result koim__idle(koi_context *c) {
   struct koim__ctx *m = c->mt;
+  if (koim__prog(m))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "this call waits for finished work, but the program's command buffer "
+                     "is current (koim_set_command_buffer)");
   koi_result r = koim__submit(c);
   if (r != KOI_SUCCESS) return r;
   if (m->last) {
@@ -15080,6 +15338,7 @@ static koi_result koim__malloc(koi_context *c, void **dptr, size_t size) {
   memmove(m->allocs + lo + 1, m->allocs + lo, (m->nallocs - lo) * sizeof *m->allocs);
   m->allocs[lo] = b;
   m->nallocs++;
+  m->alloc_gen++;
   if (m->enc) [m->enc useResource:b.buf usage:MTLResourceUsageRead | MTLResourceUsageWrite];
   pthread_mutex_unlock(&c->lock);
   *dptr = (void *)(uintptr_t)b.addr;
@@ -15097,8 +15356,9 @@ static koi_result koim__free(koi_context *c, void *dptr) {
     /* Work recorded or running may still use it: Metal keeps a buffer alive
      * while a committed command buffer references it, but this one is
      * unretained, so wait if anything is pending. */
-    if (m->cb || c->busy) r = koim__idle(c);
+    if ((m->cb || c->busy) && !koim__prog(m)) r = koim__idle(c);
     if (a->reserved) munmap((void *)(uintptr_t)a->addr, a->reserved);
+    m->alloc_gen++;
     [a->buf release];
     size_t i = (size_t)(a - m->allocs);
     memmove(a, a + 1, (m->nallocs - i - 1) * sizeof *a);
@@ -15112,11 +15372,11 @@ static koi_result koim__free(koi_context *c, void *dptr) {
  * place when the GPU is idle, else staged and copied in order. */
 static koi_result koim__write(koi_context *c, koim__buf *a, size_t off, const void *src, size_t n) {
   struct koim__ctx *m = c->mt;
-  if (!m->cb && !c->busy) {
+  if (koim__quiet(c)) {
     memcpy(a->map + off, src, n);
     return KOI_SUCCESS;
   }
-  if (m->last && !m->cb && [m->last status] >= MTLCommandBufferStatusCompleted) {
+  if (m->last && !m->cb && !koim__prog(m) && [m->last status] >= MTLCommandBufferStatusCompleted) {
     koi_result r = koim__check_cb(c, m->last);
     [m->last release];
     m->last = nil;
@@ -15131,7 +15391,7 @@ static koi_result koim__write(koi_context *c, koim__buf *a, size_t off, const vo
   [b copyFromBuffer:s sourceOffset:0 toBuffer:a->buf destinationOffset:off size:n];
   [b endEncoding];
   /* (the command buffer doesn't retain s: release it once it completes) */
-  [m->cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+  [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
     (void)cb;
     [s release];
   }];
@@ -15182,7 +15442,7 @@ static koi_result koim__memset(koi_context *c, void *dptr, int value, size_t n) 
   if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_memset: %p is not a device pointer", dptr);
   else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   else if ((r = koi__check_range_v(a->size, off, n, "koi_memset")) != KOI_SUCCESS) {
-  } else if (!m->cb && !c->busy) {
+  } else if (koim__quiet(c)) {
     memset(a->map + off, value, n);
   } else if (n) {
     id<MTLBlitCommandEncoder> b = koim__blit(m);
@@ -15250,7 +15510,7 @@ static koi_result koim__arena_reset(koi_context *c, const void *state) {
   koim__buf *s = koim__lookup(m, state, &off);
   koi_result r = KOI_SUCCESS;
   if (!s) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_reset: the allocator's state was freed");
-  else if (!m->cb && !c->busy) {
+  else if (koim__quiet(c)) {
     memcpy(s->map + off, s->map + off + 8, 4);
   } else {
     id<MTLBlitCommandEncoder> b = koim__blit(m);
@@ -15272,6 +15532,7 @@ static koi_result koim__print_buffer(koi_context *c) {
   if (r != KOI_SUCCESS) return r;
   uint32_t h[4] = {0, 0, (uint32_t)(c->print_size / 4) - 4, 0};
   memcpy(m->print.map, h, sizeof h);
+  m->alloc_gen++;
   if (m->enc) [m->enc useResource:m->print.buf usage:MTLResourceUsageRead | MTLResourceUsageWrite];
   return KOI_SUCCESS;
 }
@@ -15478,6 +15739,17 @@ static const char koim__prelude[] =
     "  if (o > e || sz > e - o) return nullptr;\n"
     "  return (device void *)((device uchar *)a.m_arena - st[2] + o);\n"
     "}\n"
+    /* textureGather: the component is a constant in MSL */
+    "#define KOI_GATHER(N, ...) \\\n"
+    "  switch (k) { \\\n"
+    "  case 1: return t.gather(__VA_ARGS__ component::y); \\\n"
+    "  case 2: return t.gather(__VA_ARGS__ component::z); \\\n"
+    "  case 3: return t.gather(__VA_ARGS__ component::w); \\\n"
+    "  default: return t.gather(__VA_ARGS__ component::x); }\n"
+    "template <class T, class S, class C> auto koi_gather(T t, S s, C c, int k) { KOI_GATHER(0, s, c, int2(0),) }\n"
+    "template <class T, class S, class C> auto koi_gather_a(T t, S s, C c, uint l, int k) { KOI_GATHER(0, s, c, l, int2(0),) }\n"
+    "template <class T, class S, class C> auto koi_gather_c(T t, S s, C c, int k) { KOI_GATHER(0, s, c,) }\n"
+    "template <class T, class S, class C> auto koi_gather_ca(T t, S s, C c, uint l, int k) { KOI_GATHER(0, s, c, l,) }\n"
     "inline void koi_tg_zero(threadgroup uchar *p, uint n, uint i, uint step) {\n"
     "  for (uint k = i; k < n; k += step) p[k] = 0;\n"
     "}\n";
@@ -15637,12 +15909,14 @@ static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     [o release];
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"koi_main"] : nil;
     id<MTLComputePipelineState> pso = nil;
+    int shader = k->stage != KOI__STAGE_COMPUTE;
     if (!lib)
-      *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: MSL compile failed (a Koi bug; KOI_DUMP_MSL=dir saves it):\n%s",
-                     k->name, err ? [[err localizedDescription] UTF8String] : "?");
+      *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s: MSL compile failed (a Koi bug; KOI_DUMP_MSL=dir saves it):\n%s",
+                     koi__what(k), k->name, err ? [[err localizedDescription] UTF8String] : "?");
     else if (!fn)
       *r = koi__fail(KOI_ERROR_INTERNAL, "kernel %s: the MSL library has no koi_main", k->name);
-    else if (!(pso = [m->dev newComputePipelineStateWithFunction:fn error:&err]))
+    else if (shader) {
+    } else if (!(pso = [m->dev newComputePipelineStateWithFunction:fn error:&err]))
       *r = koim__nserror(err, "newComputePipelineStateWithFunction");
     else if ((NSUInteger)k->wg[0] * k->wg[1] * k->wg[2] > [pso maxTotalThreadsPerThreadgroup]) {
       *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: its workgroup has %u invocations; on this device it can "
@@ -15651,15 +15925,17 @@ static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_resu
       [pso release];
       pso = nil;
     }
-    [fn release];
     [lib release];
-    if (pso) {
+    if (!pso && !(shader && fn)) [fn release];
+    else {
       p = calloc(1, sizeof *p);
       if (!p) {
         [pso release];
+        [fn release];
         *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
       } else {
         p->k = k;
+        p->fn = fn;
         p->pso = pso;
         p->flags = flags;
         p->next = m->pipes;
@@ -15699,10 +15975,10 @@ static koi_result koim__args(koi_context *c, const koi__kernel *k, void *const *
   return KOI_SUCCESS;
 }
 
+static koi_result koim__bind_handles(const koi__kernel *k, void *const *handles, id enc, int stage);
 static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
                                void *const *handles, koi_dim3 g) {
   struct koim__ctx *m = c->mt;
-  (void)handles;
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   if (k->stage != KOI__STAGE_COMPUTE)
@@ -15736,16 +16012,18 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
       if (!ab) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for arguments");
       else {
         [e setBuffer:ab offset:0 atIndex:0];
-        [m->cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+        [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
           (void)cb;
           [ab release];
         }];
       }
     }
+    if (r == KOI_SUCCESS) r = koim__bind_handles(k, handles, e, 0);
     if (r == KOI_SUCCESS) {
       [e dispatchThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
       m->ncmds++;
-      if (c->submit_commands && m->ncmds >= c->submit_commands) r = koim__submit(c);
+      if (koim__prog(m)) koim__end_encoder(m);
+      else if (c->submit_commands && m->ncmds >= c->submit_commands) r = koim__submit(c);
     }
   }
   if (pc != stack) free(pc);
@@ -15837,6 +16115,817 @@ static koi_result koim__event_query(koi_context *c, koi_event *e) {
   return r;
 }
 
+/* ---- textures and samplers in kernels and shaders */
+
+/* Binds k's texture and sampler arguments to encoder enc: stage 0 compute,
+ * 1 vertex, 2 fragment. Textures and samplers are numbered in parameter
+ * order, each from 0 (as the MSL emitter numbers them). */
+static koi_result koim__bind_handles(const koi__kernel *k, void *const *handles, id enc, int stage) {
+  unsigned nh = 0, nt = 0, ns = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    int smp = q->kind == KOI__PARAM_SAMPLER;
+    if (!smp && q->kind != KOI__PARAM_TEXTURE && q->kind != KOI__PARAM_STORAGE_TEXTURE) continue;
+    void *h = nh < KOI__MAX_HANDLES ? handles[nh] : NULL;
+    ++nh;
+    if (!h)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: %s argument %s is NULL", koi__what(k), k->name,
+                       smp ? "sampler" : "texture", q->name);
+    if (smp) {
+      id<MTLSamplerState> x = (id<MTLSamplerState>)h;
+      if (stage == 0) [(id<MTLComputeCommandEncoder>)enc setSamplerState:x atIndex:ns];
+      else if (stage == 1) [(id<MTLRenderCommandEncoder>)enc setVertexSamplerState:x atIndex:ns];
+      else [(id<MTLRenderCommandEncoder>)enc setFragmentSamplerState:x atIndex:ns];
+      ++ns;
+    } else {
+      id<MTLTexture> x = (id<MTLTexture>)h;
+      if (stage == 0) [(id<MTLComputeCommandEncoder>)enc setTexture:x atIndex:nt];
+      else if (stage == 1) [(id<MTLRenderCommandEncoder>)enc setVertexTexture:x atIndex:nt];
+      else [(id<MTLRenderCommandEncoder>)enc setFragmentTexture:x atIndex:nt];
+      ++nt;
+    }
+  }
+  return KOI_SUCCESS;
+}
+
+static int koim__has_depth(MTLPixelFormat f) {
+  return f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float ||
+         f == MTLPixelFormatDepth32Float_Stencil8 || f == (MTLPixelFormat)255 /* Depth24Unorm_Stencil8 */;
+}
+static int koim__has_stencil(MTLPixelFormat f) {
+  return f == MTLPixelFormatStencil8 || f == MTLPixelFormatDepth32Float_Stencil8 ||
+         f == MTLPixelFormatX32_Stencil8 || f == (MTLPixelFormat)255 || f == (MTLPixelFormat)262 /* X24_Stencil8 */;
+}
+/* Bytes per texel of the formats koim_texture_write and _read copy (the
+ * depth aspect of depth-stencil ones), or 0. */
+static unsigned koim__texel_bytes(MTLPixelFormat f) {
+  switch (f) {
+  case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Snorm: case MTLPixelFormatR8Uint: case MTLPixelFormatR8Sint:
+  case MTLPixelFormatStencil8: case MTLPixelFormatA8Unorm:
+    return 1;
+  case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Snorm: case MTLPixelFormatR16Uint: case MTLPixelFormatR16Sint:
+  case MTLPixelFormatR16Float: case MTLPixelFormatRG8Unorm: case MTLPixelFormatRG8Snorm: case MTLPixelFormatRG8Uint:
+  case MTLPixelFormatRG8Sint: case MTLPixelFormatDepth16Unorm:
+    return 2;
+  case MTLPixelFormatR32Uint: case MTLPixelFormatR32Sint: case MTLPixelFormatR32Float: case MTLPixelFormatRG16Unorm:
+  case MTLPixelFormatRG16Snorm: case MTLPixelFormatRG16Uint: case MTLPixelFormatRG16Sint: case MTLPixelFormatRG16Float:
+  case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatRGBA8Snorm:
+  case MTLPixelFormatRGBA8Uint: case MTLPixelFormatRGBA8Sint: case MTLPixelFormatBGRA8Unorm:
+  case MTLPixelFormatBGRA8Unorm_sRGB: case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatRGB10A2Uint:
+  case MTLPixelFormatRG11B10Float: case MTLPixelFormatRGB9E5Float: case MTLPixelFormatDepth32Float:
+  case MTLPixelFormatDepth32Float_Stencil8:
+    return 4;
+  case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: case MTLPixelFormatRG32Float:
+  case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Snorm: case MTLPixelFormatRGBA16Uint:
+  case MTLPixelFormatRGBA16Sint: case MTLPixelFormatRGBA16Float:
+    return 8;
+  case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: case MTLPixelFormatRGBA32Float:
+    return 16;
+  default:
+    return 0;
+  }
+}
+
+/* The MTLVertexFormat of a WebGPU vertex format name, or Invalid. */
+static MTLVertexFormat koim__vertex_format(const char *n) {
+  static const struct { const char *name; MTLVertexFormat f; } map[] = {
+      {"uint8", MTLVertexFormatUChar},           {"uint8x2", MTLVertexFormatUChar2},
+      {"uint8x4", MTLVertexFormatUChar4},        {"sint8", MTLVertexFormatChar},
+      {"sint8x2", MTLVertexFormatChar2},         {"sint8x4", MTLVertexFormatChar4},
+      {"unorm8", MTLVertexFormatUCharNormalized}, {"unorm8x2", MTLVertexFormatUChar2Normalized},
+      {"unorm8x4", MTLVertexFormatUChar4Normalized}, {"snorm8", MTLVertexFormatCharNormalized},
+      {"snorm8x2", MTLVertexFormatChar2Normalized}, {"snorm8x4", MTLVertexFormatChar4Normalized},
+      {"uint16", MTLVertexFormatUShort},         {"uint16x2", MTLVertexFormatUShort2},
+      {"uint16x4", MTLVertexFormatUShort4},      {"sint16", MTLVertexFormatShort},
+      {"sint16x2", MTLVertexFormatShort2},       {"sint16x4", MTLVertexFormatShort4},
+      {"unorm16", MTLVertexFormatUShortNormalized}, {"unorm16x2", MTLVertexFormatUShort2Normalized},
+      {"unorm16x4", MTLVertexFormatUShort4Normalized}, {"snorm16", MTLVertexFormatShortNormalized},
+      {"snorm16x2", MTLVertexFormatShort2Normalized}, {"snorm16x4", MTLVertexFormatShort4Normalized},
+      {"float16", MTLVertexFormatHalf},          {"float16x2", MTLVertexFormatHalf2},
+      {"float16x4", MTLVertexFormatHalf4},       {"float32", MTLVertexFormatFloat},
+      {"float32x2", MTLVertexFormatFloat2},      {"float32x3", MTLVertexFormatFloat3},
+      {"float32x4", MTLVertexFormatFloat4},      {"uint32", MTLVertexFormatUInt},
+      {"uint32x2", MTLVertexFormatUInt2},        {"uint32x3", MTLVertexFormatUInt3},
+      {"uint32x4", MTLVertexFormatUInt4},        {"sint32", MTLVertexFormatInt},
+      {"sint32x2", MTLVertexFormatInt2},         {"sint32x3", MTLVertexFormatInt3},
+      {"sint32x4", MTLVertexFormatInt4},         {"unorm10_10_10_2", MTLVertexFormatUInt1010102Normalized},
+      {"snorm10_10_10_2", MTLVertexFormatInt1010102Normalized}, {"unorm8x4_bgra", MTLVertexFormatUChar4Normalized_BGRA},
+  };
+  char b[32];
+  size_t i = 0;
+  for (; n[i] && i + 1 < sizeof b; ++i) b[i] = n[i] == '-' ? '_' : n[i];
+  b[i] = 0;
+  for (size_t j = 0; j < sizeof map / sizeof *map; ++j)
+    if (!strcmp(map[j].name, b)) return map[j].f;
+  return MTLVertexFormatInvalid;
+}
+
+/* ---- draws */
+
+const koim_blend koim_blend_alpha_state = {1, MTLBlendOperationAdd, MTLBlendOperationAdd, MTLBlendFactorSourceAlpha,
+                                           MTLBlendFactorOneMinusSourceAlpha, MTLBlendFactorOne,
+                                           MTLBlendFactorOneMinusSourceAlpha, 0};
+const koim_blend koim_blend_additive_state = {1, MTLBlendOperationAdd, MTLBlendOperationAdd, MTLBlendFactorOne,
+                                              MTLBlendFactorOne, MTLBlendFactorOne, MTLBlendFactorOne, 0};
+const koim_blend koim_blend_premultiplied_state = {1, MTLBlendOperationAdd, MTLBlendOperationAdd, MTLBlendFactorOne,
+                                                   MTLBlendFactorOneMinusSourceAlpha, MTLBlendFactorOne,
+                                                   MTLBlendFactorOneMinusSourceAlpha, 0};
+
+/* A render pipeline, for one combination of shaders, target formats and
+ * blending. */
+typedef struct koim__rkey {
+  const koi__kernel *vs, *fs;
+  unsigned long color[KOIM_MAX_COLOR_ATTACHMENTS];
+  unsigned ncolor;
+  unsigned long depth, stencil;
+  uint32_t samples;
+  koim_blend blend[KOIM_MAX_COLOR_ATTACHMENTS];
+} koim__rkey;
+typedef struct koim__rpipe {
+  koim__rkey key;
+  id<MTLRenderPipelineState> pso;
+  unsigned flags;
+  struct koim__rpipe *next;
+} koim__rpipe;
+typedef struct koim__dskey {
+  unsigned long compare;
+  int write, stencil;
+  koim_stencil front, back;
+} koim__dskey;
+typedef struct koim__ds {
+  koim__dskey key;
+  id<MTLDepthStencilState> ds;
+  struct koim__ds *next;
+} koim__ds;
+
+static void koim__free_graphics(struct koim__ctx *m) {
+  for (koim__rpipe *p = m->rpipes, *n; p; p = n) {
+    n = p->next;
+    [p->pso release];
+    free(p);
+  }
+  for (koim__ds *p = m->dss, *n; p; p = n) {
+    n = p->next;
+    [p->ds release];
+    free(p);
+  }
+  m->rpipes = NULL;
+  m->dss = NULL;
+}
+
+static koim__rpipe *koim__render_pipeline(koi_context *c, const koim__rkey *key, koi_result *r) {
+  struct koim__ctx *m = c->mt;
+  for (koim__rpipe *p = m->rpipes; p; p = p->next)
+    if (!memcmp(&p->key, key, sizeof *key)) return p;
+  koim__pipe *vp = koim__pipeline(c, key->vs, r), *fp = NULL;
+  if (!vp) return NULL;
+  if (key->fs && !(fp = koim__pipeline(c, key->fs, r))) return NULL;
+  koim__rpipe *p = NULL;
+  @autoreleasepool {
+    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+    d.vertexFunction = vp->fn;
+    d.fragmentFunction = fp ? fp->fn : nil;
+    /* Vertex attribute records: buffer 1 + their slot. */
+    const koi__kernel *vk = key->vs;
+    MTLVertexDescriptor *vd = nil;
+    for (unsigned i = 0; i < vk->nparams && *r == KOI_SUCCESS; ++i) {
+      const koi__param *q = &vk->params[i];
+      if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
+      if (!vd) vd = [MTLVertexDescriptor vertexDescriptor];
+      if (q->offset + 1 >= 31) {
+        *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "shader %s: too many vertex attribute records (Metal)", vk->name);
+        break;
+      }
+      MTLVertexBufferLayoutDescriptor *l = vd.layouts[q->offset + 1];
+      l.stride = q->size;
+      l.stepFunction = q->kind == KOI__PARAM_INSTANCE ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+      l.stepRate = 1;
+      for (unsigned a = 0; a < q->nattrs; ++a) {
+        MTLVertexFormat f = koim__vertex_format(q->attrs[a].format);
+        if (f == MTLVertexFormatInvalid) {
+          *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: vertex format %s is not supported on Metal", vk->name,
+                         q->attrs[a].format);
+          break;
+        }
+        MTLVertexAttributeDescriptor *x = vd.attributes[q->attrs[a].location];
+        x.format = f;
+        x.offset = q->attrs[a].offset;
+        x.bufferIndex = q->offset + 1;
+      }
+    }
+    if (vd) d.vertexDescriptor = vd;
+    unsigned nt = key->fs ? key->fs->ntargets : 0;
+    for (unsigned i = 0; i < key->ncolor; ++i) {
+      MTLRenderPipelineColorAttachmentDescriptor *ca = d.colorAttachments[i];
+      const koim_blend *b = &key->blend[i];
+      ca.pixelFormat = (MTLPixelFormat)key->color[i];
+      ca.blendingEnabled = b->enabled != 0;
+      ca.rgbBlendOperation = (MTLBlendOperation)b->rgb_op;
+      ca.alphaBlendOperation = (MTLBlendOperation)b->alpha_op;
+      ca.sourceRGBBlendFactor = (MTLBlendFactor)b->src_rgb;
+      ca.destinationRGBBlendFactor = (MTLBlendFactor)b->dst_rgb;
+      ca.sourceAlphaBlendFactor = (MTLBlendFactor)b->src_alpha;
+      ca.destinationAlphaBlendFactor = (MTLBlendFactor)b->dst_alpha;
+      ca.writeMask = i >= nt || b->write_mask == KOIM_WRITE_NONE ? MTLColorWriteMaskNone
+                     : b->write_mask ? (MTLColorWriteMask)b->write_mask : MTLColorWriteMaskAll;
+    }
+    d.depthAttachmentPixelFormat = (MTLPixelFormat)key->depth;
+    d.stencilAttachmentPixelFormat = (MTLPixelFormat)key->stencil;
+    d.rasterSampleCount = key->samples;
+    NSError *err = nil;
+    id<MTLRenderPipelineState> pso = nil;
+    if (*r == KOI_SUCCESS && !(pso = [m->dev newRenderPipelineStateWithDescriptor:d error:&err]))
+      *r = koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: %s and %s don't make a Metal render pipeline for these "
+                     "targets: %s", vk->name, key->fs ? key->fs->name : "(no fragment shader)",
+                     err ? [[err localizedDescription] UTF8String] : "unknown error");
+    [d release];
+    if (pso && !(p = calloc(1, sizeof *p))) {
+      [pso release];
+      *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    } else if (pso) {
+      p->key = *key;
+      p->pso = pso;
+      p->flags = vp->flags | (fp ? fp->flags : 0);
+      p->next = m->rpipes;
+      m->rpipes = p;
+    }
+  }
+  return p;
+}
+
+static MTLCompareFunction koim__compare(unsigned long f, MTLCompareFunction zero) {
+  return f == KOIM_NEVER ? MTLCompareFunctionNever : f ? (MTLCompareFunction)f : zero;
+}
+static MTLStencilDescriptor *koim__stencil_desc(const koim_stencil *s) {
+  MTLStencilDescriptor *d = [[[MTLStencilDescriptor alloc] init] autorelease];
+  d.stencilCompareFunction = koim__compare(s->compare, MTLCompareFunctionAlways);
+  d.stencilFailureOperation = (MTLStencilOperation)s->fail;
+  d.depthFailureOperation = (MTLStencilOperation)s->depth_fail;
+  d.depthStencilPassOperation = (MTLStencilOperation)s->pass;
+  d.readMask = s->read_mask ? s->read_mask : 0xff;
+  d.writeMask = s->write_mask ? s->write_mask : 0xff;
+  return d;
+}
+static id<MTLDepthStencilState> koim__depth_stencil(struct koim__ctx *m, const koim__dskey *key, koi_result *r) {
+  for (koim__ds *p = m->dss; p; p = p->next)
+    if (!memcmp(&p->key, key, sizeof *key)) return p->ds;
+  id<MTLDepthStencilState> ds = nil;
+  @autoreleasepool {
+    MTLDepthStencilDescriptor *d = [[MTLDepthStencilDescriptor alloc] init];
+    d.depthCompareFunction = (MTLCompareFunction)key->compare;
+    d.depthWriteEnabled = key->write != 0;
+    if (key->stencil) {
+      d.frontFaceStencil = koim__stencil_desc(&key->front);
+      d.backFaceStencil = koim__stencil_desc(&key->back);
+    }
+    ds = [m->dev newDepthStencilStateWithDescriptor:d];
+    [d release];
+  }
+  koim__ds *p = ds ? calloc(1, sizeof *p) : NULL;
+  if (!p) {
+    [ds release];
+    *r = koi__fail(ds ? KOI_ERROR_OUT_OF_MEMORY : KOI_ERROR_INTERNAL, "koim_draw: no depth-stencil state");
+    return nil;
+  }
+  p->key = *key;
+  p->ds = ds;
+  p->next = m->dss;
+  m->dss = p;
+  return ds;
+}
+
+/* Declares every allocation (and the print buffer) to a render encoder. */
+static void koim__use_all(struct koim__ctx *m, id<MTLRenderCommandEncoder> e) {
+  if (!m->nallocs && !m->print.buf) return;
+  id<MTLResource> *rs = malloc((m->nallocs + 1) * sizeof *rs);
+  if (!rs) return;
+  size_t n = 0;
+  for (size_t i = 0; i < m->nallocs; ++i) rs[n++] = m->allocs[i].buf;
+  if (m->print.buf) rs[n++] = m->print.buf;
+  [e useResources:rs count:n usage:MTLResourceUsageRead | MTLResourceUsageWrite
+           stages:MTLRenderStageVertex | MTLRenderStageFragment];
+  free(rs);
+}
+
+/* Sets one stage's argument struct at buffer 0. */
+static koi_result koim__stage_args(koi_context *c, koi__shader_call *s, unsigned flags, id<MTLRenderCommandEncoder> e,
+                                   int frag) {
+  struct koim__ctx *m = c->mt;
+  const koi__kernel *k = s->k;
+  unsigned n = k->msl->push_size;
+  unsigned char stack[512], *pc = n > sizeof stack ? calloc(1, n) : stack;
+  if (!pc) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (pc == stack) memset(stack, 0, sizeof stack);
+  koi_result r = koim__args(c, k, s->ptrs, s->args, pc);
+  if (r == KOI_SUCCESS && (flags & KOI__PRINT)) memcpy(pc + k->msl->print_offset, &m->print.addr, 8);
+  if (r == KOI_SUCCESS) {
+    if (n <= 4096) {
+      if (frag) [e setFragmentBytes:pc length:n atIndex:0];
+      else [e setVertexBytes:pc length:n atIndex:0];
+    } else {
+      id<MTLBuffer> ab = [m->dev newBufferWithBytes:pc length:n options:MTLResourceStorageModeShared];
+      if (!ab) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for arguments");
+      else {
+        if (frag) [e setFragmentBuffer:ab offset:0 atIndex:0];
+        else [e setVertexBuffer:ab offset:0 atIndex:0];
+        [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+          (void)cb;
+          [ab release];
+        }];
+      }
+    }
+  }
+  if (r == KOI_SUCCESS) r = koim__bind_handles(k, s->handles, e, frag ? 2 : 1);
+  if (pc != stack) free(pc);
+  return r;
+}
+
+static MTLLoadAction koim__load(unsigned long a) {
+  return a == 0 ? MTLLoadActionLoad : a == KOIM_DONT_CARE ? MTLLoadActionDontCare : (MTLLoadAction)a;
+}
+static MTLStoreAction koim__store(unsigned long a, int resolve) {
+  MTLStoreAction s = a == 0 ? MTLStoreActionStore : a == KOIM_DONT_CARE ? MTLStoreActionDontCare : (MTLStoreAction)a;
+  if (resolve && s == MTLStoreActionStore) s = MTLStoreActionStoreAndMultisampleResolve;
+  if (resolve && s == MTLStoreActionDontCare) s = MTLStoreActionMultisampleResolve;
+  return s;
+}
+
+void koim__draw_start(const koim_draw_config *config, int mode) {
+  koi__draw_start(NULL, mode);
+  koi__tls_draw.mt = 1;
+  koi__tls_draw.vcfg = config;
+}
+
+/* A draw: the shaders' calls are in koi__tls_draw (caller holds the lock). */
+static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
+  struct koim__ctx *m = c->mt;
+  koim_draw_config zero;
+  memset(&zero, 0, sizeof zero);
+  const koim_draw_config *cfg = cfg_ ? cfg_ : &zero;
+  int n = koi__tls_draw.n;
+  koi__shader_call *vs = n > 0 ? &koi__tls_draw.call[0] : NULL, *fs = n > 1 ? &koi__tls_draw.call[1] : NULL;
+  if (!vs || vs->k->stage != KOI__STAGE_VERTEX || (fs && fs->k->stage != KOI__STAGE_FRAGMENT) || (!fs && mode != 2) ||
+      n > 2)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: expected a vertex shader and a fragment shader");
+  if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
+  koi_result r = koim__check(c, vs->k, NULL, NULL);
+  if (r == KOI_SUCCESS && fs) r = koim__check(c, fs->k, NULL, NULL);
+  if (r != KOI_SUCCESS) return r;
+  koim__rkey key;
+  memset(&key, 0, sizeof key);
+  key.vs = vs->k;
+  key.fs = fs ? fs->k : NULL;
+  key.samples = 1;
+  int own = cfg->color[0].texture || cfg->depth.texture; /* else the program's render encoder */
+  id<MTLTexture> dt = (id<MTLTexture>)cfg->depth.texture;
+  if (own) {
+    for (unsigned i = 0; i < KOIM_MAX_COLOR_ATTACHMENTS && cfg->color[i].texture; ++i) {
+      id<MTLTexture> t = (id<MTLTexture>)cfg->color[i].texture;
+      key.color[i] = [t pixelFormat];
+      key.samples = (uint32_t)[t sampleCount];
+      key.ncolor = i + 1;
+      if (cfg->color[i].blend) key.blend[i] = *cfg->color[i].blend;
+    }
+    if (dt) {
+      MTLPixelFormat f = [dt pixelFormat];
+      if (!koim__has_depth(f) && !koim__has_stencil(f))
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: the depth target needs a depth or stencil format");
+      if (koim__has_depth(f)) key.depth = f;
+      if (koim__has_stencil(f)) key.stencil = f;
+      if (!key.ncolor) key.samples = (uint32_t)[dt sampleCount];
+    }
+  } else {
+    if (!koim__tls_prog.renc || koim__tls_prog.rm != m)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: the config names no targets (.color, .depth) and the "
+                       "program's render encoder isn't set (koim_set_render_encoder)");
+    const koim_render_targets *rt = &koim__tls_prog.rt;
+    for (unsigned i = 0; i < KOIM_MAX_COLOR_ATTACHMENTS && rt->color[i]; ++i) key.color[key.ncolor++] = rt->color[i];
+    key.depth = koim__has_depth((MTLPixelFormat)rt->depth) ? rt->depth : 0;
+    key.stencil = rt->stencil ? rt->stencil : koim__has_stencil((MTLPixelFormat)rt->depth) ? rt->depth : 0;
+    key.samples = rt->samples ? rt->samples : 1;
+  }
+  if (fs && fs->k->ntargets > key.ncolor)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: shader %s writes %u color targets but there are %u",
+                     fs->k->name, fs->k->ntargets, key.ncolor);
+  if (cfg->stencil_test && !key.stencil)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: stencil_test needs a target with a stencil aspect");
+  koim__rpipe *p = koim__render_pipeline(c, &key, &r);
+  if (!p) return r;
+  id<MTLDepthStencilState> ds = nil;
+  if (key.depth || key.stencil) {
+    koim__dskey dk;
+    memset(&dk, 0, sizeof dk);
+    dk.compare = key.depth ? koim__compare(cfg->depth.compare, MTLCompareFunctionLess) : MTLCompareFunctionAlways;
+    dk.write = key.depth && !cfg->depth.read_only;
+    if (cfg->stencil_test) {
+      dk.stencil = 1;
+      dk.front = cfg->stencil_front;
+      dk.back = cfg->stencil_back;
+    }
+    if (!(ds = koim__depth_stencil(m, &dk, &r))) return r;
+  }
+  if (mode == 1) return KOI_SUCCESS;
+  /* Vertex buffers, indices and indirect records. */
+  id<MTLBuffer> vbuf[31] = {nil};
+  NSUInteger voff[31] = {0};
+  unsigned np = 0;
+  for (unsigned i = 0; i < vs->k->nparams; ++i) {
+    const koi__param *q = &vs->k->params[i];
+    if (q->kind == KOI__PARAM_BUFFER) ++np;
+    if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
+    void *ptr = vs->ptrs[np++];
+    size_t off;
+    koim__buf *a = ptr ? koim__lookup(m, ptr, &off) : NULL;
+    if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "shader %s: vertex attribute argument %s is not a device pointer",
+                             vs->k->name, q->name);
+    if (q->offset + 1 < 31) vbuf[q->offset + 1] = a->buf, voff[q->offset + 1] = off;
+  }
+  koim__buf *ib = NULL, *indb = NULL;
+  size_t ioff = 0, indoff = 0;
+  MTLIndexType it = (MTLIndexType)cfg->index_type;
+  if (cfg->indices) {
+    if (!(ib = koim__lookup(m, cfg->indices, &ioff)))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indices is not a device pointer");
+    if (ioff % (it == MTLIndexTypeUInt16 ? 2 : 4))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indices is not aligned to its index type");
+  }
+  uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
+  if (cfg->indirect) {
+    if (!(indb = koim__lookup(m, cfg->indirect, &indoff)))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indirect is not a device pointer");
+    if (indoff % 4) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indirect is not 4-byte aligned");
+    size_t rec = ib ? 20 : 16;
+    if (indoff + nd * rec > indb->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: indirect holds fewer than %u records", nd);
+  }
+  if ((p->flags & KOI__PRINT) && (r = koim__print_buffer(c)) != KOI_SUCCESS) return r;
+  if (p->flags & KOI__PRINT) c->print_dirty = 1;
+  id<MTLRenderCommandEncoder> e;
+  if (own) {
+    koim__end_encoder(m);
+    @autoreleasepool {
+      MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      for (unsigned i = 0; i < key.ncolor; ++i) {
+        const koim_color_attachment *a = &cfg->color[i];
+        MTLRenderPassColorAttachmentDescriptor *x = rp.colorAttachments[i];
+        x.texture = (id<MTLTexture>)a->texture;
+        x.level = a->level;
+        x.slice = a->slice;
+        x.loadAction = koim__load(a->load_action);
+        x.storeAction = koim__store(a->store_action, a->resolve_texture != NULL);
+        x.clearColor = MTLClearColorMake(a->clear_color[0], a->clear_color[1], a->clear_color[2], a->clear_color[3]);
+        if (a->resolve_texture) x.resolveTexture = (id<MTLTexture>)a->resolve_texture;
+      }
+      if (key.depth) {
+        MTLRenderPassDepthAttachmentDescriptor *x = rp.depthAttachment;
+        x.texture = dt;
+        x.level = cfg->depth.level;
+        x.slice = cfg->depth.slice;
+        x.loadAction = koim__load(cfg->depth.load_action);
+        x.storeAction = koim__store(cfg->depth.store_action, 0);
+        x.clearDepth = cfg->depth.clear_depth;
+      }
+      if (key.stencil) {
+        MTLRenderPassStencilAttachmentDescriptor *x = rp.stencilAttachment;
+        x.texture = dt;
+        x.level = cfg->depth.level;
+        x.slice = cfg->depth.slice;
+        x.loadAction = koim__load(cfg->depth.stencil_load_action);
+        x.storeAction = koim__store(cfg->depth.stencil_store_action, 0);
+        x.clearStencil = cfg->depth.clear_stencil;
+      }
+      e = [[koim__cb(m) renderCommandEncoderWithDescriptor:rp] retain];
+    }
+    if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: Metal could not begin a render pass on these targets");
+    koim__use_all(m, e);
+  } else {
+    e = koim__tls_prog.renc;
+    if (koim__tls_prog.gen != m->alloc_gen) {
+      koim__use_all(m, e);
+      koim__tls_prog.gen = m->alloc_gen;
+    }
+  }
+  [e setRenderPipelineState:p->pso];
+  if (ds) [e setDepthStencilState:ds];
+  const koim_viewport *v = &cfg->viewport;
+  if (v->width > 0) {
+    MTLViewport mv = {v->x, v->y, v->width, v->height, v->znear, v->znear == 0 && v->zfar == 0 ? 1.0 : v->zfar};
+    [e setViewport:mv];
+  }
+  if (cfg->scissor.width > 0) {
+    MTLScissorRect sr = {cfg->scissor.x, cfg->scissor.y, cfg->scissor.width, cfg->scissor.height};
+    [e setScissorRect:sr];
+  }
+  [e setCullMode:(MTLCullMode)cfg->cull_mode];
+  [e setFrontFacingWinding:cfg->front_clockwise ? MTLWindingClockwise : MTLWindingCounterClockwise];
+  if (key.stencil) [e setStencilReferenceValue:cfg->stencil_reference];
+  [e setBlendColorRed:cfg->blend_constant[0] green:cfg->blend_constant[1] blue:cfg->blend_constant[2]
+                alpha:cfg->blend_constant[3]];
+  r = koim__stage_args(c, vs, p->flags, e, 0);
+  if (r == KOI_SUCCESS && fs) r = koim__stage_args(c, fs, p->flags, e, 1);
+  for (unsigned i = 1; r == KOI_SUCCESS && i < 31; ++i)
+    if (vbuf[i]) [e setVertexBuffer:vbuf[i] offset:voff[i] atIndex:i];
+  if (r == KOI_SUCCESS) {
+    MTLPrimitiveType pt = cfg->primitive_type == KOIM_PRIMITIVE_POINT ? MTLPrimitiveTypePoint
+                          : cfg->primitive_type ? (MTLPrimitiveType)cfg->primitive_type : MTLPrimitiveTypeTriangle;
+    uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
+    if (indb && ib)
+      for (uint32_t d = 0; d < nd; ++d)
+        [e drawIndexedPrimitives:pt indexType:it indexBuffer:ib->buf indexBufferOffset:ioff
+                  indirectBuffer:indb->buf indirectBufferOffset:indoff + d * 20];
+    else if (indb)
+      for (uint32_t d = 0; d < nd; ++d)
+        [e drawPrimitives:pt indirectBuffer:indb->buf indirectBufferOffset:indoff + d * 16];
+    else if (ib)
+      [e drawIndexedPrimitives:pt indexCount:cfg->index_count indexType:it indexBuffer:ib->buf indexBufferOffset:ioff
+                 instanceCount:inst baseVertex:cfg->base_vertex baseInstance:cfg->first_instance];
+    else
+      [e drawPrimitives:pt vertexStart:cfg->first_vertex vertexCount:cfg->vertex_count instanceCount:inst
+           baseInstance:cfg->first_instance];
+  }
+  if (own) {
+    [e endEncoding];
+    [e release];
+    m->ncmds++;
+    if (r == KOI_SUCCESS && !koim__prog(m) && c->submit_commands && m->ncmds >= c->submit_commands)
+      r = koim__submit(c);
+  }
+  return r;
+}
+
+/* ---- the program's command buffer and render encoder */
+
+koi_result koim_set_command_buffer(void *command_buffer) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_set_command_buffer needs a Metal context");
+  struct koim__ctx *m = c->mt;
+  pthread_mutex_lock(&c->lock);
+  koim__end_encoder(m);
+  if (command_buffer && !koim__prog(m)) r = koim__submit(c); /* Koi's work first */
+  if (koim__tls_prog.cb) [koim__tls_prog.cb release];
+  koim__tls_prog.cb = nil;
+  koim__tls_prog.m = NULL;
+  if (command_buffer && r == KOI_SUCCESS) {
+    koim__tls_prog.cb = [(id<MTLCommandBuffer>)command_buffer retain];
+    koim__tls_prog.m = m;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koim_set_render_encoder(void *encoder, const koim_render_targets *targets) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_set_render_encoder needs a Metal context");
+  if (encoder && !targets)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_set_render_encoder: targets describes the encoder's targets");
+  if (koim__tls_prog.renc) [koim__tls_prog.renc release];
+  memset(&koim__tls_prog.rt, 0, sizeof koim__tls_prog.rt);
+  koim__tls_prog.renc = nil;
+  koim__tls_prog.rm = NULL;
+  if (encoder) {
+    koim__tls_prog.renc = [(id<MTLRenderCommandEncoder>)encoder retain];
+    koim__tls_prog.rm = c->mt;
+    koim__tls_prog.rt = *targets;
+    koim__tls_prog.gen = ~(uint64_t)0;
+  }
+  return KOI_SUCCESS;
+}
+
+/* ---- koim_texture and samplers */
+
+static koi_context *koim__ctx_for(const char *what, koi_result *r) {
+  koi_context *c = koi__current(r);
+  if (c && !c->mt) {
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s needs a Metal context", what);
+    return NULL;
+  }
+  return c;
+}
+
+koi_result koim_texture_create(const koim_texture_desc *d, koim_texture *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_create: desc and out are needed");
+  memset(out, 0, sizeof *out);
+  koi_context *c = koim__ctx_for("koim_texture_create", &r);
+  if (!c) return r;
+  if (!d->format || !d->width || !d->height)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_create: format, width and height are needed");
+  uint32_t layers = d->layers ? d->layers : 1, mips = d->mip_levels ? d->mip_levels : 1, samples = d->samples ? d->samples : 1;
+  MTLPixelFormat f = (MTLPixelFormat)d->format;
+  int ds = koim__has_depth(f) || koim__has_stencil(f);
+  id<MTLTexture> t = nil;
+  @autoreleasepool {
+    MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
+    td.textureType = samples > 1 ? (layers > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample)
+                     : layers > 1 ? MTLTextureType2DArray : MTLTextureType2D;
+    td.pixelFormat = f;
+    td.width = d->width;
+    td.height = d->height;
+    td.arrayLength = layers;
+    td.mipmapLevelCount = mips;
+    td.sampleCount = samples;
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = d->usage ? (MTLTextureUsage)d->usage
+                        : MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
+                              (!ds && samples == 1 ? MTLTextureUsageShaderWrite : 0);
+    t = [c->mt->dev newTextureWithDescriptor:td];
+    [td release];
+  }
+  if (!t)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_texture_create: Metal can't make a %ux%u texture of format %lu "
+                     "(%u layers, %u levels, %u samples)", d->width, d->height, d->format, layers, mips, samples);
+  out->texture = t;
+  out->format = d->format;
+  out->width = d->width;
+  out->height = d->height;
+  out->layers = layers;
+  out->mip_levels = mips;
+  out->samples = samples;
+  return KOI_SUCCESS;
+}
+
+/* Waits for Koi's work that may use an object about to be released (the
+ * command buffers don't retain what they use). */
+static void koim__before_release(void) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c || !c->mt) return;
+  pthread_mutex_lock(&c->lock);
+  if ((c->mt->cb || c->busy) && !koim__prog(c->mt)) koim__idle(c);
+  pthread_mutex_unlock(&c->lock);
+}
+
+void koim_texture_destroy(koim_texture *texture) {
+  if (!texture || !texture->texture) return;
+  koim__before_release();
+  [(id<MTLTexture>)texture->texture release];
+  memset(texture, 0, sizeof *texture);
+}
+
+static koi_result koim__texture_check(const koim_texture *t, uint32_t level, uint32_t layer, const char *what,
+                                      unsigned *bpp) {
+  if (!t || !t->texture) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: no texture", what);
+  if (level >= t->mip_levels || layer >= t->layers)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u, layer %u is outside the texture", what, level, layer);
+  if (t->samples > 1) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: multisampled textures can't be copied", what);
+  *bpp = koim__texel_bytes((MTLPixelFormat)t->format);
+  if (!*bpp) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: format %lu can't be copied by Koi", what, t->format);
+  return KOI_SUCCESS;
+}
+
+koi_result koim_texture_write(const koim_texture *t, uint32_t level, uint32_t layer, const void *src,
+                              size_t bytes_per_row) {
+  koi_result r = KOI_SUCCESS;
+  unsigned bpp;
+  koi_context *c = koim__ctx_for("koim_texture_write", &r);
+  if (!c) return r;
+  if ((r = koim__texture_check(t, level, layer, "koim_texture_write", &bpp)) != KOI_SUCCESS) return r;
+  struct koim__ctx *m = c->mt;
+  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
+  size_t row = (size_t)w * bpp, pitch = bytes_per_row ? bytes_per_row : row;
+  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_write: bytes_per_row is less than a row");
+  pthread_mutex_lock(&c->lock);
+  id<MTLBuffer> s = [m->dev newBufferWithLength:row * h options:MTLResourceStorageModeShared];
+  if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture upload");
+  else {
+    for (uint32_t y = 0; y < h; ++y) memcpy((unsigned char *)[s contents] + y * row, (const unsigned char *)src + y * pitch, row);
+    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    MTLPixelFormat f = (MTLPixelFormat)t->format;
+    [b copyFromBuffer:s sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * h sourceSize:MTLSizeMake(w, h, 1)
+            toTexture:(id<MTLTexture>)t->texture destinationSlice:layer destinationLevel:level
+        destinationOrigin:MTLOriginMake(0, 0, 0)
+                  options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
+                                                                    : MTLBlitOptionNone];
+    [b endEncoding];
+    [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+      (void)cb;
+      [s release];
+    }];
+    m->ncmds++;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koim_texture_read(const koim_texture *t, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row) {
+  koi_result r = KOI_SUCCESS;
+  unsigned bpp;
+  koi_context *c = koim__ctx_for("koim_texture_read", &r);
+  if (!c) return r;
+  if ((r = koim__texture_check(t, level, layer, "koim_texture_read", &bpp)) != KOI_SUCCESS) return r;
+  struct koim__ctx *m = c->mt;
+  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
+  size_t row = (size_t)w * bpp, pitch = bytes_per_row ? bytes_per_row : row;
+  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_read: bytes_per_row is less than a row");
+  pthread_mutex_lock(&c->lock);
+  if (koim__prog(m)) {
+    pthread_mutex_unlock(&c->lock);
+    return koim__idle(c); /* (the error) */
+  }
+  id<MTLBuffer> s = [m->dev newBufferWithLength:row * h options:MTLResourceStorageModeShared];
+  if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture read");
+  else {
+    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    MTLPixelFormat f = (MTLPixelFormat)t->format;
+    [b copyFromTexture:(id<MTLTexture>)t->texture sourceSlice:layer sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, 0)
+            sourceSize:MTLSizeMake(w, h, 1) toBuffer:s destinationOffset:0 destinationBytesPerRow:row
+        destinationBytesPerImage:row * h
+                  options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
+                                                                    : MTLBlitOptionNone];
+    [b endEncoding];
+    m->ncmds++;
+    if ((r = koim__idle(c)) == KOI_SUCCESS)
+      for (uint32_t y = 0; y < h; ++y) memcpy((unsigned char *)dst + y * pitch, (unsigned char *)[s contents] + y * row, row);
+    [s release];
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koim_texture_clear(const koim_texture *t, const double color[4], double depth, uint32_t stencil) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koim__ctx_for("koim_texture_clear", &r);
+  if (!c) return r;
+  if (!t || !t->texture) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_clear: no texture");
+  struct koim__ctx *m = c->mt;
+  MTLPixelFormat f = (MTLPixelFormat)t->format;
+  int hd = koim__has_depth(f), hs = koim__has_stencil(f);
+  pthread_mutex_lock(&c->lock);
+  koim__end_encoder(m);
+  for (uint32_t l = 0; l < t->mip_levels; ++l)
+    for (uint32_t s = 0; s < t->layers; ++s) {
+      @autoreleasepool {
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        if (hd || hs) {
+          if (hd) {
+            rp.depthAttachment.texture = (id<MTLTexture>)t->texture;
+            rp.depthAttachment.level = l;
+            rp.depthAttachment.slice = s;
+            rp.depthAttachment.loadAction = MTLLoadActionClear;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            rp.depthAttachment.clearDepth = depth;
+          }
+          if (hs) {
+            rp.stencilAttachment.texture = (id<MTLTexture>)t->texture;
+            rp.stencilAttachment.level = l;
+            rp.stencilAttachment.slice = s;
+            rp.stencilAttachment.loadAction = MTLLoadActionClear;
+            rp.stencilAttachment.storeAction = MTLStoreActionStore;
+            rp.stencilAttachment.clearStencil = stencil;
+          }
+        } else {
+          MTLRenderPassColorAttachmentDescriptor *x = rp.colorAttachments[0];
+          x.texture = (id<MTLTexture>)t->texture;
+          x.level = l;
+          x.slice = s;
+          x.loadAction = MTLLoadActionClear;
+          x.storeAction = MTLStoreActionStore;
+          x.clearColor = color ? MTLClearColorMake(color[0], color[1], color[2], color[3]) : MTLClearColorMake(0, 0, 0, 0);
+        }
+        id<MTLRenderCommandEncoder> e = [koim__cb(m) renderCommandEncoderWithDescriptor:rp];
+        if (!e) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_clear: the texture can't be a render target");
+        else [e endEncoding];
+      }
+    }
+  m->ncmds++;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+WGPUTextureView koim_texture_handle(const koim_texture *texture) {
+  return texture ? (WGPUTextureView)texture->texture : NULL;
+}
+
+koi_result koim_sampler_create(const void *descriptor, koim_sampler *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_sampler_create: out is NULL");
+  *out = NULL;
+  koi_context *c = koim__ctx_for("koim_sampler_create", &r);
+  if (!c) return r;
+  id<MTLSamplerState> s = nil;
+  @autoreleasepool {
+    MTLSamplerDescriptor *d = (MTLSamplerDescriptor *)descriptor;
+    if (!d) d = [[[MTLSamplerDescriptor alloc] init] autorelease];
+    s = [c->mt->dev newSamplerStateWithDescriptor:d];
+  }
+  if (!s) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_sampler_create: Metal made no sampler from the descriptor");
+  *out = (koim_sampler)s;
+  return KOI_SUCCESS;
+}
+
+void koim_sampler_destroy(koim_sampler sampler) {
+  if (!sampler) return;
+  koim__before_release();
+  [(id<MTLSamplerState>)sampler release];
+}
+
+WGPUSampler koim_sampler_handle(koim_sampler sampler) { return (WGPUSampler)sampler; }
+
 /* ---- contexts */
 
 static void koim__destroy(koi_context *c) {
@@ -15846,8 +16935,10 @@ static void koim__destroy(koi_context *c) {
   for (koim__pipe *p = m->pipes, *n; p; p = n) {
     n = p->next;
     [p->pso release];
+    [p->fn release];
     free(p);
   }
+  koim__free_graphics(m);
   for (size_t i = 0; i < m->nallocs; ++i) {
     if (m->allocs[i].reserved) munmap((void *)(uintptr_t)m->allocs[i].addr, m->allocs[i].reserved);
     [m->allocs[i].buf release];
