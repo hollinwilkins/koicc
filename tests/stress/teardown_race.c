@@ -44,7 +44,7 @@ static void *cycler(void *arg) {
   (void)arg;
   while (!stop) {
     koi_context *c;
-    if (koi_init_default(&c) != KOI_SUCCESS) { fprintf(stderr, "init: %s\n", koi_get_error_string()); exit(2); }
+    if (koi_init(NULL, &c) != KOI_SUCCESS) { fprintf(stderr, "init: %s\n", koi_get_error_string()); exit(2); }
     koi_dptr(unsigned) d;
     koi_malloc(&d, 256);
     koi_launch(bump, koi_dim3_make(1, 1, 1), d);
@@ -57,7 +57,7 @@ static void *cycler(void *arg) {
 }
 int main(int argc, char **argv) {
   int secs = argc > 1 ? atoi(argv[1]) : 30;
-  if (koi_init_default(&shared) != KOI_SUCCESS) return 2;
+  if (koi_init(NULL, &shared) != KOI_SUCCESS) return 2;
   pthread_t a, b[3];
   pthread_create(&a, NULL, cycler, NULL);
   for (int i = 0; i < 3; ++i) pthread_create(&b[i], NULL, churn, NULL);

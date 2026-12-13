@@ -16,7 +16,7 @@ static void frame(void) {
 }
 
 int main(void) {
-  if (koi_init_default(NULL) || koi_malloc(&d, sizeof *d)) return 2;
+  if (koi_init(NULL, NULL) || koi_malloc(&d, sizeof *d)) return 2;
   emscripten_set_main_loop(frame, 0, 1);
   return 0;
 }

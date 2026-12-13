@@ -17,7 +17,7 @@ int main(void) {
   static float in[N], out[N], ref[N];
   for (int i = 0; i < N; ++i) in[i] = (float)((i * 37) % 101);
 
-  CHECK(koi_init_default(NULL));
+  CHECK(koi_init(NULL, NULL));
   koi_dptr(float) d_in, d_out;
   CHECK(koi_malloc(&d_in, sizeof in));
   CHECK(koi_malloc(&d_out, sizeof out));

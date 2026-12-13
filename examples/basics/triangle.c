@@ -45,7 +45,7 @@ __fragment__ koi_f32_4 fs(Varyings in, koi_texture2d tex, koi_sampler s) {
 }
 
 int main(int argc, char **argv) {
-  CHECK(koi_init_default(NULL));
+  CHECK(koiw_init(NULL)); /* a WebGPU context: this example uses its koiw_ textures */
 
   koiw_texture tex, target;
   CHECK(koiw_texture_create(&(koiw_texture_desc){.width = 64, .height = 64, .format = WGPUTextureFormat_RGBA8Unorm}, &tex));

@@ -700,8 +700,18 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 // (KOI_IMPLEMENTATION, _GNU_SOURCE) once per compiler, target and set of
 // code-generation flags taken from the link command, and caches the object
 // in $KOI_CACHE_DIR (default $XDG_CACHE_HOME/koi or ~/.cache/koi).
-std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &link, const std::string &tmp) {
+// The runtime, built once per target, flags and backend set and cached.
+// backends: the program's --koi-backends (empty: the target's), which
+// koi_init keeps to.
+std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &link, const std::string &tmp,
+                          const Args &backends) {
   Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-w", "-I", cfg.include};
+  if (!backends.empty()) {
+    unsigned mask = 0; // koi_backend's bits
+    for (auto &b : backends)
+      mask |= b == "webgpu" ? 1u : b == "vulkan" ? 2u : b == "cpu" ? 4u : b == "metal" ? 8u : b == "gles20" ? 16u : 0u;
+    cmd.push_back("-DKOI__PROGRAM_BACKENDS=" + std::to_string(mask));
+  }
   if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
   else addNativeIncludes(cmd, cfg);
   bool opt = false;
@@ -857,10 +867,10 @@ int main(int argc, char **argv) {
       link.push_back("-sJSPI_EXPORTS=" + exports);
     }
     // OpenGL ES 2.0 contexts are WebGL 1 (-lGL: Emscripten's WebGL library).
-    link.insert(link.end(), {runtimeObject(cfg, tc, link, tmp.path), "--use-port=emdawnwebgpu", "-lGL"});
+    link.insert(link.end(), {runtimeObject(cfg, tc, link, tmp.path, inv.backends.empty() ? Args{} : backendsFor(tc, inv)), "--use-port=emdawnwebgpu", "-lGL"});
   }
   else {
-    link.push_back(runtimeObject(cfg, tc, link, tmp.path));
+    link.push_back(runtimeObject(cfg, tc, link, tmp.path, inv.backends.empty() ? Args{} : backendsFor(tc, inv)));
 #ifdef __APPLE__
     link.insert(link.end(), {"-framework", "Metal", "-framework", "Foundation", "-lobjc"});
 #endif

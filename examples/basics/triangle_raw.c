@@ -42,7 +42,7 @@ __fragment__ koi_f32_4 raw_fs(Varyings in, koi_texture_type(2d, f32) WGPUTexture
 }
 
 int main(int argc, char **argv) {
-  CHECK(koi_init_default(NULL));
+  CHECK(koiw_init(NULL)); /* a WebGPU context: this example uses its koiw_ textures */
   WGPUDevice dev = koiw_context_get_device(koi_get_context());
 
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;

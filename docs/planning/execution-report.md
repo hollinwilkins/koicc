@@ -1232,3 +1232,16 @@ Checked against the plan's "done when":
 - **On the Mac through ANGLE:** the final Mac cleanup, as decided.
 - **An example draws to a window on Linux:** `examples/gles/window.c`, an X11 window with EGL, no new dependency; CI builds it and draws headless into a pbuffer (`example.gles.window`).
 - **Investigations:** I25.1–I25.4 above.
+
+## M26: Contexts and backend choice
+
+The first of M26's pull requests ([plan](plan.md#m26-unified-api)): the milestone's detailed plan, `koi_init` with a backend order, and the backend query.
+
+### Decisions
+
+- **The milestone in four pull requests** (Claude): contexts and backend choice; generic textures and samplers; generic draws; then docs, examples, limits and the done check. The plan has the scope of each.
+- **`koi_init(order, &ctx)` replaces `koi_init_default`** (Claude, breaking renames allowed): there is one way to make a generic context, and `koiw_init`, `koiv_init`, `koim_init` and `koigles20_init` stay the per-backend ones. `order` is a `KOI_BACKEND_NONE`-terminated list, so `NULL` is the default and a single backend is `(const koi_backend[]){KOI_BACKEND_VULKAN, KOI_BACKEND_NONE}`.
+- **`koi_backend` values are the runtime's backend bits** (Claude): 1, 2, 4, 8, 16, so the enum converts without a table and a mask of backends is an `unsigned`.
+- **Falling back** (Claude): each backend in the order is tried until one starts; when none does, the error lists each backend's reason. With `KOI_DEBUG` each failure is printed as it happens. `KOI_BACKEND` names exactly one backend, with no fallback, and naming one the program wasn't compiled for, or one the runtime lacks, is `KOI_ERROR_UNSUPPORTED`. `KOI_ADAPTER=host` still means the CPU runtime, and an unknown `KOI_ADAPTER` is `KOI_ERROR_INVALID_VALUE` up front (otherwise the CPU at the end of the order would hide it).
+- **The program's backends reach the runtime** (Claude): koicc builds the runtime object with `KOI__PROGRAM_BACKENDS` when `--koi-backends` is given, so a program compiled for `webgpu,cpu` never starts on Vulkan. Without the flag the runtime object is the shared one (every backend).
+- **Tests keep WebGPU unless they name a backend** (Claude): the runner sets `KOI_BACKEND=webgpu` when a test doesn't set it, since the suites without one were written for WebGPU. `test_errors_backend_choice` checks the order, the fallback past a missing backend, `KOI_BACKEND`, and the native default. Examples using `koiw_` textures call `koiw_init` until they move to the generic API.

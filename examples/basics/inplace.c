@@ -20,7 +20,7 @@ int main(void) {
   static float h[2 * N], out[2 * N];
   for (int i = 0; i < N; ++i) h[i] = (float)(i % 10);
 
-  CHECK(koi_init_default(NULL));
+  CHECK(koi_init(NULL, NULL));
   koi_dptr(float) d;
   CHECK(koi_malloc(&d, sizeof h));
   CHECK(koi_memcpy(d, h, sizeof h));

@@ -48,6 +48,9 @@ EXTRA_ENV = {}
 
 def adapter_env(env, adapter):
     env.update(EXTRA_ENV)
+    # koi_init's default is the native backend; the suites name theirs, and
+    # those that don't are WebGPU's.
+    env.setdefault("KOI_BACKEND", "webgpu")
     if adapter:
         env["KOI_ADAPTER"] = adapter
     if adapter == "cpu" and os.path.exists(LAVAPIPE_ICD):
@@ -197,7 +200,8 @@ def cmd_run(a):
     expect_fail = directives(a.src[0]).get("expect-fail") if a.src else None
     env = dict(os.environ)
     if tc.startswith("web-"):
-        penv = dict(EXTRA_ENV, KOI_DEBUG="1", KOI_DUMP_WGSL="/wgsl")
+        penv = dict({"KOI_BACKEND": "webgpu"}, **EXTRA_ENV)
+        penv.update(KOI_DEBUG="1", KOI_DUMP_WGSL="/wgsl")
         config = json.dumps({"env": penv, "args": args, "program": os.path.basename(exe)}).encode()
         res = run_browser(a.browser, a.browser_bin, os.path.dirname(exe), config, work, a.timeout)
         print(res["output"])
@@ -262,7 +266,7 @@ def cmd_driver(a):
     write("k.h", "#include <koi.h>\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p);\n")
     write("k.c", '#include "k.h"\n__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = 7; }\n')
     write("main.c", '#include "k.h"\n#include <stdio.h>\nint main(void) {\n'
-          '  koi_dptr(int) d;\n  int h = 0;\n  if (koi_init_default(NULL)) return 2;\n'
+          '  koi_dptr(int) d;\n  int h = 0;\n  if (koi_init(NULL, NULL)) return 2;\n'
           '  koi_malloc(&d, 4);\n  koi_launch(k, koi_dim3_make(1, 1, 1), d);\n'
           '  koi_memcpy(&h, d, 4);\n  printf("h=%d\\n", h);\n  return h != 7;\n}\n')
     write("bad.c", "#include <koi.h>\n__device__ double f(double x) { return x; }\n")

@@ -36,15 +36,59 @@ static void restore_env(const char *name, char *saved) {
 void test_errors_adapter_selection(void) {
   char *adapter = set_env("KOI_ADAPTER", NULL);
   setenv("KOI_ADAPTER", "bogus", 1);
-  EXPECT(KOI_ERROR_INVALID_VALUE, koi_init_default(NULL));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koiw_init(NULL));
 #ifndef __EMSCRIPTEN__ /* browsers choose their own drivers and may have a CPU fallback */
   setenv("KOI_ADAPTER", "cpu", 1);
   char *drivers = set_env("VK_DRIVER_FILES", "/nonexistent/icd.json"); /* no Vulkan drivers at all */
-  EXPECT(KOI_ERROR_NO_DEVICE, koi_init_default(NULL));
+  EXPECT(KOI_ERROR_NO_DEVICE, koiw_init(NULL));
   restore_env("VK_DRIVER_FILES", drivers);
 #endif
   restore_env("KOI_ADAPTER", adapter);
   EXPECT(KOI_ERROR_INVALID_VALUE, koiw_context_create(NULL, NULL));
+}
+
+/* koi_init's backend choice: an order, KOI_BACKEND, and the default order
+ * (native first, then WebGPU, OpenGL ES 2.0 and the CPU). */
+void test_errors_backend_choice(void) {
+  char *backend = set_env("KOI_BACKEND", NULL), *adapter = set_env("KOI_ADAPTER", NULL);
+  koi_context *c;
+  OK(koi_init((const koi_backend[]){KOI_BACKEND_CPU, KOI_BACKEND_NONE}, &c));
+  CHECK(koi_context_get_backend(c) == KOI_BACKEND_CPU && koi_context_get_backend(NULL) == KOI_BACKEND_CPU);
+  CHECK(!strcmp(koi_backend_name(KOI_BACKEND_CPU), "CPU"));
+  koi_context_destroy(c);
+  /* a backend this build lacks is skipped */
+#ifdef __APPLE__
+  koi_backend missing = KOI_BACKEND_VULKAN;
+#else
+  koi_backend missing = KOI_BACKEND_METAL;
+#endif
+  OK(koi_init((const koi_backend[]){missing, KOI_BACKEND_CPU, KOI_BACKEND_NONE}, &c));
+  CHECK(koi_context_get_backend(c) == KOI_BACKEND_CPU);
+  koi_context_destroy(c);
+  EXPECT(KOI_ERROR_UNSUPPORTED, koi_init((const koi_backend[]){missing, KOI_BACKEND_NONE}, &c));
+  /* the default: some backend starts, natively the native one when it can */
+  OK(koi_init(NULL, &c));
+  koi_backend b = koi_context_get_backend(c);
+#if defined(__EMSCRIPTEN__)
+  CHECK(b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU);
+#elif defined(__APPLE__)
+  CHECK(b == KOI_BACKEND_METAL);
+#else
+  CHECK(b == KOI_BACKEND_VULKAN || b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU);
+#endif
+  koi_context_destroy(c);
+  /* KOI_BACKEND names one, and nothing else */
+  setenv("KOI_BACKEND", "cpu", 1);
+  OK(koi_init((const koi_backend[]){KOI_BACKEND_WEBGPU, KOI_BACKEND_NONE}, &c));
+  CHECK(koi_context_get_backend(c) == KOI_BACKEND_CPU);
+  koi_context_destroy(c);
+  setenv("KOI_BACKEND", "bogus", 1);
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_init(NULL, &c));
+  setenv("KOI_ADAPTER", "bogus", 1);
+  unsetenv("KOI_BACKEND");
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_init(NULL, &c));
+  restore_env("KOI_ADAPTER", adapter);
+  restore_env("KOI_BACKEND", backend);
 }
 
 /* Kernels the runtime cannot build or launch, asynchronous validation
@@ -53,7 +97,7 @@ void test_errors_kernels_and_limits(void) {
   unsetenv("KOI_DUMP_WGSL"); /* the modules here are invalid on purpose */
   char *imm = set_env("KOI_NO_IMMEDIATES", "1"); /* the uniform-buffer path, for the validation case */
   koi_context *ctx;
-  koi_result r = koi_init_default(&ctx);
+  koi_result r = koiw_init(&ctx);
   restore_env("KOI_NO_IMMEDIATES", imm);
   OK(r);
   WGPULimits lim = WGPU_LIMITS_INIT;
@@ -140,7 +184,7 @@ void test_errors_kernels_and_limits(void) {
 /* Device loss: every later call that touches the device reports it. */
 void test_errors_device_loss(void) {
   koi_context *ctx;
-  OK(koi_init_default(&ctx));
+  OK(koiw_init(&ctx));
   koi_dptr(unsigned) d;
   koi_dptr(void) big, ptrs[1];
   OK(koi_malloc(&d, 1024));

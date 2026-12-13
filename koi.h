@@ -2761,12 +2761,32 @@ void koi__wgsl_host(const char *file, int line);
 /* ------------------------------------------------------------- contexts */
 typedef struct koi_context koi_context;
 
-/* Creates an instance, adapter and device with the adapter's maximum buffer
- * limits, makes the new context current on this thread, and optionally
- * returns it. The KOI_ADAPTER environment variable selects the adapter:
- * "high-performance" (default), "low-power", "cpu" (software fallback,
- * lavapipe on Linux) or "host" (the CPU runtime, see koi_init_host). */
-koi_result koi_init_default(koi_context **out);
+/* The backends. Each has its own API (koiw_, koiv_, koim_, koigles20_)
+ * beside the generic one. */
+typedef enum koi_backend {
+  KOI_BACKEND_NONE = 0,
+  KOI_BACKEND_WEBGPU = 1,
+  KOI_BACKEND_VULKAN = 2,
+  KOI_BACKEND_CPU = 4, /* the CPU runtime (koi_init_host) */
+  KOI_BACKEND_METAL = 8,
+  KOI_BACKEND_GLES20 = 16 /* OpenGL ES 2.0 for graphics, the CPU runtime for kernels */
+} koi_backend;
+/* Makes a context on the first backend in order (a list ending with
+ * KOI_BACKEND_NONE) that starts, makes it current on this thread, and
+ * optionally returns it. order NULL is the default, native backends first:
+ * Vulkan, WebGPU, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 2.0,
+ * CPU on macOS; WebGPU, OpenGL ES 2.0 (WebGL 1), CPU on the web. Backends
+ * the program wasn't compiled for (koicc --koi-backends) are skipped.
+ * KOI_BACKEND=webgpu, vulkan, metal, gles20 or cpu picks one backend
+ * instead, without falling back. KOI_ADAPTER selects the device:
+ * "high-performance" (default), "low-power", "cpu" (software rendering:
+ * lavapipe, llvmpipe) or "host" (the CPU runtime, koi_init_host). */
+koi_result koi_init(const koi_backend *order, koi_context **out);
+/* The context's backend (ctx NULL: the current context's; KOI_BACKEND_NONE
+ * without one). */
+koi_backend koi_context_get_backend(koi_context *ctx);
+/* "WebGPU", "Vulkan", "Metal", "OpenGL ES 2.0", "CPU". */
+const char *koi_backend_name(koi_backend backend);
 /* Wraps a device the program created itself. The context does not take
  * ownership of the device. */
 koi_result koiw_context_create(WGPUDevice device, koi_context **out);
@@ -2775,7 +2795,7 @@ koi_result koiw_context_create(WGPUDevice device, koi_context **out);
  * one at a time on wasm), and device memory is host memory. Compute only:
  * koiw_draw, textures and samplers return KOI_ERROR_UNSUPPORTED. Kernels can be
  * debugged like any C code. It can be used alongside GPU contexts.
- * koi_init_default makes one when KOI_ADAPTER=host. KOI_HOST_THREADS sets
+ * koi_init makes one when KOI_ADAPTER=host or KOI_BACKEND=cpu. KOI_HOST_THREADS sets
  * the number of threads (default: one per CPU). */
 koi_result koi_init_host(koi_context **out);
 /* Makes ctx current on the calling thread (NULL clears it). */
@@ -2853,7 +2873,7 @@ koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_
 #ifdef KOI_VULKAN
 /* Vulkan contexts (Linux). koiv_init creates a context on its own Vulkan 1.3
  * instance and device, chosen by KOI_ADAPTER as for WebGPU (lavapipe for
- * "cpu"); koi_init_default does too when KOI_BACKEND=vulkan.
+ * "cpu"); koi_init does too when KOI_BACKEND=vulkan.
  * koiv_context_create uses the program's device, which must have Vulkan 1.3
  * with bufferDeviceAddress, timelineSemaphore, scalarBlockLayout, shaderInt8,
  * shaderInt16, shaderInt64 and 8- and 16-bit storage buffer access enabled;
@@ -2890,7 +2910,7 @@ koi_result koiv_coopmat_shapes(koiv_coopmat_shape *shapes, uint32_t *count);
 
 #ifdef KOI_METAL
 /* Metal contexts (macOS, Apple silicon). koim_init creates a context on the
- * system's default device; koi_init_default does too when KOI_BACKEND=metal.
+ * system's default device; koi_init does too when KOI_BACKEND=metal.
  * koim_context_create uses the program's MTLDevice (an id<MTLDevice>, which
  * must support MTLGPUFamilyMetal3) and, unless queue is NULL, its
  * MTLCommandQueue; Koi retains both. Kernels run on Metal when they were
@@ -2917,7 +2937,7 @@ koi_result koim_get_buffer(koi_dptr(const void) ptr, void **buffer, uint64_t *of
  * surfaceless platform or a 1x1 pbuffer; on the web, WebGL 1 on a hidden
  * canvas), which Koi makes
  * current on the thread it draws from. Draws must come from one thread at a
- * time, with the program's context current on it. koi_init_default does
+ * time, with the program's context current on it. koi_init does
  * the same when KOI_BACKEND=gles20. Shaders run on OpenGL ES 2.0 when they
  * were compiled for it (koicc --koi-backends), in GLSL ES 1.00. */
 koi_result koigles20_init(koi_context **out);
@@ -3140,7 +3160,7 @@ void koi__set_launch_on(koi_dim3 groups, unsigned backend);
 #define koiw_launch(kernel, groups, ...) KOI__LAUNCH_ON(1u /* KOI__BK_WEBGPU */, kernel, groups, __VA_ARGS__)
 #define koiv_launch(kernel, groups, ...) KOI__LAUNCH_ON(2u /* KOI__BK_VULKAN */, kernel, groups, __VA_ARGS__)
 #define koim_launch(kernel, groups, ...) KOI__LAUNCH_ON(8u /* KOI__BK_METAL */, kernel, groups, __VA_ARGS__)
-/* WebGPU: koi_init_default's device, whatever KOI_BACKEND says. */
+/* A WebGPU context (the adapter KOI_ADAPTER selects), whatever KOI_BACKEND says. */
 koi_result koiw_init(koi_context **out);
 koi_result koiw_malloc(koi_dptr(void) *dptr, size_t size);
 koi_result koiw_free(koi_dptr(void) dptr);
@@ -5198,7 +5218,7 @@ koi_result koi__pop_scope_now(koi_context *c, koi_result on_error, const char *k
 /* ------------------------------------------------------------- contexts */
 koi_context *koi__current(koi_result *r) {
   if (!koi__tls_ctx)
-    *r = koi__fail(KOI_ERROR_NO_CONTEXT, "no current Koi context on this thread (call koi_init_default)");
+    *r = koi__fail(KOI_ERROR_NO_CONTEXT, "no current Koi context on this thread (call koi_init)");
   return koi__tls_ctx;
 }
 
@@ -5380,6 +5400,8 @@ static int koi__select_lavapipe(void) {
 static pthread_mutex_t koi__device_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static koi_result koi__init_default(koi_context **out);
+static const char *koi__backend_name(unsigned bk);
+static unsigned koi__context_backend(const koi_context *c);
 #ifndef __EMSCRIPTEN__
 /* Dawn's allow_unsafe_apis toggle, for its native memory features
  * (HostMappedPointer, BufferMapExtendedUsages). Dawn is pinned, so these
@@ -5387,14 +5409,13 @@ static koi_result koi__init_default(koi_context **out);
 static const char *const koi__toggles[] = {"allow_unsafe_apis"};
 #endif
 
-koi_result koi_init_default(koi_context **out) {
-  pthread_mutex_lock(&koi__device_lock);
-  koi_result r = koi__init_default(out);
-  pthread_mutex_unlock(&koi__device_lock);
-  return r;
-}
+/* The backends the program was compiled for (koicc defines it from
+ * --koi-backends when it builds the runtime): koi_init skips the others. */
+#ifndef KOI__PROGRAM_BACKENDS
+#define KOI__PROGRAM_BACKENDS 0x1f
+#endif
 
-static int koi__webgpu_only; /* koiw_init (under koi__device_lock) */
+static int koi__webgpu_only; /* WebGPU only, whatever KOI_ADAPTER=host says (under koi__device_lock) */
 koi_result koiw_init(koi_context **out) {
   pthread_mutex_lock(&koi__device_lock);
   koi__webgpu_only = 1;
@@ -5404,50 +5425,107 @@ koi_result koiw_init(koi_context **out) {
   return r;
 }
 
-static koi_result koi__init_default(koi_context **out) {
-  const char *be = koi__webgpu_only ? NULL : getenv("KOI_BACKEND");
-  if (be && *be && strcasecmp(be, "webgpu")) {
+const char *koi_backend_name(koi_backend b) { return koi__backend_name((unsigned)b); }
+static const char *koi__backend_env_name(koi_backend b) {
+  return b == KOI_BACKEND_WEBGPU ? "webgpu" : b == KOI_BACKEND_VULKAN ? "vulkan" : b == KOI_BACKEND_METAL ? "metal"
+         : b == KOI_BACKEND_GLES20 ? "gles20" : b == KOI_BACKEND_CPU ? "cpu" : "?";
+}
+/* Whether this build of the runtime has backend b. */
+static int koi__built(koi_backend b) {
+  switch (b) {
+  case KOI_BACKEND_WEBGPU: case KOI_BACKEND_CPU: return 1;
 #ifdef KOI_VULKAN
-    if (!strcasecmp(be, "vulkan")) { /* (out may be NULL here: the context is made current) */
-      koi_context *c;
-      koi_result r = koiv_init(&c);
-      if (r == KOI_SUCCESS && out) *out = c;
-      return r;
-    }
+  case KOI_BACKEND_VULKAN: return 1;
 #endif
 #ifdef KOI_METAL
-    if (!strcasecmp(be, "metal")) {
-      koi_context *c;
-      koi_result r = koim_init(&c);
-      if (r == KOI_SUCCESS && out) *out = c;
-      return r;
-    }
+  case KOI_BACKEND_METAL: return 1;
 #endif
 #ifdef KOI_GLES20
-    if (!strcasecmp(be, "gles20")) {
-      koi_context *c;
-      koi_result r = koigles20_init(&c);
-      if (r == KOI_SUCCESS && out) *out = c;
-      return r;
-    }
+  case KOI_BACKEND_GLES20: return 1;
 #endif
-    if (!strcasecmp(be, "cpu")) return koi_init_host(out);
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu%s%s or cpu", be,
-#ifdef KOI_VULKAN
-                     ", vulkan"
-#elif defined(KOI_METAL)
-                     ", metal"
-#else
-                     ""
-#endif
-                     ,
-#ifdef KOI_GLES20
-                     ", gles20"
-#else
-                     ""
-#endif
-    );
+  default: return 0;
   }
+}
+static koi_result koi__init_one(koi_backend b, koi_context **out) {
+  koi_context *c = NULL;
+  koi_result r;
+  switch (b) {
+  case KOI_BACKEND_WEBGPU:
+    koi__webgpu_only = 1;
+    r = koi__init_default(&c);
+    koi__webgpu_only = 0;
+    break;
+#ifdef KOI_VULKAN
+  case KOI_BACKEND_VULKAN: r = koiv_init(&c); break;
+#endif
+#ifdef KOI_METAL
+  case KOI_BACKEND_METAL: r = koim_init(&c); break;
+#endif
+#ifdef KOI_GLES20
+  case KOI_BACKEND_GLES20: r = koigles20_init(&c); break;
+#endif
+  case KOI_BACKEND_CPU: r = koi_init_host(&c); break;
+  default: return koi__fail(KOI_ERROR_UNSUPPORTED, "this build of Koi has no %s backend", koi_backend_name(b));
+  }
+  if (r == KOI_SUCCESS && out) *out = c;
+  return r;
+}
+
+koi_result koi_init(const koi_backend *order, koi_context **out) {
+  if (out) *out = NULL;
+  static const koi_backend dflt[] = {
+#ifdef __EMSCRIPTEN__
+      KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES20,
+#elif defined(__APPLE__)
+      KOI_BACKEND_METAL, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES20,
+#else
+      KOI_BACKEND_VULKAN, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES20,
+#endif
+      KOI_BACKEND_CPU, KOI_BACKEND_NONE};
+  const char *env = getenv("KOI_BACKEND"), *sel = getenv("KOI_ADAPTER");
+  koi_backend one[2] = {KOI_BACKEND_NONE, KOI_BACKEND_NONE};
+  if (sel && *sel && strcasecmp(sel, "high-performance") && strcasecmp(sel, "low-power") && strcasecmp(sel, "cpu") &&
+      strcasecmp(sel, "host"))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_ADAPTER=%s: expected high-performance, low-power, cpu or host", sel);
+  if (sel && !strcasecmp(sel, "host")) one[0] = KOI_BACKEND_CPU; /* (the CPU runtime, as before) */
+  else if (env && *env) {
+    for (unsigned b = 1; b <= KOI_BACKEND_GLES20; b <<= 1)
+      if (!strcasecmp(env, koi__backend_env_name((koi_backend)b))) one[0] = (koi_backend)b;
+    if (!one[0])
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu, vulkan, metal, gles20 or cpu", env);
+    if (!koi__built(one[0]))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "KOI_BACKEND=%s: this build of Koi has no %s backend", env,
+                       koi_backend_name(one[0]));
+    if (!(KOI__PROGRAM_BACKENDS & (unsigned)one[0]))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "KOI_BACKEND=%s: the program wasn't compiled for %s (koicc --koi-backends)",
+                       env, koi_backend_name(one[0]));
+  }
+  const koi_backend *list = one[0] ? one : order ? order : dflt;
+  pthread_mutex_lock(&koi__device_lock);
+  koi_result r = KOI_ERROR_NO_DEVICE;
+  char why[1024] = "";
+  int tried = 0;
+  for (const koi_backend *b = list; *b != KOI_BACKEND_NONE; ++b) {
+    if (!one[0] && (!koi__built(*b) || !(KOI__PROGRAM_BACKENDS & (unsigned)*b))) continue;
+    ++tried;
+    if ((r = koi__init_one(*b, out)) == KOI_SUCCESS) break;
+    size_t n = strlen(why);
+    int m = snprintf(why + n, sizeof why - n, "%s%s: %.300s", n ? "; " : "", koi_backend_name(*b), koi_get_error_string());
+    (void)m;
+    if (getenv("KOI_DEBUG")) fprintf(stderr, "koi: %s: %s\n", koi_backend_name(*b), koi_get_error_string());
+  }
+  pthread_mutex_unlock(&koi__device_lock);
+  if (r == KOI_SUCCESS) return r;
+  if (!tried) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_init: none of the backends asked for is available");
+  return koi__fail(r, "koi_init: no backend could start (%s)", why);
+}
+
+koi_backend koi_context_get_backend(koi_context *ctx) {
+  if (!ctx) ctx = koi_get_context();
+  return ctx ? (koi_backend)koi__context_backend(ctx) : KOI_BACKEND_NONE;
+}
+
+static koi_result koi__init_default(koi_context **out) { /* WebGPU */
   WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   ao.powerPreference = WGPUPowerPreference_HighPerformance;
 #ifndef __EMSCRIPTEN__

@@ -18,7 +18,7 @@ int main(void) {
   for (int i = 0; i < m * k; ++i) a[i] = (float)((i * 7) % 13) - 6.0f;
   for (int i = 0; i < k * n; ++i) b[i] = (float)((i * 5) % 11) * 0.25f;
 
-  CHECK(koi_init_default(NULL));
+  CHECK(koi_init(NULL, NULL));
   koi_dptr(float) da, db, dc;
   CHECK(koi_malloc(&da, sizeof(float) * m * k));
   CHECK(koi_malloc(&db, sizeof(float) * k * n));

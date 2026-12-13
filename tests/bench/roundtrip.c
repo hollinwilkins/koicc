@@ -21,7 +21,7 @@ int main(void) {
   enum { N = 1024, ITERS = 2000 };
   static float h[N];
   koi_dptr(float) d;
-  if (koi_init_default(NULL) || koi_malloc(&d, sizeof h)) return 1;
+  if (koi_init(NULL, NULL) || koi_malloc(&d, sizeof h)) return 1;
   koi_memcpy(d, h, sizeof h);
   double tc = now_us();
   koi_launch(inc, koi_dim3_make(N / 64, 1, 1), d, N); /* warm up: pipeline */
