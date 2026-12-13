@@ -18370,13 +18370,21 @@ static koi_result koigles20__load(void) {
   }
 #else
 #ifdef __APPLE__
-  /* ANGLE: from KOI_ANGLE_DIR, next to the program, or on the library path */
-  const char *dir = getenv("KOI_ANGLE_DIR");
-  char pe[1024], pg[1024];
-  snprintf(pe, sizeof pe, "%s/libEGL.dylib", dir && *dir ? dir : ".");
-  snprintf(pg, sizeof pg, "%s/libGLESv2.dylib", dir && *dir ? dir : ".");
-  if (!dir || !(koigles20__libgl = dlopen(pg, RTLD_NOW | RTLD_LOCAL))) koigles20__libgl = dlopen("libGLESv2.dylib", RTLD_NOW | RTLD_LOCAL);
-  if (!dir || !(koigles20__libegl = dlopen(pe, RTLD_NOW | RTLD_LOCAL))) koigles20__libegl = dlopen("libEGL.dylib", RTLD_NOW | RTLD_LOCAL);
+  /* ANGLE: from KOI_ANGLE_DIR, next to the program, Koi's own (the rpath
+   * koicc adds), or on the library path */
+  const char *env = getenv("KOI_ANGLE_DIR");
+  const char *dirs[] = {env && *env ? env : NULL, "@executable_path", "@rpath", NULL};
+  for (unsigned i = 0; i < sizeof dirs / sizeof *dirs && !koigles20__libgl; ++i) {
+    char pe[1024], pg[1024];
+    if (i < 3 && !dirs[i]) continue;
+    snprintf(pe, sizeof pe, "%s%slibEGL.dylib", dirs[i] ? dirs[i] : "", dirs[i] ? "/" : "");
+    snprintf(pg, sizeof pg, "%s%slibGLESv2.dylib", dirs[i] ? dirs[i] : "", dirs[i] ? "/" : "");
+    if (!(koigles20__libgl = dlopen(pg, RTLD_NOW | RTLD_LOCAL))) continue;
+    if (!(koigles20__libegl = dlopen(pe, RTLD_NOW | RTLD_LOCAL))) {
+      dlclose(koigles20__libgl);
+      koigles20__libgl = NULL;
+    }
+  }
 #else
   koigles20__libegl = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);
   koigles20__libgl = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL);
