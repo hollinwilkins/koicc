@@ -610,7 +610,7 @@ M21 removed the accurate functions (User); see [Math library](#math-library).
   - the Gitea repository becomes `hollin/koi` (Gitea redirects the old URL); the local remote is updated;
   - the CI runner service `cwua-gitea-runner` becomes `koi-gitea-runner`, from `~/.local/share/koi-ci/`;
   - the dependency cache `~/.cache/cwua-deps` becomes `~/.cache/koi-deps`;
-  - the local checkout `~/.t3/projects/cwua` keeps its path (T3 Code tracks it).
+  - the local checkout is `~/.t3/projects/koicc` (moved from `cwua` with the T3 Code project, renamed koicc, after M26).
 - **Documents** (User): the README and `plan.md` use the new names throughout. The execution report and research documents are history and keep the old names, with one note at the top of each saying CWUA was renamed to Koi in M19.
 - **Tests:** the full suite, renamed, passes on native, wasm and both browsers. A check fails the build if `cw_`, `CW_`, `cwua` or `CWUA` appears in code, scripts or the README outside the history documents (Claude).
 
