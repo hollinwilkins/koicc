@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-12
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -39,7 +39,8 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M24: Metal backend](#m24-metal-backend)
   - [M25: OpenGL ES 2.0 backend](#m25-opengl-es-20-backend)
   - [M26: Unified API](#m26-unified-api)
-  - [M27: Release packaging and public documentation](#m27-release-packaging-and-public-documentation)
+  - [M27: Optional WebGPU](#m27-optional-webgpu)
+  - [M28: Release packaging and public documentation](#m28-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -179,9 +180,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M27 in order](diagrams/phases.svg)
+![Milestones M1 to M28 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M27 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M28 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -915,7 +916,22 @@ Planned in detail at the start of the milestone (Claude, from the decisions belo
 
 **Depends on:** M25.
 
-### M27: Release packaging and public documentation
+### M27: Optional WebGPU
+
+**Goal:** WebGPU is a backend like the others, not a dependency: `koi.h` builds without `<webgpu/webgpu.h>`, programs that leave WebGPU out don't link Dawn, and Koi itself builds without Dawn (User: "Right now WebGPU is a required dependency, it is not guarded in koi.h").
+
+Decided (User, from the questions at the start of the milestone):
+- **The switch is `KOI_NO_WEBGPU`**, as `KOI_NO_VULKAN`, `KOI_NO_METAL` and `KOI_NO_GLES20`, and `koi.h` defines `KOI_WEBGPU` when WebGPU is on.
+- **On by default when its headers are found** (`__has_include(<webgpu/webgpu.h>)`; always under Emscripten, whose port has them).
+- **`koicc --koi-backends` without `webgpu` defines `KOI_NO_WEBGPU`** and doesn't link Dawn. A CPU-only program then links with the C compiler and no C++ library; a Vulkan-only one needs only glslang.
+- **`cmake -DKOI_WEBGPU=OFF` builds Koi without Dawn**: nothing of Dawn's is fetched, built or installed, koicc leaves `webgpu` out of its defaults, and the tests that need WebGPU aren't registered.
+- **Its own milestone**, M27; the release becomes M28.
+
+**Done when** (Claude): the full suites pass as before with WebGPU on; programs build and run with `--koi-backends=cpu`, `gles20,cpu` and `vulkan,cpu` without Dawn's headers or library; a `-DKOI_WEBGPU=OFF` build passes its suite in CI.
+
+**Depends on:** M26.
+
+### M28: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 

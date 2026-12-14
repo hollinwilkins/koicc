@@ -1,5 +1,6 @@
 # Build and test on the host-mode runner (RTX 2080 + lavapipe): native
-# tests, and wasm tests in node with Dawn's webgpu package.
+# tests, and wasm tests in node with Dawn's webgpu package; then Koi built
+# without WebGPU (-DKOI_WEBGPU=OFF).
 name: ci
 on: [push, pull_request, workflow_dispatch]
 
@@ -22,3 +23,10 @@ jobs:
         run: cmake --build build -j "$(nproc)"
       - name: Test
         run: cd build && ctest -j "$(nproc)" --output-on-failure
+      # M27: Koi built without WebGPU (no Dawn), and its suite.
+      - name: Configure without WebGPU
+        run: cmake -S . -B build-nowebgpu -DCMAKE_BUILD_TYPE=Release -DKOI_WEBGPU=OFF -DKOI_BUILD_PLUGIN=OFF
+      - name: Build without WebGPU
+        run: cmake --build build-nowebgpu -j "$(nproc)"
+      - name: Test without WebGPU
+        run: cd build-nowebgpu && ctest -j "$(nproc)" --output-on-failure

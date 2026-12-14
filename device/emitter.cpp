@@ -91,6 +91,9 @@ const char *stageName(unsigned S) {
 // Dim is a WGPUTextureViewDimension.
 extern const char *const RawTexture = "WGPUTextureView", *const RawSampler = "WGPUSampler",
                         *const VkRawTexture = "VkImageView", *const VkRawSampler = "VkSampler";
+// Their C types in stubs: WGPUTextureView and WGPUSampler without
+// <webgpu/webgpu.h>, which a Koi built without WebGPU doesn't have.
+extern const char *const RawTextureC = "struct WGPUTextureViewImpl *", *const RawSamplerC = "struct WGPUSamplerImpl *";
 const std::map<std::string, HandleInfo> &handleMap() {
   static const std::map<std::string, HandleInfo> M = [] {
     std::map<std::string, HandleInfo> R;
@@ -4450,7 +4453,7 @@ public:
         const HandleInfo *H = declHandle(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Kind == PSampler ? RawSampler : RawTexture;
+        PI.CType = H->Kind == PSampler ? RawSamplerC : RawTextureC;
         PI.Offset = NHandle;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;
@@ -5465,6 +5468,11 @@ public:
     bool Msl = has("metal") || ((Ns & BkMetal) && avail("metal"));
     bool Gles = has("gles20") || ((Ns & BkGles20) && avail("gles20"));
     T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
+    // With no WebGPU, Vulkan or Metal pass to describe the kernels (cpu,
+    // gles20,cpu: compute on a GLES 2.0 context runs on the CPU), the WGSL
+    // emitter still does, with the checks a default build has; its WGSL is
+    // dropped below.
+    bool Describe = Wgsl || (Cpu && !Glsl && !Msl);
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
     HandlePass AP;
@@ -5494,7 +5502,8 @@ public:
         HC.Dptr = K == KHost;
         HC.TraverseDecl(FD);
       }
-      if (!Wgsl || !forBackend(FD, "webgpu")) continue;
+      if (!Describe || (Wgsl && !forBackend(FD, "webgpu"))) continue;
+      if (!Wgsl && entryBackends(FD)) continue; // namespaced code for another backend
       if (K == KCompute) Em.entry(FD, StageCompute);
       else if (K == KVertex) Em.entry(FD, StageVertex);
       else if (K == KFragment) Em.entry(FD, StageFragment);
@@ -5512,9 +5521,18 @@ public:
         }
     }
     Em.checkRecursion();
-    if (Wgsl) Em.finishEntries();
+    if (Describe) Em.finishEntries();
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     if (Wgsl) Em.validateKernels();
+    if (Describe && !Wgsl) { // descriptors only
+      T.Items.clear();
+      T.Structs.clear();
+      for (auto &K : T.Kernels) {
+        K.HasWgsl = false;
+        K.Body.clear();
+        K.Deps.clear();
+      }
+    }
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     if (Glsl && !backendPass(Ctx, T, "vulkan", emitGlsl)) return;
     if (Msl && !backendPass(Ctx, T, "metal", emitMsl)) return;

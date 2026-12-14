@@ -1809,7 +1809,7 @@ public:
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
         PI.CType = H->Api == BkGles20 ? "void *"
-                                       : H->Kind == PSampler ? RawSampler : RawTexture;
+                                       : H->Kind == PSampler ? RawSamplerC : RawTextureC;
         PI.Offset = NHandle++;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;

@@ -239,8 +239,14 @@ hand (`tools/fetch-deps.sh [what...]`). A Mac without CMake can bootstrap
 with `brew install cmake`, or `tools/fetch-deps.sh cmake` and then
 `~/.cache/koi-deps/cmake-4.2.3/bin/cmake`.
 
+WebGPU is optional: `-DKOI_WEBGPU=OFF` builds Koi without Dawn (nothing of
+Dawn's is fetched or installed, and Dawn's node bindings aren't either).
+`koicc` then compiles for Vulkan (Linux), Metal (macOS), OpenGL ES 2.0 and
+the CPU, and the test suite is the `nowebgpu` tests, since the rest need
+WebGPU.
+
 The install is self-contained (about 90 MB): `koicc`, `koi-device`,
-`koi.h`, Dawn, Clang's resource headers, glslang on Linux and ANGLE on
+`koi.h`, Dawn (unless built without it), Clang's resource headers, glslang on Linux and ANGLE on
 macOS, where programs `koicc` links find ANGLE for OpenGL ES 2.0 by an rpath
 to it (or `KOI_ANGLE_DIR`, or next to the program). `build/bin/koicc` also
 works straight from the build tree.
@@ -288,8 +294,10 @@ The build uses the pinned Clang from the dependency cache.
 
 `koicc` accepts the same arguments as `cc`. For each C file it runs the
 Koi device compiler (`koi-device`, built on Clang 21) and then your C
-compiler, and merges the results into one object file. Linking uses the
-matching C++ driver (Dawn is C++) and adds the runtime and Dawn.
+compiler, and merges the results into one object file. Linking adds the
+runtime and the libraries of the selected backends: Dawn for WebGPU and
+glslang for Vulkan, both C++, so then it links with the matching C++
+driver; a program for the CPU, Metal or OpenGL ES 2.0 alone links as C.
 
 `koi.h` is a single STB-style file: the API and definitions, then the
 runtime inside `#ifdef KOI_IMPLEMENTATION`. Programs only include it;
@@ -334,8 +342,8 @@ program's own device).
 Each backend also has its own API: `koiw_` for WebGPU, `koiv_` for Vulkan
 `koim_` for Metal and `koigles20_` for OpenGL ES 2.0, each a
 raw layer of native objects with a high-level layer over it. Code in a
-backend's namespace is compiled for that backend only, whatever
-`--koi-backends` says, and may use everything the backend has:
+backend's namespace is compiled for that backend only, whenever the
+program is built for it, and may use everything the backend has:
 
 ```c
 __koiv_device__ static long long triple(long long x) { return x * 3; }  /* Vulkan only */
@@ -343,6 +351,15 @@ __koiv_compute__ koi_workgroup_size(64, 1, 1) void wide(long long *p) { p[koi_gl
 __koiw_compute__ koi_workgroup_size(1, 1, 1) void tex(koiw_texture2d t, float *o) { o[0] = koi_texture2d_load(t, koi_i32_2_make(0, 0), 0).x; }
 __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p) { p[koi_global_id.x] = 1; }
 ```
+
+Backends left out of `--koi-backends` are left out of `koi.h` too: `koicc`
+defines `KOI_NO_WEBGPU`, `KOI_NO_VULKAN`, `KOI_NO_METAL` or
+`KOI_NO_GLES20` for each, so their APIs aren't declared, their code isn't
+in the runtime and their libraries aren't linked. `--koi-backends=cpu`
+builds a program with no GPU dependency; `vulkan,cpu` one without Dawn.
+`koi.h` defines `KOI_WEBGPU` (and `KOI_VULKAN`, `KOI_METAL`, `KOI_GLES20`)
+for the backends it has, which host code can test. Without `KOI_NO_WEBGPU`,
+WebGPU is on when `<webgpu/webgpu.h>` is found.
 
 The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
 and `__koiw_device__`, and the same with `__koiv_`, `__koim_` and
@@ -762,5 +779,5 @@ docs/           research notes and the project plan
 
 ## License
 
-zlib; see `LICENSE`. Programs built with Koi include Dawn (BSD-3-Clause);
-see `THIRD_PARTY_NOTICES.md`.
+zlib; see `LICENSE`. Programs built with Koi for WebGPU include Dawn
+(BSD-3-Clause); see `THIRD_PARTY_NOTICES.md`.

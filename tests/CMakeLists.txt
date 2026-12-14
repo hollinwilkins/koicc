@@ -43,6 +43,33 @@ function(koi_adapter_arg var adapter)
   endif()
 endfunction()
 
+# M27: the basic examples built without WebGPU (--koi-backends lists that
+# leave it out: no Dawn headers or library), run on the backend koi_init
+# starts. In a Koi built without WebGPU (-DKOI_WEBGPU=OFF) these are the
+# suite: everything below needs WebGPU.
+if(APPLE)
+  set(NOWEBGPU_SETS cpu metal,cpu)
+  if(EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
+    list(APPEND NOWEBGPU_SETS gles20,cpu)
+    set(ANGLE_ENV --env KOI_ANGLE_DIR=${KOI_ANGLE_DIR})
+  endif()
+else()
+  set(NOWEBGPU_SETS cpu gles20,cpu vulkan,cpu)
+endif()
+set(NOWEBGPU_EXAMPLES vecadd reduce matmul inplace triangle)
+list(TRANSFORM NOWEBGPU_EXAMPLES PREPEND ${PROJECT_SOURCE_DIR}/examples/basics/)
+list(TRANSFORM NOWEBGPU_EXAMPLES APPEND .c)
+foreach(set ${NOWEBGPU_SETS})
+  string(REPLACE "," "-" name ${set})
+  add_test(NAME nowebgpu.${name}
+    COMMAND ${RUNNER} nowebgpu --bin ${BIN} --work ${WORK}/nowebgpu.${name} --koi-backends=${set} ${ANGLE_ENV}
+            ${NOWEBGPU_EXAMPLES})
+  set_tests_properties(nowebgpu.${name} PROPERTIES LABELS nowebgpu)
+endforeach()
+if(NOT KOI_WEBGPU)
+  return()
+endif()
+
 # Compile errors: the device pass in -verify mode checks each
 # expected-error comment in errors/*.c.
 file(GLOB ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c)

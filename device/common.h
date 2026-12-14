@@ -29,6 +29,7 @@ struct HandleInfo {
                        // and Vk types); 0: generic (koi_)
 };
 extern const char *const RawTexture, *const RawSampler, *const VkRawTexture, *const VkRawSampler;
+extern const char *const RawTextureC, *const RawSamplerC;
 // "'koiv_texture2d' is a Vulkan type; WebGPU code can't use it", or "" if code for backend Bit may.
 std::string foreignHandle(const clang::ValueDecl *D, unsigned Bit);
 const HandleInfo *handleInfo(clang::QualType T);

@@ -2132,7 +2132,7 @@ public:
         std::string MT = handleMsl(P, FD);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Api == BkMetal ? "void *" : H->Kind == PSampler ? RawSampler : RawTexture;
+        PI.CType = H->Api == BkMetal ? "void *" : H->Kind == PSampler ? RawSamplerC : RawTextureC;
         PI.Offset = NHandle++;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;
