@@ -3073,7 +3073,7 @@ public:
         std::string GT = handleGlsl(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Api == BkVulkan ? "void *" : H->Kind == PSampler ? RawSampler : RawTexture;
+        PI.CType = H->Api == BkVulkan ? "void *" : H->Kind == PSampler ? RawSamplerC : RawTextureC;
         PI.Offset = NHandle++;
         PI.Dim = H->Dim;
         PI.Sample = H->Sample;

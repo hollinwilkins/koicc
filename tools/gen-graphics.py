@@ -307,13 +307,18 @@ w("""/*
  *       unpack4x8unorm and friends on the device, the same math on the host).
  */
 /* ------------------------------------------------------------- handles */
-typedef WGPUSampler koi_sampler, koi_sampler_nonfiltering, koi_sampler_comparison;
+/* Generic textures and samplers are Koi objects (koi_texture_create,
+ * koi_sampler_create); the parameter types are their handles. */
+typedef struct koi_texture koi_texture;
+typedef struct koi__sampler *koi_sampler, *koi_sampler_nonfiltering, *koi_sampler_comparison;
 /* The host versions of the texture functions take any backend's handle
- * (WebGPU's, or the Vulkan API's VkImageView and VkSampler); only the
- * device versions read them. */
+ * (the generic ones, WebGPU's, or the Vulkan API's VkImageView and
+ * VkSampler); only the device versions read them. WebGPU's handles are
+ * named by their structs (webgpu.h's WGPUTextureView and WGPUSampler), so
+ * this needs no WebGPU headers. */
 #ifndef __KOI_DEVICE__
-typedef union { WGPUTextureView w; struct VkImageView_T *v; } koi__texture_arg __attribute__((transparent_union));
-typedef union { WGPUSampler w; struct VkSampler_T *v; } koi__sampler_arg __attribute__((transparent_union));
+typedef union { koi_texture *k; struct WGPUTextureViewImpl *w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; } koi__texture_arg __attribute__((transparent_union));
+typedef union { struct koi__sampler *k; struct WGPUSamplerImpl *w; struct VkSampler_T *v; struct koim__sampler *m; struct koigles20__sampler *g; } koi__sampler_arg __attribute__((transparent_union));
 #endif
 """)
 kinds = []
@@ -323,14 +328,14 @@ kinds += [f"koi_{k}" for k in DEPTH]
 for pfx in ["", "i", "u"]:
     kinds += [f"koi_{pfx}{k}" for k in STORAGE]
 for i in range(0, len(kinds), 4):
-    w("typedef WGPUTextureView " + ", ".join(kinds[i:i + 4]) + ";")
-w("""/* The same types in the WebGPU API's namespace, for __koiw_ code (the koi_
- * ones become the generic API's own handles in M26). */
-typedef WGPUSampler koiw_sampler, koiw_sampler_nonfiltering, koiw_sampler_comparison;
+    w("typedef koi_texture " + ", ".join("*" + k for k in kinds[i:i + 4]) + ";")
+w("""/* The same types in the WebGPU API's namespace, for __koiw_ code: raw
+ * WebGPU handles (WGPUSampler and WGPUTextureView). */
+typedef struct WGPUSamplerImpl *koiw_sampler, *koiw_sampler_nonfiltering, *koiw_sampler_comparison;
 """)
 wkinds = ["koiw_" + k[4:] for k in kinds]
 for i in range(0, len(wkinds), 4):
-    w("typedef WGPUTextureView " + ", ".join(wkinds[i:i + 4]) + ";")
+    w("typedef struct WGPUTextureViewImpl " + ", ".join("*" + k for k in wkinds[i:i + 4]) + ";")
 
 w("""
 /* ------------------------------------------------------------- texture functions */""")

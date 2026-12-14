@@ -456,6 +456,37 @@ def cmd_backends(a):
     print("PASS")
 
 
+def cmd_nowebgpu(a):
+    """M27: the basic examples built with --koi-backends lists that leave
+    WebGPU out (koi.h with KOI_NO_WEBGPU, no Dawn linked). Each runs on the
+    backend koi_init starts and prints ok; the triangle fails with the
+    reason on a CPU-only build, which has no textures. With neither WebGPU
+    nor Vulkan the program links no C++ library."""
+    work = fresh(a.work)
+    backends = a.koi_backends
+    cxx = re.compile(r"\b(_ZSt|_ZNSt|_Znw|__gxx_personality|__cxa_throw)")  # (__cxa_finalize is libc's)
+    for src in a.src:
+        name = os.path.splitext(os.path.basename(src))[0]
+        exe = os.path.join(work, name)
+        sh([os.path.join(a.bin, "koicc"), "--koi-backends=" + backends, "-O2", "-Wall", "-Werror", src, "-o", exe])
+        syms = subprocess.run(["nm", exe], text=True, stdout=subprocess.PIPE, check=True).stdout
+        if re.search(r"\bwgpu[A-Z]", syms):
+            sys.exit("%s links WebGPU:\n%s" % (name, "\n".join(l for l in syms.splitlines() if "wgpu" in l)[:2000]))
+        if "vulkan" not in backends.split(",") and cxx.search(syms):
+            sys.exit("%s links C++ without WebGPU or Vulkan" % name)
+        env = adapter_env(dict(os.environ), a.adapter)
+        del env["KOI_BACKEND"]  # the program's own default
+        r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = r.stdout.strip()
+        print("%s: %s" % (name, out.splitlines()[-1] if out else ""))
+        if name == "triangle" and backends == "cpu":
+            if r.returncode == 0 or "KOI_ERROR_UNSUPPORTED" not in out:
+                sys.exit("expected KOI_ERROR_UNSUPPORTED on the CPU runtime:\n" + out)
+        elif r.returncode != 0 or (name + ": ") not in out or "ok" not in out.splitlines()[-1]:
+            sys.exit("expected '%s: ... ok':\n%s" % (name, out))
+    print("PASS")
+
+
 SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
@@ -551,7 +582,7 @@ def cmd_simd(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "simd", "header"])
+    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "simd", "header"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -561,6 +592,7 @@ def main():
     p.add_argument("--webgpu-include")
     p.add_argument("--work")
     p.add_argument("--adapter", default="")
+    p.add_argument("--koi-backends", default="", help="nowebgpu: koicc's --koi-backends")
     p.add_argument("--plugin-clang", default="")
     p.add_argument("--emsdk", default="")
     p.add_argument("--node-modules", default="")
@@ -591,6 +623,8 @@ def main():
         cmd_header(a)
     elif a.mode == "backends":
         cmd_backends(a)
+    elif a.mode == "nowebgpu":
+        cmd_nowebgpu(a)
     else:
         a.example = a.src[0]
         cmd_example(a)

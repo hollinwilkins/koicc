@@ -10,12 +10,22 @@ else()
 endif()
 set(KOI_DEPS_DIR "${KOI_DEPS_DEFAULT}" CACHE PATH "Dependency cache (tools/fetch-deps.sh)")
 option(KOI_FETCH_DEPS "Run tools/fetch-deps.sh when configuring (only what's missing is downloaded)" ON)
+# WebGPU (Dawn) is optional: OFF builds Koi without it (no Dawn fetched,
+# koicc leaves webgpu out, and the tests that need it aren't registered).
+option(KOI_WEBGPU "Build with the WebGPU backend (Dawn)" ON)
 if(KOI_FETCH_DEPS)
   # The script's default set (LLVM, zstd, Dawn, emsdk, node, Unity; Vulkan
   # headers and glslang on Linux; CMake and ANGLE on macOS), and the
   # browsers for browser tests.
   set(KOI_FETCH_WHAT "")
-  if(KOI_BROWSER_TESTS)
+  if(NOT KOI_WEBGPU)
+    # The default set without Dawn and node (whose tests run WebGPU).
+    if(APPLE)
+      set(KOI_FETCH_WHAT llvm zstd emsdk unity cmake angle)
+    else()
+      set(KOI_FETCH_WHAT llvm zstd emsdk unity vulkan)
+    endif()
+  elseif(KOI_BROWSER_TESTS)
     if(APPLE)
       set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity cmake angle)
     else()
@@ -74,14 +84,25 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
 find_package(Threads REQUIRED)
-find_package(Dawn REQUIRED CONFIG PATHS "${KOI_DAWN_DIR}/lib64/cmake/Dawn" "${KOI_DAWN_DIR}/lib/cmake/Dawn" NO_DEFAULT_PATH)
-get_target_property(KOI_DAWN_LIB dawn::webgpu_dawn IMPORTED_LOCATION_RELEASE)
-# What a program that links Dawn's static library also needs.
+# What every program links (the runtime's threads and dlopen).
 if(APPLE)
-  set(KOI_DAWN_SYSLIBS "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework IOKit"
-      "-framework IOSurface" "-framework CoreFoundation")
+  set(KOI_SYSLIBS "")
 else()
-  set(KOI_DAWN_SYSLIBS -lpthread -ldl -lrt -lm)
+  set(KOI_SYSLIBS -lpthread -ldl -lrt -lm)
+endif()
+if(KOI_WEBGPU)
+  find_package(Dawn REQUIRED CONFIG PATHS "${KOI_DAWN_DIR}/lib64/cmake/Dawn" "${KOI_DAWN_DIR}/lib/cmake/Dawn" NO_DEFAULT_PATH)
+  get_target_property(KOI_DAWN_LIB dawn::webgpu_dawn IMPORTED_LOCATION_RELEASE)
+  # What a program that links Dawn's static library also needs.
+  if(APPLE)
+    set(KOI_DAWN_SYSLIBS "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework IOKit"
+        "-framework IOSurface" "-framework CoreFoundation")
+  else()
+    set(KOI_DAWN_SYSLIBS "")
+  endif()
+  message(STATUS "WebGPU: ${KOI_DAWN_DIR}")
+else()
+  message(STATUS "WebGPU: off (KOI_WEBGPU=OFF)")
 endif()
 
 # Vulkan (Linux): the headers, and glslang, which programs link to compile
@@ -98,6 +119,8 @@ if(NOT APPLE)
   # before Dawn on the link line.
   set(KOI_GLSLANG_LIBS "${KOI_GLSLANG_DIR}/lib/libglslang.a"
       "${KOI_GLSLANG_DIR}/lib/libglslang-default-resource-limits.a")
+  # glslang's own SPIRV-Tools: for programs that use Vulkan but not WebGPU.
+  set(KOI_SPIRV_TOOLS_LIBS "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools-opt.a" "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools.a")
 endif()
 
 # koi.h is the whole C side: API, definitions and (with KOI_IMPLEMENTATION)

@@ -6,8 +6,10 @@
 //   3. the host compiler on the stub;
 //   4. a relocatable link (cc -r) merging both objects into the one object
 //      file the build system asked for.
-// Linking uses the host's C++ driver (Dawn is C++) and adds the runtime (the
-// implementation part of koi.h, compiled once and cached) and Dawn.
+// Linking adds the runtime (the implementation part of koi.h, compiled once
+// and cached) and the libraries of the selected backends: Dawn for WebGPU
+// and glslang for Vulkan, both C++, so then it links with the host's C++
+// driver; otherwise with the C compiler.
 //
 // Environment:
 //   KOI_HOSTCC     host C compiler (default: cc)
@@ -24,7 +26,10 @@
 //                  webgpu, vulkan (Linux), metal (macOS), gles20 (native) and cpu (default: every backend
 //                  the target supports). Device code is compiled once per
 //                  backend with __KOI_BACKEND_<NAME>__ defined; host code
-//                  sees __KOI_BACKEND_CPU__ when cpu is selected.
+//                  sees __KOI_BACKEND_CPU__ when cpu is selected. koi.h
+//                  is built with KOI_NO_<NAME> for each GPU backend left
+//                  out, and its libraries aren't linked. A Koi built
+//                  without WebGPU (-DKOI_WEBGPU=OFF) leaves webgpu out.
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -209,7 +214,11 @@ std::string runCapture(const Args &cmd) {
 struct Config {
   std::string device, plugin, resourceDir, include, webgpuInclude, libdir, wasmLibdir;
   std::string angleDir; // macOS: ANGLE's libEGL and libGLESv2, found by programs through an rpath
-  Args linkLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
+  // linkLibs: always; webgpuLibs: with WebGPU (Dawn); vulkanLibs: with Vulkan
+  // (glslang); spirvToolsLibs: with Vulkan but not WebGPU (glslang's
+  // SPIRV-Tools; Dawn's library has its own). webgpuInclude is empty in a
+  // Koi built without WebGPU.
+  Args linkLibs, webgpuLibs, vulkanLibs, spirvToolsLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
 };
 
 std::string selfPath() {
@@ -250,11 +259,14 @@ Config loadConfig() {
   c.plugin = pathOf("plugin");
   c.resourceDir = pathOf("resource_dir");
   c.include = pathOf("include");
-  c.webgpuInclude = pathOf("webgpu_include");
+  if (!kv["webgpu_include"].empty()) c.webgpuInclude = pathOf("webgpu_include");
   c.libdir = pathOf("libdir");
   if (!kv["wasm_libdir"].empty()) c.wasmLibdir = pathOf("wasm_libdir");
   if (!kv["angle_dir"].empty()) c.angleDir = pathOf("angle_dir");
   c.linkLibs = splitWords(kv["link_libs"]);
+  c.webgpuLibs = splitWords(kv["webgpu_libs"]);
+  c.vulkanLibs = splitWords(kv["vulkan_libs"]);
+  c.spirvToolsLibs = splitWords(kv["spirv_tools_libs"]);
   for (auto &p : splitWords(kv["extra_include"])) c.extraInclude.push_back(p[0] == '/' ? p : dir + "/" + p);
   return c;
 }
@@ -551,13 +563,19 @@ void addWgslDeps(const Invocation &inv, const std::string &stub, const std::stri
 #endif
 
 // The backends to compile for: --koi-backends, checked, or the target's.
-Args backendsFor(const Toolchain &tc, const Invocation &inv) {
+// Natively, WebGPU is one when this Koi was built with it (Dawn's headers).
+Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) {
 #ifdef __APPLE__
   Args all = {"webgpu", "metal", "gles20", "cpu"};
 #else
   Args all = {"webgpu", "vulkan", "gles20", "cpu"};
 #endif
   if (tc.emcc) all = {"webgpu", "gles20", "cpu"};
+  else if (cfg.webgpuInclude.empty()) {
+    all.erase(all.begin());
+    if (inv.backends == "webgpu" || startsWith(inv.backends, "webgpu,") || inv.backends.find(",webgpu") != std::string::npos)
+      die("--koi-backends: this Koi was built without WebGPU (-DKOI_WEBGPU=OFF)");
+  }
   if (inv.backends.empty()) return all;
   Args got;
   std::stringstream ss(inv.backends);
@@ -584,26 +602,40 @@ bool hasBackend(const Args &b, const char *name) {
   return false;
 }
 
-void addNativeIncludes(Args &cmd, const Config &cfg) {
-  cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
-  for (auto &d : cfg.extraInclude) cmd.insert(cmd.end(), {"-idirafter", d});
+// Headers for koi.h's backends: WebGPU's (Dawn's natively, emdawnwebgpu's
+// under Emscripten) when it is selected, Vulkan's and glslang's natively;
+// and KOI_NO_<NAME> for each of the target's GPU backends left out. The
+// device pass isn't emcc: it finds emdawnwebgpu's headers through the
+// target flags (Toolchain::deviceTarget), so port is false for it.
+void addBackendFlags(Args &cmd, const Config &cfg, const Toolchain &tc, const Args &backends, bool port = true) {
+  bool webgpu = hasBackend(backends, "webgpu");
+  if (tc.emcc) {
+    if (webgpu && port) cmd.push_back("--use-port=emdawnwebgpu");
+  } else {
+    if (webgpu) cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
+    for (auto &d : cfg.extraInclude) cmd.insert(cmd.end(), {"-idirafter", d});
+  }
+  for (const char *b : {"webgpu", "vulkan", "metal", "gles20"})
+    if (!hasBackend(backends, b)) {
+      std::string m = "-DKOI_NO_";
+      for (const char *ch = b; *ch; ++ch) m += (char)toupper((unsigned char)*ch);
+      cmd.push_back(m);
+    }
 }
 
 void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, const std::string &src,
                 const std::string &out, const std::string &tmp, int index) {
-  Args backends = backendsFor(tc, inv);
+  Args backends = backendsFor(cfg, tc, inv);
   // For the device pass: a default backend that can't run some generic code
   // just leaves those kernels out ("name?"); one the program asked for makes
-  // it an error. Vulkan and Metal are lenient by default. The target's other device
-  // backends follow as "name-": generic code isn't compiled for them, but
-  // namespaced code (__koiv_compute__, ...) still is.
+  // it an error. Vulkan and Metal are lenient by default. Backends left out
+  // aren't compiled for at all: koi.h is built without them (KOI_NO_<NAME>),
+  // so neither is their namespaced code (__koiv_compute__, ...).
   std::string blist, first;
   for (auto &b : backends) {
     blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && (b == "vulkan" || b == "metal" || b == "gles20") ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
-  for (auto &b : backendsFor(tc, Invocation{}))
-    if (b != "cpu" && !hasBackend(backends, b.c_str())) blist += "," + b + "-";
   std::string pfx = tmp + "/" + std::to_string(index) + "-" + stripExt(baseName(src));
   std::string stub = pfx + ".stub.c", hostObj = pfx + ".host.o", stubObj = pfx + ".stub.o";
 
@@ -622,7 +654,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
     for (char ch : first) m += (char)toupper((unsigned char)ch);
     dev.push_back(m + "__");
   }
-  if (!tc.emcc) addNativeIncludes(dev, cfg);
+  addBackendFlags(dev, cfg, tc, backends, false);
   dev.insert(dev.end(), tc.deviceTarget.begin(), tc.deviceTarget.end());
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
@@ -639,16 +671,13 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 
   // 2. host pass: the user's flags, with dependency output pointed at the
   //    real object rather than our temporary one.
-  // WebGPU headers: Dawn's natively, emdawnwebgpu's under Emscripten.
   // Emscripten's Clang has no _Float16 for wasm32; native __fp16 gives
   // koi_f16 the same arithmetic (and device-only code using it compiles).
   const Args nativeHalf = {"-Xclang", "-fnative-half-type", "-Xclang", "-fnative-half-arguments-and-returns",
                            "-D__KOI_NATIVE_FP16__"};
   Args host = {tc.cc, "-I", cfg.include};
-  if (tc.emcc) {
-    host.push_back("--use-port=emdawnwebgpu");
-    host.insert(host.end(), nativeHalf.begin(), nativeHalf.end());
-  } else addNativeIncludes(host, cfg);
+  if (tc.emcc) host.insert(host.end(), nativeHalf.begin(), nativeHalf.end());
+  addBackendFlags(host, cfg, tc, backends);
   // CPU contexts run kernels as the host pass compiles them (I23.7).
   if (hasBackend(backends, "cpu")) host.push_back("-D__KOI_BACKEND_CPU__");
   for (size_t i = 0; i < inv.flags.size(); ++i) {
@@ -678,10 +707,8 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
     st.push_back(a);
     if (val && i + 1 < inv.flags.size()) st.push_back(inv.flags[++i]);
   }
-  if (tc.emcc) {
-    st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
-    st.push_back("--use-port=emdawnwebgpu");
-  } else addNativeIncludes(st, cfg);
+  if (tc.emcc) st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
+  addBackendFlags(st, cfg, tc, backends);
   if (hasBackend(backends, "cpu")) st.push_back("-D__KOI_BACKEND_CPU__");
   st.insert(st.end(), {"-w", "-I", cfg.include, "-x", "c", "-c", stub, "-o", stubObj});
   runOrExit(st);
@@ -703,19 +730,18 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 // code-generation flags taken from the link command, and caches the object
 // in $KOI_CACHE_DIR (default $XDG_CACHE_HOME/koi or ~/.cache/koi).
 // The runtime, built once per target, flags and backend set and cached.
-// backends: the program's --koi-backends (empty: the target's), which
-// koi_init keeps to.
+// backends: the program's; when it chose them (--koi-backends), koi_init
+// keeps to them.
 std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Args &link, const std::string &tmp,
-                          const Args &backends) {
+                          const Args &backends, bool chosen) {
   Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-w", "-I", cfg.include};
-  if (!backends.empty()) {
+  if (chosen) {
     unsigned mask = 0; // koi_backend's bits
     for (auto &b : backends)
       mask |= b == "webgpu" ? 1u : b == "vulkan" ? 2u : b == "cpu" ? 4u : b == "metal" ? 8u : b == "gles20" ? 16u : 0u;
     cmd.push_back("-DKOI__PROGRAM_BACKENDS=" + std::to_string(mask));
   }
-  if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
-  else addNativeIncludes(cmd, cfg);
+  addBackendFlags(cmd, cfg, tc, backends);
   bool opt = false;
   for (size_t i = 0; i < link.size(); ++i) {
     const std::string &a = link[i];
@@ -784,9 +810,9 @@ int main(int argc, char **argv) {
   if (inv.preprocessOnly || inv.assembleOnly || inv.depsOnly || inv.inputs.empty()) {
     Config cfg = loadConfig();
     Args cmd = {tc.cc, "-I", cfg.include};
-    if (tc.emcc) cmd.push_back("--use-port=emdawnwebgpu");
-    else addNativeIncludes(cmd, cfg);
-    if (hasBackend(backendsFor(tc, inv), "cpu")) cmd.push_back("-D__KOI_BACKEND_CPU__");
+    Args backends = backendsFor(cfg, tc, inv);
+    addBackendFlags(cmd, cfg, tc, backends);
+    if (hasBackend(backends, "cpu")) cmd.push_back("-D__KOI_BACKEND_CPU__");
     for (auto &a : args)
       if (!startsWith(a, "--koi-backends=")) cmd.push_back(a);
     return run(cmd);
@@ -808,8 +834,12 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  // Compile (if needed) and link.
-  Args link = {tc.cxx};
+  // Compile (if needed) and link: with the C++ driver when Dawn or glslang
+  // (C++ libraries) are linked.
+  Args backends = backendsFor(cfg, tc, inv);
+  bool chosen = !inv.backends.empty();
+  bool webgpu = hasBackend(backends, "webgpu"), vulkan = hasBackend(backends, "vulkan");
+  Args link = {webgpu || vulkan ? tc.cxx : tc.cc};
   Args ordered = inv.ordered;
   for (size_t k = 0; k < inv.inputs.size(); ++k) {
     if (!inv.inputs[k].isC) continue;
@@ -869,15 +899,24 @@ int main(int argc, char **argv) {
       link.push_back("-sJSPI_EXPORTS=" + exports);
     }
     // OpenGL ES 2.0 contexts are WebGL 1 (-lGL: Emscripten's WebGL library).
-    link.insert(link.end(), {runtimeObject(cfg, tc, link, tmp.path, inv.backends.empty() ? Args{} : backendsFor(tc, inv)), "--use-port=emdawnwebgpu", "-lGL"});
+    link.push_back(runtimeObject(cfg, tc, link, tmp.path, backends, chosen));
+    if (webgpu) link.push_back("--use-port=emdawnwebgpu");
+    if (hasBackend(backends, "gles20")) link.push_back("-lGL");
   }
   else {
-    link.push_back(runtimeObject(cfg, tc, link, tmp.path, inv.backends.empty() ? Args{} : backendsFor(tc, inv)));
+    link.push_back(runtimeObject(cfg, tc, link, tmp.path, backends, chosen));
 #ifdef __APPLE__
-    link.insert(link.end(), {"-framework", "Metal", "-framework", "Foundation", "-lobjc"});
-    if (!cfg.angleDir.empty()) link.push_back("-Wl,-rpath," + cfg.angleDir);
+    // The runtime is Objective-C on macOS (Metal); Foundation and objc
+    // either way.
+    link.insert(link.end(), {"-framework", "Foundation", "-lobjc"});
+    if (hasBackend(backends, "metal")) link.insert(link.end(), {"-framework", "Metal"});
+    if (hasBackend(backends, "gles20") && !cfg.angleDir.empty()) link.push_back("-Wl,-rpath," + cfg.angleDir);
 #endif
     link.push_back("-L" + cfg.libdir);
+    // glslang before Dawn: Dawn's library has the SPIRV-Tools glslang uses.
+    if (vulkan) link.insert(link.end(), cfg.vulkanLibs.begin(), cfg.vulkanLibs.end());
+    if (vulkan && !webgpu) link.insert(link.end(), cfg.spirvToolsLibs.begin(), cfg.spirvToolsLibs.end());
+    if (webgpu) link.insert(link.end(), cfg.webgpuLibs.begin(), cfg.webgpuLibs.end());
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
   }
 

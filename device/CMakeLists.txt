@@ -21,11 +21,16 @@ function(koi_device_flags tgt)
 endfunction()
 
 # Standalone binary with Clang statically linked (release form).
-# Tint (from Dawn's libwebgpu_dawn.a) validates the generated WGSL at build time.
-add_executable(koi-device ${KOI_DEVICE_SOURCES} main.cpp validate.cpp)
+# Tint (from Dawn's libwebgpu_dawn.a) validates the generated WGSL at build
+# time; a Koi built without WebGPU emits no WGSL and has no Tint.
+add_executable(koi-device ${KOI_DEVICE_SOURCES} main.cpp)
 koi_device_flags(koi-device)
-target_include_directories(koi-device SYSTEM PRIVATE "${KOI_DAWN_DIR}/include/src/tint" tint_shim)
-target_compile_definitions(koi-device PRIVATE TINT_BUILD_WGSL_READER=1)
+if(KOI_WEBGPU)
+  target_sources(koi-device PRIVATE validate.cpp)
+  target_include_directories(koi-device SYSTEM PRIVATE "${KOI_DAWN_DIR}/include/src/tint" tint_shim)
+  target_compile_definitions(koi-device PRIVATE TINT_BUILD_WGSL_READER=1)
+  target_link_libraries(koi-device PRIVATE "${KOI_DAWN_LIB}" ${KOI_DAWN_SYSLIBS})
+endif()
 target_compile_definitions(koi-device PRIVATE KOI_DEFAULT_RESOURCE_DIR="${KOI_LLVM_DIR}/lib/clang/21")
 # The LTO bitcode in LLVM's static libraries needs the matching lld.
 if(APPLE)
@@ -34,8 +39,7 @@ else()
   target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld.lld")
 endif()
 target_link_libraries(koi-device PRIVATE clangFrontend clangDriver clangSerialization
-  clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic
-  "${KOI_DAWN_LIB}" ${KOI_DAWN_SYSLIBS})
+  clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic Threads::Threads)
 install(TARGETS koi-device RUNTIME DESTINATION bin)
 install(DIRECTORY "${KOI_LLVM_DIR}/lib/clang/21/include/" DESTINATION lib/koi/clang/21/include)
 

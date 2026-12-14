@@ -87,7 +87,10 @@
 <text x="365.0" y="798.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Unified API</text>
 <rect x="510" y="750" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
 <text x="605.0" y="781.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M27</text>
-<text x="605.0" y="798.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
+<text x="605.0" y="798.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Optional WebGPU</text>
+<rect x="750" y="750" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
+<text x="845.0" y="781.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M28</text>
+<text x="845.0" y="798.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
 <path d="M 220 65.0 L 270 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 460 65.0 L 510 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 700 65.0 L 750 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
@@ -114,4 +117,5 @@
 <path d="M 845.0 700 L 835 715 L 125 715 L 125.0 750" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 220 785.0 L 270 785.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 460 785.0 L 510 785.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 700 785.0 L 750 785.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 </svg>
