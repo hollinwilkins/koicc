@@ -56,7 +56,7 @@ option(KOI_BUILD_DEVICE "Build koi-device (needs LLVM)" ON)
 option(KOI_BUILD_PLUGIN "Also build koi-device as a Clang plugin" ON)
 option(KOI_BUILD_TESTS "Build and register tests" ON)
 
-# build/compile_commands.json, which .clangd points editors at.
+# build/compile_commands.json, which .clangd (copied from .clangd.template) points editors at.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_C_STANDARD 11)

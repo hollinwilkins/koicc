@@ -257,8 +257,10 @@ Metal backend as `run.*.metal` (`ctest -L metal`), and on OpenGL ES 2.0
 through ANGLE as `run.*.gles20-angle`.
 
 Editors using clangd (such as VS Code with the clangd extension) find
-include paths through `.clangd`, which reads `build/compile_commands.json`;
-configure into `build` first.
+include paths through `.clangd`, which reads `build/compile_commands.json`.
+Copy the template and configure into `build` first:
+`cp .clangd.template .clangd`. `.clangd` is ignored by git, so you can
+change it locally, for example to point at another build directory.
 
 The runtime tests are [Unity](https://github.com/ThrowTheSwitch/Unity)
 tests (`tests/run/*.c`, plus the examples in `examples/basics/`), built into
