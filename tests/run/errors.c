@@ -123,15 +123,19 @@ void test_errors_kernels_and_limits(void) {
   CHECK(strstr(koi_get_error_string(), "f_nowhere is not registered"));
 
   /* Asynchronous validation error: the argument block is smaller than the
-   * shader's uniform struct. Reported by the next synchronizing call, once. */
+   * shader's uniform struct. Reported by the next synchronizing call, once.
+   * (wgpu-native finds it only when the work is submitted, which aborts the
+   * process there; Koi's own kernels never have it.) */
   koi__kernel small = {KOI__ABI_VERSION, "small", "errors.c", "", "  $b0$[koi_args.o0] = koi_args.x7;\n",
                         "struct CwArgs {\n  o0: u32, x1: u32, x2: u32, x3: u32,\n"
                         "  x4: u32, x5: u32, x6: u32, x7: u32,\n}\n",
                         "", 0, "", 0, {1, 1, 1}, 1, one_buf, 16, 0, &state3, NULL, KOI__BK_WEBGPU};
+#ifndef KOI__WGPU_NATIVE
   launch(&small, ptrs);
   OK(koi__take_launch_result());
   EXPECT(KOI_ERROR_VALIDATION, koi_device_synchronize());
   OK(koi_device_synchronize());
+#endif
 
   /* Too many distinct buffers for one kernel. */
   unsigned nb = lim.maxStorageBuffersPerShaderStage + 1;

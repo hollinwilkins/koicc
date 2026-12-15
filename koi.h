@@ -41,10 +41,11 @@
 
 #include <stddef.h>
 #include <stdint.h>
-/* The WebGPU backend (Dawn natively, emdawnwebgpu on the web): on when
- * <webgpu/webgpu.h> is found, unless KOI_NO_WEBGPU is defined. koicc
- * defines KOI_NO_WEBGPU when --koi-backends leaves WebGPU out, and then
- * doesn't link Dawn. */
+/* The WebGPU backend: on when <webgpu/webgpu.h> is found, unless
+ * KOI_NO_WEBGPU is defined. koicc defines KOI_NO_WEBGPU when
+ * --koi-backends leaves WebGPU out. Natively it runs on Dawn (koicc's
+ * default, which uses Dawn's own features where they help) or wgpu-native
+ * (its <webgpu/wgpu.h> beside webgpu.h), and on the web on emdawnwebgpu. */
 #if !defined(KOI_NO_WEBGPU) && (!defined(__has_include) || defined(__EMSCRIPTEN__))
 #  define KOI_WEBGPU 1
 #elif !defined(KOI_NO_WEBGPU) && __has_include(<webgpu/webgpu.h>)
@@ -52,6 +53,23 @@
 #endif
 #ifdef KOI_WEBGPU
 #  include <webgpu/webgpu.h>
+/* Which implementation's header this is: KOI__DAWN for native Dawn,
+ * KOI__WGPU_NATIVE for wgpu-native. */
+#  if !defined(__EMSCRIPTEN__) && defined(WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT)
+#    define KOI__DAWN 1
+#  elif !defined(__EMSCRIPTEN__) && defined(__has_include)
+#    if __has_include(<webgpu/wgpu.h>)
+#      include <webgpu/wgpu.h>
+#      define KOI__WGPU_NATIVE 1
+#    endif
+#  endif
+/* How Koi's callbacks fire: in wgpuInstanceWaitAny (koi__wait), or with
+ * wgpu-native, which has no WaitAny, in wgpuInstanceProcessEvents. */
+#  ifdef KOI__WGPU_NATIVE
+#    define KOI__CB_WAIT WGPUCallbackMode_AllowProcessEvents
+#  else
+#    define KOI__CB_WAIT WGPUCallbackMode_WaitAnyOnly
+#  endif
 #endif
 /* The Vulkan backend (Linux). */
 #if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_VULKAN) && defined(__has_include)
@@ -5367,7 +5385,7 @@ WGPUFuture koi__start_read(koi_context *c, WGPUBuffer src, uint64_t off, size_t 
                          uint64_t *skip, WGPUBufferMapCallbackInfo ci);
 #endif
 /* Returns a staging buffer to the pool (unmapping it first). */
-void koi__put_staging(koi_context *c, WGPUBuffer b);
+void koi__put_staging(koi_context *c, WGPUBuffer b, int mapped);
 void koi__free_staging(koi_context *c);
 
 /* the devlink section: builds the WGSL module for a kernel or shader and one binding
@@ -5511,6 +5529,14 @@ void koi__submit_limit_from_env(koi_context *c);
 #ifdef KOI_WEBGPU
 /* Submits one command buffer, noting that the queue has work. */
 static inline void koi__queue_submit(koi_context *c, WGPUCommandBuffer cb) {
+#ifdef KOI__WGPU_NATIVE
+  /* Submitting a command buffer that failed validation aborts the process
+   * in wgpu-native: after an error (delivered by the callbacks run here),
+   * drop the work instead; the error is reported at the next synchronizing
+   * call, as elsewhere. */
+  wgpuInstanceProcessEvents(c->instance);
+  if (c->sticky != KOI_SUCCESS || c->lost) return;
+#endif
   wgpuQueueSubmit(c->queue, 1, &cb);
   c->busy = 1;
 }
@@ -5578,6 +5604,15 @@ EM_JS(int, koi__js_can_block, (void), {
 
 #ifdef KOI_WEBGPU
 koi_result koi__wait(koi_context *c, WGPUFuture f) {
+#ifdef KOI__WGPU_NATIVE
+  /* No wgpuInstanceWaitAny: wait for all the device's work (which every
+   * future Koi waits for is part of), then run the callbacks. Requests for
+   * an adapter or device complete at once. */
+  (void)f;
+  if (c->device) wgpuDevicePoll(c->device, 1, NULL);
+  wgpuInstanceProcessEvents(c->instance);
+  return KOI_SUCCESS;
+#endif
 #ifdef __EMSCRIPTEN__
   if (!koi__js_can_block()) {
     fprintf(stderr, "koi: error: a blocking Koi call (device-to-host copy, synchronize, event wait or first "
@@ -5603,6 +5638,19 @@ koi_result koi__wait(koi_context *c, WGPUFuture f) {
 static void koi__on_pop(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
   koi_context *c = u1;
   if (type == WGPUErrorType_NoError || st != WGPUPopErrorScopeStatus_Success) return;
+#ifdef KOI__WGPU_NATIVE
+  /* wgpu-native reports a destroyed device as this validation error, not
+   * through the device-lost callback. */
+  if (!c->lost && !c->destroying && msg.data && msg.length) {
+    char m[256];
+    snprintf(m, sizeof m, "%.*s", (int)msg.length, msg.data);
+    if (strstr(m, "device is lost")) {
+      c->lost = 1;
+      snprintf(c->sticky_msg, sizeof c->sticky_msg, "the device was destroyed");
+      return;
+    }
+  }
+#endif
   if (c->sticky != KOI_SUCCESS) return; /* keep the first error */
   c->sticky = type == WGPUErrorType_OutOfMemory ? KOI_ERROR_OUT_OF_MEMORY : KOI_ERROR_VALIDATION;
   snprintf(c->sticky_msg, sizeof c->sticky_msg, "%.*s", (int)msg.length, msg.data);
@@ -5616,7 +5664,7 @@ void koi__push_scope(koi_context *c) {
 
 static void koi__pop2(koi_context *c, WGPUFuture out[2]) {
   WGPUPopErrorScopeCallbackInfo ci = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_pop;
   ci.userdata1 = c;
   out[0] = wgpuDevicePopErrorScope(c->device, ci);
@@ -5643,7 +5691,9 @@ void koi__pop_scope_async(koi_context *c) {
 #endif /* KOI_WEBGPU */
 
 koi_result koi__flush_errors(koi_context *c) {
-#ifdef KOI_WEBGPU
+#if defined(KOI__WGPU_NATIVE) /* one wait covers them all there */
+  if (c->npending) koi__wait(c, c->pending[0]);
+#elif defined(KOI_WEBGPU)
   for (size_t i = 0; i < c->npending; ++i) koi__wait(c, c->pending[i]);
 #endif
   c->npending = 0;
@@ -5665,6 +5715,10 @@ koi_result koi__pop_scope_now(koi_context *c, koi_result on_error, const char *k
   koi__wait(c, f[0]);
   koi__wait(c, f[1]);
   if (r != KOI_SUCCESS) return r;
+  if (c->lost) { /* (found by the wait: wgpu-native reports the loss there) */
+    c->sticky = KOI_SUCCESS;
+    return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  }
   if (c->sticky != KOI_SUCCESS) {
     r = koi__fail(c->sticky == KOI_ERROR_OUT_OF_MEMORY ? KOI_ERROR_OUT_OF_MEMORY : on_error, "%s: %s", koi__what,
                 c->sticky_msg);
@@ -5685,6 +5739,16 @@ void koi_set_context(koi_context *ctx) { koi__tls_ctx = ctx; }
 koi_context *koi_get_context(void) { return koi__tls_ctx; }
 
 #ifdef KOI_WEBGPU
+#ifdef KOI__WGPU_NATIVE
+/* Errors outside an error scope (wgpu-native's default handler panics):
+ * kept like a scope's, for the next synchronizing call. */
+static void koi__on_uncaptured(WGPUDevice const *d, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
+  (void)d;
+  (void)u2;
+  koi__on_pop(WGPUPopErrorScopeStatus_Success, type, msg, u1, NULL);
+}
+#endif
+
 static void koi__on_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGPUStringView msg, void *u1, void *u2) {
   koi_context *c = u1;
   /* Destroyed counts as lost (someone destroyed the device under us) unless
@@ -5724,6 +5788,8 @@ static void koi__release_va(koi_context *c) { munmap((void *)c->va_base, KOI__VA
 #ifndef __EMSCRIPTEN__
 /* Chooses the memory tier (see "Memory tiers" in the API). */
 static koi_result koi__choose_memory(koi_context *c) {
+  int unified = 0, cpu = 0;
+#ifdef KOI__DAWN /* Dawn's native memory features */
   int map = wgpuDeviceHasFeature(c->device, WGPUFeatureName_BufferMapExtendedUsages);
   int wrap = wgpuDeviceHasFeature(c->device, WGPUFeatureName_HostMappedPointer);
   if (wrap) { /* addresses and sizes: multiples of the page size and the device's alignment */
@@ -5736,7 +5802,6 @@ static koi_result koi__choose_memory(koi_context *c) {
     c->wrap_align = a > page ? a : page;
   }
   c->can_wrap = wrap;
-  int unified = 0, cpu = 0;
   if (c->adapter) { /* one memory heap, device-local and host-visible */
     WGPUAdapterPropertiesMemoryHeaps mh = WGPU_ADAPTER_PROPERTIES_MEMORY_HEAPS_INIT;
     int heaps = wgpuAdapterHasFeature(c->adapter, WGPUFeatureName_AdapterPropertiesMemoryHeaps);
@@ -5750,6 +5815,11 @@ static koi_result koi__choose_memory(koi_context *c) {
       wgpuAdapterInfoFreeMembers(info);
     }
   }
+#else /* the copy tier: the others need Dawn's features */
+  int map = 0, wrap = 0;
+  (void)unified;
+  (void)cpu;
+#endif
   /* Software adapters stay on the copy path unless asked: they gain little,
    * and it is the path the browser takes. */
   c->memory = wrap && unified && !cpu ? KOI__MEM_WRAP : map && !cpu ? KOI__MEM_MAP : KOI__MEM_COPY;
@@ -5783,14 +5853,22 @@ static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
   c->queue = wgpuDeviceGetQueue(c->device);
   c->limits = (WGPULimits)WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(c->device, &c->limits);
+#ifdef KOI__WGPU_NATIVE /* a native feature there */
+  c->immediates = wgpuDeviceHasFeature(c->device, (WGPUFeatureName)WGPUNativeFeature_Immediates) &&
+#else
   c->immediates = wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_ImmediateAddressSpace) &&
+#endif
                   c->limits.maxImmediateSize != WGPU_LIMIT_U32_UNDEFINED && c->limits.maxImmediateSize >= 16 &&
                   !getenv("KOI_NO_IMMEDIATES");
   c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
   c->subgroups = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Subgroups) && !getenv("KOI_NO_SUBGROUPS");
+#ifdef KOI__WGPU_NATIVE /* no WGSL language feature queries there */
+  c->std_uniform = 0;
+#else
   c->std_uniform =
       wgpuInstanceHasWGSLLanguageFeature(c->instance, WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout) &&
       !getenv("KOI_NO_STD_UNIFORM");
+#endif
   c->float32_filterable = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Float32Filterable);
   const char *validate = getenv("KOI_VALIDATE");
   c->validate = validate && *validate && strcmp(validate, "0") != 0;
@@ -5867,7 +5945,7 @@ static const char *koi__backend_name(unsigned bk);
 static unsigned koi__context_backend(const koi_context *c);
 koi_result koi__native_handles(koi_context *c, const koi__kernel *k, void *const *in, void **out);
 void koi__gobj_forget(koi_context *c);
-#if defined(KOI_WEBGPU) && !defined(__EMSCRIPTEN__)
+#ifdef KOI__DAWN
 /* Dawn's allow_unsafe_apis toggle, for its native memory features
  * (HostMappedPointer, BufferMapExtendedUsages). Dawn is pinned, so these
  * experimental APIs change only when Koi upgrades it. */
@@ -5998,10 +6076,24 @@ koi_backend koi_context_get_backend(koi_context *ctx) {
 }
 
 #ifdef KOI_WEBGPU
+#ifdef KOI__WGPU_NATIVE
+static void koi__wgpu_log(WGPULogLevel level, WGPUStringView m, void *u) {
+  (void)u;
+  fprintf(stderr, "koi: wgpu-native %s: %.*s\n", level <= WGPULogLevel_Error ? "error" : "warning", (int)m.length,
+          m.data ? m.data : "");
+}
+#endif
+
 static koi_result koi__init_default(koi_context **out) { /* WebGPU */
+#ifdef KOI__WGPU_NATIVE /* KOI_DEBUG: wgpu-native's own warnings and errors too */
+  if (getenv("KOI_DEBUG")) {
+    wgpuSetLogCallback(koi__wgpu_log, NULL);
+    wgpuSetLogLevel(WGPULogLevel_Warn);
+  }
+#endif
   WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   ao.powerPreference = WGPUPowerPreference_HighPerformance;
-#ifndef __EMSCRIPTEN__
+#ifdef KOI__DAWN
   WGPUDawnTogglesDescriptor atog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
   atog.enabledToggleCount = 1;
   atog.enabledToggles = koi__toggles;
@@ -6019,10 +6111,18 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
 
   koi_context *c = calloc(1, sizeof *c);
   if (!c) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  WGPUInstanceFeatureName feats[] = {WGPUInstanceFeatureName_TimedWaitAny};
   WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT;
+#ifdef KOI__WGPU_NATIVE
+  /* Vulkan and Metal only: wgpu's OpenGL backend lacks what kernels need
+   * (it would be chosen for KOI_ADAPTER=cpu, as llvmpipe). It has no
+   * wgpuInstanceWaitAny, so no TimedWaitAny (see koi__wait). */
+  WGPUInstanceExtras ix = {{NULL, (WGPUSType)WGPUSType_InstanceExtras}, WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_Metal};
+  id.nextInChain = &ix.chain;
+#else
+  WGPUInstanceFeatureName feats[] = {WGPUInstanceFeatureName_TimedWaitAny};
   id.requiredFeatureCount = 1;
   id.requiredFeatures = feats;
+#endif
   c->instance = wgpuCreateInstance(&id);
   if (!c->instance) {
     free(c);
@@ -6030,7 +6130,7 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
   }
   koi__request q = {0};
   WGPURequestAdapterCallbackInfo ac = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-  ac.mode = WGPUCallbackMode_WaitAnyOnly;
+  ac.mode = KOI__CB_WAIT;
   ac.callback = koi__on_adapter;
   ac.userdata1 = &q;
   koi__wait(c, wgpuInstanceRequestAdapter(c->instance, &ao, ac));
@@ -6070,11 +6170,17 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
       WGPUFeatureName_TextureCompressionASTCSliced3D, WGPUFeatureName_RG11B10UfloatRenderable,
       WGPUFeatureName_BGRA8UnormStorage,  WGPUFeatureName_Float32Filterable,
       WGPUFeatureName_Float32Blendable,   WGPUFeatureName_TextureFormatsTier1,
-      WGPUFeatureName_TextureFormatsTier2, WGPUFeatureName_Unorm16TextureFormats,
+      WGPUFeatureName_TextureFormatsTier2,
+#ifndef KOI__WGPU_NATIVE
+      WGPUFeatureName_Unorm16TextureFormats,
+#endif
       WGPUFeatureName_DepthClipControl,   WGPUFeatureName_IndirectFirstInstance,
       WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances, WGPUFeatureName_Subgroups,
-#ifndef __EMSCRIPTEN__
+#ifdef KOI__DAWN
       WGPUFeatureName_HostMappedPointer,  WGPUFeatureName_BufferMapExtendedUsages,
+#endif
+#ifdef KOI__WGPU_NATIVE
+      (WGPUFeatureName)WGPUNativeFeature_Immediates,
 #endif
   };
   WGPUFeatureName dfeats[sizeof want / sizeof *want];
@@ -6083,7 +6189,7 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
     if (wgpuAdapterHasFeature(c->adapter, want[i])) dfeats[nfeats++] = want[i];
   dd.requiredFeatureCount = nfeats;
   dd.requiredFeatures = dfeats;
-#ifndef __EMSCRIPTEN__
+#ifdef KOI__DAWN
   WGPUDawnTogglesDescriptor dtog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
   dtog.enabledToggleCount = 1;
   dtog.enabledToggles = koi__toggles;
@@ -6092,8 +6198,12 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback = koi__on_lost;
   dd.deviceLostCallbackInfo.userdata1 = c;
+#ifdef KOI__WGPU_NATIVE
+  dd.uncapturedErrorCallbackInfo.callback = koi__on_uncaptured;
+  dd.uncapturedErrorCallbackInfo.userdata1 = c;
+#endif
   WGPURequestDeviceCallbackInfo dc = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-  dc.mode = WGPUCallbackMode_WaitAnyOnly;
+  dc.mode = KOI__CB_WAIT;
   dc.callback = koi__on_device;
   dc.userdata1 = &q;
   koi__wait(c, wgpuAdapterRequestDevice(c->adapter, &dd, dc));
@@ -6136,9 +6246,13 @@ koi_result koiw_context_create(WGPUDevice device, koi_context **out) {
   id.requiredFeatureCount = 1;
   id.requiredFeatures = feats;
   c->instance = wgpuCreateInstance(&id);
-#else
+#elif defined(KOI__DAWN)
   c->adapter = wgpuDeviceGetAdapter(device);
   c->instance = wgpuAdapterGetInstance(c->adapter);
+#else
+  /* webgpu.h has no way from a device to its instance: Koi's waits on the
+   * program's device don't need one (see koi__wait). */
+  c->instance = wgpuCreateInstance(NULL);
 #endif
   koi_result r = koi__ctx_finish(c, out);
   if (r != KOI_SUCCESS) {
@@ -6225,7 +6339,7 @@ koi_result koi__queue_idle(koi_context *c) {
   int reap = !koi__cmd_pending(c); /* no recorded command can use a freed buffer */
   size_t nz = c->nzombies;
   WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_done;
   koi_result r = koi__wait(c, wgpuQueueOnSubmittedWorkDone(c->queue, ci));
   if (r != KOI_SUCCESS) return r;
@@ -7162,7 +7276,7 @@ void koi__free_all(koi_context *c) {
   c->nallocs = c->cap_allocs = 0;
 }
 
-#if defined(KOI_WEBGPU) && !defined(__EMSCRIPTEN__)
+#ifdef KOI__DAWN
 static void koi__on_dispose(void *u) { (void)u; } /* see koi_context.zombies */
 
 /* Commits len bytes of pages at addr, inside the address reservation, and
@@ -7195,8 +7309,14 @@ static void koi__reap(koi_context *c, size_t n) {
   memmove(c->zombies, c->zombies + n, (c->nzombies - n) * sizeof *c->zombies);
   c->nzombies -= n;
 }
-#elif defined(KOI_WEBGPU)
+#elif defined(KOI_WEBGPU) /* no wrapped memory (can_wrap is 0) */
 static void koi__reap(koi_context *c, size_t n) { (void)c; (void)n; }
+#  ifndef __EMSCRIPTEN__
+static WGPUBuffer koi__wrap(koi_context *c, uintptr_t addr, size_t len) {
+  (void)c, (void)addr, (void)len;
+  return NULL;
+}
+#  endif
 #endif
 
 static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const char *what);
@@ -7362,12 +7482,20 @@ WGPUBuffer koi__get_staging(koi_context *c, uint64_t n) {
   return wgpuDeviceCreateBuffer(c->device, &d);
 }
 
-void koi__put_staging(koi_context *c, WGPUBuffer b) {
+/* mapped: the caller's map of b succeeded (wgpu-native has no
+ * wgpuBufferGetMapState; elsewhere the buffer says). */
+void koi__put_staging(koi_context *c, WGPUBuffer b, int mapped) {
+#ifdef KOI__WGPU_NATIVE
+  if (mapped) wgpuBufferUnmap(b);
+  int idle = mapped; /* a failed map may still be pending: don't reuse it */
+#else
+  (void)mapped;
   if (wgpuBufferGetMapState(b) == WGPUBufferMapState_Mapped) wgpuBufferUnmap(b);
+  int idle = wgpuBufferGetMapState(b) == WGPUBufferMapState_Unmapped;
+#endif
   uint64_t size = wgpuBufferGetSize(b);
   unsigned n = sizeof c->staging / sizeof c->staging[0];
-  if (c->nstaging < n && size <= ((uint64_t)16 << 20) &&
-      wgpuBufferGetMapState(b) == WGPUBufferMapState_Unmapped) {
+  if (c->nstaging < n && size <= ((uint64_t)16 << 20) && idle) {
     c->staging[c->nstaging].buf = b;
     c->staging[c->nstaging].size = size;
     c->nstaging++;
@@ -7405,7 +7533,7 @@ koi_result koi__read_bytes(koi_context *c, WGPUBuffer src, uint64_t off, void *d
   if (!n) return KOI_SUCCESS;
   WGPUMapAsyncStatus ms = 0;
   WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_map;
   ci.userdata1 = &ms;
   WGPUBuffer st;
@@ -7422,7 +7550,7 @@ koi_result koi__read_bytes(koi_context *c, WGPUBuffer src, uint64_t off, void *d
     const unsigned char *p = wgpuBufferGetConstMappedRange(st, 0, wgpuBufferGetSize(st));
     memcpy(dst, p + skip, n);
   }
-  koi__put_staging(c, st);
+  koi__put_staging(c, st, ms == WGPUMapAsyncStatus_Success);
   return r;
 }
 
@@ -7432,7 +7560,7 @@ static koi_result koi__read_mapped(koi_context *c, WGPUBuffer src, uint64_t off,
   uint64_t lo = off & ~(uint64_t)7, hi = KOI__ROUND_UP(off + n, 4);
   WGPUMapAsyncStatus ms = 0;
   WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_map;
   ci.userdata1 = &ms;
   koi__push_scope(c);
@@ -7443,7 +7571,11 @@ static koi_result koi__read_mapped(koi_context *c, WGPUBuffer src, uint64_t off,
     r = koi__fail(c->lost ? KOI_ERROR_DEVICE_LOST : KOI_ERROR_INTERNAL, "device to host copy: mapping failed (%d)",
                 (int)ms);
   if (r == KOI_SUCCESS) memcpy(dst, (const unsigned char *)wgpuBufferGetConstMappedRange(src, lo, hi - lo) + (off - lo), n);
+#ifdef KOI__WGPU_NATIVE
+  if (ms == WGPUMapAsyncStatus_Success) wgpuBufferUnmap(src);
+#else
   if (wgpuBufferGetMapState(src) != WGPUBufferMapState_Unmapped) wgpuBufferUnmap(src);
+#endif
   return r;
 }
 
@@ -8100,6 +8232,9 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
    * own module. */
   s->imm = allow_imm && k->args_decl[0] && c->immediates && k->args_size <= c->limits.maxImmediateSize &&
            !(k->flags & KOI__NO_IMMEDIATES);
+#ifdef KOI__WGPU_NATIVE /* Naga allows no f16 in immediates */
+  if (s->imm && ((k->flags & KOI__F16) || strstr(k->args_decl, "f16"))) s->imm = 0;
+#endif
   s->args_storage = !s->imm && (k->flags & KOI__UNIFORM_STD) && !c->std_uniform;
   if (keylen + 3 < sizeof s->key) strcat(s->key, s->imm ? ".i" : s->args_storage ? ".s" : ".u");
   return KOI_SUCCESS;
@@ -8183,10 +8318,14 @@ static void koi__add_compilation_info(koi_context *c, WGPUShaderModule mod) {
   if (!mod) return;
   char buf[1024] = "";
   WGPUCompilationInfoCallbackInfo ci = WGPU_COMPILATION_INFO_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_compilation_info;
   ci.userdata1 = buf;
+#ifdef KOI__WGPU_NATIVE /* not there: errors come through the error scope */
+  (void)ci;
+#else
   koi__wait(c, wgpuShaderModuleGetCompilationInfo(mod, ci));
+#endif
   if (buf[0]) {
     char err[2048];
     snprintf(err, sizeof err, "%s%s", koi_get_error_string(), buf);
@@ -8627,7 +8766,7 @@ static void koi__record(koi_context *c, koi_event *e) {
   }
 #ifdef KOI_WEBGPU
   WGPUQueueWorkDoneCallbackInfo ci = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_work_done;
   ci.userdata1 = e;
   e->future = wgpuQueueOnSubmittedWorkDone(c->queue, ci);
@@ -8716,7 +8855,7 @@ koi_result koi_memcpy_async(void *dst, const void *src, size_t n, koi_event **ou
                   n, soff, sa->size);
     } else {
       WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-      ci.mode = WGPUCallbackMode_WaitAnyOnly;
+      ci.mode = KOI__CB_WAIT;
       ci.callback = koi__on_mapped;
       ci.userdata1 = e;
       e->dst = dst;
@@ -8760,7 +8899,7 @@ static koi_result koi__finish(koi_event *e) {
     } else
       r = koi__fail(c->lost ? KOI_ERROR_DEVICE_LOST : KOI_ERROR_INTERNAL, "asynchronous copy: mapping failed (%d)",
                   (int)e->map_status);
-    koi__put_staging(c, e->staging);
+    koi__put_staging(c, e->staging, e->map_status == WGPUMapAsyncStatus_Success);
     e->staging = NULL;
   }
 #endif
@@ -8802,12 +8941,20 @@ koi_result koi_event_query(koi_event *e) {
   pthread_mutex_lock(&c->lock);
   koi_result r = KOI_SUCCESS;
 #ifdef KOI_WEBGPU
+#ifdef KOI__WGPU_NATIVE
+  if (!e->done) {
+    wgpuDevicePoll(c->device, 0, NULL);
+    wgpuInstanceProcessEvents(c->instance);
+    if (!e->done) r = KOI_NOT_READY;
+  }
+#else
   if (!e->done) {
     WGPUFutureWaitInfo w = {e->future, 0};
     WGPUWaitStatus s = wgpuInstanceWaitAny(c->instance, 1, &w, 0);
     if (s == WGPUWaitStatus_TimedOut) r = KOI_NOT_READY;
     else if (s != WGPUWaitStatus_Success) r = koi__fail(KOI_ERROR_INTERNAL, "wgpuInstanceWaitAny failed (%d)", (int)s);
   }
+#endif
 #endif
   if (r == KOI_SUCCESS) r = koi__finish(e);
   pthread_mutex_unlock(&c->lock);
@@ -8970,10 +9117,12 @@ static WGPUFeatureName koi__format_feature(WGPUTextureFormat f) {
 static int koi__format_supported(koi_context *c, WGPUTextureFormat f, const char **feat) {
   WGPUFeatureName need = koi__format_feature(f);
   if (!need || wgpuDeviceHasFeature(c->device, need)) return 1;
+#ifndef KOI__WGPU_NATIVE
   if (need == WGPUFeatureName_TextureFormatsTier1 &&
       (f == WGPUTextureFormat_R16Unorm || f == WGPUTextureFormat_RG16Unorm || f == WGPUTextureFormat_RGBA16Unorm) &&
       wgpuDeviceHasFeature(c->device, WGPUFeatureName_Unorm16TextureFormats))
     return 1;
+#endif
   *feat = need == WGPUFeatureName_TextureCompressionBC     ? "texture-compression-bc"
           : need == WGPUFeatureName_TextureCompressionETC2 ? "texture-compression-etc2"
           : need == WGPUFeatureName_TextureCompressionASTC ? "texture-compression-astc"
@@ -9513,7 +9662,7 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
   wgpuCommandEncoderRelease(e);
   WGPUMapAsyncStatus ms = 0;
   WGPUBufferMapCallbackInfo ci = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-  ci.mode = WGPUCallbackMode_WaitAnyOnly;
+  ci.mode = KOI__CB_WAIT;
   ci.callback = koi__on_texture_map;
   ci.userdata1 = &ms;
   r = koi__wait(c, wgpuBufferMapAsync(st, WGPUMapMode_Read, 0, wgpuBufferGetSize(st), ci));
@@ -9528,7 +9677,7 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
       for (uint32_t y = 0; y < cp.rows; ++y)
         memcpy(o + z * rpi * bpr + y * bpr, p + ((uint64_t)z * cp.rows + y) * pbpr, cp.tight_bpr);
   }
-  koi__put_staging(c, st);
+  koi__put_staging(c, st, ms == WGPUMapAsyncStatus_Success);
   pthread_mutex_unlock(&c->lock);
   return r;
 }
@@ -10034,6 +10183,13 @@ static int koi__vertex_format_ok(koi_context *c, WGPUVertexFormat f) {
     known[f - 1] = koi__js_vertex_format_ok(c->device, js) ? 1 : -1;
   }
   return known[f - 1] > 0;
+}
+#elif defined(KOI__WGPU_NATIVE)
+/* wgpu-native 29 maps the formats up to unorm10-10-10-2 (and aborts on
+ * others). */
+static int koi__vertex_format_ok(koi_context *c, WGPUVertexFormat f) {
+  (void)c;
+  return f <= WGPUVertexFormat_Unorm10_10_10_2;
 }
 #else
 static int koi__vertex_format_ok(koi_context *c, WGPUVertexFormat f) {
@@ -21356,7 +21512,11 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     out->max_buffer_size = l->maxBufferSize;
     if (ctx->subgroups) {
       WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+#ifdef KOI__WGPU_NATIVE /* no wgpuDeviceGetAdapterInfo there */
+      if (ctx->adapter && wgpuAdapterGetInfo(ctx->adapter, &info) == WGPUStatus_Success) {
+#else
       if (wgpuDeviceGetAdapterInfo(ctx->device, &info) == WGPUStatus_Success) {
+#endif
         out->min_subgroup_size = info.subgroupMinSize;
         out->max_subgroup_size = info.subgroupMaxSize;
         wgpuAdapterInfoFreeMembers(info);

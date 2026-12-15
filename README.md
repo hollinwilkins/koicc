@@ -361,6 +361,50 @@ builds a program with no GPU dependency; `vulkan,cpu` one without Dawn.
 for the backends it has, which host code can test. Without `KOI_NO_WEBGPU`,
 WebGPU is on when `<webgpu/webgpu.h>` is found.
 
+### Your own WebGPU library: Dawn or wgpu-native
+
+By default `koicc` links the Dawn it was built with. Two options change
+this, and each also has an environment variable:
+
+- `--koi-webgpu-lib=dawn|none` (`KOI_WEBGPU_LIB`). With `none`, `koicc`
+  links no WebGPU library, and the program links its own. That can be a
+  Dawn build or [wgpu-native](https://github.com/gfx-rs/wgpu-native).
+- `--koi-webgpu-include=DIR` (`KOI_WEBGPU_INCLUDE`). Every compile uses the
+  `webgpu/webgpu.h` in `DIR`, and so does the runtime that `koicc` compiles
+  and caches. Giving it implies `--koi-webgpu-lib=none`. Give it when
+  linking too, because that is when the runtime is compiled.
+
+```sh
+WGPU=~/.cache/koi-deps/wgpu-native-29.0.1.1
+koicc --koi-webgpu-include=$WGPU/include -O2 app.c -o app \
+      $WGPU/lib/libwgpu_native.a -lm
+```
+
+`koi.h` detects the implementation from its headers:
+
+- `KOI__DAWN` is set when the header is Dawn's.
+- `KOI__WGPU_NATIVE` is set when `<webgpu/wgpu.h>` is present.
+
+On wgpu-native, Koi:
+
+- waits by polling the device, since `wgpuInstanceWaitAny` isn't implemented;
+- copies through staging buffers, since Dawn's host-mapped memory isn't available;
+- uses wgpu-native's immediates feature for small arguments, except in kernels that use f16;
+- supports no 16-bit unorm texture formats;
+- supports no vertex formats newer than `unorm10-10-10-2`.
+
+wgpu-native also has these limits of its own:
+
+- A validation error at queue submit aborts the process. Koi doesn't submit
+  once an error is pending, but launching a kernel whose arguments don't
+  match its pipeline still aborts it.
+- It reports no shader compilation messages.
+
+A static Dawn contains SPIRV-Tools, and so do the libraries of the Vulkan
+backend (glslang). To link Dawn's static library yourself, leave Vulkan out
+(`--koi-backends=webgpu,gles20,cpu`) or link Dawn's shared library instead.
+The web build is unchanged: it always uses emdawnwebgpu.
+
 The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
 and `__koiw_device__`, and the same with `__koiv_`, `__koim_` and
 `__koigles20_` (which has no compute). A function may carry

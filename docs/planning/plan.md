@@ -929,6 +929,12 @@ Decided (User, from the questions at the start of the milestone):
 
 **Done when** (Claude): the full suites pass as before with WebGPU on; programs build and run with `--koi-backends=cpu`, `gles20,cpu` and `vulkan,cpu` without Dawn's headers or library; a `-DKOI_WEBGPU=OFF` build passes its suite in CI.
 
+Added during the milestone (User: "koicc should not link dawn, the user of koicc should be able to link their own implementation of WebGPU, either Dawn or wgpu_native" / "Or, there should be an option to not link it"; the answers to the questions, User: wgpu-native support in this PR, Claude's suggestions for the rest):
+- **`--koi-webgpu-lib=dawn|none`** (`KOI_WEBGPU_LIB`): with `none`, koicc links no WebGPU library and the program links its own. Dawn stays the default.
+- **`--koi-webgpu-include=DIR`** (`KOI_WEBGPU_INCLUDE`): the `webgpu.h` that every compile pass and the cached runtime use. It is part of the runtime's cache key, and it implies `--koi-webgpu-lib=none`.
+- **wgpu-native support in `koi.h`**, in this PR rather than a milestone of its own. Its suites are on Linux with the GPU and on lavapipe.
+- **The web is unchanged** (emdawnwebgpu).
+
 **Depends on:** M26.
 
 ### M28: Release packaging and public documentation

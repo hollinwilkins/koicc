@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [vulkan] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [wgpu] [vulkan] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
 #   (default: all but arm64 and browsers; cmake and angle only on macOS;
 #   vulkan only on Linux). `angle` (macOS only) takes ANGLE's libEGL.dylib
 #   and libGLESv2.dylib, for OpenGL ES 2.0, from Chrome for Testing
 #   $ANGLE_CHROME, the last release to ship them as libraries (Chrome links
-#   ANGLE in from 152), into angle-<version>/. `vulkan` fetches the Vulkan headers and glslang (its release
+#   ANGLE in from 152), into angle-<version>/. `wgpu` fetches wgpu-native's
+#   release (headers and libraries; the tests run Koi's WebGPU backend on it
+#   too) into wgpu-native-<version>/. `vulkan` fetches the Vulkan headers and glslang (its release
 #   build, for compiling GLSL in programs at run time). Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
@@ -29,10 +31,11 @@ CMAKE_VERSION=4.2.3
 VULKAN_HEADERS_VERSION=1.4.341
 GLSLANG_VERSION=16.7.0
 ANGLE_CHROME=151.0.7922.138
+WGPU_NATIVE_VERSION=29.0.1.1
 
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) OS=linux; LLVM_ASSET=Linux-X64; DAWN_ASSET=ubuntu-latest ;;
-  Darwin-arm64) OS=macos; LLVM_ASSET=macOS-ARM64; DAWN_ASSET=macos-latest ;;
+  Linux-x86_64) OS=linux; LLVM_ASSET=Linux-X64; DAWN_ASSET=ubuntu-latest; WGPU_ASSET=linux-x86_64 ;;
+  Darwin-arm64) OS=macos; LLVM_ASSET=macOS-ARM64; DAWN_ASSET=macos-latest; WGPU_ASSET=macos-aarch64 ;;
   *) echo "unsupported host: $(uname -s) $(uname -m) (Linux x86_64 and macOS arm64 are)" >&2; exit 1 ;;
 esac
 JOBS="$(getconf _NPROCESSORS_ONLN)"
@@ -41,7 +44,7 @@ DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
 what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
-  what=(llvm zstd dawn emsdk node unity)
+  what=(llvm zstd dawn wgpu emsdk node unity)
   [ "$OS" = macos ] && what+=(cmake angle)
   [ "$OS" = linux ] && what+=(vulkan)
 fi
@@ -139,6 +142,17 @@ for w in "${what[@]}"; do
       (cd "$d" && ./emsdk install "$EMSDK_VERSION" >/dev/null && ./emsdk activate "$EMSDK_VERSION" >/dev/null)
     fi
     done_ "$d"; echo "emsdk: $d" ;;
+  wgpu)
+    d="$DEPS/wgpu-native-$WGPU_NATIVE_VERSION"
+    if ! have "$d"; then
+      echo "fetching wgpu-native $WGPU_NATIVE_VERSION"
+      tmp="$d.tmp"; rm -rf "$tmp" "$d"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU_NATIVE_VERSION/wgpu-$WGPU_ASSET-release.zip" \
+        -o "$tmp/wgpu.zip"
+      (cd "$tmp" && unzip -q wgpu.zip && rm wgpu.zip)
+      mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "wgpu-native: $d" ;;
   node)
     # Dawn's node bindings, used to run wasm tests without a browser.
     d="$DEPS/node-webgpu"
