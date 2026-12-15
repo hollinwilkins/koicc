@@ -70,6 +70,15 @@ if(NOT KOI_WEBGPU)
   return()
 endif()
 
+# --koi-webgpu-lib=none: the program links its own WebGPU library (here
+# Dawn's, by hand).
+if(NOT APPLE)
+  add_test(NAME webgpulib.dawn
+    COMMAND ${RUNNER} webgpulib --bin ${BIN} --work ${WORK}/webgpulib.dawn --adapter cpu
+            --koi-backends=webgpu,gles20,cpu --link=${KOI_DAWN_LIB} --link=-lstdc++ ${PROJECT_SOURCE_DIR}/examples/basics/vecadd.c)
+  set_tests_properties(webgpulib.dawn PROPERTIES LABELS "example;cpu")
+endif()
+
 # Compile errors: the device pass in -verify mode checks each
 # expected-error comment in errors/*.c.
 file(GLOB ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c)
@@ -103,7 +112,7 @@ set(KOICC ${BIN}/koicc)
 set(KOI_EMCC ${KOI_EMSDK_DIR}/upstream/emscripten/emcc)
 set(TOBJ ${CMAKE_CURRENT_BINARY_DIR}/obj)
 set(TBIN ${CMAKE_CURRENT_BINARY_DIR}/bin)
-file(MAKE_DIRECTORY ${TOBJ}/native ${TOBJ}/wasm)
+file(MAKE_DIRECTORY ${TOBJ}/native ${TOBJ}/wasm ${TOBJ}/wgpu)
 set(SHARDS 4)
 set(UNITY_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/unity -I${KOI_UNITY_DIR}/src)
 if(EXISTS "${KOI_LLVM_DIR}/bin/ld.lld" AND NOT APPLE) # macOS: Apple's linker
@@ -114,6 +123,14 @@ set(TEST_TOOLCHAINS native)
 if(KOI_WASM_LIBDIR)
   list(APPEND TEST_TOOLCHAINS node-jspi node-asyncify)
 endif()
+# wgpu: native, with wgpu-native as the WebGPU library instead of Dawn
+# (koicc --koi-webgpu-include, the program linking libwgpu_native.a).
+set(KOI_WGPU_NATIVE_DIR "${KOI_DEPS_DIR}/wgpu-native-29.0.1.1" CACHE PATH "wgpu-native release (tools/fetch-deps.sh wgpu)")
+set(WGPU_TOOLCHAINS)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a")
+  set(WGPU_TOOLCHAINS wgpu)
+endif()
+set(WGPU_INCLUDE --koi-webgpu-include=${KOI_WGPU_NATIVE_DIR}/include)
 
 # koi_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
 # koicc for <kind> (native or wasm) into obj/<kind>/<name>.o.
@@ -121,6 +138,8 @@ function(koi_test_obj var kind name src)
   set(obj ${TOBJ}/${kind}/${name}.o)
   if(kind STREQUAL "wasm")
     set(cc ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${WASM_FLAGS})
+  elseif(kind STREQUAL "wgpu")
+    set(cc ${KOICC} ${WGPU_INCLUDE})
   else()
     set(cc ${KOICC})
   endif()
@@ -152,8 +171,8 @@ function(koi_test_binary name)
   set(outputs)
   set(kinds)
   foreach(tc ${T_TOOLCHAINS})
-    if(tc STREQUAL "native")
-      list(APPEND kinds native)
+    if(tc STREQUAL "native" OR tc STREQUAL "wgpu")
+      list(APPEND kinds ${tc})
     else()
       list(APPEND kinds wasm)
     endif()
@@ -180,6 +199,11 @@ function(koi_test_binary name)
       set(out ${TBIN}/native/${name})
       set(link ${KOICC} ${objs_native} ${NATIVE_LINK} -lm -o ${out})
       set(deps ${objs_native} ${KOI_HEADER})
+    elseif(tc STREQUAL "wgpu")
+      set(out ${TBIN}/wgpu/${name})
+      set(link ${KOICC} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} -lm
+               -o ${out})
+      set(deps ${objs_wgpu} ${KOI_HEADER})
     else()
       set(out ${TBIN}/${tc}/${name}.mjs)
       # node links at -O1: Binaryen's -O2 passes more than double the link
@@ -211,8 +235,8 @@ endfunction()
 # Unity and the runner main, in every binary: built by their own target, as
 # Makefiles must not build one custom command output for two targets.
 set(common_objs)
-foreach(kind native wasm)
-  if(kind STREQUAL "native" OR KOI_WASM_LIBDIR)
+foreach(kind native wasm wgpu)
+  if(kind STREQUAL "native" OR (kind STREQUAL "wasm" AND KOI_WASM_LIBDIR) OR (kind STREQUAL "wgpu" AND WGPU_TOOLCHAINS))
     # Unity prints through putchar; flushing after each test keeps the log
     # of a test that crashes.
     koi_test_obj(obj ${kind} unity ${KOI_UNITY_DIR}/src/unity.c -DUNITY_USE_FLUSH_STDOUT)
@@ -231,16 +255,17 @@ option(KOI_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" 
 if(KOI_BROWSER_TESTS AND KOI_WASM_LIBDIR)
   set(BROWSER_TOOLCHAINS web-jspi web-asyncify)
 endif()
-koi_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} TESTS ${RUN_TESTS} EXAMPLES ${BASIC_EXAMPLES})
-koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS}
+koi_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} ${WGPU_TOOLCHAINS} TESTS ${RUN_TESTS}
+               EXAMPLES ${BASIC_EXAMPLES})
+koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} ${WGPU_TOOLCHAINS}
                TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
 koi_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
 
 # koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
 # test binary through runner.py, which validates the WGSL it generated.
 function(koi_unity_test test tc binary labels)
-  if(tc STREQUAL "native")
-    set(prog ${TBIN}/native/${binary})
+  if(tc STREQUAL "native" OR tc STREQUAL "wgpu")
+    set(prog ${TBIN}/${tc}/${binary})
   else()
     set(prog ${TBIN}/${tc}/${binary}.mjs)
   endif()
@@ -264,6 +289,20 @@ foreach(adapter ${RUN_ADAPTERS})
   koi_unity_suite(${adapter} native ${SHARDS} "run;${adapter}" ${aarg})
   koi_unity_test(run.threads.${adapter} native threads "run;${adapter}" ${aarg})
 endforeach()
+# The same suite on wgpu-native (GPU and lavapipe), with what it lacks
+# excluded (see the execution report, M27).
+if(WGPU_TOOLCHAINS)
+  # wgpu-native lacks unorm8x4-bgra (test_vformats); on lavapipe it leaves
+  # workgroup memory uninitialized (test_atomics; Dawn on lavapipe doesn't).
+  foreach(adapter gpu cpu)
+    set(exclude test_vformats)
+    if(adapter STREQUAL "cpu")
+      set(exclude test_vformats,test_atomics)
+    endif()
+    koi_adapter_arg(aarg ${adapter})
+    koi_unity_suite(wgpu-${adapter} wgpu ${SHARDS} "run;wgpu" ${aarg} --env KOI_TEST_EXCLUDE=${exclude})
+  endforeach()
+endif()
 
 # koi_host_suite(<variant> <toolchain> <shards> <labels> <run args...>): the
 # runtime binary's shards on CPU-runtime contexts (KOI_ADAPTER=host),

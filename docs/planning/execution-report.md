@@ -1408,3 +1408,42 @@ After building with CMake alone (User: "Right now WebGPU is a required dependenc
 - `CMakeLists.txt`, `device/CMakeLists.txt`: the `KOI_WEBGPU` option.
 - `device/emitter.cpp`: kernel descriptors without a GPU pass; the raw handle C types.
 - Tests: `nowebgpu.cpu`, `nowebgpu.gles20-cpu` and `nowebgpu.vulkan-cpu` (`metal-cpu` on macOS) build `examples/basics` with those lists and run them on the backend `koi_init` starts. They check that no WebGPU symbol is linked and, without Vulkan, no C++ library, and that the triangle fails with the reason on the CPU. CI also builds and tests Koi with `-DKOI_WEBGPU=OFF`.
+
+### Your own WebGPU library
+
+Added during the milestone (User: "koicc should not link dawn, the user of koicc should be able to link their own implementation of WebGPU, either Dawn or wgpu_native"). The decisions are in the [plan](plan.md#m27-optional-webgpu).
+
+- **koicc** (Claude): `--koi-webgpu-lib=none` leaves Dawn's libraries out of the link. The program links its own library. `--koi-webgpu-include=DIR` gives the `webgpu.h` for every pass:
+  - It is passed as `-isystem`, ahead of Koi's, where Koi's own include is `-idirafter`.
+  - The runtime's cache key includes `webgpu/webgpu.h` and `webgpu/wgpu.h`.
+  - The runtime object now comes first on the link line, so a static WebGPU library the program names after its objects resolves the runtime's references.
+- **Detecting the implementation** (Claude):
+  - `KOI__DAWN`: Dawn's header, recognised by `WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT`.
+  - `KOI__WGPU_NATIVE`: `<webgpu/wgpu.h>` is present.
+  - Dawn's toggles, host-mapped memory, extended map usages and `wgpuDeviceGetAdapter` are used only under `KOI__DAWN`. Another implementation gets the copy memory tier and an instance of its own.
+- **wgpu-native gaps** (found, v29.0.1.1). It doesn't implement:
+  - `wgpuInstanceWaitAny`. Koi uses `AllowProcessEvents` callbacks and waits with `wgpuDevicePoll` and `wgpuInstanceProcessEvents`.
+  - `wgpuBufferGetMapState`. A staging buffer is unmapped, and reused, only when its map succeeded.
+  - `wgpuShaderModuleGetCompilationInfo`, so there are no compilation messages.
+  - `wgpuDeviceGetAdapterInfo`, so subgroup sizes come from `wgpuAdapterGetInfo`.
+
+  Immediates are its native feature `WGPUNativeFeature_Immediates`. Koi doesn't use std-layout uniforms there, and leaves immediates off for kernels that use f16, which Naga rejects in immediates.
+- **wgpu-native aborts where Dawn reports** (found):
+  - A validation error at queue submit panics. Koi skips the submit once an error is pending. `errors.c` leaves out its malformed-launch case on wgpu-native.
+  - A vertex format it doesn't map panics: BGRA formats and the formats newer than `unorm10-10-10-2`. Koi reports those formats as unsupported, and `test_vformats` is excluded from its suites.
+  - A lost device arrives as a validation error, "Parent device is lost". Koi turns it into `KOI_ERROR_DEVICE_LOST`.
+  - On llvmpipe it picks its GL backend unless the instance is limited to Vulkan and Metal, so Koi limits it.
+- **Signed remainder on NVIDIA** (found, on wgpu-native): the driver gets `OpSRem` wrong for negative operands. Tint works around this and Naga doesn't. The WGSL emitter now writes `%` on `i32` and `vecN<i32>` as a helper, `koi__srem_<type>`, that computes `a - (a / d) * d` and guards division by zero and `INT_MIN % -1`. That helper runs on every implementation.
+- **Workgroup memory on lavapipe** (found): with wgpu-native, lavapipe leaves workgroup memory uninitialised, so `test_atomics` is excluded on `wgpu-cpu`.
+- **A static Dawn with Vulkan** (found): Dawn's static library has SPIRV-Tools in it, and so do glslang's libraries. A program that links Dawn's static library itself has to leave Vulkan out, or link Dawn's shared library. The README says so.
+- **Not run on macOS**: wgpu-native is fetched for macOS, but its suites are registered only on Linux.
+
+#### Built
+
+- `driver/koicc.cpp`: the two options and their environment variables, `webgpuIncludeFor`, the link order and the cache key.
+- `koi.h`: the detection macros and the wgpu-native paths above.
+- `device/emitter.cpp`: `koi__srem_<type>`.
+- `tools/fetch-deps.sh`: `wgpu` (the wgpu-native release), in the default set and CI.
+- Tests:
+  - The `wgpu-gpu` and `wgpu-cpu` suites run the unity, runtime and errors binaries built against wgpu-native (label `wgpu`).
+  - `webgpulib.dawn` checks that `--koi-webgpu-lib=none` doesn't link without a library, and that it links and runs with Dawn's library named by hand.

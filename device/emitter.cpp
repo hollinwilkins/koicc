@@ -983,7 +983,7 @@ public:
       if (BO->getLHS()->getType()->isPointerType() || BO->getRHS()->getType()->isPointerType()) return ptrBinary(BO);
       std::string L, R;
       operands(BO->getLHS(), BO->getRHS(), L, R);
-      return "(" + L + " " + BO->getOpcodeStr().str() + " " + R + ")";
+      return arith(L, BO->getOpcodeStr().str(), R, BO->getType(), BO->getExprLoc());
     }
     if (auto *UO = dyn_cast<UnaryOperator>(E)) return "!" + cond(UO->getSubExpr());
     return expr(E);
@@ -1329,6 +1329,37 @@ public:
   std::string scaled(const std::string &I, uint64_t Size) {
     return Size == 1 ? I : "(" + I + " * " + std::to_string(Size) + "u)";
   }
+  // L Op R in WGSL for a C operator whose operands have WGSL type WT. Signed
+  // remainder is koi__srem_<type>: some Vulkan drivers (NVIDIA's) get
+  // OpSRem wrong for negative operands, which Tint works around and Naga
+  // (wgpu-native) doesn't, so the WGSL does it itself, as Tint does.
+  std::string arith(const std::string &L, const std::string &Op, const std::string &R, const std::string &WT) {
+    if (Op != "%" || (WT != "i32" && !(WT.size() > 5 && WT.compare(WT.size() - 5, 5, "<i32>") == 0)))
+      return "(" + L + " " + Op + " " + R + ")";
+    std::string Sfx = WT == "i32" ? "i32" : "v" + WT.substr(3, 1) + "i32";
+    std::string N = "koi__srem_" + Sfx;
+    bool Have = false;
+    for (auto &I : Out.Items) Have |= I.Name == N;
+    if (!Have) {
+      std::string One = WT == "i32" ? "1i" : WT + "(1i)", Zero = WT == "i32" ? "0i" : WT + "(0i)";
+      std::string Min = WT == "i32" ? "(-2147483647i - 1i)" : WT + "(-2147483647i - 1i)";
+      std::string NegOne = WT == "i32" ? "-1i" : WT + "(-1i)";
+      std::string Or = WT == "i32" ? " || " : " | ", And = WT == "i32" ? " && " : " & ";
+      // WGSL's results where C's are undefined: 0 for a zero divisor and for
+      // the most negative value by -1.
+      Out.Items.push_back({N, "",
+                           "fn " + N + "(a: " + WT + ", b: " + WT + ") -> " + WT + " {\n  let d = select(b, " + One +
+                               ", (b == " + Zero + ")" + Or + "((a == " + Min + ")" + And + "(b == " + NegOne +
+                               ")));\n  return a - (a / d) * d;\n}\n",
+                           0});
+    }
+    CurDeps.insert(N);
+    return N + "(" + L + ", " + R + ")";
+  }
+  std::string arith(const std::string &L, const std::string &Op, const std::string &R, QualType T, SourceLocation Loc) {
+    return arith(L, Op, R, Op == "%" ? type(T, Loc) : std::string());
+  }
+
   void useArenaHelpers() {
     std::string Off = "koi__arena_off", Addr = "koi__arena_addr";
     bool W = ptr64();
@@ -1676,7 +1707,7 @@ public:
       if (BO->isShiftAssignOp()) R = "u32(" + R + ")";
       std::string Op = BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(CA->getOpcode())).str();
       std::string Cur = arenaLoad(T, C.Store, A, L);
-      V = LT != CT ? LT + "(" + CT + "(" + Cur + ") " + Op + " " + R + ")" : "(" + Cur + " " + Op + " " + R + ")";
+      V = LT != CT ? LT + "(" + arith(CT + "(" + Cur + ")", Op, R, CT) + ")" : arith(Cur, Op, R, CT);
     } else {
       V = expr(RHS);
     }
@@ -2053,7 +2084,7 @@ public:
         if (BO->isShiftAssignOp()) R = "u32(" + R + ")";
         std::string Op =
             BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(CA->getOpcode())).str();
-        NewV = wrapSmall("(" + CT + "(" + Ref + ") " + Op + " " + R + ")", CT, LQ);
+        NewV = wrapSmall(arith(CT + "(" + Ref + ")", Op, R, CT), CT, LQ);
       } else {
         NewV = isSmall(RHS->getType()) ? smallRValue(RHS) : wrapSmall(expr(RHS), type(RHS->getType(), L), LQ);
       }
@@ -2085,7 +2116,7 @@ public:
         if (BO->isShiftAssignOp()) R = "u32(" + R + ")";
         std::string Op =
             BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(CA->getOpcode())).str();
-        NewV = "(" + CT + "(" + Cur + ") " + Op + " " + R + ")";
+        NewV = arith(CT + "(" + Cur + ")", Op, R, CT);
       } else {
         NewV = isSmall(RHS->getType()) ? smallRValue(RHS) : expr(RHS);
       }
@@ -2095,7 +2126,8 @@ public:
     }
     std::string LT = type(LQ, L);
     std::string CT = CA ? type(CA->getComputationLHSType(), L) : LT;
-    bool Twice = WantValue || LT != CT;
+    // (Signed %= reads the lvalue twice too: Ref = koi__srem(Ref, R).)
+    bool Twice = WantValue || LT != CT || (CA && CA->getOpcode() == BO_RemAssign && arith("a", "%", "b", CT) != "(a % b)");
     std::string Ref = Twice ? stableLvalue(LHS) : lvalue(LHS);
     if (needsPre(RHS) && !Twice && LHS->HasSideEffects(Ctx)) Ref = stableLvalue(LHS);
     std::string R = expr(RHS);
@@ -2106,7 +2138,9 @@ public:
       std::string Op =
           BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(CA->getOpcode())).str();
       if (LT != CT) // e.g. int += float: computed in float, converted back
-        pre(Ref + " = " + LT + "(" + CT + "(" + Ref + ") " + Op + " " + R + ");");
+        pre(Ref + " = " + LT + "(" + arith(CT + "(" + Ref + ")", Op, R, CT) + ");");
+      else if (Op == "%" && arith("a", Op, "b", CT) != "(a % b)")
+        pre(Ref + " = " + arith(Ref, Op, R, CT) + ";");
       else
         pre(Ref + " " + Op + "= " + R + ";");
     }
@@ -2340,7 +2374,7 @@ public:
       std::string LS, RS;
       operands(BO->getLHS(), BO->getRHS(), LS, RS);
       if (BO->isShiftOp()) RS = "u32(" + RS + ")";
-      return "(" + LS + " " + BO->getOpcodeStr().str() + " " + RS + ")";
+      return arith(LS, BO->getOpcodeStr().str(), RS, BO->getType(), L);
     }
     if (auto *UO = dyn_cast<UnaryOperator>(E)) {
       switch (UO->getOpcode()) {

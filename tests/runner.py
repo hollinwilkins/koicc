@@ -487,6 +487,30 @@ def cmd_nowebgpu(a):
     print("PASS")
 
 
+def cmd_webgpulib(a):
+    """--koi-webgpu-lib=none: koicc links no WebGPU library, so the program
+    doesn't link without one, and links and runs on WebGPU with the one it
+    names (--link, e.g. Dawn's library and what it needs). A static Dawn has
+    SPIRV-Tools in it, as the Vulkan backend's glslang links its own, so the
+    test leaves Vulkan out (--koi-backends)."""
+    work = fresh(a.work)
+    koicc = [os.path.join(a.bin, "koicc"), "--koi-webgpu-lib=none"]
+    if a.koi_backends:
+        koicc.append("--koi-backends=" + a.koi_backends)
+    exe = os.path.join(work, "vecadd")
+    r = subprocess.run(koicc + ["-O2", a.src[0], "-o", exe], text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode == 0 or "wgpu" not in r.stdout:
+        sys.exit("expected an undefined wgpu symbol without a WebGPU library:\n" + r.stdout[-2000:])
+    sh(koicc + ["-O2", a.src[0], "-o", exe] + a.link)
+    env = adapter_env(dict(os.environ), a.adapter)
+    r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "")
+    if r.returncode != 0 or "ok" not in r.stdout:
+        sys.exit("expected ok on WebGPU:\n" + r.stdout)
+    print("PASS")
+
+
 SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
@@ -582,7 +606,8 @@ def cmd_simd(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "simd", "header"])
+    p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
+                                     "header"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -592,13 +617,14 @@ def main():
     p.add_argument("--webgpu-include")
     p.add_argument("--work")
     p.add_argument("--adapter", default="")
-    p.add_argument("--koi-backends", default="", help="nowebgpu: koicc's --koi-backends")
+    p.add_argument("--koi-backends", default="", help="nowebgpu, webgpulib: koicc's --koi-backends")
+    p.add_argument("--link", action="append", default=[], help="webgpulib: a link argument (--link=-lfoo)")
     p.add_argument("--plugin-clang", default="")
     p.add_argument("--emsdk", default="")
     p.add_argument("--node-modules", default="")
     p.add_argument("--browser", choices=["", "chrome", "firefox"], default="")
     p.add_argument("--browser-bin", default="")
-    p.add_argument("--toolchain", default="native", choices=["native", "node-jspi", "node-asyncify", "web-jspi", "web-asyncify"])
+    p.add_argument("--toolchain", default="native", choices=["native", "wgpu", "node-jspi", "node-asyncify", "web-jspi", "web-asyncify"])
     p.add_argument("--program", default="", help="run: the program to run")
     p.add_argument("--args", default="", help="run: arguments for the program, one shell-quoted string")
     p.add_argument("--timeout", type=int, default=240, help="seconds to wait for a browser result")
@@ -625,6 +651,8 @@ def main():
         cmd_backends(a)
     elif a.mode == "nowebgpu":
         cmd_nowebgpu(a)
+    elif a.mode == "webgpulib":
+        cmd_webgpulib(a)
     else:
         a.example = a.src[0]
         cmd_example(a)
