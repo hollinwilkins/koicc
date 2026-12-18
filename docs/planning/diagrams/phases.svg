@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="870" viewBox="0 0 980 870">
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="990" viewBox="0 0 980 990">
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#555"/></marker></defs>
-<rect width="980" height="870" fill="#ffffff"/>
+<rect width="980" height="990" fill="#ffffff"/>
 <rect x="30" y="30" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
 <text x="125.0" y="61.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M1</text>
 <text x="125.0" y="78.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Toolchain</text>
@@ -89,8 +89,12 @@
 <text x="605.0" y="781.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M27</text>
 <text x="605.0" y="798.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Optional WebGPU</text>
 <rect x="750" y="750" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
-<text x="845.0" y="781.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M28</text>
-<text x="845.0" y="798.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
+<text x="845.0" y="773.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M28</text>
+<text x="845.0" y="790.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Builds without</text>
+<text x="845.0" y="807.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">koicc</text>
+<rect x="30" y="870" width="190" height="70" rx="8" fill="#eef0ff" stroke="#5560c8" stroke-width="1.6"/>
+<text x="125.0" y="901.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">M29</text>
+<text x="125.0" y="918.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Release + docs</text>
 <path d="M 220 65.0 L 270 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 460 65.0 L 510 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 700 65.0 L 750 65.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
@@ -118,4 +122,5 @@
 <path d="M 220 785.0 L 270 785.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 460 785.0 L 510 785.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 700 785.0 L 750 785.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 845.0 820 L 835 835 L 125 835 L 125.0 870" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 </svg>
