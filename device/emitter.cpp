@@ -1286,7 +1286,13 @@ public:
   // device addresses (host pointer values): vec2<u32> when host pointers are
   // 64-bit, u32 on wasm32. Store + "_base" names the allocation's address
   // (koi_bJ_base, set by the kernel prologue), which converts between them.
-  bool ptr64() const { return Ctx.getTargetInfo().getPointerWidth(LangAS::Default) == 64; }
+  // (Called where pointers are stored in memory: the device code then fixes
+  // their width, which the stub asserts.)
+  bool ptr64() const {
+    bool W = Ctx.getTargetInfo().getPointerWidth(LangAS::Default) == 64;
+    Out.Asserts[W ? "sizeof(void *) == 8" : "sizeof(void *) == 4"] = W ? "pointers are 8 bytes" : "pointers are 4 bytes";
+    return W;
+  }
   std::string addrType() { return ptr64() ? "vec2<u32>" : "u32"; }
   static constexpr const char *ArenaNull = "0xffffffffu";
   std::vector<Ptr> CurArenas; // the current function's arenas (parameters and allocators)
@@ -4177,6 +4183,11 @@ public:
         Def += " _Alignas(" + std::to_string(A) + ") " + ET + " " + F->getName().str() + Dims + ";";
       }
       Out.StubTypes += Def + " };\n";
+      std::string Sz = std::to_string(RL.getSize().getQuantity());
+      std::string Named = RD->getName().empty() && RD->getTypedefNameForAnonDecl()
+                              ? RD->getTypedefNameForAnonDecl()->getName().str()
+                              : "struct " + (RD->getName().empty() ? std::string("(anonymous)") : RD->getName().str());
+      Out.Asserts["sizeof(struct " + N + ") == " + Sz] = Named + " is " + Sz + " bytes";
     }
     return "struct " + N;
   }
@@ -5321,6 +5332,54 @@ public:
 
 // Finds koiw_draw expansions (KOI__DRAW in koi.h): a statement expression
 // calling __koi_stub_<vertex> and then __koi_stub_<fragment>(koi_vout_, ...).
+// What device code's types fix about the target, beyond pointers stored in
+// memory (Emitter::ptr64): the width of long and the sign of char, in
+// declarations and casts, and pointers in structs (TuOutput::Asserts).
+class TargetFacts : public RecursiveASTVisitor<TargetFacts> {
+  ASTContext &Ctx;
+  TuOutput &T;
+  std::set<const RecordDecl *> Done;
+
+public:
+  TargetFacts(ASTContext &C, TuOutput &T) : Ctx(C), T(T) {}
+  void type(QualType QT) {
+    if (QT.isNull() || QT->isDependentType()) return;
+    QualType C = QT.getCanonicalType();
+    while (const ArrayType *AT = Ctx.getAsArrayType(C)) C = AT->getElementType().getCanonicalType();
+    if (auto *BT = C->getAs<BuiltinType>()) {
+      std::string N = std::to_string(Ctx.getTypeSizeInChars(C).getQuantity());
+      switch (BT->getKind()) {
+      case BuiltinType::Long: case BuiltinType::ULong:
+        T.Asserts["sizeof(long) == " + N] = "long is " + N + " bytes";
+        break;
+      case BuiltinType::Char_S: T.Asserts["(char)-1 < 0"] = "char is signed"; break;
+      case BuiltinType::Char_U: T.Asserts["(char)-1 > 0"] = "char is unsigned"; break;
+      default: break;
+      }
+    } else if (auto *RT = C->getAs<RecordType>()) {
+      const RecordDecl *RD = RT->getDecl()->getDefinition();
+      if (!RD || !Done.insert(RD).second) return;
+      for (const FieldDecl *F : RD->fields()) {
+        QualType FT = F->getType().getCanonicalType();
+        while (const ArrayType *AT = Ctx.getAsArrayType(FT)) FT = AT->getElementType().getCanonicalType();
+        if (FT->isPointerType()) {
+          bool W = Ctx.getTypeSize(FT) == 64;
+          T.Asserts[W ? "sizeof(void *) == 8" : "sizeof(void *) == 4"] = W ? "pointers are 8 bytes" : "pointers are 4 bytes";
+        } else type(FT);
+      }
+    }
+  }
+  bool VisitValueDecl(ValueDecl *D) {
+    if (auto *FD = dyn_cast<FunctionDecl>(D)) type(FD->getReturnType());
+    else type(D->getType());
+    return true;
+  }
+  bool VisitExplicitCastExpr(ExplicitCastExpr *E) {
+    type(E->getTypeAsWritten());
+    return true;
+  }
+};
+
 class DrawFinder : public RecursiveASTVisitor<DrawFinder> {
   Emitter &Em;
 
@@ -5555,6 +5614,14 @@ public:
         }
     }
     Em.checkRecursion();
+    { // (koi.h's own device code is the same everywhere)
+      TargetFacts TF(Ctx, T);
+      for (Decl *D : Ctx.getTranslationUnitDecl()->decls())
+        if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)) &&
+                                                   !SM.isInSystemHeader(FD->getLocation()) &&
+                                                   !SM.getFilename(SM.getSpellingLoc(FD->getLocation())).ends_with("koi.h"))
+          TF.TraverseDecl(FD);
+    }
     if (Describe) Em.finishEntries();
     if (CI.getDiagnostics().hasErrorOccurred()) return;
     if (Wgsl) Em.validateKernels();

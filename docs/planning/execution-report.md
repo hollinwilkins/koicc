@@ -1502,3 +1502,31 @@ A project written with Koi builds with a vanilla C compiler (User: "I want a use
 - `koi.h`: `koi__linked`, `koi__link_table`, `koi__register_link`; WGSL and MSL items from the link; Vulkan modules from linked SPIR-V with the null page as specialization constants; no glslang, GLSL prelude or name lookup.
 - Build: glslang and SPIRV-Tools linked into `koicc`, no longer installed for programs; `koicc.cfg` loses `vulkan_libs` and `spirv_tools_libs`.
 - Tests: `driver.linkcheck` links an archive whose unused member defines an item differently, and runs the program; the error tests' hand-built kernels follow the new descriptor; `webgpulib.dawn` links a static Dawn with every backend. The full suite passes (149 tests).
+
+### Portable generated files
+
+#### Decisions
+
+- **The stub is the generated file** (Claude). `koi-device` now always writes each backend's part of the stub under a guard, and `koicc --koi-emit` copies it without koicc's note and its list of `.wgsl` files read. `koicc`'s own builds therefore compile the same text that other compilers do, and the full suites test it. The guards are `koi.h`'s (`KOI__IF_WEBGPU` ... `KOI__IF_CPU`), which follow `KOI_NO_<NAME>` and the platform, rather than a bare `#ifndef KOI_NO_<NAME>` as the plan said. A Linux build then carries no MSL, and a build without the Vulkan headers no SPIR-V. The link file is guarded the same way.
+- **Every backend** (Claude). `--koi-emit` compiles for WebGPU, Vulkan, Metal, OpenGL ES 2.0 and the CPU on Linux (MSL is written on Linux), each as lenient as `koicc`'s defaults. On macOS there is no Vulkan, since `koicc` has no glslang there. Kernels in files generated on a Mac are therefore not available on Vulkan. `--koi-backends` narrows the list.
+- **What depends on the target** (I28.4, measured). The stub's host-side layouts are the CPU call frame and the types of by-value parameters. The consumer's compiler already lays both out: the frame is a C struct of the parameters' types, and by-value structs are reproduced field by field with their alignments. Vertex attribute records hold only fixed-size types. What device code fixes about the target:
+  - the width of pointers it stores in memory (device structs, arenas, `%p`), recorded where the WGSL pass sizes them and for pointer fields;
+  - `long`'s width (device code accepts `long` only where it is 32-bit);
+  - `char`'s sign;
+  - the sizes of by-value structs.
+
+  Each becomes an `_Static_assert` naming the source, and only when the file's device code depends on it. A file without any compiles for any target; a Linux-generated file compiles for wasm32 in the test. Not covered: device code under `#if`s that test the target (evaluated where the file was generated), and `-fshort-enums`.
+- **A generated set is complete** (Claude). With `--koi-emit`, a kernel calling a device function that none of the files define is an error naming the kernel, the function and the file (`DevLinkOptions::Complete`). `koicc`'s own links keep the error at launch, since unused archive members may lack items. The files are also checked together as a link would check them (items defined differently, recursion).
+- **Stale files** (Claude). Each generated file names its sources relative to itself, with a 64-bit FNV-1a hash of each source's bytes. `koicc` compiles a generated file as plain C, with the host compiler alone, and warns if a source it can find has changed. Headers aren't hashed; the CMake helper (PR 5) regenerates from the build's dependencies.
+- **Paths as given** (Claude): sources are named in messages as they were given, like `__FILE__`. The test runs `--koi-emit` from the project with relative paths, and checks that no absolute path is left.
+- **Sources with their generated files are compiled by the C compiler** (Claude). `koicc` would compile their kernels a second time, and the link would fail on duplicate stubs. The README says so.
+- **No ABI change**: the descriptors are the same; only their initializers use the guards.
+
+#### Built
+
+- `koi.h`: `KOI__IF_<NAME>` guards.
+- `device/stub.cpp`: each backend's code under its guard, the WGSL texts under `KOI__IF_WGSL`, the CPU body under `__KOI_BACKEND_CPU__`, the target asserts, and the note between markers.
+- `device/emitter.cpp`: the target facts (`TuOutput::Asserts`) from `ptr64`, a visitor over device code (declarations and casts of `long` and `char`, pointer fields), and the stub types' sizes.
+- `driver/devlink.cpp`: the link file's guards, `Complete`, and a header naming the sources.
+- `driver/koicc.cpp`: `--koi-emit` (`emitFiles`), generated files compiled as plain C with the stale check.
+- Tests: `driver.emit` (Linux). A two-file library with a cross-file device function, a by-value struct and a `char` is generated once. gcc and the pinned Clang build it without `koicc`, with `-Wall -Werror`, and it runs on Vulkan, OpenGL ES 2.0 and the CPU. `koicc` links the generated files with objects gcc compiled, and runs them on WebGPU. A changed source makes its files stale, a set without the device function is an error, and a file with a pointer in a device struct fails to compile for wasm32, with the message.

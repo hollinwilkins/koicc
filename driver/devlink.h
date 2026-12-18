@@ -9,6 +9,8 @@ struct DevLinkOptions {
   std::string Cache;   // directory for compiled SPIR-V, or empty
   std::string DumpGlsl; // KOI_DUMP_GLSL: save each kernel's assembled GLSL here
   unsigned *Kernels = nullptr; // if set, gets the number of kernels and shaders linked
+  bool Complete = false; // the inputs are a whole library (koicc --koi-emit): a missing device item is an error
+  std::string Header;    // the file's opening comment, if not the default
 };
 // Reads the notes of Inputs (objects, archives, note files), resolves each
 // kernel's device items within them and writes the link file Out, a C file

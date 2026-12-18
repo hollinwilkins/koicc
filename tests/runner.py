@@ -528,6 +528,129 @@ def cmd_webgpulib(a):
     print("PASS")
 
 
+EMIT_LIB = {
+    # A library of two files: a kernel calling a device function of the
+    # other file, a struct passed by value and a plain char (asserted).
+    "scale.c": """#include <koi.h>
+#include "lib.h"
+__device__ int offset(int x);
+__device__ static int sgn(int x) { char c = (char)x; return c < 0 ? -1 : 1; }
+__compute__ koi_workgroup_size(64, 1, 1) void lib_scale(float *out, const float *in, lib_params p) {
+  unsigned i = koi_global_id.x;
+  if (i < (unsigned)p.n) out[i] = in[i] * p.s + (float)offset(sgn((int)i));
+}
+""",
+    "offset.c": """#include <koi.h>
+__device__ int offset(int x) { return 2 * x; }
+""",
+    "lib.h": """typedef struct { float s; int n; } lib_params;
+__compute__ void lib_scale(float *out, const float *in, lib_params p);
+""",
+    "main.c": """#include <koi.h>
+#include <stdio.h>
+#include "lib.h"
+#define CHECK(x) do { if ((x) != KOI_SUCCESS) { printf("%s: %s\\n", #x, koi_get_error_string()); return 1; } } while (0)
+int main(void) {
+  enum { N = 100 };
+  float h[N], o[N];
+  for (int i = 0; i < N; ++i) h[i] = (float)i;
+  koi_context *ctx;
+  CHECK(koi_init(NULL, &ctx));
+  koi_dptr(float) in;
+  koi_dptr(float) out;
+  CHECK(koi_malloc(&in, sizeof h));
+  CHECK(koi_malloc(&out, sizeof o));
+  CHECK(koi_memcpy(in, h, sizeof h));
+  lib_params p = {2.0f, N};
+  CHECK(koi_launch(lib_scale, koi_dim3_make(2, 1, 1), out, in, p));
+  CHECK(koi_memcpy(o, out, sizeof o));
+  for (int i = 0; i < N; ++i)
+    if (o[i] != 2.0f * (float)i + 2.0f) { printf("wrong at %d\\n", i); return 1; }
+  printf("emit: ok (%s)\\n", koi_backend_name(koi_context_get_backend(ctx)));
+  return 0;
+}
+""",
+    # Device structs holding pointers: generated on a 64-bit target, the
+    # file doesn't compile for wasm32.
+    "items.c": """#include <koi.h>
+struct item { const float *p; int v; };
+__compute__ koi_workgroup_size(64, 1, 1) void lib_vals(int *out, const struct item *items, int n) {
+  int i = koi_global_id.x;
+  if (i < n) out[i] = items[i].v;
+}
+""",
+}
+
+
+def cmd_emit(a):
+    """M28: koicc --koi-emit writes a library's generated files, which gcc
+    and Clang build without koicc (the sources, the files and the runtime's
+    koi.c) into a program that runs on Vulkan, OpenGL ES 2.0 and the CPU; and
+    koicc links them too (with WebGPU). A generated file whose source changed
+    is stale (koicc warns when it builds one), a set missing a device function
+    is an error, and a file whose device code fixed 8-byte pointers doesn't
+    compile for wasm32."""
+    work = fresh(a.work)
+    for name, text in EMIT_LIB.items():
+        with open(os.path.join(work, name), "w") as f:
+            f.write(text)
+    koicc = os.path.join(a.bin, "koicc")
+    p = lambda *n: [os.path.join(work, x) for x in n]
+    gen = os.path.join(work, "gen")
+    # (Sources are named as given, like __FILE__: relative here.)
+    sh([koicc, "--koi-emit=gen", "scale.c", "offset.c", "items.c"], cwd=work)
+    files = p("gen/scale.koi.c", "gen/offset.koi.c", "gen/items.koi.c", "gen/koi-link.c")
+    for f in files:
+        text = open(f).read()
+        if "KOI-NOTE" in text or work in text:
+            sys.exit("%s has koicc's note or an absolute path" % f)
+    inc = ["-I" + a.include, "-idirafter", a.vulkan_include]
+    rt = os.path.join(a.include, "runtime", "koi.c")
+    clang = os.path.join(a.llvm, "bin", "clang")
+    for cc in ["gcc", clang] if shutil.which("gcc") else [clang]:
+        exe = os.path.join(work, "app-" + os.path.basename(cc))
+        sh([cc, "-std=c11", "-O2", "-Wall", "-Werror", "-DKOI_NO_WEBGPU"] + inc + p("main.c", "scale.c", "offset.c",
+           "items.c") + files + [rt, "-lpthread", "-ldl", "-lm", "-o", exe])
+        for backend, name in [("vulkan", "Vulkan"), ("gles20", "OpenGL ES 2.0"), ("cpu", "CPU")]:
+            env = adapter_env(dict(os.environ), a.adapter)
+            env["KOI_BACKEND"] = backend
+            r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "")
+            if r.returncode != 0 or ("emit: ok (%s)" % name) not in r.stdout:
+                sys.exit("expected 'emit: ok (%s)':\n%s" % (name, r.stdout))
+    # koicc links the generated files with sources the C compiler built.
+    objs = []
+    for src in ("scale.c", "offset.c", "items.c"):
+        objs.append(os.path.join(work, src + ".o"))
+        sh(["gcc" if shutil.which("gcc") else clang, "-std=c11", "-c"] + inc + p(src) + ["-o", objs[-1]])
+    exe = os.path.join(work, "app-koicc")
+    sh([koicc, "-O2"] + p("main.c") + objs + files + ["-o", exe])
+    env = adapter_env(dict(os.environ), a.adapter)
+    r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode != 0 or "emit: ok (WebGPU)" not in r.stdout:
+        sys.exit("expected 'emit: ok (WebGPU)':\n" + r.stdout)
+    # Stale files.
+    with open(os.path.join(work, "offset.c"), "a") as f:
+        f.write("/* changed */\n")
+    for f, stale in [("gen/offset.koi.c", True), ("gen/koi-link.c", True), ("gen/scale.koi.c", False)]:
+        r = sh([koicc, "-c"] + p(f) + ["-o", os.path.join(work, "x.o")], capture=True)
+        if ("is stale" in r.stdout) != stale:
+            sys.exit("%s: expected %s stale warning" % (f, "a" if stale else "no"))
+    # A set without the file defining offset.
+    r = sh([koicc, "--koi-emit=" + os.path.join(work, "gen2")] + p("scale.c"), check=False, capture=True)
+    if r.returncode == 0 or "calls device function 'offset', which none of the files given together define" not in r.stdout:
+        sys.exit("expected the missing device function to be an error")
+    if a.emsdk:
+        emcc = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
+        sh([emcc, "-std=c11", "-I" + a.include, "--use-port=emdawnwebgpu", "-c"] + p("gen/scale.koi.c") +
+           ["-o", os.path.join(work, "w.o")])
+        r = sh([emcc, "-std=c11", "-I" + a.include, "--use-port=emdawnwebgpu", "-c"] + p("gen/items.koi.c") +
+               ["-o", os.path.join(work, "w.o")], check=False, capture=True)
+        if r.returncode == 0 or "generated for a target where pointers are 8 bytes" not in r.stdout:
+            sys.exit("expected items.koi.c not to compile for wasm32")
+    print("PASS")
+
+
 SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
@@ -640,7 +763,7 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header"])
+                                     "header", "emit"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -648,6 +771,7 @@ def main():
     p.add_argument("--tint")
     p.add_argument("--include")
     p.add_argument("--webgpu-include")
+    p.add_argument("--vulkan-include", default="", help="emit: the Vulkan headers")
     p.add_argument("--work")
     p.add_argument("--adapter", default="")
     p.add_argument("--koi-backends", default="", help="nowebgpu, webgpulib: koicc's --koi-backends")
@@ -680,6 +804,8 @@ def main():
         cmd_simd(a)
     elif a.mode == "header":
         cmd_header(a)
+    elif a.mode == "emit":
+        cmd_emit(a)
     elif a.mode == "backends":
         cmd_backends(a)
     elif a.mode == "nowebgpu":

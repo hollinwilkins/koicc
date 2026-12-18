@@ -154,6 +154,10 @@ struct TuOutput {
   std::vector<std::string> Note;
   std::string StubTypes; // C definitions of struct types used by launch stubs
   std::set<std::string> WgslDeps; // .wgsl files read (koiw_wgsl_file), for dependency files
+  // What the device code fixed about the target (a C constant expression:
+  // what it says, "pointers are 8 bytes"): asserted in the stub, whose
+  // koicc --koi-emit copy other compilers build for other targets.
+  std::map<std::string, std::string> Asserts;
   unsigned Backends = 0;          // device backends compiled (BkWebgpu, BkVulkan) plus BkCpu
   std::map<std::string, Item> GlslStructs; // GLSL (Item::Wgsl holds the GLSL text)
   std::vector<Item> GlslItems;

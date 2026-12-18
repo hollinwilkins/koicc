@@ -482,6 +482,12 @@ endif()
 add_test(NAME driver.header COMMAND ${RUNNER} header --work ${WORK}/header --include ${PROJECT_SOURCE_DIR}
          --webgpu-include ${KOI_DAWN_DIR}/include --llvm ${KOI_LLVM_DIR} ${header_emsdk})
 set_tests_properties(driver.header PROPERTIES LABELS driver)
+# Generated files (M28): koicc --koi-emit's, built by gcc and Clang alone.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME driver.emit COMMAND ${RUNNER} emit --bin ${BIN} --work ${WORK}/emit --include ${PROJECT_SOURCE_DIR}
+           --vulkan-include ${KOI_VULKAN_HEADERS_DIR}/include --llvm ${KOI_LLVM_DIR} --adapter cpu ${header_emsdk})
+  set_tests_properties(driver.emit PROPERTIES LABELS "driver;cpu")
+endif()
 # Checks across files when koicc links (M13), native and wasm.
 add_test(NAME driver.linkcheck COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck)
 set_tests_properties(driver.linkcheck PROPERTIES LABELS driver)

@@ -99,7 +99,9 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
       else if (c == '\001') Lit += "\\001";
       else Lit += c;
     }
-    OS << "__attribute__((used)) static const char koi__note[] = " << Lit << "\";\n";
+    // (koicc --koi-emit leaves the note out of the files it writes.)
+    OS << "/* KOI-NOTE-BEGIN */\n__attribute__((used)) static const char koi__note[] = " << Lit
+       << "\";\n/* KOI-NOTE-END */\n";
   }
 
   // Link anchors.
@@ -117,6 +119,12 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   }
 
   if (!T.StubTypes.empty()) OS << "\n" << T.StubTypes;
+  // What the device code fixed for the target it was compiled for (a file
+  // from koicc --koi-emit is compiled by other compilers, for other targets).
+  for (auto &A : T.Asserts)
+    OS << "_Static_assert(" << A.first << ", " << cstr(T.Source + " was generated for a target where " + A.second +
+                                                        "; generate it again for this one (koicc --koi-emit)")
+       << ");\n";
   static const char *const KindName[] = {"0", "KOI__PARAM_BUFFER", "KOI__PARAM_SCALAR", "KOI__PARAM_TEXTURE",
                                          "KOI__PARAM_STORAGE_TEXTURE", "KOI__PARAM_SAMPLER", "KOI__PARAM_VERTEX",
                                          "KOI__PARAM_INSTANCE"};
@@ -158,13 +166,14 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
         if (!Q.NoSig) Proto += (Proto.empty() ? "" : ", ") + Q.CType;
       OS << "extern void " << K.Name << "(" << (Proto.empty() ? "void" : Proto) << ");\n"
          << "typedef struct {\n" << (Frame.empty() ? "  char unused;\n" : Frame) << "} koi__fr_" << K.Name << ";\n"
+         << "#ifdef __KOI_BACKEND_CPU__\n"
          << "static void koi__h_" << K.Name << "(const void *p) {\n"
          << "  const koi__fr_" << K.Name << " *f = (const koi__fr_" << K.Name << " *)p;\n"
-         << "  (void)f;\n  " << K.Name << "(" << Call << ");\n}\n";
+         << "  (void)f;\n  " << K.Name << "(" << Call << ");\n}\n#endif\n";
     }
     if (K.HasGlsl) {
       auto &G = K.Glsl;
-      OS << "static const unsigned koi__pp_" << K.Name << "[] = {";
+      OS << "#ifdef KOI_VULKAN\nstatic const unsigned koi__pp_" << K.Name << "[] = {";
       for (auto &Q : K.Params) {
         unsigned O = ~0u;
         for (auto &X : G.Push)
@@ -180,11 +189,11 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(Broken ? G.Body : "") << ",\n"
          << "  \"\",\n"
          << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__pp_" << K.Name << ", "
-         << G.ArgsBlock << "};\n";
+         << G.ArgsBlock << "};\n#endif\n";
     }
     if (K.HasMsl) {
       auto &G = K.Msl;
-      OS << "static const unsigned koi__mp_" << K.Name << "[] = {";
+      OS << "#ifdef KOI_METAL\nstatic const unsigned koi__mp_" << K.Name << "[] = {";
       for (auto &Q : K.Params) {
         unsigned O = ~0u;
         for (auto &X : G.Push)
@@ -196,32 +205,42 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(G.Deps) << ",\n"
          << "  " << cstr(G.Body) << ",\n"
          << "  " << cstr(G.Decls) << ",\n"
-         << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__mp_" << K.Name << ", 0};\n";
+         << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__mp_" << K.Name << ", 0};\n#endif\n";
     }
     if (K.HasGles) {
       auto &G = K.Gles;
-      OS << "static const koi__kcode koi__l_" << K.Name << " = {\n"
+      OS << "#ifdef KOI_GLES20\nstatic const koi__kcode koi__l_" << K.Name << " = {\n"
          << "  \"\",\n"
          << "  " << cstr(G.Body) << ",\n"
          << "  " << cstr(G.Decls) << ",\n"
-         << "  " << G.Flags << "u, 0, 0, 0, 0};\n";
+         << "  " << G.Flags << "u, 0, 0, 0, 0};\n#endif\n";
     }
-    unsigned Bk = (K.HasWgsl ? BkWebgpu : 0) | (K.HasGlsl && !(K.Glsl.Flags & FlagBroken) ? BkVulkan : 0) |
-                  (K.HasMsl && !(K.Msl.Flags & FlagBroken) ? BkMetal : 0) |
-                  (K.HasGles && !(K.Gles.Flags & FlagBroken) ? BkGles20 : 0) | (Host ? BkCpu : 0);
+    // The backends it was compiled for, of those the build has.
+    std::string Bk;
+    auto bk = [&](bool On, const char *If, unsigned Bit) {
+      if (On) Bk += (Bk.empty() ? "" : " | ") + std::string(If) + "(" + std::to_string(Bit) + "u)";
+    };
+    bk(K.HasWgsl, "KOI__IF_WEBGPU", BkWebgpu);
+    bk(K.HasGlsl && !(K.Glsl.Flags & FlagBroken), "KOI__IF_VULKAN", BkVulkan);
+    bk(K.HasMsl && !(K.Msl.Flags & FlagBroken), "KOI__IF_METAL", BkMetal);
+    bk(K.HasGles && !(K.Gles.Flags & FlagBroken), "KOI__IF_GLES20", BkGles20);
+    bk(Host, "KOI__IF_CPU", BkCpu);
+    if (Bk.empty()) Bk = "0";
+    auto wgsl = [&](const std::string &S) { return S.empty() ? std::string("\"\"") : "KOI__IF_WGSL(" + cstr(S) + ")"; };
     OS << "static void *koi__state_" << K.Name << ";\n"
        << "static const koi__linked *koi__link_" << K.Name << ";\n"
        << "static const koi__kernel koi__k_" << K.Name << " = {\n"
        << "  KOI__ABI_VERSION, " << cstr(K.Name) << ", " << cstr(T.Source) << ", " << cstr(T.TuHash) << ",\n"
-       << "  " << cstr(K.Deps) << ",\n"
-       << "  " << cstr(K.Body) << ",\n"
-       << "  " << cstr(K.ArgsDecl) << ",\n"
-       << "  " << cstr(K.HandlesDecl) << ", " << K.Stage << ", " << cstr(K.IoType) << ", " << K.NTargets << ",\n"
+       << "  " << wgsl(K.Deps) << ",\n"
+       << "  " << wgsl(K.Body) << ",\n"
+       << "  " << wgsl(K.ArgsDecl) << ",\n"
+       << "  " << wgsl(K.HandlesDecl) << ", " << K.Stage << ", " << cstr(K.IoType) << ", " << K.NTargets << ",\n"
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
        << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &koi__state_" << K.Name << ", &koi__link_" << K.Name << ", "
-       << (Host ? "koi__h_" + K.Name : "0") << ", " << Bk << ", "
-       << (K.HasGlsl ? "&koi__g_" + K.Name : "0") << ", " << (K.HasMsl ? "&koi__m_" + K.Name : "0") << ", "
-       << (K.HasGles ? "&koi__l_" + K.Name : "0") << "};\n";
+       << (Host ? "KOI__IF_CPU(koi__h_" + K.Name + ")" : "0") << ", " << Bk << ", "
+       << (K.HasGlsl ? "KOI__IF_VULKAN(&koi__g_" + K.Name + ")" : "0") << ", "
+       << (K.HasMsl ? "KOI__IF_METAL(&koi__m_" + K.Name + ")" : "0") << ", "
+       << (K.HasGles ? "KOI__IF_GLES20(&koi__l_" + K.Name + ")" : "0") << "};\n";
     // For koi_kernel_supported (koi.h), which names the kernel from any file.
     OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";
 
