@@ -2,8 +2,10 @@
 //
 // The stub is compiled by the host compiler and merged into the user's
 // object file. It holds:
-//   - the WGSL items (structs, device functions) and a constructor that
-//     registers them with the runtime,
+//   - the note koicc's link steps read: checks across files (linkcheck.cpp)
+//     and every backend's items and kernel code (devlink.cpp), which the
+//     link file gives the runtime,
+//   - printf formats and a constructor that registers them,
 //   - link anchors (__koi_devfn_<name>) that make the linker pull in the
 //     object defining each external device function this file calls,
 //   - for each kernel and shader, its descriptor and the stub
@@ -12,6 +14,18 @@
 #include "llvm/Support/raw_ostream.h"
 
 namespace koi {
+
+// A note field: no tabs or newlines.
+static std::string esc(const std::string &S) {
+  std::string O;
+  for (char c : S) {
+    if (c == '\\') O += "\\\\";
+    else if (c == '\n') O += "\\n";
+    else if (c == '\t') O += "\\t";
+    else O += c;
+  }
+  return O;
+}
 
 static std::string cstr(const std::string &S) {
   std::string O = "\"";
@@ -36,36 +50,6 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   OS
      << "#include <koi.h>\n#include <stdint.h>\n#include <string.h>\n\n";
 
-  size_t NItems = T.Structs.size() + T.Items.size();
-  if (NItems) {
-    auto item = [&](const Item &I) {
-      OS << "  {" << cstr(I.Name) << ", " << cstr(I.Deps) << ",\n    " << cstr(I.Wgsl) << ", " << I.Flags << "},\n";
-    };
-    OS << "static const koi__item koi__items[] = {\n";
-    for (auto &S : T.Structs) item(S.second);
-    for (auto &I : T.Items) item(I);
-    OS << "};\n";
-  }
-  size_t NGlsl = T.GlslStructs.size() + T.GlslItems.size();
-  if (NGlsl) {
-    auto item = [&](const Item &I) {
-      OS << "  {" << cstr(I.Name) << ", " << cstr(I.Deps) << ",\n    " << cstr(I.Wgsl) << ", " << I.Flags << "u},\n";
-    };
-    OS << "static const koi__item koi__glsl_items[] = {\n";
-    for (auto &S : T.GlslStructs) item(S.second);
-    for (auto &I : T.GlslItems) item(I);
-    OS << "};\n";
-  }
-  size_t NMsl = T.MslStructs.size() + T.MslItems.size();
-  if (NMsl) {
-    auto item = [&](const Item &I) {
-      OS << "  {" << cstr(I.Name) << ", " << cstr(I.Deps) << ",\n    " << cstr(I.Wgsl) << ", " << I.Flags << "u},\n";
-    };
-    OS << "static const koi__item koi__msl_items[] = {\n";
-    for (auto &S : T.MslStructs) item(S.second);
-    for (auto &I : T.MslItems) item(I);
-    OS << "};\n";
-  }
   if (!T.Fmts.empty()) {
     OS << "static const koi__fmt koi__fmts[] = {\n";
     for (auto &F : T.Fmts)
@@ -73,17 +57,40 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << cstr(F.Func) << "},\n";
     OS << "};\n";
   }
-  OS << "static const koi__module koi__module_data = {KOI__ABI_VERSION, " << cstr(T.Source) << ", "
-     << (NItems ? "koi__items" : "0") << ", " << NItems << ", " << (T.Fmts.empty() ? "0" : "koi__fmts") << ", "
-     << T.Fmts.size() << ", " << (NGlsl ? "koi__glsl_items" : "0") << ", " << NGlsl << ", "
-     << (NMsl ? "koi__msl_items" : "0") << ", " << NMsl << "};\n"
-     << "__attribute__((constructor)) static void koi__register(void) {\n"
-     << "  koi__register_module(&koi__module_data);\n}\n";
+  if (!T.Fmts.empty())
+    OS << "static const koi__module koi__module_data = {KOI__ABI_VERSION, " << cstr(T.Source) << ", koi__fmts, "
+       << T.Fmts.size() << "};\n"
+       << "__attribute__((constructor)) static void koi__register(void) {\n"
+       << "  koi__register_module(&koi__module_data);\n}\n";
 
-  // The link-time note: bytes koicc finds in the object file.
-  if (!T.Note.empty()) {
+  // The link-time note: bytes koicc finds in the object file. After the
+  // checks' lines (TuOutput::Note), the device code (driver/devlink.cpp):
+  //   X backend name flags deps text   an item (w WGSL, g GLSL, m MSL)
+  //   K name tu source wdeps gflags gdeps gdecls gbody stage mdeps has
+  std::vector<std::string> Note = T.Note;
+  auto items = [&](const char *B, const std::map<std::string, Item> &Structs, const std::vector<Item> &Items) {
+    auto one = [&](const Item &I) {
+      Note.push_back(std::string("X\t") + B + "\t" + I.Name + "\t" + std::to_string(I.Flags) + "\t" + I.Deps + "\t" +
+                     esc(I.Wgsl));
+    };
+    for (auto &S : Structs) one(S.second);
+    for (auto &I : Items) one(I);
+  };
+  items("w", T.Structs, T.Items);
+  items("g", T.GlslStructs, T.GlslItems);
+  items("m", T.MslStructs, T.MslItems);
+  for (auto &K : T.Kernels) {
+    bool G = K.HasGlsl && !(K.Glsl.Flags & FlagBroken), M = K.HasMsl && !(K.Msl.Flags & FlagBroken);
+    std::string Has = std::string(K.HasWgsl ? "w" : "") + (G ? "g" : "") + (M ? "m" : "");
+    if (Has.empty()) continue;
+    Note.push_back("K\t" + K.Name + "\t" + T.TuHash + "\t" + esc(T.Source) + "\t" + K.Deps + "\t" +
+                   std::to_string(G ? K.Glsl.Flags : 0) + "\t" + (G ? K.Glsl.Deps : "") + "\t" +
+                   (G ? esc(K.Glsl.Decls) : "") + "\t" + (G ? esc(K.Glsl.Body) : "") + "\t" + std::to_string(K.Stage) +
+                   "\t" + (M ? K.Msl.Deps : "") + "\t" + Has);
+  }
+  if (!Note.empty()) {
     std::string N = "\001KOI-NOTE-1\n";
-    for (auto &L : T.Note) N += L + "\n";
+    for (auto &L : Note) N += L + "\n";
     N += "\001KOI-END\n";
     std::string Lit = "\"";
     for (char c : N) {
@@ -164,11 +171,14 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
           if (X.first == Q.Name) O = X.second;
         OS << O << "u, ";
       }
+      // (The code itself is in the note, for the link step; a broken
+      // kernel's body is why.)
+      bool Broken = G.Flags & FlagBroken;
       OS << "0};\n"
          << "static const koi__kcode koi__g_" << K.Name << " = {\n"
-         << "  " << cstr(G.Deps) << ",\n"
-         << "  " << cstr(G.Body) << ",\n"
-         << "  " << cstr(G.Decls) << ",\n"
+         << "  \"\",\n"
+         << "  " << cstr(Broken ? G.Body : "") << ",\n"
+         << "  \"\",\n"
          << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__pp_" << K.Name << ", "
          << G.ArgsBlock << "};\n";
     }
@@ -200,14 +210,15 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
                   (K.HasMsl && !(K.Msl.Flags & FlagBroken) ? BkMetal : 0) |
                   (K.HasGles && !(K.Gles.Flags & FlagBroken) ? BkGles20 : 0) | (Host ? BkCpu : 0);
     OS << "static void *koi__state_" << K.Name << ";\n"
+       << "static const koi__linked *koi__link_" << K.Name << ";\n"
        << "static const koi__kernel koi__k_" << K.Name << " = {\n"
-       << "  KOI__ABI_VERSION, " << cstr(K.Name) << ", " << cstr(T.Source) << ",\n"
+       << "  KOI__ABI_VERSION, " << cstr(K.Name) << ", " << cstr(T.Source) << ", " << cstr(T.TuHash) << ",\n"
        << "  " << cstr(K.Deps) << ",\n"
        << "  " << cstr(K.Body) << ",\n"
        << "  " << cstr(K.ArgsDecl) << ",\n"
        << "  " << cstr(K.HandlesDecl) << ", " << K.Stage << ", " << cstr(K.IoType) << ", " << K.NTargets << ",\n"
        << "  {" << K.Wg[0] << ", " << K.Wg[1] << ", " << K.Wg[2] << "}, " << K.Params.size() << ", "
-       << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &koi__state_" << K.Name << ", "
+       << (K.Params.empty() ? "0" : P) << ", " << K.ArgsSize << ", " << K.Flags << ", &koi__state_" << K.Name << ", &koi__link_" << K.Name << ", "
        << (Host ? "koi__h_" + K.Name : "0") << ", " << Bk << ", "
        << (K.HasGlsl ? "&koi__g_" + K.Name : "0") << ", " << (K.HasMsl ? "&koi__m_" + K.Name : "0") << ", "
        << (K.HasGles ? "&koi__l_" + K.Name : "0") << "};\n";

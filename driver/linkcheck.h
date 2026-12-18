@@ -6,6 +6,16 @@
 #include <vector>
 
 namespace koi {
+// One line of an object's note: tab-separated fields (F[0] is the kind) and
+// the object or archive member it came from.
+struct NoteLine {
+  std::vector<std::string> F;
+  std::string Obj;
+};
+// The notes of Inputs: objects, every member of archives, and note files
+// (koicc --koi-emit's), in order.
+std::vector<NoteLine> readNotes(const std::vector<std::string> &Inputs);
+
 // (archive, member) pairs the linker map file names.
 std::set<std::pair<std::string, std::string>> usedMembers(const std::string &Map);
 // After a successful link: checks the notes of the objects and of the

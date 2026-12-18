@@ -7,17 +7,20 @@
 //   4. a relocatable link (cc -r) merging both objects into the one object
 //      file the build system asked for.
 // Linking adds the runtime (the implementation part of koi.h, compiled once
-// and cached) and the libraries of the selected backends: Dawn for WebGPU
-// and glslang for Vulkan, both C++, so then it links with the host's C++
-// driver; otherwise with the C compiler.
+// and cached), the link file (driver/devlink.cpp: each kernel's device code
+// resolved across the program's files, and Vulkan kernels compiled to
+// SPIR-V) and the libraries of the selected backends: Dawn for WebGPU, which
+// is C++, so then it links with the host's C++ driver; otherwise with the C
+// compiler.
 //
 // Environment:
 //   KOI_HOSTCC     host C compiler (default: cc)
 //   KOI_HOSTCXX    host C++ driver for linking (default: derived from KOI_HOSTCC)
 //   KOI_PLUGIN_CLANG  run the device pass as a plugin in this clang binary
 //                   instead of the standalone koi-device
-//   KOI_CACHE_DIR  where compiled runtimes are kept (default: $XDG_CACHE_HOME/koi
-//                   or ~/.cache/koi)
+//   KOI_CACHE_DIR  where compiled runtimes, link files and SPIR-V are kept
+//                   (default: $XDG_CACHE_HOME/koi or ~/.cache/koi)
+//   KOI_DUMP_GLSL=DIR  the link step saves each Vulkan kernel's GLSL there
 //   KOI_VERBOSE=1  print every command;  KOI_KEEP=1 keep intermediate files
 //
 // Options of its own:
@@ -60,6 +63,7 @@
 #include <climits>
 #include <mach-o/dyld.h>
 #endif
+#include "devlink.h"
 #include "linkcheck.h"
 
 using Args = std::vector<std::string>;
@@ -223,11 +227,9 @@ std::string runCapture(const Args &cmd) {
 struct Config {
   std::string device, plugin, resourceDir, include, webgpuInclude, libdir, wasmLibdir;
   std::string angleDir; // macOS: ANGLE's libEGL and libGLESv2, found by programs through an rpath
-  // linkLibs: always; webgpuLibs: with WebGPU (Dawn); vulkanLibs: with Vulkan
-  // (glslang); spirvToolsLibs: with Vulkan but not WebGPU (glslang's
-  // SPIRV-Tools; Dawn's library has its own). webgpuInclude is empty in a
-  // Koi built without WebGPU.
-  Args linkLibs, webgpuLibs, vulkanLibs, spirvToolsLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
+  // linkLibs: always; webgpuLibs: with WebGPU (Dawn). webgpuInclude is
+  // empty in a Koi built without WebGPU.
+  Args linkLibs, webgpuLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
 };
 
 std::string selfPath() {
@@ -274,8 +276,6 @@ Config loadConfig() {
   if (!kv["angle_dir"].empty()) c.angleDir = pathOf("angle_dir");
   c.linkLibs = splitWords(kv["link_libs"]);
   c.webgpuLibs = splitWords(kv["webgpu_libs"]);
-  c.vulkanLibs = splitWords(kv["vulkan_libs"]);
-  c.spirvToolsLibs = splitWords(kv["spirv_tools_libs"]);
   for (auto &p : splitWords(kv["extra_include"])) c.extraInclude.push_back(p[0] == '/' ? p : dir + "/" + p);
   return c;
 }
@@ -758,6 +758,64 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 } // namespace
 
 // ------------------------------------------------------------- runtime
+// The code-generation flags of the link command (optimization, debug
+// information, sanitizers, target, PIC) for what koicc compiles itself;
+// true if they set the optimization level.
+bool codegenFlags(Args &cmd, const Args &link) {
+  bool opt = false;
+  for (size_t i = 0; i < link.size(); ++i) {
+    const std::string &a = link[i];
+    bool val = a == "-target" || a == "--sysroot";
+    if (startsWith(a, "-O") || startsWith(a, "-g") || startsWith(a, "-fsanitize") || a == "-pthread" ||
+        startsWith(a, "-m") || startsWith(a, "--target=") || startsWith(a, "--sysroot=") || val ||
+        a == "-fPIC" || a == "-fpic" || a == "-fPIE" || a == "-fpie" || a == "-fno-omit-frame-pointer") {
+      opt |= startsWith(a, "-O");
+      cmd.push_back(a);
+      if (val && i + 1 < link.size()) cmd.push_back(link[++i]);
+    }
+  }
+  return opt;
+}
+
+std::string hashHex(const std::string &key) {
+  uint64_t x = 1469598103934665603ull; // FNV-1a
+  for (unsigned char c : key) x = (x ^ c) * 1099511628211ull;
+  char hex[17];
+  snprintf(hex, sizeof hex, "%016llx", (unsigned long long)x);
+  return hex;
+}
+
+// Compiles cmd + {-c src -o obj} once: parallel links of one build would
+// all compile obj, so the first does while the others wait for the lock.
+void compileCached(Args cmd, const std::string &obj, const Args &input, const char *what) {
+  struct stat st;
+  if (stat(obj.c_str(), &st) == 0) return;
+  int lock = open((obj + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
+  if (lock >= 0) flock(lock, LOCK_EX);
+  if (stat(obj.c_str(), &st) == 0) {
+    if (lock >= 0) close(lock);
+    return;
+  }
+  std::string part = obj + ".part" + std::to_string(getpid());
+  cmd.insert(cmd.end(), input.begin(), input.end());
+  cmd.insert(cmd.end(), {"-o", part});
+  if (run(cmd)) {
+    unlink(part.c_str());
+    die(std::string("compiling ") + what + " failed");
+  }
+  if (rename(part.c_str(), obj.c_str())) die("cannot create " + obj);
+  if (lock >= 0) close(lock);
+}
+
+// $KOI_CACHE_DIR, else $XDG_CACHE_HOME/koi or ~/.cache/koi; tmp if none.
+std::string cacheDir(const std::string &tmp) {
+  std::string dir = env("KOI_CACHE_DIR");
+  if (dir.empty() && !env("XDG_CACHE_HOME").empty()) dir = env("XDG_CACHE_HOME") + "/koi";
+  if (dir.empty() && !env("HOME").empty()) dir = env("HOME") + "/.cache/koi";
+  if (dir.empty() || (mkdir(dir.c_str(), 0777) && errno != EEXIST)) dir = tmp; // no cache: build it here
+  return dir;
+}
+
 // The runtime is the implementation part of koi.h. koicc compiles it
 // (KOI_IMPLEMENTATION) once per compiler, target and set of
 // code-generation flags taken from the link command, and caches the object
@@ -775,19 +833,7 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Invocati
     cmd.push_back("-DKOI__PROGRAM_BACKENDS=" + std::to_string(mask));
   }
   addBackendFlags(cmd, cfg, tc, inv, backends);
-  bool opt = false;
-  for (size_t i = 0; i < link.size(); ++i) {
-    const std::string &a = link[i];
-    bool val = a == "-target" || a == "--sysroot";
-    if (startsWith(a, "-O") || startsWith(a, "-g") || startsWith(a, "-fsanitize") || a == "-pthread" ||
-        startsWith(a, "-m") || startsWith(a, "--target=") || startsWith(a, "--sysroot=") || val ||
-        a == "-fPIC" || a == "-fpic" || a == "-fPIE" || a == "-fpie" || a == "-fno-omit-frame-pointer") {
-      opt |= startsWith(a, "-O");
-      cmd.push_back(a);
-      if (val && i + 1 < link.size()) cmd.push_back(link[++i]);
-    }
-  }
-  if (!opt) cmd.push_back("-O2");
+  if (!codegenFlags(cmd, link)) cmd.push_back("-O2");
   std::ifstream h(cfg.include + "/koi.h", std::ios::binary);
   if (!h) die("cannot read " + cfg.include + "/koi.h");
   std::string key((std::istreambuf_iterator<char>(h)), std::istreambuf_iterator<char>());
@@ -798,35 +844,34 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Invocati
       key.append(std::istreambuf_iterator<char>(w), std::istreambuf_iterator<char>());
     }
   for (auto &a : cmd) key += "\n" + a;
-  uint64_t x = 1469598103934665603ull; // FNV-1a
-  for (unsigned char c : key) x = (x ^ c) * 1099511628211ull;
-  char hex[17];
-  snprintf(hex, sizeof hex, "%016llx", (unsigned long long)x);
-  std::string dir = env("KOI_CACHE_DIR");
-  if (dir.empty() && !env("XDG_CACHE_HOME").empty()) dir = env("XDG_CACHE_HOME") + "/koi";
-  if (dir.empty() && !env("HOME").empty()) dir = env("HOME") + "/.cache/koi";
-  if (dir.empty() || (mkdir(dir.c_str(), 0777) && errno != EEXIST)) dir = tmp; // no cache: build it here
-  std::string obj = dir + "/runtime-" + hex + (tc.emcc ? "-wasm32" : "") + ".o";
-  struct stat st;
-  if (stat(obj.c_str(), &st) == 0) return obj;
-  // Parallel links of one build would all compile it: the first does while
-  // the others wait for the lock, then find the object.
-  int lock = open((obj + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
-  if (lock >= 0) flock(lock, LOCK_EX);
-  if (stat(obj.c_str(), &st) == 0) {
-    if (lock >= 0) close(lock);
-    return obj;
-  }
-  std::string part = obj + ".part" + std::to_string(getpid());
+  std::string obj = cacheDir(tmp) + "/runtime-" + hashHex(key) + (tc.emcc ? "-wasm32" : "") + ".o";
   // On macOS the runtime's Metal part is Objective-C.
-  cmd.insert(cmd.end(), {"-x", tc.emcc ? "c" : KOI_RUNTIME_LANG, "-c", "/dev/null", "-include", cfg.include + "/koi.h",
-                         "-o", part});
-  if (run(cmd)) {
-    unlink(part.c_str());
-    die("compiling the Koi runtime (koi.h with KOI_IMPLEMENTATION) failed");
-  }
-  if (rename(part.c_str(), obj.c_str())) die("cannot create " + obj);
-  if (lock >= 0) close(lock);
+  compileCached(cmd, obj, {"-x", tc.emcc ? "c" : KOI_RUNTIME_LANG, "-c", "/dev/null", "-include", cfg.include + "/koi.h"},
+                "the Koi runtime (koi.h with KOI_IMPLEMENTATION)");
+  return obj;
+}
+
+// The link file (driver/devlink.cpp) of the objects and archives in inputs,
+// compiled and cached by its text; "" when they have no kernels.
+std::string linkObject(const Config &cfg, const Toolchain &tc, const Invocation &inv, const Args &link,
+                       const std::string &tmp, const Args &backends, const Args &inputs) {
+  koi::DevLinkOptions o;
+  o.Spirv = hasBackend(backends, "vulkan") && !tc.emcc;
+  o.Cache = cacheDir(tmp);
+  o.DumpGlsl = env("KOI_DUMP_GLSL");
+  std::string src = tmp + "/koi-link.c";
+  unsigned n = 0;
+  o.Kernels = &n;
+  if (koi::writeDeviceLink(inputs, src, o)) exit(1);
+  if (!n) return "";
+  Args cmd = {tc.cc, "-w", "-I", cfg.include};
+  addBackendFlags(cmd, cfg, tc, inv, backends);
+  codegenFlags(cmd, link);
+  std::ifstream f(src, std::ios::binary);
+  std::string key((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  for (auto &a : cmd) key += "\n" + a;
+  std::string obj = o.Cache + "/link-" + hashHex(key) + (tc.emcc ? "-wasm32" : "") + ".o";
+  compileCached(cmd, obj, {"-x", "c", "-c", src}, "the link file");
   return obj;
 }
 
@@ -879,10 +924,10 @@ int main(int argc, char **argv) {
   // links its own WebGPU library (and the C++ driver, if it needs one).
   Args backends = backendsFor(cfg, tc, inv);
   bool chosen = !inv.backends.empty();
-  bool webgpu = hasBackend(backends, "webgpu"), vulkan = hasBackend(backends, "vulkan");
+  bool webgpu = hasBackend(backends, "webgpu");
   bool dawn = webgpu && !tc.emcc && inv.webgpuLib == "dawn" && inv.webgpuInclude.empty();
   if (dawn && cfg.webgpuLibs.empty()) dawn = false; // a Koi built without WebGPU has none to link
-  Args link = {dawn || vulkan || (tc.emcc && webgpu) ? tc.cxx : tc.cc}; // (emdawnwebgpu is C++ too)
+  Args link = {dawn || (tc.emcc && webgpu) ? tc.cxx : tc.cc}; // (emdawnwebgpu is C++ too)
   Args ordered = inv.ordered;
   for (size_t k = 0; k < inv.inputs.size(); ++k) {
     if (!inv.inputs[k].isC) continue;
@@ -958,9 +1003,6 @@ int main(int argc, char **argv) {
     if (hasBackend(backends, "gles20") && !cfg.angleDir.empty()) link.push_back("-Wl,-rpath," + cfg.angleDir);
 #endif
     link.push_back("-L" + cfg.libdir);
-    // glslang before Dawn: Dawn's library has the SPIRV-Tools glslang uses.
-    if (vulkan) link.insert(link.end(), cfg.vulkanLibs.begin(), cfg.vulkanLibs.end());
-    if (vulkan && !dawn) link.insert(link.end(), cfg.spirvToolsLibs.begin(), cfg.spirvToolsLibs.end());
     if (dawn) link.insert(link.end(), cfg.webgpuLibs.begin(), cfg.webgpuLibs.end());
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
   }
@@ -995,6 +1037,15 @@ int main(int argc, char **argv) {
         archives.push_back(d + "/lib" + l + ".a");
         break;
       }
+  // The link file: every kernel's device code, resolved across the objects
+  // and archives (all their members: which the program uses isn't known yet).
+  {
+    Args in = objs;
+    for (auto &x : archives) // (not Koi's own: Dawn's)
+      if (!startsWith(x, (cfg.libdir + "/").c_str())) in.push_back(x);
+    std::string lo = linkObject(cfg, tc, inv, link, tmp.path, backends, in);
+    if (!lo.empty()) link.insert(link.begin() + 2, lo);
+  }
   if (!userMap) {
     map = tmp.path + "/link.map";
 #ifdef __APPLE__

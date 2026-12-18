@@ -75,7 +75,7 @@ endif()
 if(NOT APPLE)
   add_test(NAME webgpulib.dawn
     COMMAND ${RUNNER} webgpulib --bin ${BIN} --work ${WORK}/webgpulib.dawn --adapter cpu
-            --koi-backends=webgpu,gles20,cpu --link=${KOI_DAWN_LIB} --link=-lstdc++ ${PROJECT_SOURCE_DIR}/examples/basics/vecadd.c)
+            --link=${KOI_DAWN_LIB} --link=-lstdc++ ${PROJECT_SOURCE_DIR}/examples/basics/vecadd.c)
   set_tests_properties(webgpulib.dawn PROPERTIES LABELS "example;cpu")
 endif()
 

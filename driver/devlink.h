@@ -1,0 +1,18 @@
+// devlink.h - links device code across files (see devlink.cpp).
+#pragma once
+#include <string>
+#include <vector>
+
+namespace koi {
+struct DevLinkOptions {
+  bool Spirv = false;  // compile each kernel's GLSL to SPIR-V (Vulkan is one of the backends)
+  std::string Cache;   // directory for compiled SPIR-V, or empty
+  std::string DumpGlsl; // KOI_DUMP_GLSL: save each kernel's assembled GLSL here
+  unsigned *Kernels = nullptr; // if set, gets the number of kernels and shaders linked
+};
+// Reads the notes of Inputs (objects, archives, note files), resolves each
+// kernel's device items within them and writes the link file Out, a C file
+// that registers the result with the runtime. Prints errors; returns their
+// number (Out is written only without errors).
+int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &Out, const DevLinkOptions &O);
+} // namespace koi

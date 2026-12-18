@@ -9,6 +9,4 @@ libdir=@CFG_LIBDIR@
 wasm_libdir=@CFG_WASM_LIBDIR@
 link_libs=@CFG_LINK_LIBS@
 webgpu_libs=@CFG_WEBGPU_LIBS@
-vulkan_libs=@CFG_VULKAN_LIBS@
-spirv_tools_libs=@CFG_SPIRV_TOOLS_LIBS@
 angle_dir=@CFG_ANGLE_DIR@
