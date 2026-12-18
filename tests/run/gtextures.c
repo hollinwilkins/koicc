@@ -102,6 +102,68 @@ void test_gtextures_roundtrip(void) {
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_texture_write(t, 0, 0, up, 0)); /* destroyed */
 }
 
+/* Part of a level: koi_texture_write_extent and koi_texture_read_extent. */
+void test_gtextures_extent(void) {
+  GT_ONLY();
+  int gles = koitest_gles20();
+  koi_texture *t;
+  OK(koi_texture_create(koi_texture_desc(.width = W, .height = H, .mip_levels = gles ? 1 : 2), &t));
+  unsigned char img[W * H * 4], back[W * H * 4];
+  for (int i = 0; i < W * H * 4; ++i) img[i] = (unsigned char)(i * 5 + 1);
+  OK(koi_texture_write(t, 0, 0, img, 0));
+  /* a 5x3 tile at (4, 6), tightly packed */
+  unsigned char tile[3 * 5 * 4];
+  for (int i = 0; i < (int)sizeof tile; ++i) tile[i] = (unsigned char)(200 + i);
+  OK(koi_texture_write_extent(t, 0, 0, koi_texture_extent(.x = 4, .y = 6, .width = 5, .height = 3), tile, 0));
+  for (int y = 0; y < 3; ++y) memcpy(img + ((6 + y) * W + 4) * 4, tile + y * 5 * 4, 5 * 4);
+  OK(koi_texture_read(t, 0, 0, back, 0));
+  TEST_ASSERT_EQUAL_MEMORY(img, back, sizeof img);
+  /* read it back with rows 32 bytes apart */
+  unsigned char padded[3 * 32];
+  memset(padded, 0xee, sizeof padded);
+  OK(koi_texture_read_extent(t, 0, 0, koi_texture_extent(.x = 4, .y = 6, .width = 5, .height = 3), padded, 32));
+  for (int y = 0; y < 3; ++y) {
+    TEST_ASSERT_EQUAL_MEMORY(tile + y * 5 * 4, padded + y * 32, 5 * 4);
+    TEST_ASSERT_EQUAL_UINT8(0xee, padded[y * 32 + 20]);
+  }
+  /* zero width and height reach the edge: the last row's last 4 texels */
+  unsigned char edge[4 * 4];
+  for (int i = 0; i < (int)sizeof edge; ++i) edge[i] = (unsigned char)(17 * i);
+  OK(koi_texture_write_extent(t, 0, 0, koi_texture_extent(.x = W - 4, .y = H - 1), edge, 0));
+  memcpy(img + ((H - 1) * W + W - 4) * 4, edge, sizeof edge);
+  memset(back, 0, sizeof back);
+  OK(koi_texture_read_extent(t, 0, 0, NULL, back, 0)); /* NULL: the whole level */
+  TEST_ASSERT_EQUAL_MEMORY(img, back, sizeof img);
+  if (!gles) { /* level 1 (8x8) */
+    unsigned char l1[2 * 2 * 4], l1b[2 * 2 * 4];
+    for (int i = 0; i < (int)sizeof l1; ++i) l1[i] = (unsigned char)(90 + i);
+    OK(koi_texture_write_extent(t, 1, 0, koi_texture_extent(.x = 6, .y = 6, .width = 2, .height = 2), l1, 0));
+    OK(koi_texture_read_extent(t, 1, 0, koi_texture_extent(.x = 6, .y = 6, .width = 2, .height = 2), l1b, 0));
+    TEST_ASSERT_EQUAL_MEMORY(l1, l1b, sizeof l1);
+    EXPECT(KOI_ERROR_INVALID_VALUE,
+           koi_texture_write_extent(t, 1, 0, koi_texture_extent(.x = 7, .width = 2, .height = 1), l1, 0));
+  }
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_texture_write_extent(t, 0, 0, koi_texture_extent(.x = W), tile, 0));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_texture_write_extent(t, 0, 0, koi_texture_extent(.width = W + 1), tile, 0));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_texture_write_extent(t, 0, 0, koi_texture_extent(.z = 1), tile, 0)); /* 2D */
+  koi_texture_destroy(t);
+
+  /* slices of a 3D texture (WebGPU's) */
+  if (koitest_webgpu()) {
+    koi_texture *v;
+    OK(koi_texture_create(koi_texture_desc(.dimension = KOI_TEXTURE_3D, .width = 4, .height = 4, .depth_or_layers = 4),
+                          &v));
+    unsigned char box[2 * 2 * 2 * 4], boxb[2 * 2 * 2 * 4];
+    for (int i = 0; i < (int)sizeof box; ++i) box[i] = (unsigned char)(3 * i + 9);
+    const koi_texture_extent *e = koi_texture_extent(.x = 1, .y = 2, .z = 1, .width = 2, .height = 2, .depth = 2);
+    OK(koi_texture_write_extent(v, 0, 0, e, box, 0));
+    memset(boxb, 0, sizeof boxb);
+    OK(koi_texture_read_extent(v, 0, 0, e, boxb, 0));
+    TEST_ASSERT_EQUAL_MEMORY(box, boxb, sizeof box);
+    koi_texture_destroy(v);
+  }
+}
+
 /* Kernels write storage textures and load sampled ones. */
 void test_gtextures_kernels(void) {
   GT_ONLY();
