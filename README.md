@@ -322,8 +322,40 @@ with no other flags: compile `share/koi/koi.c` from the install, or any file
 that defines `KOI_IMPLEMENTATION` and includes `koi.h`. Use the same
 `KOI_NO_<NAME>` defines as the program's other files. On macOS with Metal
 the runtime is Objective-C, so compile `share/koi/koi.m` with clang,
-without `-fobjc-arc`. (Generating the kernels' code and the link file
-without `koicc` is the rest of M28; see the [plan](docs/planning/plan.md#m28-builds-without-koicc).)
+without `-fobjc-arc`.
+
+### Builds without koicc
+
+`koicc --koi-emit=DIR a.c b.c ...` writes C that any C compiler builds, for a
+library or program: `DIR/a.koi.c` for each source (its kernels' descriptors
+and launch stubs, with every backend's code) and `DIR/koi-link.c` for the
+set (each kernel's device code resolved across the files, and its SPIR-V for
+Vulkan). It compiles the files with all of `koicc`'s checks, for every
+backend (Metal's too on Linux; on macOS, where `koicc` has no glslang,
+not Vulkan's; `--koi-backends` narrows the list), and checks them together as
+a link would. A kernel that calls a device function none of the files define
+is an error. Then, with no `koicc`, Koi Clang or glslang:
+
+```sh
+cc -I koi/include a.c b.c DIR/a.koi.c DIR/b.koi.c DIR/koi-link.c koi/share/koi/koi.c \
+   -lpthread -ldl -lm      # WebGPU: Dawn too, or -DKOI_NO_WEBGPU
+```
+
+The generated files keep each backend's code under `KOI_NO_<NAME>`, as
+`koi.h` does: what a build leaves out (and Metal's code off macOS) isn't
+compiled in. They are portable across compilers and targets except where
+the device code fixed something about the target it was generated on, which
+an `_Static_assert` naming the source then checks: pointers stored in device
+memory (struct fields, arenas) fix their width, `long` its width, `char` its
+sign, and a struct passed by value its size. Fixed-width types keep a file
+portable. Device code under `#if`s that test the target is generated for the
+target it was generated on. Sources are named as they were given (like
+`__FILE__`), so run it from the project.
+
+Each generated file records a hash of its source. `koicc` compiles a
+generated file as plain C, and warns when its source changed after it was
+generated. Build a library's sources with the C compiler when you use its
+generated files: `koicc` would compile their kernels a second time.
 
 | Variable | Meaning |
 |---|---|
@@ -811,7 +843,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `KOI_DUMP_MSL=<dir>` | Write each kernel's assembled MSL (Metal) to `<dir>` (`.metal`) |
-| `KOI_DUMP_GLSL=<dir>` | Set when `koicc` links: write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
+| `KOI_DUMP_GLSL=<dir>` | Set when `koicc` links or runs `--koi-emit`: write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
 | `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan pipeline cache |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init` and `koiv_init` make |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |

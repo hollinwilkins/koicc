@@ -4861,6 +4861,40 @@ typedef struct koi__kernel {
   const struct koi__kcode *gles; /* OpenGL ES 2.0 (shaders), or NULL */
 } koi__kernel;
 
+/* Generated files hold every backend's code; these keep what the build
+ * has (KOI_NO_<NAME> and the platform decide, above): x when the backend
+ * is built in, else 0 (KOI__IF_WGSL: else ""). Host code only: the device
+ * pass must not see __KOI_BACKEND_CPU__ tested (see the top). */
+#ifndef __KOI_DEVICE__
+#ifdef KOI_WEBGPU
+#  define KOI__IF_WEBGPU(x) x
+#  define KOI__IF_WGSL(s) s
+#else
+#  define KOI__IF_WEBGPU(x) 0
+#  define KOI__IF_WGSL(s) ""
+#endif
+#ifdef KOI_VULKAN
+#  define KOI__IF_VULKAN(x) x
+#else
+#  define KOI__IF_VULKAN(x) 0
+#endif
+#ifdef KOI_METAL
+#  define KOI__IF_METAL(x) x
+#else
+#  define KOI__IF_METAL(x) 0
+#endif
+#ifdef KOI_GLES20
+#  define KOI__IF_GLES20(x) x
+#else
+#  define KOI__IF_GLES20(x) 0
+#endif
+#ifdef __KOI_BACKEND_CPU__
+#  define KOI__IF_CPU(x) x
+#else
+#  define KOI__IF_CPU(x) 0
+#endif
+#endif
+
 /* A kernel in GLSL (Vulkan). Pointers are 64-bit device addresses. The
  * arguments are push constants: parameter k at byte push[k] (~0u for none),
  * a pointer as its address, a value with its C layout; the print buffer's
