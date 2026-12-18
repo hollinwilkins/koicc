@@ -305,6 +305,14 @@ runtime inside `#ifdef KOI_IMPLEMENTATION`. Programs only include it;
 code-generation flags, cached in `~/.cache/koi`) and links it, so you never
 define `KOI_IMPLEMENTATION`. It needs C11.
 
+Without `koicc`, any C11 compiler (clang, gcc, emcc) builds the runtime
+with no other flags: compile `share/koi/koi.c` from the install, or any file
+that defines `KOI_IMPLEMENTATION` and includes `koi.h`. Use the same
+`KOI_NO_<NAME>` defines as the program's other files. On macOS with Metal
+the runtime is Objective-C, so compile `share/koi/koi.m` with clang,
+without `-fobjc-arc`. (Generating the kernels' code without `koicc` is the
+rest of M28; see the [plan](docs/planning/plan.md#m28-builds-without-koicc).)
+
 | Variable | Meaning |
 |---|---|
 | `KOI_HOSTCC` | Host C compiler (default `cc`) |
@@ -355,7 +363,8 @@ __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p)
 Backends left out of `--koi-backends` are left out of `koi.h` too: `koicc`
 defines `KOI_NO_WEBGPU`, `KOI_NO_VULKAN`, `KOI_NO_METAL` or
 `KOI_NO_GLES20` for each, so their APIs aren't declared, their code isn't
-in the runtime and their libraries aren't linked. `--koi-backends=cpu`
+in the runtime and their libraries aren't linked; with `KOI_NO_CPU`,
+`koi_init` doesn't choose the CPU backend. `--koi-backends=cpu`
 builds a program with no GPU dependency; `vulkan,cpu` one without Dawn.
 `koi.h` defines `KOI_WEBGPU` (and `KOI_VULKAN`, `KOI_METAL`, `KOI_GLES20`)
 for the backends it has, which host code can test. Without `KOI_NO_WEBGPU`,
@@ -510,7 +519,9 @@ draws a textured triangle on any backend.
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
 `__KOI_BACKEND_VULKAN__`, `__KOI_BACKEND_METAL__`, `__KOI_BACKEND_GLES20__`
 or `__KOI_BACKEND_CPU__`
-(host code and CPU kernels). A backend named in `--koi-backends` must
+(host code and CPU kernels: `koi.h` defines it in host code unless
+`KOI_NO_CPU` is defined, which `koicc` does when `--koi-backends` leaves
+`cpu` out). A backend named in `--koi-backends` must
 translate every kernel, or compilation fails. A default backend is lenient:
 on Vulkan, Metal or OpenGL ES 2.0, a kernel or shader it
 can't translate (inline WGSL without an `#ifdef`, say) is left out, and

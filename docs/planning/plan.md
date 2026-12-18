@@ -959,7 +959,7 @@ Decided (User, from the questions at the start of the milestone):
 
 **Scope** (Claude), in five pull requests:
 
-1. **A runtime any compiler builds.** `koi.h` without the `_GNU_SOURCE` and GNU C requirements (what needs them is declared or replaced), the installed `koi.c`, and `__KOI_BACKEND_CPU__` by default. koicc keeps passing what it passes today, so nothing changes for its programs.
+1. ~~**A runtime any compiler builds.**~~ **Done** (decisions in the execution report: koicc no longer passes `_GNU_SOURCE`, so the full suites build the runtime as vanilla builds do; the runtime is warning-free under `-Wall -Wextra` for every backend set). `koi.h` without the `_GNU_SOURCE` and GNU C requirements (what needs them is declared or replaced), the installed `koi.c` and `koi.m`, and `__KOI_BACKEND_CPU__` by default.
 2. **SPIR-V at generation.** `koi-device` compiles each kernel's GLSL to SPIR-V (linking glslang into `koi-device`, not programs) and the stub embeds the words; the Vulkan runtime loads them and no longer links glslang. Whatever the runtime still assembles at run time (I28.2) moves to specialization constants or variants generated ahead.
 3. **Portable generated files.** Every backend in each file under `KOI_NO_*`; host-side sizes and offsets as `sizeof` and `offsetof`; `_Static_assert`s for what the shaders fix; `koicc --koi-emit=DIR` with the source hash and the stale-file warning.
 4. **One runtime, many libraries.** Module names and shared items (the GLSL buffer types such as `KP_float`) namespaced per module, so two libraries can't collide (I28.3); the ABI rule above; libraries that use the current context instead of making their own.

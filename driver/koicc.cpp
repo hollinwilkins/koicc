@@ -26,8 +26,8 @@
 //                  webgpu, vulkan (Linux), metal (macOS), gles20 (native) and cpu (default: every backend
 //                  the target supports). Device code is compiled once per
 //                  backend with __KOI_BACKEND_<NAME>__ defined; host code
-//                  sees __KOI_BACKEND_CPU__ when cpu is selected. koi.h
-//                  is built with KOI_NO_<NAME> for each GPU backend left
+//                  sees __KOI_BACKEND_CPU__ (koi.h's) when cpu is selected.
+//                  koi.h is built with KOI_NO_<NAME> for each backend left
 //                  out, and its libraries aren't linked. A Koi built
 //                  without WebGPU (-DKOI_WEBGPU=OFF) leaves webgpu out
 //                  unless --koi-webgpu-include names a webgpu.h.
@@ -635,7 +635,8 @@ bool hasBackend(const Args &b, const char *name) {
 // Headers for koi.h's backends: WebGPU's (webgpuIncludeFor natively, before
 // the program's own include paths only when given; emdawnwebgpu's under
 // Emscripten) when it is selected, Vulkan's and glslang's natively;
-// and KOI_NO_<NAME> for each of the target's GPU backends left out. The
+// and KOI_NO_<NAME> for each of the target's backends left out (KOI_NO_CPU
+// too: koi.h then doesn't define __KOI_BACKEND_CPU__ for host code). The
 // device pass isn't emcc: it finds emdawnwebgpu's headers through the
 // target flags (Toolchain::deviceTarget), so port is false for it.
 void addBackendFlags(Args &cmd, const Config &cfg, const Toolchain &tc, const Invocation &inv, const Args &backends,
@@ -648,7 +649,7 @@ void addBackendFlags(Args &cmd, const Config &cfg, const Toolchain &tc, const In
     else if (webgpu) cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
     for (auto &d : cfg.extraInclude) cmd.insert(cmd.end(), {"-idirafter", d});
   }
-  for (const char *b : {"webgpu", "vulkan", "metal", "gles20"})
+  for (const char *b : {"webgpu", "vulkan", "metal", "gles20", "cpu"})
     if (!hasBackend(backends, b)) {
       std::string m = "-DKOI_NO_";
       for (const char *ch = b; *ch; ++ch) m += (char)toupper((unsigned char)*ch);
@@ -710,9 +711,9 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
                            "-D__KOI_NATIVE_FP16__"};
   Args host = {tc.cc, "-I", cfg.include};
   if (tc.emcc) host.insert(host.end(), nativeHalf.begin(), nativeHalf.end());
+  // CPU contexts run kernels as the host pass compiles them (I23.7); koi.h
+  // defines __KOI_BACKEND_CPU__ unless addBackendFlags gives KOI_NO_CPU.
   addBackendFlags(host, cfg, tc, inv, backends);
-  // CPU contexts run kernels as the host pass compiles them (I23.7).
-  if (hasBackend(backends, "cpu")) host.push_back("-D__KOI_BACKEND_CPU__");
   for (size_t i = 0; i < inv.flags.size(); ++i) {
     const std::string &a = inv.flags[i];
     if ((tc.emcc && emccLinkOnly(a)) || linkOnly(a)) {
@@ -742,7 +743,6 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
   }
   if (tc.emcc) st.insert(st.end(), nativeHalf.begin(), nativeHalf.end());
   addBackendFlags(st, cfg, tc, inv, backends);
-  if (hasBackend(backends, "cpu")) st.push_back("-D__KOI_BACKEND_CPU__");
   st.insert(st.end(), {"-w", "-I", cfg.include, "-x", "c", "-c", stub, "-o", stubObj});
   runOrExit(st);
 
@@ -759,7 +759,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 
 // ------------------------------------------------------------- runtime
 // The runtime is the implementation part of koi.h. koicc compiles it
-// (KOI_IMPLEMENTATION, _GNU_SOURCE) once per compiler, target and set of
+// (KOI_IMPLEMENTATION) once per compiler, target and set of
 // code-generation flags taken from the link command, and caches the object
 // in $KOI_CACHE_DIR (default $XDG_CACHE_HOME/koi or ~/.cache/koi).
 // The runtime, built once per target, flags and backend set and cached.
@@ -767,7 +767,7 @@ void compileOne(const Config &cfg, const Toolchain &tc, const Invocation &inv, c
 // keeps to them.
 std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Invocation &inv, const Args &link,
                           const std::string &tmp, const Args &backends, bool chosen) {
-  Args cmd = {tc.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-w", "-I", cfg.include};
+  Args cmd = {tc.cc, "-std=gnu11", "-DKOI_IMPLEMENTATION", "-w", "-I", cfg.include};
   if (chosen) {
     unsigned mask = 0; // koi_backend's bits
     for (auto &b : backends)
@@ -851,7 +851,6 @@ int main(int argc, char **argv) {
     Args cmd = {tc.cc, "-I", cfg.include};
     Args backends = backendsFor(cfg, tc, inv);
     addBackendFlags(cmd, cfg, tc, inv, backends);
-    if (hasBackend(backends, "cpu")) cmd.push_back("-D__KOI_BACKEND_CPU__");
     for (auto &a : args)
       if (!startsWith(a, "--koi-backends=") && !startsWith(a, "--koi-webgpu-lib=") &&
           !startsWith(a, "--koi-webgpu-include="))

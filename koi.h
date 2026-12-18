@@ -6,6 +6,9 @@
  *   - by the device pass (__KOI_DEVICE__ defined), where the Koi keywords
  *     are attributes understood by the Koi Clang plugin, and
  *   - by the host pass (the user's own C compiler), where they are plain C.
+ * Host code sees __KOI_BACKEND_CPU__, since kernels also compile as host
+ * code for CPU contexts, unless KOI_NO_CPU is defined (koicc defines it
+ * when --koi-backends leaves cpu out).
  *
  * Function kinds:
  *   (no keyword)          host only
@@ -152,6 +155,14 @@
  */
 #ifndef __KOI_DEVICE__
 #include <math.h>
+#endif
+/* Host code is the CPU backend's device code too (see the top). Nested, so
+ * the device pass never sees __KOI_BACKEND_CPU__ tested here: a file that
+ * tests a backend macro is parsed once per backend. */
+#ifndef __KOI_DEVICE__
+#  if !defined(KOI_NO_CPU) && !defined(__KOI_BACKEND_CPU__)
+#    define __KOI_BACKEND_CPU__ 1
+#  endif
 #endif
 
 #ifdef __KOI_DEVICE__
@@ -5017,15 +5028,15 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 
 /* ================================================================
  * Implementation: the runtime. koicc compiles this part (with
- * KOI_IMPLEMENTATION and _GNU_SOURCE defined) and links it into programs.
+ * KOI_IMPLEMENTATION defined) and links it into programs. Without koicc,
+ * any C11 compiler builds it with no other flags: one file that defines
+ * KOI_IMPLEMENTATION and includes koi.h (the koi.c Koi installs; koi.m on
+ * macOS with Metal, which is Objective-C).
  * ================================================================ */
 #ifdef KOI_IMPLEMENTATION
 #ifndef KOI_IMPLEMENTED
 #define KOI_IMPLEMENTED
 
-#if !defined(_GNU_SOURCE) && !defined(__EMSCRIPTEN__)
-#  error "the Koi implementation is compiled by koicc, with _GNU_SOURCE defined"
-#endif
 #include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
@@ -5043,6 +5054,20 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 #else
 #ifdef __ELF__
 #include <link.h>
+#  if defined(__GLIBC__) && !defined(__USE_GNU)
+/* glibc declares these only with _GNU_SOURCE. The layout is glibc's ABI;
+ * the callback's size argument says which fields a given glibc fills. */
+struct dl_phdr_info {
+  ElfW(Addr) dlpi_addr;
+  const char *dlpi_name;
+  const ElfW(Phdr) *dlpi_phdr;
+  ElfW(Half) dlpi_phnum;
+  unsigned long long dlpi_adds, dlpi_subs;
+  size_t dlpi_tls_modid;
+  void *dlpi_tls_data;
+};
+extern int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data);
+#  endif
 #endif
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -5050,9 +5075,12 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 #endif
 #include <sys/mman.h>
 #endif
+/* POSIX, which strict C (-std=c11) leaves undeclared; the same as the
+ * system's declaration where it has one. */
+int setenv(const char *name, const char *value, int overwrite);
 #ifdef KOI_METAL
 #  ifndef __OBJC__
-#    error "the Koi implementation is Objective-C on macOS: compile it with -x objective-c (koicc does)"
+#    error "the Koi implementation is Objective-C on macOS: compile koi.m (or this file with -x objective-c), or define KOI_NO_METAL"
 #  endif
 #  if __has_feature(objc_arc)
 #    error "the Koi implementation manages Objective-C references itself: compile it without -fobjc-arc"
@@ -5062,6 +5090,9 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 
 /* ------------------------------------------------------------- runtime
  * Declarations shared by the runtime's sections below. */
+
+/* Helpers that only some sets of backends use (-Wunused-function). */
+#define KOI__UNUSED __attribute__((unused))
 
 #ifdef KOI_WEBGPU
 #define KOI__SV(s) ((WGPUStringView){(s), WGPU_STRLEN})
@@ -5983,7 +6014,9 @@ static const char *koi__backend_env_name(koi_backend b) {
 /* Whether this build of the runtime has backend b. */
 static int koi__built(koi_backend b) {
   switch (b) {
+#ifndef KOI_NO_CPU
   case KOI_BACKEND_CPU: return 1;
+#endif
 #ifdef KOI_WEBGPU
   case KOI_BACKEND_WEBGPU: return 1;
 #endif
@@ -6121,7 +6154,8 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
   /* Vulkan and Metal only: wgpu's OpenGL backend lacks what kernels need
    * (it would be chosen for KOI_ADAPTER=cpu, as llvmpipe). It has no
    * wgpuInstanceWaitAny, so no TimedWaitAny (see koi__wait). */
-  WGPUInstanceExtras ix = {{NULL, (WGPUSType)WGPUSType_InstanceExtras}, WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_Metal};
+  WGPUInstanceExtras ix = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras},
+                           .backends = WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_Metal};
   id.nextInChain = &ix.chain;
 #else
   WGPUInstanceFeatureName feats[] = {WGPUInstanceFeatureName_TimedWaitAny};
@@ -6905,6 +6939,12 @@ typedef struct {
   size_t n, cap;
 } koi__strset;
 
+static char *koi__strdup(const char *s) { /* strdup is POSIX, not C11 */
+  size_t n = strlen(s) + 1;
+  char *p = malloc(n);
+  return p ? memcpy(p, s, n) : NULL;
+}
+
 static int koi__strset_add(koi__strset *s, const char *name) { /* 1 if added, 0 if present, -1 on OOM */
   for (size_t i = 0; i < s->n; ++i)
     if (!strcmp(s->names[i], name)) return 0;
@@ -6915,7 +6955,7 @@ static int koi__strset_add(koi__strset *s, const char *name) { /* 1 if added, 0 
     s->names = p;
     s->cap = n;
   }
-  if (!(s->names[s->n] = strdup(name))) return -1;
+  if (!(s->names[s->n] = koi__strdup(name))) return -1;
   s->n++;
   return 1;
 }
@@ -7269,7 +7309,10 @@ koi__alloc *koi__lookup(koi_context *c, const void *p, size_t *offset) {
 }
 
 void koi__free_all(koi_context *c) {
-  if (c->host) return koi__host_free_all(c);
+  if (c->host) {
+    koi__host_free_all(c);
+    return;
+  }
 #ifdef KOI_WEBGPU
   for (size_t i = 0; i < c->nallocs; ++i) {
     wgpuBufferDestroy(c->allocs[i].buf);
@@ -8352,6 +8395,7 @@ static void koi__on_compilation_info(WGPUCompilationInfoRequestStatus status, co
 }
 
 static void koi__add_compilation_info(koi_context *c, WGPUShaderModule mod) {
+  (void)c; /* wgpu-native has no compilation info */
   if (!mod) return;
   char buf[1024] = "";
   WGPUCompilationInfoCallbackInfo ci = WGPU_COMPILATION_INFO_CALLBACK_INFO_INIT;
@@ -8364,8 +8408,13 @@ static void koi__add_compilation_info(koi_context *c, WGPUShaderModule mod) {
   koi__wait(c, wgpuShaderModuleGetCompilationInfo(mod, ci));
 #endif
   if (buf[0]) {
-    char err[2048];
-    snprintf(err, sizeof err, "%s%s", koi_get_error_string(), buf);
+    char err[2048]; /* the error so far, then the messages, cut to fit */
+    const char *e = koi_get_error_string();
+    size_t n = strlen(e) < sizeof err - 1 ? strlen(e) : sizeof err - 1, m = strlen(buf);
+    memcpy(err, e, n);
+    if (m > sizeof err - 1 - n) m = sizeof err - 1 - n;
+    memcpy(err + n, buf, m);
+    err[n + m] = 0;
     koi__fail(KOI_ERROR_INVALID_KERNEL, "%s", err);
   }
 }
@@ -12875,7 +12924,8 @@ static _Thread_local char *koi__wg_mem; /* this thread's copy of koi_wg */
 static _Thread_local int koi__wg_found;
 
 static int koi__wg_find(struct dl_phdr_info *info, size_t size, void *data) {
-  (void)size, (void)data;
+  (void)data;
+  if (size < offsetof(struct dl_phdr_info, dlpi_tls_data) + sizeof info->dlpi_tls_data) return 0; /* an old glibc */
   for (int i = 0; i < info->dlpi_phnum; ++i) {
     const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
     if (ph->p_type != PT_TLS) continue;
@@ -13064,6 +13114,7 @@ koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *fr
 }
 
 static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g) {
+  (void)c; /* not on the web */
   koi__job j = {k, frame, {g.x, g.y, g.z}, 0, 0};
   uint64_t total = (uint64_t)g.x * g.y * g.z;
   if (!total) return KOI_SUCCESS;
@@ -13266,7 +13317,7 @@ void koi__register_fmts(const koi__module *m) {
   pthread_mutex_unlock(&koi__fmt_lock);
 }
 
-static const koi__fmt *koi__find_fmt(unsigned id) {
+KOI__UNUSED static const koi__fmt *koi__find_fmt(unsigned id) {
   pthread_mutex_lock(&koi__fmt_lock);
   size_t lo = 0, hi = koi__nfmts;
   while (lo < hi) {
@@ -13288,7 +13339,7 @@ static float koi__f32(uint32_t w) {
 
 /* Formats one printf record's values (w[0..n)) with fmt into out. Returns
  * the number of words used, or -1 if the record is shorter than fmt says. */
-static long koi__print_record(FILE *out, const char *fmt, const uint32_t *w, size_t n) {
+KOI__UNUSED static long koi__print_record(FILE *out, const char *fmt, const uint32_t *w, size_t n) {
   size_t used = 0;
   for (const char *p = fmt; *p;) {
     if (*p != '%') {
@@ -13331,7 +13382,7 @@ static long koi__print_record(FILE *out, const char *fmt, const uint32_t *w, siz
 }
 
 /* Words of values a record of format f has. */
-static size_t koi__record_words(const koi__fmt *f) {
+KOI__UNUSED static size_t koi__record_words(const koi__fmt *f) {
   if (f->kind == KOI__FMT_ASSERT) return 9;
   size_t n = 0;
   for (const char *p = f->text; *p; ++p) {
@@ -13347,7 +13398,7 @@ static size_t koi__record_words(const koi__fmt *f) {
   return n;
 }
 
-static void koi__assert_record(koi_context *c, const koi__fmt *f, const uint32_t *w) {
+KOI__UNUSED static void koi__assert_record(koi_context *c, const koi__fmt *f, const uint32_t *w) {
   char where[160];
   if (w[0]) snprintf(where, sizeof where, "workgroup (%u, %u, %u), thread (%u, %u, %u)", w[1], w[2], w[3], w[4], w[5], w[6]);
   else snprintf(where, sizeof where, "fragment at (%g, %g)", (double)koi__f32(w[7]), (double)koi__f32(w[8]));
@@ -13796,7 +13847,7 @@ static int koiv__memtype(struct koiv__ctx *v, uint32_t bits, VkMemoryPropertyFla
 static koi_result koiv__buffer(struct koiv__ctx *v, size_t size, uint32_t mt, int address, koiv__buf *b) {
   memset(b, 0, sizeof *b);
   b->size = size;
-  VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   bi.size = size ? (size + 3) & ~(size_t)3 : 4;
   bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   if (address)
@@ -14698,7 +14749,7 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
   if (!p) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   else *r = koiv__layout(v, k, VK_SHADER_STAGE_COMPUTE_BIT, NULL, 0, &p->dsl, &p->layout);
   if (*r == KOI_SUCCESS) {
-    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     ci.stage.module = mod;
@@ -15100,15 +15151,15 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   v->f.vkGetPhysicalDeviceProperties(v->pd, &v->props);
   v->f.vkGetPhysicalDeviceMemoryProperties(v->pd, &v->mp);
   v->f.vkGetDeviceQueue(v->dev, v->qf, 0, &v->queue);
-  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-  VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &af};
-  VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
-  VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &af};
+  VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
+  VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
   v->f.vkGetPhysicalDeviceFeatures2(v->pd, &f2);
-  VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
-  VkPhysicalDeviceSubgroupProperties sp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
-                                           v->props.apiVersion >= VK_API_VERSION_1_3 ? &p13 : NULL};
-  VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp};
+  VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+  VkPhysicalDeviceSubgroupProperties sp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+                                           .pNext = v->props.apiVersion >= VK_API_VERSION_1_3 ? &p13 : NULL};
+  VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sp};
   v->f.vkGetPhysicalDeviceProperties2(v->pd, &p2);
   v->sg_min = p13.minSubgroupSize ? p13.minSubgroupSize : sp.subgroupSize;
   v->sg_max = p13.maxSubgroupSize ? p13.maxSubgroupSize : sp.subgroupSize;
@@ -15148,8 +15199,8 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
     }
   }
   if (v->vkCmdDrawMeshTasksEXT) {
-    VkPhysicalDeviceMeshShaderFeaturesEXT mf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-    VkPhysicalDeviceFeatures2 m2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &mf};
+    VkPhysicalDeviceMeshShaderFeaturesEXT mf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 m2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &mf};
     v->f.vkGetPhysicalDeviceFeatures2(v->pd, &m2);
     v->mesh_shader = mf.meshShader;
     v->task_shader = mf.taskShader;
@@ -15288,7 +15339,7 @@ static koi_result koiv__init_locked(koi_context **out) {
   struct koiv__ctx *v = c->vk;
   v->owns = 1;
   VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "koi", 1, "koi", 1, VK_API_VERSION_1_3};
-  VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app};
+  VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
   const char *layer = "VK_LAYER_KHRONOS_validation";
   if (getenv("KOI_VULKAN_VALIDATION")) {
     ii.enabledLayerCount = 1;
@@ -15333,11 +15384,11 @@ static koi_result koiv__init_locked(koi_context **out) {
   for (uint32_t i = 0; i < nq && v->qf == ~0u; ++i)
     if (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) v->qf = i;
   /* Features: what the device has of what Koi uses. */
-  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT haf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-  VkPhysicalDeviceVulkan13Features h13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &haf};
-  VkPhysicalDeviceVulkan12Features h12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &h13};
-  VkPhysicalDeviceVulkan11Features h11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &h12};
-  VkPhysicalDeviceFeatures2 h2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &h11};
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT haf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceVulkan13Features h13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &haf};
+  VkPhysicalDeviceVulkan12Features h12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &h13};
+  VkPhysicalDeviceVulkan11Features h11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &h12};
+  VkPhysicalDeviceFeatures2 h2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h11};
   v->f.vkGetPhysicalDeviceFeatures2(v->pd, &h2);
   if (v->qf == ~0u || !h12.bufferDeviceAddress || !h12.timelineSemaphore || !h2.features.shaderInt64 ||
       !h12.storageBuffer8BitAccess || !h11.storageBuffer16BitAccess || !h12.shaderInt8 || !h2.features.shaderInt16 ||
@@ -15346,15 +15397,15 @@ static koi_result koiv__init_locked(koi_context **out) {
     return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: the device lacks features Koi needs (buffer device addresses, "
                      "timeline semaphores, 8-, 16- and 64-bit integers)");
   }
-  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT eaf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT eaf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
   eaf.shaderBufferFloat32AtomicAdd = haf.shaderBufferFloat32AtomicAdd;
   eaf.shaderBufferFloat32Atomics = haf.shaderBufferFloat32Atomics;
-  VkPhysicalDeviceVulkan13Features e13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, NULL};
+  VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = NULL};
   e13.synchronization2 = h13.synchronization2;
   e13.dynamicRendering = h13.dynamicRendering;
   e13.maintenance4 = h13.maintenance4;
   e13.shaderZeroInitializeWorkgroupMemory = 1;
-  VkPhysicalDeviceVulkan12Features e12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &e13};
+  VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13};
   e12.bufferDeviceAddress = 1;
   e12.timelineSemaphore = 1;
   e12.storageBuffer8BitAccess = 1;
@@ -15368,12 +15419,12 @@ static koi_result koiv__init_locked(koi_context **out) {
   e12.vulkanMemoryModel = h12.vulkanMemoryModel;
   e12.vulkanMemoryModelDeviceScope = h12.vulkanMemoryModelDeviceScope;
   e12.hostQueryReset = h12.hostQueryReset;
-  VkPhysicalDeviceVulkan11Features e11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &e12};
+  VkPhysicalDeviceVulkan11Features e11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &e12};
   e11.storageBuffer16BitAccess = 1;
   e11.uniformAndStorageBuffer16BitAccess = h11.uniformAndStorageBuffer16BitAccess;
   e11.storagePushConstant16 = h11.storagePushConstant16;
   if (haf.shaderBufferFloat32AtomicAdd) e12.pNext = &eaf, eaf.pNext = NULL, e13.pNext = &eaf;
-  VkPhysicalDeviceFeatures2 e2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &e11};
+  VkPhysicalDeviceFeatures2 e2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e11};
   e2.features.shaderInt64 = 1;
   e2.features.shaderInt16 = 1;
   e2.features.shaderFloat64 = h2.features.shaderFloat64;
@@ -15388,11 +15439,11 @@ static koi_result koiv__init_locked(koi_context **out) {
   e2.features.multiDrawIndirect = h2.features.multiDrawIndirect;
   e2.features.tessellationShader = h2.features.tessellationShader;
   e2.features.geometryShader = h2.features.geometryShader;
-  VkPhysicalDeviceMeshShaderFeaturesEXT hmf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-  VkPhysicalDeviceMeshShaderFeaturesEXT emf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+  VkPhysicalDeviceMeshShaderFeaturesEXT hmf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+  VkPhysicalDeviceMeshShaderFeaturesEXT emf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
   int mesh = koiv__has_ext(v, VK_EXT_MESH_SHADER_EXTENSION_NAME);
   if (mesh) {
-    VkPhysicalDeviceFeatures2 q2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hmf};
+    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hmf};
     v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
     mesh = hmf.meshShader;
   }
@@ -15402,11 +15453,11 @@ static koi_result koiv__init_locked(koi_context **out) {
     emf.pNext = e2.pNext;
     e2.pNext = &emf;
   }
-  VkPhysicalDeviceCooperativeMatrixFeaturesKHR hcm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-  VkPhysicalDeviceCooperativeMatrixFeaturesKHR ecm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR hcm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR ecm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
   int coopmat = koiv__has_ext(v, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) && !getenv("KOI_NO_COOPMAT");
   if (coopmat) {
-    VkPhysicalDeviceFeatures2 q2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hcm};
+    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hcm};
     v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
     coopmat = hcm.cooperativeMatrix;
   }
@@ -15416,7 +15467,8 @@ static koi_result koiv__init_locked(koi_context **out) {
     e2.pNext = &ecm;
   }
   const char *exts[4];
-  VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2, 0, 1, &qi};
+  VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &e2, .queueCreateInfoCount = 1,
+                           .pQueueCreateInfos = &qi};
   if (coopmat) exts[di.enabledExtensionCount++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
   v->coopmat_ext = coopmat;
   if (mesh) exts[di.enabledExtensionCount++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
@@ -15649,7 +15701,7 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
   t->layers = d->layers ? d->layers : 1;
   t->levels = d->mip_levels ? d->mip_levels : 1;
   t->samples = d->samples ? d->samples : VK_SAMPLE_COUNT_1_BIT;
-  VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ci.imageType = VK_IMAGE_TYPE_2D;
   ci.format = d->format;
   ci.extent.width = d->width;
@@ -15674,7 +15726,7 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
     if (vr == VK_SUCCESS) vr = v->f.vkBindImageMemory(v->dev, t->image, t->mem, 0);
   }
   if (vr == VK_SUCCESS) {
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = t->image;
     vi.viewType = t->layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     vi.format = d->format;
@@ -15828,7 +15880,7 @@ koi_result koiv_sampler_create(const VkSamplerCreateInfo *info, koiv_sampler *ou
   if (!c) return r;
   if (!c->vk) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_sampler_create needs a Vulkan context");
   struct koiv__ctx *v = c->vk;
-  VkSamplerCreateInfo d = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  VkSamplerCreateInfo d = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   if (info) d = *info;
   else {
     d.addressModeU = d.addressModeV = d.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -16067,14 +16119,14 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
                                                 key->patch};
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1,
                                             NULL};
-    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = key->cull;
     rs.frontFace = key->front;
     rs.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = key->samples;
-    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     int has_depth = (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_DEPTH_BIT) && key->depth != VK_FORMAT_UNDEFINED;
     ds.depthTestEnable = has_depth;
     ds.depthWriteEnable = has_depth && key->depth_write;
@@ -16091,7 +16143,7 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
                                         key->color, has_depth ? key->depth : VK_FORMAT_UNDEFINED,
                                         VK_FORMAT_UNDEFINED};
     if (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.stencilAttachmentFormat = key->depth;
-    VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    VkGraphicsPipelineCreateInfo gi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ri;
     gi.stageCount = nst;
     gi.pStages = st;
@@ -16382,7 +16434,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da, sa;
     for (uint32_t i = 0; i < key.ncolor; ++i) {
       const koiv_color_attachment *a = &cfg->color[i];
-      VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      VkRenderingAttachmentInfo x = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
       x.imageView = a->view;
       x.imageLayout = a->layout ? a->layout : VK_IMAGE_LAYOUT_GENERAL;
       if (a->resolve_view) {
@@ -16395,13 +16447,13 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       x.clearValue = a->clear_value;
       ca[i] = x;
     }
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent = ext;
     ri.layerCount = 1;
     ri.colorAttachmentCount = key.ncolor;
     ri.pColorAttachments = ca;
     if (cfg->depth.view) {
-      VkRenderingAttachmentInfo x = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      VkRenderingAttachmentInfo x = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
       x.imageView = cfg->depth.view;
       x.imageLayout = cfg->depth.layout ? cfg->depth.layout : VK_IMAGE_LAYOUT_GENERAL;
       x.loadOp = cfg->depth.load_op;
@@ -20392,6 +20444,7 @@ static koi_texture *koi__gtex(const koi_texture *t, const char *what, koi_result
 static koi_result koi__format_check(koi_context *c, koi_format f, const char *what) {
   if ((unsigned)f >= KOI_FORMAT_COUNT) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %d is not a koi_format", what, (int)f);
   const koi__gfmt *m = &koi__gfmts[f];
+  (void)m; /* not on every backend */
   switch (koi__context_backend(c)) {
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
@@ -20484,6 +20537,7 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: cube textures are square, with a multiple of 6 layers", what);
   if ((r = koi__format_check(c, d.format, what)) != KOI_SUCCESS) return r;
   const koi__gfmt *m = &koi__gfmts[d.format];
+  (void)m; /* not on every backend */
   unsigned bk = koi__context_backend(c);
   if ((bk == KOI__BK_VULKAN || bk == KOI__BK_METAL) && d.dimension != KOI_TEXTURE_2D)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures are 2D (and 2D arrays) for now", what, koi__backend_name(bk));
@@ -20628,7 +20682,7 @@ koi_texture_desc koi_texture_get_desc(const koi_texture *texture) {
 }
 
 /* Rows of n bytes from bytes_per_row apart to tightly packed (or back). */
-static void koi__repack(void *dst, size_t dpitch, const void *src, size_t spitch, size_t n, uint32_t rows) {
+KOI__UNUSED static void koi__repack(void *dst, size_t dpitch, const void *src, size_t spitch, size_t n, uint32_t rows) {
   for (uint32_t y = 0; y < rows; ++y) memcpy((char *)dst + y * dpitch, (const char *)src + y * spitch, n);
 }
 
@@ -20638,6 +20692,7 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   koi_texture *t = koi__gtex(texture, what, &r);
   if (!t) return r;
   if (!host) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the host pointer must not be NULL", what);
+  (void)bpr, (void)write; /* without a GPU backend */
   const koi_texture_desc *d = &t->desc;
   int is3d = d->dimension == KOI_TEXTURE_3D;
   if (level >= d->mip_levels || (is3d ? layer != 0 : layer >= d->depth_or_layers))
@@ -20700,6 +20755,7 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
   const koi_clear_value *v = value ? value : &z;
   const koi__gfmt *m = (unsigned)t->desc.format < KOI_FORMAT_COUNT ? &koi__gfmts[t->desc.format] : NULL;
   int ds = m && (m->kind == 'd' || m->kind == 'x' || m->kind == 't');
+  (void)v, (void)ds; /* not on every backend */
   switch (t->h.bk) {
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
@@ -20772,6 +20828,7 @@ koi_result koi_sampler_create(const koi_sampler_desc *desc, koi_sampler *out) {
       (unsigned)d.mipmap_filter > KOI_FILTER_LINEAR)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: an enum in the descriptor is out of range", what);
   float lod_max = d.lod_min == 0 && d.lod_max == 0 ? 32.0f : d.lod_max;
+  (void)lod_max; /* not on every backend */
   struct koi__sampler *s = calloc(1, sizeof *s);
   if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   s->h.kind = KOI__GOBJ_SAMPLER;
@@ -20801,7 +20858,7 @@ koi_result koi_sampler_create(const koi_sampler_desc *desc, koi_sampler *out) {
   case KOI__BK_VULKAN: {
     static const VkSamplerAddressMode am[] = {VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
                                               VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
-    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = d.mag_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     si.minFilter = d.min_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     si.mipmapMode = d.mipmap_filter ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -20891,7 +20948,7 @@ void koi_sampler_destroy(koi_sampler sampler) {
 }
 
 /* ---- native handles */
-static koi_format koi__gfmt_from(unsigned which, unsigned long native, unsigned gl_type) {
+KOI__UNUSED static koi_format koi__gfmt_from(unsigned which, unsigned long native, unsigned gl_type) {
   for (unsigned f = 0; f < KOI_FORMAT_COUNT; ++f) {
     const koi__gfmt *m = &koi__gfmts[f];
     if (f == KOI_FORMAT_DEPTH24_PLUS && which != 0) continue; /* stands in for depth32float elsewhere */
@@ -20911,7 +20968,7 @@ static koi_result koi__gwrap_ctx(unsigned bk, const char *what, koi_context **cp
   *cp = c;
   return KOI_SUCCESS;
 }
-static koi_result koi__gsmp_wrap(unsigned bk, void *native, koi_sampler *out, const char *what) {
+KOI__UNUSED static koi_result koi__gsmp_wrap(unsigned bk, void *native, koi_sampler *out, const char *what) {
   koi_context *c = NULL;
   if (out) *out = NULL;
   if (!out || !native) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the sampler and out must not be NULL", what);
@@ -20927,11 +20984,11 @@ static koi_result koi__gsmp_wrap(unsigned bk, void *native, koi_sampler *out, co
   *out = s;
   return KOI_SUCCESS;
 }
-static void *koi__gsmp_native(koi_sampler sampler, unsigned bk) {
+KOI__UNUSED static void *koi__gsmp_native(koi_sampler sampler, unsigned bk) {
   koi__gobj *o = koi__gobj_get(sampler, KOI__GOBJ_SAMPLER);
   return o && o->bk == bk ? o->native : NULL;
 }
-static const koi_texture *koi__gtex_on(const koi_texture *texture, unsigned bk) {
+KOI__UNUSED static const koi_texture *koi__gtex_on(const koi_texture *texture, unsigned bk) {
   koi__gobj *o = koi__gobj_get(texture, KOI__GOBJ_TEXTURE);
   return o && o->bk == bk ? (const koi_texture *)o : NULL;
 }
@@ -21095,7 +21152,7 @@ static _Thread_local struct {
 } koi__gd;
 
 /* The draw's color targets (up to the first without a texture), checked. */
-static koi_result koi__gdraw_targets(const koi_draw_config *d, unsigned *n, unsigned max, const char *bk) {
+KOI__UNUSED static koi_result koi__gdraw_targets(const koi_draw_config *d, unsigned *n, unsigned max, const char *bk) {
   unsigned k = 0;
   while (k < KOI_MAX_COLOR_TARGETS && d->color[k].texture) ++k;
   if (k > max) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: %s has at most %u color targets", bk, max);
@@ -21115,7 +21172,7 @@ static koi_result koi__gdraw_targets(const koi_draw_config *d, unsigned *n, unsi
 static const koi_blend *koi__gdraw_blend(const koi_draw_config *d, unsigned i) {
   return d->color[i].blend ? d->color[i].blend : d->blend;
 }
-static char koi__gfmt_kind(const koi_texture *t) {
+KOI__UNUSED static char koi__gfmt_kind(const koi_texture *t) {
   return (unsigned)t->desc.format < KOI_FORMAT_COUNT ? koi__gfmts[t->desc.format].kind : 'f';
 }
 static koi_result koi__gdraw_enums(const koi_draw_config *d) {
@@ -21137,7 +21194,7 @@ static koi_result koi__gdraw_enums(const koi_draw_config *d) {
   return KOI_SUCCESS;
 }
 /* A blend factor with its default filled in. */
-static koi_blend_factor koi__gfactor(koi_blend_factor f, int dst) {
+KOI__UNUSED static koi_blend_factor koi__gfactor(koi_blend_factor f, int dst) {
   return f == KOI_BLEND_DEFAULT ? (dst ? KOI_BLEND_ZERO : KOI_BLEND_ONE) : f;
 }
 

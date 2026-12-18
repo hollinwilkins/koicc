@@ -160,4 +160,7 @@ if(KOI_BUILD_TESTS)
 endif()
 
 install(FILES koi.h DESTINATION include)
+# The runtime for builds without koicc (M28): one file that includes koi.h
+# with KOI_IMPLEMENTATION, in C, and in Objective-C for Metal on macOS.
+install(FILES runtime/koi.c runtime/koi.m DESTINATION share/koi)
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION share/doc/koi)
