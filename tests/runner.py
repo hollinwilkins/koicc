@@ -525,9 +525,10 @@ SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
 
 def cmd_header(a):
     """koi.h as a single header (M16): user code compiles cleanly under strict
-    flags, the implementation compiles without warnings (as koicc builds it,
-    natively with Clang and gcc, and for wasm), and including the header twice
-    with KOI_IMPLEMENTATION defines everything once."""
+    flags, the implementation compiles without warnings in strict C11 with no
+    feature macros (M28: any compiler builds the runtime), natively with Clang
+    and gcc for every set of backends and for wasm, and including the header
+    twice with KOI_IMPLEMENTATION defines everything once."""
     work = fresh(a.work)
     user = os.path.join(work, "user.c")
     with open(user, "w") as f:
@@ -537,8 +538,15 @@ def cmd_header(a):
     with open(twice, "w") as f:
         f.write("#define KOI_IMPLEMENTATION\n#include <koi.h>\n#include <koi.h>\n")
     inc = ["-I" + a.include, "-idirafter", a.webgpu_include]
-    impl = ["-std=gnu11", "-D_GNU_SOURCE", "-DKOI_IMPLEMENTATION", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
-            "-Werror", "-x", "c", "-c", "/dev/null", "-include", os.path.join(a.include, "koi.h")]
+    impl = ["-DKOI_IMPLEMENTATION", "-O2", "-Wall", "-Wextra", "-Werror", "-x", "c", "-c", "/dev/null", "-include",
+            os.path.join(a.include, "koi.h")]
+    # The GPU backends a build can leave out (koicc's KOI_NO_<NAME>), each
+    # set's unused helpers included.
+    sets = [[], ["-DKOI_NO_WEBGPU"], ["-DKOI_NO_GLES20"],
+            ["-DKOI_NO_WEBGPU", "-DKOI_NO_GLES20"], ["-DKOI_NO_WEBGPU", "-DKOI_NO_CPU"]]
+    sets += [["-DKOI_NO_VULKAN"], ["-DKOI_NO_WEBGPU", "-DKOI_NO_VULKAN"],
+             ["-DKOI_NO_WEBGPU", "-DKOI_NO_VULKAN", "-DKOI_NO_GLES20"]] if platform.system() != "Darwin" else \
+            [["-DKOI_NO_METAL"], ["-DKOI_NO_WEBGPU", "-DKOI_NO_METAL", "-DKOI_NO_GLES20"]]
     clang = os.path.join(a.llvm, "bin", "clang")
     # On macOS the implementation is Objective-C (Metal), as koicc builds it;
     # there gcc is Apple's clang, so only the pinned one is run.
@@ -549,11 +557,19 @@ def cmd_header(a):
     for cc in compilers:
         for std in ("-std=c11", "-std=gnu17"):
             sh([cc, std, "-Wall", "-Wextra", "-Werror"] + inc + ["-c", user, "-o", os.path.join(work, "u.o")])
-        sh([cc] + inc + native_impl + ["-o", os.path.join(work, "impl.o")])
-        sh([cc, "-std=gnu11", "-D_GNU_SOURCE", "-Werror"] + inc + lang + ["-c", twice, "-o", os.path.join(work, "twice.o")])
+        for std in ("-std=c11", "-std=gnu17"):
+            sh([cc, std] + inc + native_impl + ["-o", os.path.join(work, "impl.o")])
+        for s in sets:
+            sh([cc, "-std=c11"] + s + inc + native_impl + ["-o", os.path.join(work, "impl.o")])
+        sh([cc, "-std=c11", "-Werror"] + inc + lang + ["-c", twice, "-o", os.path.join(work, "twice.o")])
+        # The installed runtime file, as a build without koicc compiles it.
+        rt = os.path.join(a.include, "runtime", "koi.m" if mac else "koi.c")
+        sh([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + a.include] + inc + ["-c", rt, "-o", os.path.join(work, "rt.o")])
     if a.emsdk:
         emcc = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
-        sh([emcc, "--use-port=emdawnwebgpu", "-I" + a.include] + impl + ["-o", os.path.join(work, "impl-wasm.o")])
+        for s in ([], ["-DKOI_NO_WEBGPU"]):
+            sh([emcc, "-std=c11", "--use-port=emdawnwebgpu", "-I" + a.include] + s + impl +
+               ["-o", os.path.join(work, "impl-wasm.o")])
     print("PASS")
 
 

@@ -1447,3 +1447,34 @@ Added during the milestone (User: "koicc should not link dawn, the user of koicc
 - Tests:
   - The `wgpu-gpu` and `wgpu-cpu` suites run the unity, runtime and errors binaries built against wgpu-native (label `wgpu`).
   - `webgpulib.dawn` checks that `--koi-webgpu-lib=none` doesn't link without a library, and that it links and runs with Dawn's library named by hand.
+
+## M28: Builds without koicc
+
+A project written with Koi builds with a vanilla C compiler (User: "I want a user to be able to use a koi project with vanilla clang"). The decisions and the scope are in the [plan](plan.md#m28-builds-without-koicc).
+
+### A runtime any compiler builds
+
+#### Decisions
+
+- **What needed `_GNU_SOURCE` (I28.1, found):** compiled as strict C11 with clang 21 and gcc 15, only three things failed, and none of them needs GNU C:
+  - `dl_iterate_phdr` and `struct dl_phdr_info`, which the CPU runtime uses to find each thread's copy of workgroup memory. glibc declares them only with `_GNU_SOURCE`, so `koi.h` declares them itself when glibc hasn't. The layout is glibc's ABI, and the callback checks the `size` it is given before reading `dlpi_tls_data`.
+  - `strdup`, which is POSIX: replaced by `koi__strdup`.
+  - `setenv`, also POSIX, which points the Vulkan loader at lavapipe for `KOI_ADAPTER=cpu`: `koi.h` declares it with the system's prototype.
+
+  Defining `_GNU_SOURCE` inside `koi.h` wouldn't work. A feature macro counts only before the first system header, and a file may include others before `koi.h`.
+- **koicc stops passing `-D_GNU_SOURCE`** (Claude). The plan had koicc keep its flags. Dropping `_GNU_SOURCE` instead means every suite builds the runtime the way a vanilla build does. koicc keeps `-std=gnu11`, which only matters for compilers whose default is older than C11.
+- **Warning-free** (Claude): a project may compile `koi.c` with its own `-Wall -Wextra -Werror`. The runtime now compiles with no warnings under `-Wall -Wextra` with clang 21, gcc 15 and emcc, at `-O0`, `-O1` and `-O2`, in strict C11 (and GNU17 in the header test; C17 and C23 also compile), for every set of backends (Linux: all, without WebGPU, without Vulkan, without OpenGL ES 2.0, OpenGL ES 2.0 and CPU, CPU only, and wgpu-native's header). The fixes:
+  - Vulkan structures are designated initializers (`{.sType = ...}`), which `-Wmissing-field-initializers` accepts.
+  - Helpers only some backend sets use are `KOI__UNUSED`, and variables and parameters only some sets use are cast to `void`.
+  - The compilation-info message is copied with `memcpy`. gcc's `-Wformat-truncation` flagged the `snprintf`, even with its result checked, at `-O1`.
+
+  `-pedantic` still warns, about things outside ISO C that every supported compiler accepts: `__VA_OPT__` in the public macros, function pointers from `dlsym`, Dawn's `*_INIT` macros, and long GLSL strings.
+- **`__KOI_BACKEND_CPU__` by default** (User): `koi.h` defines it in host code (`__KOI_DEVICE__` not defined) unless `KOI_NO_CPU` is defined. `KOI_NO_CPU` also keeps `koi_init` from choosing the CPU backend, like the other `KOI_NO_<NAME>` switches. koicc passes `KOI_NO_CPU` when `--koi-backends` leaves `cpu` out, instead of passing `-D__KOI_BACKEND_CPU__` when it is in. The test of the macro sits inside `#ifndef __KOI_DEVICE__` (found): the device pass parses a file once per backend when the file tests any `__KOI_BACKEND_*__` macro, and Clang reports a `defined()` even in a condition that is false anyway. A test of the form `#if !defined(__KOI_DEVICE__) && ...` made every file look backend-specific, so every file was parsed again for each backend. Two error tests caught it.
+- **`koi.c` and `koi.m`** (User; `koi.m` Claude): one file each that defines `KOI_IMPLEMENTATION` and includes `koi.h`, installed in `share/koi`. On macOS with Metal the runtime is Objective-C, so it needs `koi.m`. The `#error` for compiling it as C now says so. Not run on the Mac yet: that is the final Mac cleanup.
+
+#### Built
+
+- `koi.h`: the declarations and replacements above, `KOI__UNUSED`, the warning fixes, `__KOI_BACKEND_CPU__` and `KOI_NO_CPU`.
+- `driver/koicc.cpp`: no `_GNU_SOURCE`; `KOI_NO_CPU` in `addBackendFlags`.
+- `runtime/koi.c`, `runtime/koi.m`, installed in `share/koi`.
+- Tests: `driver.header` builds the implementation in strict C11 and GNU17 with no feature macros and `-Werror` (`-Wall -Wextra`), for each set of backends and for wasm with and without WebGPU, and builds `runtime/koi.c` (`koi.m` on macOS) as a vanilla build would.
