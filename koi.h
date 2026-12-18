@@ -4401,6 +4401,26 @@ koi_texture_desc koi_texture_get_desc(const koi_texture *texture);
 koi_result koi_texture_write(koi_texture *texture, uint32_t level, uint32_t layer, const void *src,
                              size_t bytes_per_row);
 koi_result koi_texture_read(koi_texture *texture, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row);
+/* A box of texels in a mip level: from (x, y, z), width by height by
+ * depth. Zero width, height or depth reach to the level's edge; z and depth
+ * are a 3D texture's (WebGPU), else 0. */
+typedef struct koi_texture_extent {
+  uint32_t x, y, z;
+  uint32_t width, height, depth;
+} koi_texture_extent;
+#define koi_texture_extent(...) (&(const koi_texture_extent){__VA_ARGS__})
+/* Like koi_texture_write and koi_texture_read, for the extent of a level
+ * (NULL: all of it): host memory holds just the extent, its rows
+ * bytes_per_row apart (0: tightly packed) and a 3D extent's slices height
+ * rows apart. For example, a 16x16 tile at (32, 48):
+ *   koi_texture_write_extent(t, 0, 0, koi_texture_extent(.x = 32, .y = 48,
+ *                            .width = 16, .height = 16), pixels, 0);
+ * OpenGL ES 2.0 reads level 0 of rgba8unorm textures only, as
+ * koi_texture_read. */
+koi_result koi_texture_write_extent(koi_texture *texture, uint32_t level, uint32_t layer,
+                                    const koi_texture_extent *extent, const void *src, size_t bytes_per_row);
+koi_result koi_texture_read_extent(koi_texture *texture, uint32_t level, uint32_t layer,
+                                   const koi_texture_extent *extent, void *dst, size_t bytes_per_row);
 /* Clears every level and layer: color formats to color (as floats, or
  * integers for integer formats), depth and stencil formats to depth and
  * stencil. value NULL clears to zero. */
@@ -15528,9 +15548,10 @@ static struct koiv__tex *koiv__texture(const koiv_texture *texture, const char *
   return t;
 }
 
-static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level, uint32_t layer, void *host,
-                                     size_t bytes_per_row, int to_texture) {
-  const char *what = to_texture ? "koiv_texture_write" : "koiv_texture_read";
+/* x, y, w, h: a rectangle of the level (w or h 0: to the edge). */
+static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level, uint32_t layer, uint32_t x,
+                                     uint32_t y, uint32_t w, uint32_t h, void *host, size_t bytes_per_row,
+                                     int to_texture, const char *what) {
   koi_result r = KOI_SUCCESS;
   koi_context *c;
   struct koiv__tex *t = koiv__texture(texture, what, &c, &r);
@@ -15541,7 +15562,11 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
   if (level >= t->levels || layer >= t->layers || t->samples != VK_SAMPLE_COUNT_1_BIT)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u or layer %u is out of range (or the texture is "
                      "multisampled)", what, level, layer);
-  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
+  uint32_t lw = t->width >> level ? t->width >> level : 1, lh = t->height >> level ? t->height >> level : 1;
+  if (x >= lw || y >= lh || w > lw - x || h > lh - y)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the region is outside the level (%ux%u)", what, lw, lh);
+  if (!w) w = lw - x;
+  if (!h) h = lh - y;
   size_t row = (size_t)w * ts, pitch = bytes_per_row ? bytes_per_row : row, n = row * h;
   if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
   pthread_mutex_lock(&c->lock);
@@ -15551,15 +15576,15 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
   if (r == KOI_SUCCESS && st) s = st->b;
   else if (r == KOI_SUCCESS) r = koiv__buffer(v, n, to_texture ? v->mt_upload : v->mt_readback, 0, &s);
   if (r == KOI_SUCCESS && to_texture)
-    for (uint32_t y = 0; y < h; ++y) memcpy(s.map + y * row, (const unsigned char *)host + y * pitch, row);
+    for (uint32_t i = 0; i < h; ++i) memcpy(s.map + i * row, (const unsigned char *)host + i * pitch, row);
   if (r == KOI_SUCCESS && (r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
     VkImageAspectFlags a = t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : t->aspect;
-    VkBufferImageCopy rg = {0, 0, 0, {a, level, layer, 1}, {0, 0, 0}, {w, h, 1}};
+    VkBufferImageCopy rg = {0, 0, 0, {a, level, layer, 1}, {(int32_t)x, (int32_t)y, 0}, {w, h, 1}};
     if (to_texture) v->f.vkCmdCopyBufferToImage(cb, s.buf, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
     else v->f.vkCmdCopyImageToBuffer(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, s.buf, 1, &rg);
     if (st) koiv__stage_done(v, st);
     if (!to_texture && (r = koiv__idle(c)) == KOI_SUCCESS)
-      for (uint32_t y = 0; y < h; ++y) memcpy((unsigned char *)host + y * pitch, s.map + y * row, row);
+      for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)host + i * pitch, s.map + i * row, row);
   }
   if (r == KOI_SUCCESS && !st) {
     if (to_texture) koiv__discard(v, s.buf, s.mem, 0, 0);
@@ -15574,12 +15599,12 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
 koi_result koiv_texture_write(const koiv_texture *texture, uint32_t level, uint32_t layer, const void *src,
                               size_t bytes_per_row) {
   if (!src) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_write: src is NULL");
-  return koiv__texture_copy(texture, level, layer, (void *)src, bytes_per_row, 1);
+  return koiv__texture_copy(texture, level, layer, 0, 0, 0, 0, (void *)src, bytes_per_row, 1, "koiv_texture_write");
 }
 koi_result koiv_texture_read(const koiv_texture *texture, uint32_t level, uint32_t layer, void *dst,
                              size_t bytes_per_row) {
   if (!dst) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_read: dst is NULL");
-  return koiv__texture_copy(texture, level, layer, dst, bytes_per_row, 0);
+  return koiv__texture_copy(texture, level, layer, 0, 0, 0, 0, dst, bytes_per_row, 0, "koiv_texture_read");
 }
 
 koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *value) {
@@ -18004,27 +18029,38 @@ static koi_result koim__texture_check(const koim_texture *t, uint32_t level, uin
   return KOI_SUCCESS;
 }
 
-koi_result koim_texture_write(const koim_texture *t, uint32_t level, uint32_t layer, const void *src,
-                              size_t bytes_per_row) {
+/* The rectangle x, y, w, h of level (w or h 0: to the edge), checked. */
+static koi_result koim__texture_rect(const koim_texture *t, uint32_t level, uint32_t x, uint32_t y, uint32_t *w,
+                                     uint32_t *h, const char *what) {
+  uint32_t lw = t->width >> level ? t->width >> level : 1, lh = t->height >> level ? t->height >> level : 1;
+  if (x >= lw || y >= lh || *w > lw - x || *h > lh - y)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the region is outside the level (%ux%u)", what, lw, lh);
+  if (!*w) *w = lw - x;
+  if (!*h) *h = lh - y;
+  return KOI_SUCCESS;
+}
+
+static koi_result koim__texture_write(const koim_texture *t, uint32_t level, uint32_t layer, uint32_t x, uint32_t y,
+                                      uint32_t w, uint32_t h, const void *src, size_t bytes_per_row, const char *what) {
   koi_result r = KOI_SUCCESS;
   unsigned bpp;
-  koi_context *c = koim__ctx_for("koim_texture_write", &r);
+  koi_context *c = koim__ctx_for(what, &r);
   if (!c) return r;
-  if ((r = koim__texture_check(t, level, layer, "koim_texture_write", &bpp)) != KOI_SUCCESS) return r;
+  if ((r = koim__texture_check(t, level, layer, what, &bpp)) != KOI_SUCCESS) return r;
+  if ((r = koim__texture_rect(t, level, x, y, &w, &h, what)) != KOI_SUCCESS) return r;
   struct koim__ctx *m = c->mt;
-  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
   size_t row = (size_t)w * bpp, pitch = bytes_per_row ? bytes_per_row : row;
-  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_write: bytes_per_row is less than a row");
+  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
   pthread_mutex_lock(&c->lock);
   id<MTLBuffer> s = [m->dev newBufferWithLength:row * h options:MTLResourceStorageModeShared];
   if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture upload");
   else {
-    for (uint32_t y = 0; y < h; ++y) memcpy((unsigned char *)[s contents] + y * row, (const unsigned char *)src + y * pitch, row);
+    for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)[s contents] + i * row, (const unsigned char *)src + i * pitch, row);
     id<MTLBlitCommandEncoder> b = koim__blit(m);
     MTLPixelFormat f = (MTLPixelFormat)t->format;
     [b copyFromBuffer:s sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * h sourceSize:MTLSizeMake(w, h, 1)
             toTexture:(id<MTLTexture>)t->texture destinationSlice:layer destinationLevel:level
-        destinationOrigin:MTLOriginMake(0, 0, 0)
+        destinationOrigin:MTLOriginMake(x, y, 0)
                   options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
                                                                     : MTLBlitOptionNone];
     [b endEncoding];
@@ -18038,16 +18074,22 @@ koi_result koim_texture_write(const koim_texture *t, uint32_t level, uint32_t la
   return r;
 }
 
-koi_result koim_texture_read(const koim_texture *t, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row) {
+koi_result koim_texture_write(const koim_texture *t, uint32_t level, uint32_t layer, const void *src,
+                              size_t bytes_per_row) {
+  return koim__texture_write(t, level, layer, 0, 0, 0, 0, src, bytes_per_row, "koim_texture_write");
+}
+
+static koi_result koim__texture_read(const koim_texture *t, uint32_t level, uint32_t layer, uint32_t x, uint32_t y,
+                                     uint32_t w, uint32_t h, void *dst, size_t bytes_per_row, const char *what) {
   koi_result r = KOI_SUCCESS;
   unsigned bpp;
-  koi_context *c = koim__ctx_for("koim_texture_read", &r);
+  koi_context *c = koim__ctx_for(what, &r);
   if (!c) return r;
-  if ((r = koim__texture_check(t, level, layer, "koim_texture_read", &bpp)) != KOI_SUCCESS) return r;
+  if ((r = koim__texture_check(t, level, layer, what, &bpp)) != KOI_SUCCESS) return r;
+  if ((r = koim__texture_rect(t, level, x, y, &w, &h, what)) != KOI_SUCCESS) return r;
   struct koim__ctx *m = c->mt;
-  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
   size_t row = (size_t)w * bpp, pitch = bytes_per_row ? bytes_per_row : row;
-  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_read: bytes_per_row is less than a row");
+  if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
   pthread_mutex_lock(&c->lock);
   if (koim__prog(m)) {
     pthread_mutex_unlock(&c->lock);
@@ -18058,7 +18100,7 @@ koi_result koim_texture_read(const koim_texture *t, uint32_t level, uint32_t lay
   else {
     id<MTLBlitCommandEncoder> b = koim__blit(m);
     MTLPixelFormat f = (MTLPixelFormat)t->format;
-    [b copyFromTexture:(id<MTLTexture>)t->texture sourceSlice:layer sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, 0)
+    [b copyFromTexture:(id<MTLTexture>)t->texture sourceSlice:layer sourceLevel:level sourceOrigin:MTLOriginMake(x, y, 0)
             sourceSize:MTLSizeMake(w, h, 1) toBuffer:s destinationOffset:0 destinationBytesPerRow:row
         destinationBytesPerImage:row * h
                   options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
@@ -18066,11 +18108,14 @@ koi_result koim_texture_read(const koim_texture *t, uint32_t level, uint32_t lay
     [b endEncoding];
     m->ncmds++;
     if ((r = koim__idle(c)) == KOI_SUCCESS)
-      for (uint32_t y = 0; y < h; ++y) memcpy((unsigned char *)dst + y * pitch, (unsigned char *)[s contents] + y * row, row);
+      for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)dst + i * pitch, (unsigned char *)[s contents] + i * row, row);
     [s release];
   }
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+koi_result koim_texture_read(const koim_texture *t, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row) {
+  return koim__texture_read(t, level, layer, 0, 0, 0, 0, dst, bytes_per_row, "koim_texture_read");
 }
 
 koi_result koim_texture_clear(const koim_texture *t, const double color[4], double depth, uint32_t stencil) {
@@ -19758,22 +19803,36 @@ static size_t koigles20__texel(unsigned fmt, unsigned type) {
   size_t ch = fmt == KOIGLES20__RGBA ? 4 : fmt == KOIGLES20__RGB ? 3 : fmt == KOIGLES20__LUMINANCE_ALPHA ? 2 : 1;
   return ch * (type == KOIGLES20__FLOAT ? 4 : type == KOIGLES20__HALF_FLOAT_OES ? 2 : 1);
 }
-koi_result koigles20_texture_write(const koigles20_texture *t, uint32_t level, uint32_t face, const void *src) {
+/* The rectangle x, y, w, h of a level lw by lh (w or h 0: to the edge), checked. */
+static koi_result koigles20__rect(uint32_t lw, uint32_t lh, uint32_t x, uint32_t y, uint32_t *w, uint32_t *h,
+                                  const char *what) {
+  if (x >= lw || y >= lh || *w > lw - x || *h > lh - y)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the region is outside the level (%ux%u)", what, lw, lh);
+  if (!*w) *w = lw - x;
+  if (!*h) *h = lh - y;
+  return KOI_SUCCESS;
+}
+static koi_result koigles20__texture_write(const koigles20_texture *t, uint32_t level, uint32_t face, uint32_t x,
+                                           uint32_t y, uint32_t w, uint32_t h, const void *src, const char *what) {
   if (!t || !t->texture || !src || level >= t->mip_levels || face >= (t->cube ? 6u : 1u))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_texture_write: bad texture, level, face or source");
-  koi_result r = KOI_SUCCESS;
-  koi_context *c = koigles20__enter("koigles20_texture_write", &r);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bad texture, level, face or source", what);
+  koi_result r = koigles20__rect(t->width >> level ? t->width >> level : 1, t->height >> level ? t->height >> level : 1,
+                                 x, y, &w, &h, what);
+  if (r != KOI_SUCCESS) return r;
+  koi_context *c = koigles20__enter(what, &r);
   if (!c) return r;
   const struct koigles20__fns *g = &koigles20__gl;
-  uint32_t w = t->width >> level ? t->width >> level : 1, h = t->height >> level ? t->height >> level : 1;
   unsigned target = t->cube ? KOIGLES20__TEXTURE_CUBE_MAP : KOIGLES20__TEXTURE_2D;
   g->glBindTexture(target, t->texture);
   g->glPixelStorei(KOIGLES20__UNPACK_ALIGNMENT, 1);
-  g->glTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D, (int)level, 0, 0,
-                     (int)w, (int)h, t->format, t->type, src);
+  g->glTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D, (int)level,
+                     (int)x, (int)y, (int)w, (int)h, t->format, t->type, src);
   (void)koigles20__texel;
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+koi_result koigles20_texture_write(const koigles20_texture *t, uint32_t level, uint32_t face, const void *src) {
+  return koigles20__texture_write(t, level, face, 0, 0, 0, 0, src, "koigles20_texture_write");
 }
 /* A framebuffer with texture t's level and face attached (or its renderbuffer). */
 static unsigned koigles20__temp_fbo(const koigles20_texture *t, uint32_t level, uint32_t face) {
@@ -19793,24 +19852,25 @@ static unsigned koigles20__temp_fbo(const koigles20_texture *t, uint32_t level, 
   }
   return fbo;
 }
-koi_result koigles20_texture_read(const koigles20_texture *t, uint32_t face, void *dst) {
+static koi_result koigles20__texture_read(const koigles20_texture *t, uint32_t face, uint32_t x, uint32_t y,
+                                          uint32_t w, uint32_t h, void *dst, const char *what) {
   if (!t || !t->texture || !dst || face >= (t->cube ? 6u : 1u))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_texture_read: bad texture, face or destination");
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bad texture, face or destination", what);
   if (t->format != KOIGLES20__RGBA || t->type != KOIGLES20__UNSIGNED_BYTE)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_read: OpenGL ES 2.0 reads GL_RGBA, GL_UNSIGNED_BYTE "
-                     "textures");
-  koi_result r = KOI_SUCCESS;
-  koi_context *c = koigles20__enter("koigles20_texture_read", &r);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 reads GL_RGBA, GL_UNSIGNED_BYTE textures", what);
+  koi_result r = koigles20__rect(t->width, t->height, x, y, &w, &h, what);
+  if (r != KOI_SUCCESS) return r;
+  koi_context *c = koigles20__enter(what, &r);
   if (!c) return r;
   const struct koigles20__fns *g = &koigles20__gl;
   int prev = 0;
   g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &prev);
   unsigned fbo = koigles20__temp_fbo(t, 0, face);
   unsigned st = g->glCheckFramebufferStatus(KOIGLES20__FRAMEBUFFER);
-  if (st != KOIGLES20__FRAMEBUFFER_COMPLETE) r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_read: can't read it (0x%x)", st);
+  if (st != KOIGLES20__FRAMEBUFFER_COMPLETE) r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: can't read it (0x%x)", what, st);
   else {
     g->glPixelStorei(KOIGLES20__PACK_ALIGNMENT, 1);
-    g->glReadPixels(0, 0, (int)t->width, (int)t->height, KOIGLES20__RGBA, KOIGLES20__UNSIGNED_BYTE, dst);
+    g->glReadPixels((int)x, (int)y, (int)w, (int)h, KOIGLES20__RGBA, KOIGLES20__UNSIGNED_BYTE, dst);
     unsigned e = g->glGetError();
     if (e) r = koi__fail(KOI_ERROR_INTERNAL, "OpenGL ES 2.0: GL error 0x%x", e);
   }
@@ -19818,6 +19878,9 @@ koi_result koigles20_texture_read(const koigles20_texture *t, uint32_t face, voi
   g->glDeleteFramebuffers(1, &fbo);
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+koi_result koigles20_texture_read(const koigles20_texture *t, uint32_t face, void *dst) {
+  return koigles20__texture_read(t, face, 0, 0, 0, 0, dst, "koigles20_texture_read");
 }
 koi_result koigles20_texture_clear(const koigles20_texture *t, const double color[4], double depth, uint32_t stencil) {
   if (!t || (!t->texture && !t->renderbuffer))
@@ -20362,8 +20425,8 @@ KOI__UNUSED static void koi__repack(void *dst, size_t dpitch, const void *src, s
   for (uint32_t y = 0; y < rows; ++y) memcpy((char *)dst + y * dpitch, (const char *)src + y * spitch, n);
 }
 
-static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t layer, void *host, size_t bpr,
-                                 int write, const char *what) {
+static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t layer, const koi_texture_extent *ext,
+                                 void *host, size_t bpr, int write, const char *what) {
   koi_result r = KOI_SUCCESS;
   koi_texture *t = koi__gtex(texture, what, &r);
   if (!t) return r;
@@ -20374,37 +20437,52 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   if (level >= d->mip_levels || (is3d ? layer != 0 : layer >= d->depth_or_layers))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u, layer %u is outside the texture (%u levels, %u layers)", what,
                      level, layer, d->mip_levels, is3d ? 1u : d->depth_or_layers);
+  /* The extent, resolved against the level's size. */
+  uint32_t lw = d->width >> level ? d->width >> level : 1, lh = d->height >> level ? d->height >> level : 1;
+  uint32_t ld = is3d ? (d->depth_or_layers >> level ? d->depth_or_layers >> level : 1) : 1;
+  koi_texture_extent e = {0, 0, 0, 0, 0, 0};
+  if (ext) e = *ext;
+  if (e.x >= lw || e.y >= lh || e.z >= ld || e.width > lw - e.x || e.height > lh - e.y || e.depth > ld - e.z)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the extent (%u, %u, %u) %ux%ux%u is outside level %u (%ux%ux%u)", what,
+                     e.x, e.y, e.z, e.width, e.height, e.depth, level, lw, lh, ld);
+  if (!e.width) e.width = lw - e.x;
+  if (!e.height) e.height = lh - e.y;
+  if (!e.depth) e.depth = ld - e.z;
+  (void)e;
   switch (t->h.bk) {
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
-    koiw_texture_region rg = {level, 0, 0, is3d ? 0 : layer, 0, 0, is3d ? 0 : 1, WGPUTextureAspect_All};
+    koiw_texture_region rg = {level, e.x, e.y, is3d ? e.z : layer, e.width, e.height, is3d ? e.depth : 1,
+                              WGPUTextureAspect_All};
     return write ? koiw_texture_write(t->w, &rg, host, bpr, 0) : koiw_texture_read(host, t->w, &rg, bpr, 0);
   }
 #endif
 #ifdef KOI_VULKAN
   case KOI__BK_VULKAN:
-    return write ? koiv_texture_write(&t->v, level, layer, host, bpr) : koiv_texture_read(&t->v, level, layer, host, bpr);
+    return koiv__texture_copy(&t->v, level, layer, e.x, e.y, e.width, e.height, host, bpr, write, what);
 #endif
 #ifdef KOI_METAL
   case KOI__BK_METAL:
-    return write ? koim_texture_write(&t->m, level, layer, host, bpr) : koim_texture_read(&t->m, level, layer, host, bpr);
+    return write ? koim__texture_write(&t->m, level, layer, e.x, e.y, e.width, e.height, host, bpr, what)
+                 : koim__texture_read(&t->m, level, layer, e.x, e.y, e.width, e.height, host, bpr, what);
 #endif
 #ifdef KOI_GLES20
   case KOI__BK_GLES20: {
     if (!t->g.texture) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 depth and stencil textures can't be copied", what);
     if (!write && (level || d->format != KOI_FORMAT_RGBA8_UNORM))
       return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 reads level 0 of rgba8unorm textures only", what);
-    uint32_t w = d->width >> level ? d->width >> level : 1, h = d->height >> level ? d->height >> level : 1;
+    uint32_t w = e.width, h = e.height;
     size_t row = (size_t)w * koi__gfmts[d->format].size;
     if (!bpr || bpr == row)
-      return write ? koigles20_texture_write(&t->g, level, layer, host) : koigles20_texture_read(&t->g, layer, host);
+      return write ? koigles20__texture_write(&t->g, level, layer, e.x, e.y, w, h, host, what)
+                   : koigles20__texture_read(&t->g, layer, e.x, e.y, w, h, host, what);
     if (bpr < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row %zu is less than a row (%zu)", what, bpr, row);
     void *tmp = malloc(row * h);
     if (!tmp) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     if (write) {
       koi__repack(tmp, row, host, bpr, row, h);
-      r = koigles20_texture_write(&t->g, level, layer, tmp);
-    } else if ((r = koigles20_texture_read(&t->g, layer, tmp)) == KOI_SUCCESS) {
+      r = koigles20__texture_write(&t->g, level, layer, e.x, e.y, w, h, tmp, what);
+    } else if ((r = koigles20__texture_read(&t->g, layer, e.x, e.y, w, h, tmp, what)) == KOI_SUCCESS) {
       koi__repack(host, bpr, tmp, row, row, h);
     }
     free(tmp);
@@ -20416,10 +20494,19 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   }
 }
 koi_result koi_texture_write(koi_texture *texture, uint32_t level, uint32_t layer, const void *src, size_t bytes_per_row) {
-  return koi__gtex_copy(texture, level, layer, (void *)(uintptr_t)src, bytes_per_row, 1, "koi_texture_write");
+  return koi__gtex_copy(texture, level, layer, NULL, (void *)(uintptr_t)src, bytes_per_row, 1, "koi_texture_write");
 }
 koi_result koi_texture_read(koi_texture *texture, uint32_t level, uint32_t layer, void *dst, size_t bytes_per_row) {
-  return koi__gtex_copy(texture, level, layer, dst, bytes_per_row, 0, "koi_texture_read");
+  return koi__gtex_copy(texture, level, layer, NULL, dst, bytes_per_row, 0, "koi_texture_read");
+}
+koi_result koi_texture_write_extent(koi_texture *texture, uint32_t level, uint32_t layer,
+                                    const koi_texture_extent *extent, const void *src, size_t bytes_per_row) {
+  return koi__gtex_copy(texture, level, layer, extent, (void *)(uintptr_t)src, bytes_per_row, 1,
+                        "koi_texture_write_extent");
+}
+koi_result koi_texture_read_extent(koi_texture *texture, uint32_t level, uint32_t layer,
+                                   const koi_texture_extent *extent, void *dst, size_t bytes_per_row) {
+  return koi__gtex_copy(texture, level, layer, extent, dst, bytes_per_row, 0, "koi_texture_read_extent");
 }
 
 koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value) {

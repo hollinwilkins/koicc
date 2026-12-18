@@ -500,6 +500,8 @@ koi_sampler lin;
 koi_texture_create(koi_texture_desc(.width = 256, .height = 256), &tex);   /* rgba8unorm, every usage */
 koi_sampler_create(koi_sampler_desc(.min_filter = KOI_FILTER_LINEAR, .mag_filter = KOI_FILTER_LINEAR), &lin);
 koi_texture_write(tex, 0, 0, pixels, 0);       /* level 0, layer 0, tightly packed rows */
+koi_texture_write_extent(tex, 0, 0, koi_texture_extent(.x = 32, .y = 48, .width = 16, .height = 16),
+                         tile, 0);              /* just a 16x16 tile (koi_texture_read_extent reads one) */
 koi_launch(fill, koi_dim3_make(32, 32, 1), tex);
 koi_launch(blur, koi_dim3_make(1, 1, 1), tex, lin, out);
 koi_texture_clear(tex, &(koi_clear_value){{0, 0, 0, 1}});
