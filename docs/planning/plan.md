@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-12
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is planned; M29 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -40,7 +40,8 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M25: OpenGL ES 2.0 backend](#m25-opengl-es-20-backend)
   - [M26: Unified API](#m26-unified-api)
   - [M27: Optional WebGPU](#m27-optional-webgpu)
-  - [M28: Release packaging and public documentation](#m28-release-packaging-and-public-documentation)
+  - [M28: Builds without koicc](#m28-builds-without-koicc)
+  - [M29: Release packaging and public documentation](#m29-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -180,9 +181,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M28 in order](diagrams/phases.svg)
+![Milestones M1 to M29 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M28 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M29 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -937,7 +938,48 @@ Added during the milestone (User: "koicc should not link dawn, the user of koicc
 
 **Depends on:** M26.
 
-### M28: Release packaging and public documentation
+### M28: Builds without koicc
+
+**Goal:** a project written with Koi builds with a vanilla C compiler (clang or gcc), without koicc or Koi's LLVM, and one runtime serves any number of libraries built with Koi (User: "allow users of libraries created with koicc to use them without needing to compile using koicc" / "I want a user to be able to use a koi project with vanilla clang").
+
+**Background** (Claude, measured before planning): koicc already compiles each file in three steps, and only the first needs Koi's Clang: `koi-device` writes a C stub (the shaders as string constants, the kernel descriptors, the launch functions and a constructor that registers them with the runtime), then the host compiler compiles the unchanged source and the stub. A stub generated once and compiled by the system's clang 21 or gcc 15, with the source, a runtime from `koi.h` and `main.c`, ran on WebGPU, Vulkan and the CPU. What stands in the way is that the runtime needs koicc's flags (`-D_GNU_SOURCE`, `-std=gnu11`), host code needs `-D__KOI_BACKEND_CPU__`, the stub is generated for one backend set and one target (sizes such as `long`'s and the target's `#ifdef`s are fixed in it), Vulkan needs glslang at run time, and the runtime accepts only modules of its own ABI.
+
+Decided (User, from the questions at the start of the milestone):
+- **Generated sources, as protobuf or bison** (User: keep embedding): shaders stay embedded in C, not in a separate `.koi` file. The author generates `foo.koi.c` for each `foo.c` that has device code; consumers compile both with any C compiler. Koi's checks run when the file is generated; builds from generated files skip koicc's checks across files.
+- **The command is `koicc --koi-emit=DIR foo.c`**, writing `DIR/foo.koi.c` after the usual checks.
+- **The author decides where generated files live**, in the repository or only in source releases. Each records a hash of its source, and koicc warns when one is stale.
+- **One portable file per source.** Whatever the consumer's compiler can compute (the CPU call frame, host struct layouts) is written as `sizeof` and `offsetof`. What is fixed in the shaders (a `long` parameter's width, a struct's layout on the device) is checked by `_Static_assert`s that name the source to regenerate. Fixed-width types (`int64_t`) in kernel signatures keep a file portable everywhere.
+- **Every backend in every file**: WGSL, SPIR-V, MSL and GLSL ES, each under `#ifndef KOI_NO_<NAME>`. A consumer chooses backends with the same `KOI_NO_*` defines as koicc users. `koi-device` already writes MSL on Linux.
+- **SPIR-V is compiled when the file is generated** (also for programs koicc builds), so neither consumers nor koicc programs link glslang or SPIRV-Tools, if nothing needs GLSL compiled at run time (I28.2). MSL stays source, which Metal compiles with no library; WGSL has no binary form.
+- **The runtime builds with any C11 compiler and no extra flags**: `#define KOI_IMPLEMENTATION` before `#include <koi.h>` in one file, with no `_GNU_SOURCE` or `-std=gnu11`. The install includes a one-line `koi.c` that does that.
+- **One runtime, many libraries**: libraries built with different Koi versions share one runtime and one context. Until the release, a module must match the runtime's ABI exactly; from the release on, the runtime accepts modules from every earlier release.
+- **CPU kernels on by default in host code**: `koi.h` defines `__KOI_BACKEND_CPU__` unless `KOI_NO_CPU` is defined.
+- **A CMake helper for authors**, `koi_generate(target ...)`, which runs `koicc --koi-emit` and adds the generated files. Consumers need nothing of Koi's but `koi.h` (and `koi.c`).
+- **Its own milestone**, M28; the release becomes M29.
+
+**Scope** (Claude), in five pull requests:
+
+1. **A runtime any compiler builds.** `koi.h` without the `_GNU_SOURCE` and GNU C requirements (what needs them is declared or replaced), the installed `koi.c`, and `__KOI_BACKEND_CPU__` by default. koicc keeps passing what it passes today, so nothing changes for its programs.
+2. **SPIR-V at generation.** `koi-device` compiles each kernel's GLSL to SPIR-V (linking glslang into `koi-device`, not programs) and the stub embeds the words; the Vulkan runtime loads them and no longer links glslang. Whatever the runtime still assembles at run time (I28.2) moves to specialization constants or variants generated ahead.
+3. **Portable generated files.** Every backend in each file under `KOI_NO_*`; host-side sizes and offsets as `sizeof` and `offsetof`; `_Static_assert`s for what the shaders fix; `koicc --koi-emit=DIR` with the source hash and the stale-file warning.
+4. **One runtime, many libraries.** Module names and shared items (the GLSL buffer types such as `KP_float`) namespaced per module, so two libraries can't collide (I28.3); the ABI rule above; libraries that use the current context instead of making their own.
+5. **CMake helper, docs and the done check.** `koi_generate`, the README section on shipping a Koi library, and the tests below.
+
+**Done when** (Claude): a test library with kernels on every backend, generated once, builds with the system's clang and gcc (no koicc, no Koi LLVM, no glslang) together with a program that uses it, and runs on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU in Linux CI, and on Metal in the final Mac cleanup; two such libraries built separately share one runtime and one context in one program; a generated file compiled for a target its `_Static_assert`s rule out fails to compile with the message; the full suites pass as before with koicc.
+
+**Depends on:** M27.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I28.1 | What in the runtime needs `_GNU_SOURCE` or GNU C (`dl_iterate_phdr`, `pthread` extensions, statement expressions), and a portable replacement for each |
+| I28.2 | What the Vulkan runtime builds into GLSL at run time (shared items, device features, print buffers, argument blocks), and whether all of it can be compiled ahead |
+| I28.3 | Which names the runtime matches across modules (shared items, formats, kernel names), and how to keep libraries from colliding |
+| I28.4 | Which values in a stub depend on the target, and which of them the consumer's compiler can compute |
+| I28.5 | SPIR-V size in stubs against GLSL source, and the effect on startup time |
+
+### M29: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
