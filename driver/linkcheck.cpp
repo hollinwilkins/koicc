@@ -26,10 +26,7 @@
 namespace koi {
 namespace {
 
-struct Line {
-  std::vector<std::string> F; // tab-separated fields; F[0] is the kind
-  std::string Obj;            // the object it came from, for messages
-};
+using Line = NoteLine;
 
 std::string readFile(const std::string &Path) {
   std::ifstream F(Path, std::ios::binary);
@@ -159,6 +156,19 @@ static std::vector<Line> collect(const std::vector<std::string> &Objects,
     for (auto &Mb : members(A.first))
       if (AllMembers || A.second.count(Mb.first) || A.second.count(baseName(Mb.first)))
         notesIn(Mb.second, A.first + "(" + Mb.first + ")", L);
+  }
+  return L;
+}
+
+std::vector<NoteLine> readNotes(const std::vector<std::string> &Inputs) {
+  std::vector<NoteLine> L;
+  for (auto &I : Inputs) {
+    std::string B = readFile(I);
+    if (B.compare(0, 8, "!<arch>\n") == 0 || B.compare(0, 8, "!<thin>\n") == 0) {
+      for (auto &Mb : members(I)) notesIn(Mb.second, I + "(" + Mb.first + ")", L);
+    } else {
+      notesIn(B, I, L);
+    }
   }
   return L;
 }

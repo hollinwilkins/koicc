@@ -404,6 +404,25 @@ def cmd_linkcheck(a):
           "__compute__ koi_workgroup_size(1, 1, 1) void kb(int *p) { p[0] = pick(); }\n")
     link_fails([obj("w_a.c"), obj("w_b.c")], "device function 'pick' is defined differently", "w_a.c:2:", "w_b.c:2:")
 
+    # The link step (driver/devlink.cpp) reads every archive member: an
+    # unused one defining an item differently changes nothing.
+    write("u_lib.c", "#include <koi.h>\n__device__ __attribute__((weak)) int pick(void) { return 7; }\n"
+          "__compute__ koi_workgroup_size(1, 1, 1) void ku(int *p) { p[0] = pick(); }\n")
+    ulib = os.path.join(work, "libu.a")
+    sh(ar + [ulib, obj("u_lib.c")], env=env)
+    write("u_main.c", "#include <koi.h>\n#include <stdio.h>\n"
+          "__device__ __attribute__((weak)) int pick(void) { return 1; }\n"
+          "__compute__ koi_workgroup_size(1, 1, 1) void kp(int *p) { p[0] = pick(); }\n"
+          "int main(void) {\n  koi_dptr(int) d;\n  int h = 0;\n"
+          "  if (koi_init(NULL, NULL) || koi_malloc(&d, 4) || koi_launch(kp, koi_dim3_make(1, 1, 1), d) ||\n"
+          "      koi_memcpy(&h, d, 4))\n    return printf(\"%s\\n\", koi_get_error_string()), 1;\n"
+          "  printf(\"%d\\n\", h);\n  return 0;\n}\n")
+    uprog = os.path.join(work, "u" + ext)
+    sh([cc, obj("u_main.c"), ulib, "-o", uprog], env=env)
+    if not a.emsdk:
+        out = sh([uprog], env=env, capture=True).stdout
+        assert out.strip().endswith("1"), f"u: {out!r}"
+
     # A device function no object defines.
     write("m_a.c", "#include <koi.h>\n__device__ int nowhere(int x);\n"
           "__compute__ koi_workgroup_size(1, 1, 1) void k(int *p) { p[0] = nowhere(p[0]); }\n" + main)
@@ -490,9 +509,7 @@ def cmd_nowebgpu(a):
 def cmd_webgpulib(a):
     """--koi-webgpu-lib=none: koicc links no WebGPU library, so the program
     doesn't link without one, and links and runs on WebGPU with the one it
-    names (--link, e.g. Dawn's library and what it needs). A static Dawn has
-    SPIRV-Tools in it, as the Vulkan backend's glslang links its own, so the
-    test leaves Vulkan out (--koi-backends)."""
+    names (--link, e.g. Dawn's library and what it needs)."""
     work = fresh(a.work)
     koicc = [os.path.join(a.bin, "koicc"), "--koi-webgpu-lib=none"]
     if a.koi_backends:

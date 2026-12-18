@@ -4646,7 +4646,7 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 13
+#define KOI__ABI_VERSION 14
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -4664,7 +4664,8 @@ enum koi__flags {
   KOI__MEMORY_MODEL = 256,   /* GLSL: acquire/release atomics: the Vulkan memory model */
   KOI__COOPMAT = 512,        /* GLSL: cooperative matrices; "// koi-coopmat: M,N,K,A,B,C,R" lines name the multiplies */
   KOI__WGVAR = 1024,         /* MSL item: a workgroup variable, KOI_WGVAR(type, name, dims), declared by the kernel */
-  KOI__ATOMIC64 = 2048,      /* MSL: 64-bit atomics (min and max) */
+  KOI__ATOMIC64 = 2048,      /* MSL: 64-bit atomics (min and max); Vulkan (linked): 64-bit atomics (Int64Atomics) */
+  KOI__ATOMIC_FLOAT = 4096,  /* Vulkan (linked): float atomic add (AtomicFloat32AddEXT) */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
 
@@ -4717,19 +4718,45 @@ typedef struct koi__item {
   unsigned flags;   /* koi__flags */
 } koi__item;
 
-/* All items contributed by one object file. */
+/* What one object file registers: its printf formats and asserts. */
 typedef struct koi__module {
   unsigned abi_version;
   const char *source; /* source file, for messages */
-  const koi__item *items;
-  unsigned nitems;
-  const koi__fmt *fmts; /* printf formats and asserts */
+  const koi__fmt *fmts;
   unsigned nfmts;
-  const koi__item *glsl_items; /* GLSL (Vulkan): structs, buffer reference types, functions */
-  unsigned nglsl_items;
-  const koi__item *msl_items; /* MSL (Metal): structs, constants, functions, workgroup variables */
-  unsigned nmsl_items;
 } koi__module;
+
+/* A kernel's or shader's device code, linked across the files of its
+ * program or library (koicc's link step, driver/devlink.cpp): the items it
+ * uses per backend, in the order they are declared, and for Vulkan the
+ * complete SPIR-V. A backend's error is nonzero (a koi_result) when the
+ * kernel can't run there, why says why. The null page (see koiv__ctx) is
+ * specialization constants 0 and 1 of the SPIR-V. */
+typedef struct koi__linked {
+  const char *name;
+  const char *tu; /* the hash of its file (koi__kernel.tu) */
+  const koi__item *const *wgsl;
+  unsigned nwgsl;
+  int wgsl_error;
+  const char *wgsl_why;
+  const koi__item *const *msl;
+  unsigned nmsl;
+  int msl_error;
+  const char *msl_why;
+  const unsigned *spirv;
+  unsigned nspirv;     /* words */
+  unsigned glsl_flags; /* koi__flags of the kernel, its items and its SPIR-V */
+  int glsl_error;
+  const char *glsl_why;
+  const char *coopmat; /* "// koi-coopmat: ..." lines, or NULL */
+} koi__linked;
+
+/* The link file of a program or library registers one table. */
+typedef struct koi__link_table {
+  unsigned abi_version;
+  const koi__linked *links;
+  unsigned n;
+} koi__link_table;
 
 enum koi__param_kind {
   KOI__PARAM_BUFFER = 1,  /* pointer parameter: a device allocation */
@@ -4804,6 +4831,7 @@ typedef struct koi__kernel {
   unsigned abi_version;
   const char *name;   /* entry point name = C kernel name */
   const char *source; /* source file, for messages */
+  const char *tu;     /* the hash of its file: with name, finds its koi__linked */
   const char *deps;      /* comma-separated item names used by the body */
   const char *body;      /* compute: WGSL body of the entry point; shaders: the
                             complete entry point (koi_main) and its helpers.
@@ -4822,6 +4850,7 @@ typedef struct koi__kernel {
   unsigned args_size;    /* bytes in the argument block (multiple of 16) */
   unsigned flags;        /* koi__flags of the body and argument block */
   void **state;          /* runtime-owned per-kernel state (pipeline cache) */
+  const koi__linked **link; /* runtime-owned: its koi__linked, once found */
   /* CPU runtime: runs one invocation, calling the kernel's host body with
    * the arguments in `frame` (passed to koi__launch). NULL for shaders and
    * kernels with texture or sampler parameters. */
@@ -4852,6 +4881,7 @@ typedef struct koi__kcode {
 } koi__kcode;
 
 void koi__register_module(const koi__module *m);
+void koi__register_link(const koi__link_table *t);
 /* Where drained printf output and assert/drop messages go (FILE *; NULL
  * restores stdout and stderr). For tests. */
 void koi__set_print_streams(void *out, void *err);
@@ -5241,7 +5271,7 @@ static koi_result koiv__event_record(koi_context *c, koi_event *e);
 static koi_result koiv__memcpy_async(koi_context *c, void *dst, const void *src, size_t n, koi_event *e);
 static koi_result koiv__event_wait(koi_context *c, koi_event *e);
 static koi_result koiv__event_query(koi_context *c, koi_event *e);
-static koi_result koiv__check(koi_context *c, const struct koi__kernel *k, unsigned *flags, void *set);
+static koi_result koiv__check(koi_context *c, const struct koi__kernel *k, unsigned *flags, const struct koi__linked **link);
 static koi_result koiv__set_print_size(koi_context *c, size_t bytes);
 static int koiv__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
 static koi_result koiv__arena_reset(koi_context *c, const void *state);
@@ -6730,16 +6760,15 @@ WGPUCommandEncoder koiw_get_command_encoder(void) {
 #endif /* KOI_WEBGPU */
 
 /* ------------------------------------------------------------- runtime: devlink
- * the registry of WGSL items and device linking.
+ * linked device code, and WGSL modules.
  *
- * Every object file built by koicc registers its items (structs and device
- * functions) from a constructor. When a kernel is first launched (or a shader
- * first drawn) with a given binding pattern, the items it needs are collected
- * and joined into one WGSL module together with the entry point. */
+ * koicc's link step resolves the items (structs and device functions) each
+ * kernel uses across the files of a program or library, and its link file
+ * registers them (koi__link_table) from a constructor. When a kernel is
+ * first launched (or a shader first drawn) with a given binding pattern, its
+ * items are joined into one WGSL module together with the entry point. */
 
 static pthread_mutex_t koi__registry_lock = PTHREAD_MUTEX_INITIALIZER;
-static const koi__module **koi__modules;
-static size_t koi__nmodules, koi__cap;
 
 void koi__register_module(const koi__module *m) {
   if (m->abi_version != KOI__ABI_VERSION) {
@@ -6747,16 +6776,6 @@ void koi__register_module(const koi__module *m) {
             m->abi_version, KOI__ABI_VERSION);
     abort();
   }
-  pthread_mutex_lock(&koi__registry_lock);
-  if (koi__nmodules == koi__cap) {
-    size_t n = koi__cap ? 2 * koi__cap : 64;
-    const koi__module **p = realloc(koi__modules, n * sizeof *p);
-    if (!p) abort();
-    koi__modules = p;
-    koi__cap = n;
-  }
-  koi__modules[koi__nmodules++] = m;
-  pthread_mutex_unlock(&koi__registry_lock);
   if (m->nfmts) koi__register_fmts(m);
 }
 
@@ -6816,55 +6835,54 @@ typedef struct {
   size_t n, cap;
 } koi__itemset;
 
-/* Finds the item called name[0..len). Identical definitions from different
- * files (structs from a shared header) are merged; different ones are an
- * error. */
-static const koi__item *koi__find_item(const char *name, size_t len, const char **source, koi_result *r) {
-  const koi__item *found = NULL;
-  for (size_t i = 0; i < koi__nmodules; ++i) {
-    const koi__module *m = koi__modules[i];
-    for (unsigned j = 0; j < m->nitems; ++j) {
-      const koi__item *it = &m->items[j];
-      if (strlen(it->name) != len || strncmp(it->name, name, len)) continue;
-      if (!found) {
-        found = it;
-        *source = m->source;
-      } else if (strcmp(found->wgsl, it->wgsl)) {
-        *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s", it->name, *source,
-                     m->source);
-        return NULL;
-      }
-    }
+static const koi__link_table **koi__links;
+static size_t koi__nlinks;
+
+void koi__register_link(const koi__link_table *t) {
+  if (t->abi_version != KOI__ABI_VERSION) {
+    fprintf(stderr, "koi: a link file was built for runtime ABI %u, this runtime is ABI %u; rebuild it\n",
+            t->abi_version, KOI__ABI_VERSION);
+    abort();
   }
-  return found;
+  pthread_mutex_lock(&koi__registry_lock);
+  const koi__link_table **p = realloc(koi__links, (koi__nlinks + 1) * sizeof *p);
+  if (!p) abort();
+  koi__links = p;
+  koi__links[koi__nlinks++] = t;
+  pthread_mutex_unlock(&koi__registry_lock);
 }
 
-static koi_result koi__closure(const koi__kernel *k, const char *deps, koi__itemset *set) {
-  while (deps && *deps) {
-    const char *e = strchr(deps, ',');
-    size_t len = e ? (size_t)(e - deps) : strlen(deps);
-    koi_result r = KOI_SUCCESS;
-    const char *src = NULL;
-    const koi__item *it = koi__find_item(deps, len, &src, &r);
-    if (r != KOI_SUCCESS) return r;
-    if (!it)
-      return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered", k->name, (int)len,
-                     deps);
-    int seen = 0;
-    for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it;
-    if (!seen) {
-      if (set->n == set->cap) {
-        size_t n = set->cap ? 2 * set->cap : 32;
-        const koi__item **p = realloc(set->items, n * sizeof *p);
-        if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-        set->items = p;
-        set->cap = n;
-      }
-      set->items[set->n++] = it;
-      if ((r = koi__closure(k, it->deps, set)) != KOI_SUCCESS) return r;
+/* k's linked device code, or NULL (a kernel no link step saw). */
+static const koi__linked *koi__linked_of(const koi__kernel *k) {
+  pthread_mutex_lock(&koi__registry_lock);
+  const koi__linked *l = k->link ? *k->link : NULL;
+  for (size_t i = koi__nlinks; !l && i-- > 0;)
+    for (unsigned j = 0; j < koi__links[i]->n && !l; ++j) {
+      const koi__linked *x = &koi__links[i]->links[j];
+      if (x->name && !strcmp(x->name, k->name) && k->tu && !strcmp(x->tu, k->tu)) l = x;
     }
-    deps = e ? e + 1 : NULL;
+  if (l && k->link) *k->link = l;
+  pthread_mutex_unlock(&koi__registry_lock);
+  return l;
+}
+
+/* The items of k for WGSL (backend 'w') or MSL ('m'), from its link. */
+static koi_result koi__link_items(const koi__kernel *k, char backend, const char *deps, koi__itemset *set) {
+  const koi__linked *l = koi__linked_of(k);
+  if (!l) {
+    if (!deps || !*deps) return KOI_SUCCESS; /* uses no items */
+    return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s uses device items (%s) but no link step linked it: link the "
+                     "program with koicc, or build in the link file koicc --koi-emit writes", k->name, deps);
   }
+  int err = backend == 'w' ? l->wgsl_error : l->msl_error;
+  if (err) return koi__fail((koi_result)err, "%s", backend == 'w' ? l->wgsl_why : l->msl_why);
+  const koi__item *const *it = backend == 'w' ? l->wgsl : l->msl;
+  unsigned n = backend == 'w' ? l->nwgsl : l->nmsl;
+  if (!n) return KOI_SUCCESS;
+  set->items = malloc(n * sizeof *set->items);
+  if (!set->items) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  memcpy((void *)set->items, it, n * sizeof *set->items);
+  set->n = set->cap = n;
   return KOI_SUCCESS;
 }
 
@@ -6888,9 +6906,7 @@ static koi_result koi__check_flags(koi_context *c, const koi__kernel *k, unsigne
 
 int koi__kernel_flags(const koi__kernel *k, unsigned *flags) {
   koi__itemset set = {0};
-  pthread_mutex_lock(&koi__registry_lock);
-  koi_result r = koi__closure(k, k->deps, &set);
-  pthread_mutex_unlock(&koi__registry_lock);
+  koi_result r = koi__link_items(k, 'w', k->deps, &set);
   *flags = k->flags;
   for (size_t i = 0; i < set.n; ++i) *flags |= set.items[i]->flags;
   free(set.items);
@@ -7173,8 +7189,7 @@ static const char koi__print_decl[] =
 char *koi__link_module(const koi__bound_stage *s) {
   const koi__kernel *k = s->k;
   koi__itemset set = {0};
-  pthread_mutex_lock(&koi__registry_lock);
-  koi_result r = koi__closure(k, k->deps, &set);
+  koi_result r = koi__link_items(k, 'w', k->deps, &set);
   koi__sbuf b = {0};
   unsigned flags = k->flags;
   if (r == KOI_SUCCESS) {
@@ -7189,7 +7204,6 @@ char *koi__link_module(const koi__bound_stage *s) {
       koi__sb_puts(&b, "\n");
     }
   }
-  pthread_mutex_unlock(&koi__registry_lock);
   if (r != KOI_SUCCESS) {
     free(set.items);
     free(b.s);
@@ -13510,9 +13524,9 @@ koi_result koi_get_last_error(void) {
 }
 
 /* ------------------------------------------------------------- runtime: vulkan
- * The Vulkan backend (Linux). Kernels are GLSL from the device pass,
- * assembled per kernel from the registered items and compiled with glslang
- * on first launch. A Koi pointer is the allocation's buffer device address,
+ * The Vulkan backend (Linux). Kernels are SPIR-V, compiled from the device
+ * pass's GLSL by koicc's link step (driver/devlink.cpp), which assembles each
+ * kernel with the items it uses. A Koi pointer is the allocation's buffer device address,
  * so kernels use pointers as they are, and pointers stored in memory work.
  *
  * Work is recorded into one command buffer, with a full memory barrier
@@ -13522,8 +13536,6 @@ koi_result koi_get_last_error(void) {
 #ifdef KOI_VULKAN
 
 #include <dlfcn.h>
-#include <glslang/Include/glslang_c_interface.h>
-#include <glslang/Public/resource_limits_c.h>
 #include <sys/stat.h>
 
 #define KOIV__FNS(X)                                                                                                   \
@@ -14260,198 +14272,15 @@ static koi_result koiv__print_drain(koi_context *c) {
  * address is uniform, even when no lane is active, so a loop that ends on a
  * NULL pointer loads through NULL and faults. Addresses therefore pass through
  * koi_addr, which on lavapipe moves the lowest 64 KiB (NULL plus a field
- * offset) into a zeroed buffer; elsewhere it is the identity. */
+ * offset) into a zeroed buffer, whose address pipelines get as
+ * specialization constants 0 and 1 (low and high words); elsewhere they are
+ * 0 and koi_addr is the identity. The SPIR-V comes from koicc's link step
+ * (driver/devlink.cpp), which assembles each kernel's GLSL. */
 #define KOIV__NULL_PAGE (2 * 65536)
-static const char koiv__prelude_head[] =
-    "#version 460\n"
-    "#extension GL_EXT_buffer_reference : require\n"
-    "#extension GL_EXT_buffer_reference2 : require\n"
-    "#extension GL_EXT_samplerless_texture_functions : require\n"
-    "#extension GL_EXT_shader_explicit_arithmetic_types : require\n"
-    "#extension GL_EXT_shader_8bit_storage : require\n"
-    "#extension GL_EXT_shader_16bit_storage : require\n"
-    "#extension GL_EXT_scalar_block_layout : require\n"
-    "#extension GL_EXT_control_flow_attributes : enable\n"
-    "#extension GL_EXT_null_initializer : require\n";
-static const char koiv__prelude[] =
-    "#define KOI_A0 gl_NumWorkGroups.x\n"
-    "#define KOI_A1 gl_WorkGroupID.x\n"
-    "#define KOI_A2 gl_WorkGroupID.y\n"
-    "#define KOI_A3 gl_WorkGroupID.z\n"
-    "#define KOI_A4 gl_LocalInvocationID.x\n"
-    "#define KOI_A5 gl_LocalInvocationID.y\n"
-    "#define KOI_A6 gl_LocalInvocationID.z\n"
-    "#define KOI_A7 0u\n"
-    "#define KOI_A8 0u\n"
-    "layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer KOI_PW { uint v; };\n"
-    "uint koi_print_reserve(uint n);\n"
-    "void koi_print_word(uint i, uint v);\n"
-    "int koi_rem(int a, int b) { return a - b * (a / b); }\n"
-    "int64_t koi_rem(int64_t a, int64_t b) { return a - b * (a / b); }\n"
-    "float koi_fmod(float x, float y) { return x - y * trunc(x / y); }\n"
-    "double koi_fmod(double x, double y) { return x - y * trunc(x / y); }\n"
-    "float16_t koi_fmod(float16_t x, float16_t y) { return x - y * trunc(x / y); }\n"
-    "float koi_copysign(float x, float y) { return (floatBitsToUint(y) & 0x80000000u) != 0u ? -abs(x) : abs(x); }\n"
-    "float koi_roundf(float x) { float t = trunc(x); if (abs(x - t) >= 0.5) t += sign(x); return t; }\n"
-    "int koi_isnormal(float x) { uint e = (floatBitsToUint(x) >> 23) & 0xffu; return int(e != 0u && e != 0xffu); }\n"
-    "int koi_signbit(float x) { return int(floatBitsToUint(x) >> 31); }\n"
-    "float koi_cbrt(float x) { if (x == 0.0) return x; float r = pow(abs(x), 1.0 / 3.0); return x < 0.0 ? -r : r; }\n"
-    "float koi_expm1(float x) { return exp(x) - 1.0; }\n"
-    "float koi_log1p(float x) { return log(1.0 + x); }\n"
-    "float koi_log10(float x) { return log2(x) * 0.30102999566398120; }\n"
-    "float koi_nextafter(float x, float y) {\n"
-    "  if (isnan(x) || isnan(y)) return x + y;\n"
-    "  if (x == y) return y;\n"
-    "  if (x == 0.0) return y > 0.0 ? uintBitsToFloat(1u) : -uintBitsToFloat(1u);\n"
-    "  uint b = floatBitsToUint(x);\n"
-    "  return uintBitsToFloat((y > x) == (x > 0.0) ? b + 1u : b - 1u);\n"
-    "}\n"
-    "float koi_remainder(float x, float y) { return x - y * roundEven(x / y); }\n"
-    "uint koi_bits_u32(float x) { return floatBitsToUint(x); }\n"
-    "uint koi_bits_u32(int x) { return uint(x); }\n"
-    "uint koi_bits_u32(uint x) { return x; }\n"
-    "int koi_bits_i32(float x) { return floatBitsToInt(x); }\n"
-    "int koi_bits_i32(uint x) { return int(x); }\n"
-    "int koi_bits_i32(int x) { return x; }\n"
-    "float koi_bits_f32(uint x) { return uintBitsToFloat(x); }\n"
-    "float koi_bits_f32(int x) { return intBitsToFloat(x); }\n"
-    "float koi_bits_f32(float x) { return x; }\n"
-    "int koi_dot(ivec2 a, ivec2 b) { return a.x * b.x + a.y * b.y; }\n"
-    "int koi_dot(ivec3 a, ivec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
-    "int koi_dot(ivec4 a, ivec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
-    "uint koi_dot(uvec2 a, uvec2 b) { return a.x * b.x + a.y * b.y; }\n"
-    "uint koi_dot(uvec3 a, uvec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
-    "uint koi_dot(uvec4 a, uvec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
-    "float koi_dot(vec2 a, vec2 b) { return dot(a, b); }\n"
-    "float koi_dot(vec3 a, vec3 b) { return dot(a, b); }\n"
-    "float koi_dot(vec4 a, vec4 b) { return dot(a, b); }\n"
-    "float16_t koi_dot(f16vec2 a, f16vec2 b) { return dot(a, b); }\n"
-    "float16_t koi_dot(f16vec3 a, f16vec3 b) { return dot(a, b); }\n"
-    "float16_t koi_dot(f16vec4 a, f16vec4 b) { return dot(a, b); }\n"
-    /* 8- and 16-bit atomics: op on the low `bits` bits at byte address a,
-     * by compare-and-swap on the word holding them; returns the old value.
-     * op: 0 add, 1 sub, 2 and, 3 or, 4 xor, 5 exchange, 6 min, 7 max,
-     * 8 compare-exchange (with cmp), 9 load, 10 signed min, 11 signed max. */
-    "uint koi_atomic_sub(uint64_t a, uint op, uint v, uint cmp, uint bits) {\n"
-    "  uint64_t w = a & ~3ul;\n"
-    "  uint sh = uint(a & 3ul) * 8u, m = ((1u << bits) - 1u) << sh;\n"
-    "  if (op == 9u) return (atomicOr(KOI_PW(koi_addr(w)).v, 0u) & m) >> sh;\n"
-    "  uint old = KOI_PW(koi_addr(w)).v;\n"
-    "  for (;;) {\n"
-    "    uint ov = (old & m) >> sh, nv = ov;\n"
-    "    int so = bitfieldExtract(int(ov), 0, int(bits)), sv = bitfieldExtract(int(v), 0, int(bits));\n"
-    "    switch (op) {\n"
-    "    case 0u: nv = ov + v; break;\n"
-    "    case 1u: nv = ov - v; break;\n"
-    "    case 2u: nv = ov & v; break;\n"
-    "    case 3u: nv = ov | v; break;\n"
-    "    case 4u: nv = ov ^ v; break;\n"
-    "    case 5u: nv = v; break;\n"
-    "    case 6u: nv = min(ov, v & (m >> sh)); break;\n"
-    "    case 7u: nv = max(ov, v & (m >> sh)); break;\n"
-    "    case 8u: nv = ov == cmp ? v : ov; break;\n"
-    "    case 10u: nv = uint(min(so, sv)); break;\n"
-    "    case 11u: nv = uint(max(so, sv)); break;\n"
-    "    }\n"
-    "    uint nw = (old & ~m) | ((nv << sh) & m);\n"
-    "    if (nw == old) return ov;\n"
-    "    uint prev = atomicCompSwap(KOI_PW(koi_addr(w)).v, old, nw);\n"
-    "    if (prev == old) return ov;\n"
-    "    old = prev;\n"
-    "  }\n"
-    "}\n"
-    "int koi_frexp_e(float x) { int e; frexp(x, e); return e; }\n"
-    "uint koi_extract_bits(uint e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "int koi_extract_bits(int e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uvec2 koi_extract_bits(uvec2 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uvec3 koi_extract_bits(uvec3 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uvec4 koi_extract_bits(uvec4 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uint koi_insert_bits(uint e, uint n, uint o, uint c) { return bitfieldInsert(e, n, int(o), int(c)); }\n"
-    "int koi_insert_bits(int e, int n, uint o, uint c) { return bitfieldInsert(e, n, int(o), int(c)); }\n"
-    "#define koi_select(f, t, c) ((c) ? (t) : (f))\n"
-    "#define koi_saturate(x) clamp((x), 0.0, 1.0)\n";
-
-static const char koiv__subgroup_ext[] =
-    "#extension GL_KHR_shader_subgroup_basic : require\n"
-    "#extension GL_KHR_shader_subgroup_vote : enable\n"
-    "#extension GL_KHR_shader_subgroup_arithmetic : enable\n"
-    "#extension GL_KHR_shader_subgroup_ballot : enable\n"
-    "#extension GL_KHR_shader_subgroup_shuffle : enable\n"
-    "#extension GL_KHR_shader_subgroup_shuffle_relative : enable\n"
-    "#extension GL_KHR_shader_subgroup_quad : enable\n";
-
-/* After the push constants (KOI_PRINT_ADDR). Words 0-3 are the header; [2]
- * is the capacity in words. */
-static const char koiv__print_fns[] =
-    "uint koi_print_reserve(uint n) {\n"
-    "  uint o = atomicAdd(KOI_PW(KOI_PRINT_ADDR).v, n);\n"
-    "  if (o + n > KOI_PW(KOI_PRINT_ADDR + 8ul).v || o + n < o) { atomicAdd(KOI_PW(KOI_PRINT_ADDR + 4ul).v, 1u); "
-    "return 0xffffffffu; }\n"
-    "  return 4u + o;\n"
-    "}\n"
-    "void koi_print_word(uint i, uint v) { KOI_PW(KOI_PRINT_ADDR + uint64_t(i) * 4ul).v = v; }\n";
-
-static const koi__item *koiv__find_item(const char *name, size_t len, const char **source, koi_result *r) {
-  const koi__item *found = NULL;
-  for (size_t i = 0; i < koi__nmodules; ++i) {
-    const koi__module *m = koi__modules[i];
-    for (unsigned j = 0; j < m->nglsl_items; ++j) {
-      const koi__item *it = &m->glsl_items[j];
-      if (strlen(it->name) != len || strncmp(it->name, name, len)) continue;
-      if (!found) {
-        found = it;
-        *source = m->source;
-      } else if (strcmp(found->wgsl, it->wgsl)) {
-        *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s (Vulkan)",
-                       it->name, *source, m->source);
-        return NULL;
-      }
-    }
-  }
-  return found;
-}
-
-/* The items reachable from deps, dependencies first (GLSL declares before
- * use). */
-static koi_result koiv__closure(const koi__kernel *k, const char *deps, koi__itemset *set, int depth) {
-  if (depth > 256) return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device items nest too deeply", k->name);
-  while (deps && *deps) {
-    const char *e = strchr(deps, ',');
-    size_t len = e ? (size_t)(e - deps) : strlen(deps);
-    koi_result r = KOI_SUCCESS;
-    const char *src = NULL;
-    const koi__item *it = koiv__find_item(deps, len, &src, &r);
-    if (r != KOI_SUCCESS) return r;
-    if (!it)
-      return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered (Vulkan)", k->name,
-                       (int)len, deps);
-    int seen = 0;
-    for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it;
-    if (!seen) {
-      if (it->flags & KOI__BROKEN)
-        return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s is not available on Vulkan: %s", k->name, it->wgsl);
-      if ((r = koiv__closure(k, it->deps, set, depth + 1)) != KOI_SUCCESS) return r;
-      for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it; /* (a diamond) */
-      if (seen) goto next;
-      if (set->n == set->cap) {
-        size_t n = set->cap ? 2 * set->cap : 32;
-        const koi__item **p = realloc(set->items, n * sizeof *p);
-        if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-        set->items = p;
-        set->cap = n;
-      }
-      set->items[set->n++] = it;
-    }
-  next:
-    deps = e ? e + 1 : NULL;
-  }
-  return KOI_SUCCESS;
-}
 
 /* Why k can't run on Vulkan, as an error, or KOI_SUCCESS; *flags gets the
- * koi__flags of k and its items. */
-static koi_result koiv__check(koi_context *c, const koi__kernel *k, unsigned *flags, void *set_) {
-  koi__itemset *set = set_;
+ * koi__flags of k, its items and its SPIR-V, *link its linked code. */
+static koi_result koiv__check(koi_context *c, const koi__kernel *k, unsigned *flags, const koi__linked **link) {
   if (!(k->backends & KOI__BK_VULKAN)) {
     if (k->glsl && (k->glsl->flags & KOI__BROKEN))
       return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s is not available on Vulkan: %s", koi__what(k), k->name,
@@ -14459,119 +14288,25 @@ static koi_result koiv__check(koi_context *c, const koi__kernel *k, unsigned *fl
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Vulkan (see koicc --koi-backends)",
                      koi__what(k), k->name);
   }
-  koi__itemset local = {0};
-  if (!set) set = &local;
-  pthread_mutex_lock(&koi__registry_lock);
-  koi_result r = koiv__closure(k, k->glsl->deps, set, 0);
-  pthread_mutex_unlock(&koi__registry_lock);
-  unsigned f = k->glsl->flags;
-  for (size_t i = 0; i < set->n; ++i) f |= set->items[i]->flags;
-  if (set == &local) free(local.items);
+  const koi__linked *l = koi__linked_of(k);
+  if (!l)
+    return koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s has no SPIR-V: no link step linked it (link the program with "
+                     "koicc, or build in the link file koicc --koi-emit writes)", koi__what(k), k->name);
+  if (l->glsl_error) return koi__fail((koi_result)l->glsl_error, "%s", l->glsl_why);
+  if (!l->nspirv)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s has no SPIR-V: it was linked without Vulkan", koi__what(k), k->name);
+  unsigned f = l->glsl_flags;
   if (flags) *flags = f;
-  if (r == KOI_SUCCESS) r = koi__check_flags(c, k, f);
+  if (link) *link = l;
+  koi_result r = koi__check_flags(c, k, f);
+  struct koiv__ctx *v = c->vk;
+  if (r == KOI_SUCCESS && (f & KOI__ATOMIC64) && !v->i64_atomics)
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses 64-bit atomics, which the Vulkan device lacks "
+                  "(shaderBufferInt64Atomics)", koi__what(k), k->name);
+  if (r == KOI_SUCCESS && (f & KOI__ATOMIC_FLOAT) && !v->f32_atomics)
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses float atomics, which the Vulkan device lacks "
+                  "(shaderBufferFloat32AtomicAdd)", koi__what(k), k->name);
   return r;
-}
-
-void koiv__dump(const koi__kernel *k, const char *src) {
-  const char *dir = getenv("KOI_DUMP_GLSL");
-  if (!dir || !*dir) return;
-  char path[1024];
-  snprintf(path, sizeof path, "%s/%s.%s", dir, k->name,
-           k->stage == KOI__STAGE_VERTEX ? "vert" : k->stage == KOI__STAGE_FRAGMENT ? "frag"
-           : k->stage == KOI__STAGE_TESS_CONTROL ? "tesc" : k->stage == KOI__STAGE_TESS_EVAL ? "tese"
-           : k->stage == KOI__STAGE_GEOMETRY ? "geom" : k->stage == KOI__STAGE_TASK ? "task"
-           : k->stage == KOI__STAGE_MESH ? "mesh" : "comp");
-  FILE *f = fopen(path, "w");
-  if (!f) return;
-  fputs(src, f);
-  fclose(f);
-}
-
-static pthread_mutex_t koiv__glslang_lock = PTHREAD_MUTEX_INITIALIZER;
-
-/* GLSL to SPIR-V; NULL with the error set. */
-static uint32_t *koiv__compile(const koi__kernel *k, const char *src, size_t *nwords, glslang_stage_t stage) {
-  static int init;
-  pthread_mutex_lock(&koiv__glslang_lock);
-  if (!init) init = glslang_initialize_process();
-  glslang_input_t in = {0};
-  in.language = GLSLANG_SOURCE_GLSL;
-  in.stage = stage;
-  in.client = GLSLANG_CLIENT_VULKAN;
-  in.client_version = GLSLANG_TARGET_VULKAN_1_3;
-  in.target_language = GLSLANG_TARGET_SPV;
-  in.target_language_version = GLSLANG_TARGET_SPV_1_6;
-  in.code = src;
-  in.default_version = 460;
-  in.default_profile = GLSLANG_NO_PROFILE;
-  in.messages = GLSLANG_MSG_DEFAULT_BIT | GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT;
-  in.resource = glslang_default_resource();
-  uint32_t *out = NULL;
-  glslang_shader_t *sh = glslang_shader_create(&in);
-  glslang_program_t *p = NULL;
-  if (!glslang_shader_preprocess(sh, &in) || !glslang_shader_parse(sh, &in)) {
-    koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: GLSL compile failed (a Koi bug; KOI_DUMP_GLSL=dir saves it):\n%s",
-              k->name, glslang_shader_get_info_log(sh));
-    goto done;
-  }
-  p = glslang_program_create();
-  glslang_program_add_shader(p, sh);
-  if (!glslang_program_link(p, GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT)) {
-    koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: GLSL link failed: %s", k->name, glslang_program_get_info_log(p));
-    goto done;
-  }
-  glslang_program_SPIRV_generate(p, stage);
-  *nwords = glslang_program_SPIRV_get_size(p);
-  out = malloc(*nwords * 4);
-  if (!out) koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  else glslang_program_SPIRV_get(p, out);
-done:
-  if (p) glslang_program_delete(p);
-  glslang_shader_delete(sh);
-  pthread_mutex_unlock(&koiv__glslang_lock);
-  return out;
-}
-
-static int koiv__cache_dir(char *dir, size_t size);
-
-/* SPIR-V for src: from the on-disk cache, named by the source's hash, or
- * compiled and saved there (glslang takes about 0.1 s per kernel). */
-static uint32_t *koiv__spirv(const koi__kernel *k, const char *src, size_t *nwords, glslang_stage_t stage) {
-  char dir[400], path[480];
-  uint64_t h = 0xcbf29ce484222325ull; /* FNV-1a */
-  for (const char *p = "glslang-16.7/koi-abi-12/"; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
-  for (const char *p = src; *p; ++p) h = (h ^ (unsigned char)*p) * 0x100000001b3ull;
-  h = (h ^ (unsigned)stage) * 0x100000001b3ull;
-  int cached = koiv__cache_dir(dir, sizeof dir);
-  if (cached) {
-    snprintf(path, sizeof path, "%s/spirv-%016llx.spv", dir, (unsigned long long)h);
-    FILE *f = fopen(path, "rb");
-    if (f) {
-      fseek(f, 0, SEEK_END);
-      long len = ftell(f);
-      fseek(f, 0, SEEK_SET);
-      uint32_t *w = len >= 20 && len % 4 == 0 ? malloc((size_t)len) : NULL;
-      int ok = w && fread(w, 1, (size_t)len, f) == (size_t)len && w[0] == 0x07230203u;
-      fclose(f);
-      if (ok) {
-        *nwords = (size_t)len / 4;
-        return w;
-      }
-      free(w);
-    }
-  }
-  uint32_t *spv = koiv__compile(k, src, nwords, stage);
-  if (spv && cached) {
-    char tmp[520];
-    snprintf(tmp, sizeof tmp, "%s.%d.%lx", path, (int)getpid(), (unsigned long)(uintptr_t)spv);
-    FILE *f = fopen(tmp, "wb");
-    if (f) {
-      int ok = fwrite(spv, 4, *nwords, f) == *nwords;
-      if (fclose(f) == 0 && ok) rename(tmp, path);
-      else remove(tmp);
-    }
-  }
-  return spv;
 }
 
 /* Each cooperative-matrix multiply in src ("// koi-coopmat: M,N,K,A,B,C,R"
@@ -14609,86 +14344,47 @@ static koi_result koiv__check_coopmat(struct koiv__ctx *v, const koi__kernel *k,
   return KOI_SUCCESS;
 }
 
-/* The shader module of kernel or shader k (its GLSL assembled with its
- * items and compiled, or from the SPIR-V cache), or VK_NULL_HANDLE with *r
- * set; *flags gets its koi__flags. */
+/* The shader module of kernel or shader k (its linked SPIR-V), or
+ * VK_NULL_HANDLE with *r set; *flags gets its koi__flags. */
 static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigned *flags, koi_result *r) {
   struct koiv__ctx *v = c->vk;
-  koi__itemset set = {0};
+  const koi__linked *l = NULL;
   *flags = 0;
-  if ((*r = koiv__check(c, k, flags, &set)) != KOI_SUCCESS) {
-    free(set.items);
-    return VK_NULL_HANDLE;
-  }
+  if ((*r = koiv__check(c, k, flags, &l)) != KOI_SUCCESS) return VK_NULL_HANDLE;
   if ((*flags & KOI__MEMORY_MODEL) && !v->memory_model) {
     *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses acquire or release atomics, which need the device's "
                    "vulkanMemoryModel feature (Vulkan)", koi__what(k), k->name);
-    free(set.items);
     return VK_NULL_HANDLE;
   }
   if (k->glsl->push_size > v->props.limits.maxPushConstantsSize) {
     *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: its arguments take %u bytes; the device's push constants "
                    "hold %u (Vulkan)", koi__what(k), k->name, k->glsl->push_size, v->props.limits.maxPushConstantsSize);
-    free(set.items);
     return VK_NULL_HANDLE;
   }
-  koi__sbuf b = {0};
-  koi__sb_puts(&b, koiv__prelude_head);
-  if (*flags & KOI__MEMORY_MODEL)
-    koi__sb_puts(&b, "#pragma use_vulkan_memory_model\n#extension GL_KHR_memory_scope_semantics : require\n"
-                     "#define KOI_NONPRIVATE nonprivate\n");
-  else
-    koi__sb_puts(&b, "#define KOI_NONPRIVATE\n");
-  if (v->null_page.addr) {
-    char d[128];
-    snprintf(d, sizeof d, "uint64_t koi_addr(uint64_t p) { return p >= 65536ul ? p : p + 0x%llxul; }\n",
-             (unsigned long long)v->null_page.addr);
-    koi__sb_puts(&b, d);
-  } else {
-    koi__sb_puts(&b, "#define koi_addr(p) (p)\n");
-  }
-  koi__sb_puts(&b, koiv__prelude);
-  if (*flags & KOI__SUBGROUPS) koi__sb_puts(&b, koiv__subgroup_ext);
-  if (*flags & KOI__COOPMAT)
-    koi__sb_puts(&b, "#extension GL_KHR_cooperative_matrix : require\n#extension GL_KHR_memory_scope_semantics : require\n");
-  if (v->i64_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_int64 : enable\n");
-  if (v->f32_atomics) koi__sb_puts(&b, "#extension GL_EXT_shader_atomic_float : enable\n");
-  for (size_t i = 0; i < set.n; ++i) koi__sb_puts(&b, set.items[i]->wgsl);
-  free(set.items);
-  koi__sb_puts(&b, k->glsl->decls);
-  koi__sb_puts(&b, koiv__print_fns);
-  koi__sb_puts(&b, k->glsl->body);
-  if (!b.oom && (*flags & KOI__COOPMAT) && (*r = koiv__check_coopmat(v, k, b.s)) != KOI_SUCCESS) {
-    free(b.s);
+  if ((*flags & KOI__COOPMAT) && (*r = koiv__check_coopmat(v, k, l->coopmat ? l->coopmat : "")) != KOI_SUCCESS)
     return VK_NULL_HANDLE;
-  }
-  if (b.oom) {
-    free(b.s);
-    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-    return VK_NULL_HANDLE;
-  }
-  koiv__dump(k, b.s);
-  glslang_stage_t st = k->stage == KOI__STAGE_VERTEX         ? GLSLANG_STAGE_VERTEX
-                       : k->stage == KOI__STAGE_FRAGMENT     ? GLSLANG_STAGE_FRAGMENT
-                       : k->stage == KOI__STAGE_TESS_CONTROL ? GLSLANG_STAGE_TESSCONTROL
-                       : k->stage == KOI__STAGE_TESS_EVAL    ? GLSLANG_STAGE_TESSEVALUATION
-                       : k->stage == KOI__STAGE_GEOMETRY     ? GLSLANG_STAGE_GEOMETRY
-                       : k->stage == KOI__STAGE_TASK         ? GLSLANG_STAGE_TASK
-                       : k->stage == KOI__STAGE_MESH         ? GLSLANG_STAGE_MESH
-                                                             : GLSLANG_STAGE_COMPUTE;
-  size_t nwords = 0;
-  uint32_t *spv = koiv__spirv(k, b.s, &nwords, st);
-  free(b.s);
-  if (!spv) {
-    *r = KOI_ERROR_INVALID_KERNEL;
-    return VK_NULL_HANDLE;
-  }
   VkShaderModule mod = VK_NULL_HANDLE;
-  VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, nwords * 4, spv};
+  VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)l->nspirv * 4,
+                                 l->spirv};
   VkResult vr = v->f.vkCreateShaderModule(v->dev, &mi, NULL, &mod);
-  free(spv);
   if (vr != VK_SUCCESS) *r = koiv__error(vr, "vkCreateShaderModule");
   return mod;
+}
+
+/* The null page's address as specialization constants 0 and 1 (see
+ * KOIV__NULL_PAGE); NULL when there is none. */
+typedef struct {
+  uint32_t words[2];
+  VkSpecializationMapEntry map[2];
+  VkSpecializationInfo info;
+} koiv__spec;
+static const VkSpecializationInfo *koiv__null_spec(struct koiv__ctx *v, koiv__spec *s) {
+  if (!v->null_page.addr) return NULL;
+  s->words[0] = (uint32_t)v->null_page.addr;
+  s->words[1] = (uint32_t)(v->null_page.addr >> 32);
+  for (uint32_t i = 0; i < 2; ++i) s->map[i] = (VkSpecializationMapEntry){i, 4 * i, 4};
+  s->info = (VkSpecializationInfo){2, s->map, sizeof s->words, s->words};
+  return &s->info;
 }
 
 /* The descriptor bindings of k's textures and samplers (binding base + its
@@ -14754,6 +14450,8 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     ci.stage.module = mod;
     ci.stage.pName = "main";
+    koiv__spec spec;
+    ci.stage.pSpecializationInfo = koiv__null_spec(v, &spec);
     ci.layout = p->layout;
     vr = v->f.vkCreateComputePipelines(v->dev, v->cache, 1, &ci, NULL, &p->pipe);
     if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a compute pipeline");
@@ -16075,6 +15773,8 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
   VkPipelineShaderStageCreateInfo st[KOIV__NSTAGES];
   uint32_t nst = 0;
   unsigned flags = 0;
+  koiv__spec spec;
+  const VkSpecializationInfo *si = koiv__null_spec(v, &spec);
   *r = KOI_SUCCESS;
   for (int s = 0; s < KOIV__NSTAGES && *r == KOI_SUCCESS; ++s) {
     if (!ks[s]) continue;
@@ -16082,7 +15782,7 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     if (!(mods[s] = koiv__module(c, ks[s], &f, r))) break;
     flags |= f;
     VkPipelineShaderStageCreateInfo x = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
-                                         koiv__stage_bit[s], mods[s], "main", NULL};
+                                         koiv__stage_bit[s], mods[s], "main", si};
     st[nst++] = x;
   }
   koiv__gpipe *p = NULL;
@@ -17166,62 +16866,6 @@ static const char koim__prelude[] =
     "  for (uint k = i; k < n; k += step) p[k] = 0;\n"
     "}\n";
 
-static const koi__item *koim__find_item(const char *name, size_t len, const char **source, koi_result *r) {
-  const koi__item *found = NULL;
-  for (size_t i = 0; i < koi__nmodules; ++i) {
-    const koi__module *md = koi__modules[i];
-    for (unsigned j = 0; j < md->nmsl_items; ++j) {
-      const koi__item *it = &md->msl_items[j];
-      if (strlen(it->name) != len || strncmp(it->name, name, len)) continue;
-      if (!found) {
-        found = it;
-        *source = md->source;
-      } else if (strcmp(found->wgsl, it->wgsl)) {
-        *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "device item %s is defined differently in %s and %s (Metal)",
-                       it->name, *source, md->source);
-        return NULL;
-      }
-    }
-  }
-  return found;
-}
-
-/* The items reachable from deps, dependencies first. */
-static koi_result koim__closure(const koi__kernel *k, const char *deps, koi__itemset *set, int depth) {
-  if (depth > 256) return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device items nest too deeply", k->name);
-  while (deps && *deps) {
-    const char *e = strchr(deps, ',');
-    size_t len = e ? (size_t)(e - deps) : strlen(deps);
-    koi_result r = KOI_SUCCESS;
-    const char *src = NULL;
-    const koi__item *it = koim__find_item(deps, len, &src, &r);
-    if (r != KOI_SUCCESS) return r;
-    if (!it)
-      return koi__fail(KOI_ERROR_INVALID_KERNEL, "kernel %s: device item %.*s is not registered (Metal)", k->name,
-                       (int)len, deps);
-    int seen = 0;
-    for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it;
-    if (!seen) {
-      if (it->flags & KOI__BROKEN)
-        return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s is not available on Metal: %s", k->name, it->wgsl);
-      if ((r = koim__closure(k, it->deps, set, depth + 1)) != KOI_SUCCESS) return r;
-      for (size_t i = 0; i < set->n && !seen; ++i) seen = set->items[i] == it; /* (a diamond) */
-      if (seen) goto next;
-      if (set->n == set->cap) {
-        size_t n = set->cap ? 2 * set->cap : 16;
-        const koi__item **p = realloc(set->items, n * sizeof *p);
-        if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-        set->items = p;
-        set->cap = n;
-      }
-      set->items[set->n++] = it;
-    }
-  next:
-    deps = e ? e + 1 : NULL;
-  }
-  return KOI_SUCCESS;
-}
-
 /* Why k can't run on Metal, as an error, or KOI_SUCCESS; *flags gets the
  * koi__flags of k and its items. */
 static koi_result koim__check(koi_context *c, const koi__kernel *k, unsigned *flags, void *set_) {
@@ -17235,9 +16879,7 @@ static koi_result koim__check(koi_context *c, const koi__kernel *k, unsigned *fl
   }
   koi__itemset local = {0};
   if (!set) set = &local;
-  pthread_mutex_lock(&koi__registry_lock);
-  koi_result r = koim__closure(k, k->msl->deps, set, 0);
-  pthread_mutex_unlock(&koi__registry_lock);
+  koi_result r = koi__link_items(k, 'm', k->msl->deps, set);
   unsigned f = k->msl->flags;
   for (size_t i = 0; i < set->n; ++i) f |= set->items[i]->flags;
   if (set == &local) free(local.items);

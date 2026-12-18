@@ -246,7 +246,7 @@ the CPU, and the test suite is the `nowebgpu` tests, since the rest need
 WebGPU.
 
 The install is self-contained (about 90 MB): `koicc`, `koi-device`,
-`koi.h`, Dawn (unless built without it), Clang's resource headers, glslang on Linux and ANGLE on
+`koi.h`, Dawn (unless built without it), Clang's resource headers, the Vulkan headers on Linux and ANGLE on
 macOS, where programs `koicc` links find ANGLE for OpenGL ES 2.0 by an rpath
 to it (or `KOI_ANGLE_DIR`, or next to the program). `build/bin/koicc` also
 works straight from the build tree.
@@ -295,9 +295,21 @@ The build uses the pinned Clang from the dependency cache.
 `koicc` accepts the same arguments as `cc`. For each C file it runs the
 Koi device compiler (`koi-device`, built on Clang 21) and then your C
 compiler, and merges the results into one object file. Linking adds the
-runtime and the libraries of the selected backends: Dawn for WebGPU and
-glslang for Vulkan, both C++, so then it links with the matching C++
-driver; a program for the CPU, Metal or OpenGL ES 2.0 alone links as C.
+runtime, a link file and the libraries of the selected backends: Dawn for
+WebGPU, which is C++, so then it links with the matching C++ driver; a
+program for the CPU, Vulkan, Metal or OpenGL ES 2.0 alone links as C.
+
+The link file holds each kernel's and shader's device code, resolved across
+the files being linked: the device functions and structs it uses from any of
+the objects or archive members, for every backend, and for Vulkan the
+complete SPIR-V, which `koicc` compiles with glslang (built into `koicc`;
+programs don't link it). The SPIR-V and the compiled link file are cached in
+`~/.cache/koi`. A program and each shared library `koicc` links have their own
+link file, so kernels resolve device functions within their own program or
+library: two libraries can each have a device function of the same name. A
+kernel whose device function no file defines fails to launch
+(`KOI_ERROR_INVALID_KERNEL`, naming it) rather than failing the link, as do
+kernels in archive members the program doesn't use.
 
 `koi.h` is a single STB-style file: the API and definitions, then the
 runtime inside `#ifdef KOI_IMPLEMENTATION`. Programs only include it;
@@ -310,8 +322,8 @@ with no other flags: compile `share/koi/koi.c` from the install, or any file
 that defines `KOI_IMPLEMENTATION` and includes `koi.h`. Use the same
 `KOI_NO_<NAME>` defines as the program's other files. On macOS with Metal
 the runtime is Objective-C, so compile `share/koi/koi.m` with clang,
-without `-fobjc-arc`. (Generating the kernels' code without `koicc` is the
-rest of M28; see the [plan](docs/planning/plan.md#m28-builds-without-koicc).)
+without `-fobjc-arc`. (Generating the kernels' code and the link file
+without `koicc` is the rest of M28; see the [plan](docs/planning/plan.md#m28-builds-without-koicc).)
 
 | Variable | Meaning |
 |---|---|
@@ -409,9 +421,6 @@ wgpu-native also has these limits of its own:
   match its pipeline still aborts it.
 - It reports no shader compilation messages.
 
-A static Dawn contains SPIRV-Tools, and so do the libraries of the Vulkan
-backend (glslang). To link Dawn's static library yourself, leave Vulkan out
-(`--koi-backends=webgpu,gles20,cpu`) or link Dawn's shared library instead.
 The web build is unchanged: it always uses emdawnwebgpu.
 
 The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
@@ -572,8 +581,8 @@ Zero means Metal's usual default (load, store, less, triangles, every
 channel), and `KOIM_DONT_CARE`, `KOIM_NEVER` and the like name the values
 that are zero in Metal. Textures are `MTLStorageModePrivate`, written and
 read through staging buffers.
-Kernels are compiled at run time with glslang (linked in); the SPIR-V and
-Vulkan's pipeline cache are kept in `~/.cache/koi`. Vulkan 1.3 with buffer
+Kernels are SPIR-V, compiled when `koicc` links (see "Using koicc");
+Vulkan's pipeline cache is kept in `~/.cache/koi`. Vulkan 1.3 with buffer
 device addresses, timeline semaphores, 8/16/64-bit integers and scalar
 block layout is required.
 
@@ -802,8 +811,8 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |
 | `KOI_DUMP_MSL=<dir>` | Write each kernel's assembled MSL (Metal) to `<dir>` (`.metal`) |
-| `KOI_DUMP_GLSL=<dir>` | Write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
-| `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan SPIR-V and pipeline caches |
+| `KOI_DUMP_GLSL=<dir>` | Set when `koicc` links: write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
+| `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan pipeline cache |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init` and `koiv_init` make |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
