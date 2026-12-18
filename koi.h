@@ -2908,6 +2908,11 @@ enum { KOI_MALLOC_HOST = 1 };
 koi_result koi_malloc_flags(koi_dptr(void) *dptr, size_t size, unsigned flags);
 #define koi_malloc_flags(dptr, size, flags) koi_malloc_flags((koi_dptr(void) *)(dptr), (size), (flags))
 koi_result koi_free(koi_dptr(void) dptr);
+/* The size koi_malloc was asked for, of the allocation starting at dptr:
+ * koi_get_size(d, &size). A NULL dptr has size 0, as koi_free(NULL) does
+ * nothing; any other pointer that isn't the start of an allocation is
+ * KOI_ERROR_INVALID_VALUE. */
+koi_result koi_get_size(koi_dptr(const void) dptr, size_t *size);
 /* Copies n bytes. The direction (host to device, device to host, device to
  * device) is inferred from the pointers. Device-to-host copies block until
  * the data has arrived; host-to-device copies return once src has been read. */
@@ -7449,6 +7454,35 @@ koi_result koi_free(void *dptr) {
   memmove(a, a + 1, (c->nallocs - i - 1) * sizeof *a);
   c->nallocs--;
   pthread_mutex_unlock(&c->lock);
+  return KOI_SUCCESS;
+}
+
+koi_result koi_get_size(const void *dptr, size_t *size) {
+  koi_result r = KOI_SUCCESS;
+  if (!size) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_get_size: size must not be NULL");
+  *size = 0;
+  if (!dptr) return KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off = 0, asize = 0;
+  int found = 0;
+#ifdef KOI_VULKAN
+  if (c->vk) found = koiv__alloc_info(c, dptr, &off, &asize);
+  else
+#endif
+#ifdef KOI_METAL
+  if (c->mt) found = koim__alloc_info(c, dptr, &off, &asize);
+  else
+#endif
+  {
+    koi__alloc *a = koi__lookup(c, dptr, &off);
+    if (a) found = 1, asize = a->size;
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (!found || off != 0)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_get_size: %p is not the start of a device allocation", dptr);
+  *size = asize;
   return KOI_SUCCESS;
 }
 
