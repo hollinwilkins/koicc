@@ -63,6 +63,30 @@ void test_memory_dptr_params(void) {
   OK(koi_free(out));
 }
 
+/* koi_get_size gives back koi_malloc's size, odd sizes included. */
+void test_memory_get_size(void) {
+  koi_dptr(unsigned char) a, b;
+  size_t size = 1;
+  OK(koi_malloc(&a, 37));
+  OK(koi_malloc(&b, 4096));
+  OK(koi_get_size(a, &size));
+  CHECK(size == 37);
+  OK(koi_get_size(b, &size));
+  CHECK(size == 4096);
+  OK(koi_get_size(NULL, &size)); /* like koi_free(NULL) */
+  CHECK(size == 0);
+  size = 1;
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_get_size(a + 4, &size)); /* not the start */
+  CHECK(size == 0);
+  unsigned char host[4];
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_get_size(host, &size));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_get_size(a, NULL));
+  OK(koi_free(a));
+  OK(koi_get_size(b, &size)); /* the others' are kept */
+  CHECK(size == 4096);
+  OK(koi_free(b));
+}
+
 /* Errors returned by the call itself. */
 void test_memory_errors(void) {
   unsigned char src[8] = {0};

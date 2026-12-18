@@ -1,8 +1,14 @@
 # Build and test on the host-mode runner (RTX 2080 + lavapipe): native
 # tests, and wasm tests in node with Dawn's webgpu package; then Koi built
-# without WebGPU (-DKOI_WEBGPU=OFF).
+# without WebGPU (-DKOI_WEBGPU=OFF). Branches are tested through their pull
+# request, so a push to one doesn't run the suite a second time; main is
+# tested on every push.
 name: ci
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   native:

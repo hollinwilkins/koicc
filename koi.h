@@ -2908,6 +2908,11 @@ enum { KOI_MALLOC_HOST = 1 };
 koi_result koi_malloc_flags(koi_dptr(void) *dptr, size_t size, unsigned flags);
 #define koi_malloc_flags(dptr, size, flags) koi_malloc_flags((koi_dptr(void) *)(dptr), (size), (flags))
 koi_result koi_free(koi_dptr(void) dptr);
+/* The size koi_malloc was asked for, of the allocation starting at dptr:
+ * koi_get_size(d, &size). A NULL dptr has size 0, as koi_free(NULL) does
+ * nothing; any other pointer that isn't the start of an allocation is
+ * KOI_ERROR_INVALID_VALUE. */
+koi_result koi_get_size(koi_dptr(const void) dptr, size_t *size);
 /* Copies n bytes. The direction (host to device, device to host, device to
  * device) is inferred from the pointers. Device-to-host copies block until
  * the data has arrived; host-to-device copies return once src has been read. */
@@ -7452,6 +7457,38 @@ koi_result koi_free(void *dptr) {
   return KOI_SUCCESS;
 }
 
+/* The allocation p points into on context c, whatever its backend: its
+ * size and p's offset in it. 0 if p isn't one of c's device pointers. The
+ * caller holds c->lock. */
+static int koi__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size) {
+#ifdef KOI_VULKAN
+  if (c->vk) return koiv__alloc_info(c, p, off, size);
+#endif
+#ifdef KOI_METAL
+  if (c->mt) return koim__alloc_info(c, p, off, size);
+#endif
+  koi__alloc *a = koi__lookup(c, p, off);
+  if (a) *size = a->size;
+  return a != NULL;
+}
+
+koi_result koi_get_size(const void *dptr, size_t *size) {
+  koi_result r = KOI_SUCCESS;
+  if (!size) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_get_size: size must not be NULL");
+  *size = 0;
+  if (!dptr) return KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  size_t off = 0, asize = 0;
+  int found = koi__alloc_info(c, dptr, &off, &asize);
+  pthread_mutex_unlock(&c->lock);
+  if (!found || off != 0)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_get_size: %p is not the start of a device allocation", dptr);
+  *size = asize;
+  return KOI_SUCCESS;
+}
+
 /* ------------------------------------------------------------- copies */
 #ifdef KOI_WEBGPU
 static void koi__on_map(WGPUMapAsyncStatus s, WGPUStringView m, void *u1, void *u2) {
@@ -10640,17 +10677,10 @@ koi_result koi_arena_allocator_create(void *arena, size_t size, koi_arena_alloca
   koi_context *c = koi__current(&r);
   if (!c) return r;
   pthread_mutex_lock(&c->lock);
-  size_t off = 0;
-  koi__alloc *a = koi__lookup(c, arena, &off);
-  size_t asize = a ? a->size : 0;
-#ifdef KOI_VULKAN
-  if (c->vk && koiv__alloc_info(c, arena, &off, &asize)) a = (koi__alloc *)1; /* (only tested for NULL) */
-#endif
-#ifdef KOI_METAL
-  if (c->mt && koim__alloc_info(c, arena, &off, &asize)) a = (koi__alloc *)1;
-#endif
+  size_t off = 0, asize = 0;
+  int found = koi__alloc_info(c, arena, &off, &asize);
   pthread_mutex_unlock(&c->lock);
-  if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: %p is not a device pointer", arena);
+  if (!found) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: %p is not a device pointer", arena);
   if (off % 16) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: the arena must be 16-byte aligned");
   if (size > asize - off)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_arena_allocator_create: %zu bytes at offset %zu overrun a %zu-byte allocation",
