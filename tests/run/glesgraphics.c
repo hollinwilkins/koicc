@@ -454,7 +454,9 @@ void test_glesgraphics_textures(void) {
   OK(koi_texture_clear(grt, &(koi_clear_value){{0, 1, 0, 1}, 0, 0}));
   OK(koi_texture_read(grt, 0, 0, img, 0));
   GPX(img, 3, 3, 0, 255, 0, 255);
-  CHECK(koi_format_supported(KOI_FORMAT_RG8_UNORM) == KOI_ERROR_UNSUPPORTED);
+  /* formats GL lacks are kept in host memory, for kernels (gtextures.c), unless their texels have no size */
+  OK(koi_format_supported(KOI_FORMAT_RG8_UNORM));
+  CHECK(koi_format_supported(KOI_FORMAT_DEPTH32_FLOAT_STENCIL8) == KOI_ERROR_UNSUPPORTED);
   koi_texture_destroy(grt); /* the wrappers only */
   koi_texture_destroy(gmid);
   koigles20_texture_destroy(&mid);

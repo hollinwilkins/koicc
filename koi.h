@@ -1386,9 +1386,11 @@ typedef struct koi_texture koi_texture;
 typedef struct koi__sampler *koi_sampler, *koi_sampler_nonfiltering, *koi_sampler_comparison;
 /* The host versions of the texture functions take any backend's handle
  * (the generic ones, WebGPU's, or the Vulkan API's VkImageView and
- * VkSampler); only the device versions read them. WebGPU's handles are
- * named by their structs (webgpu.h's WGPUTextureView and WGPUSampler), so
- * this needs no WebGPU headers. */
+ * VkSampler), so that code for every backend compiles for the host. On the
+ * host they read and write koi_textures (see "textures on the host" below);
+ * other handles read as zero. WebGPU's handles are named by their structs
+ * (webgpu.h's WGPUTextureView and WGPUSampler), so this needs no WebGPU
+ * headers. */
 #ifndef __KOI_DEVICE__
 typedef union { koi_texture *k; struct WGPUTextureViewImpl *w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; } koi__texture_arg __attribute__((transparent_union));
 typedef union { struct koi__sampler *k; struct WGPUSamplerImpl *w; struct VkSampler_T *v; struct koim__sampler *m; struct koigles20__sampler *g; } koi__sampler_arg __attribute__((transparent_union));
@@ -1654,202 +1656,8 @@ KOI__INTRINSIC("fwidthFine($0)") koi_f32_2 koi_f32_2_fwidth_fine(koi_f32_2 v);
 KOI__INTRINSIC("fwidthFine($0)") koi_f32_3 koi_f32_3_fwidth_fine(koi_f32_3 v);
 KOI__INTRINSIC("fwidthFine($0)") koi_f32_4 koi_f32_4_fwidth_fine(koi_f32_4 v);
 #else
-static inline koi_f32_4 koi_texture1d_sample(koi__texture_arg t, koi__sampler_arg s, float coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture1d_load(koi__texture_arg t, int coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline unsigned koi_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_texture1d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; return 0; }
-static inline unsigned koi_texture1d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture2d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, koi_f32_2 ddx, koi_f32_2 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture2d_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float bias) { (void)t; (void)s; (void)coords; (void)layer; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, koi_f32_2 ddx, koi_f32_2 ddy) { (void)t; (void)s; (void)coords; (void)layer; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture3d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_3 koi_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_3 koi_texture3d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
-static inline unsigned koi_texture3d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture_cube_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float bias) { (void)t; (void)s; (void)coords; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float level) { (void)t; (void)s; (void)coords; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture_cube_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float bias) { (void)t; (void)s; (void)coords; (void)layer; (void)bias; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, koi_f32_3 ddx, koi_f32_3 ddy) { (void)t; (void)s; (void)coords; (void)layer; (void)ddx; (void)ddy; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_texture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_texture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_texture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_texture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_texture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_texture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture1d_load(koi__texture_arg t, int coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
-static inline unsigned koi_itexture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_itexture1d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; return 0; }
-static inline unsigned koi_itexture1d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_i32_4 koi_itexture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_i32_4 koi_itexture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_itexture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_3 koi_itexture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_3 koi_itexture3d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
-static inline unsigned koi_itexture3d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_itexture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_itexture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_i32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_itexture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_itexture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture1d_load(koi__texture_arg t, int coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
-static inline unsigned koi_utexture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_utexture1d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; return 0; }
-static inline unsigned koi_utexture1d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_4 koi_utexture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_4 koi_utexture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_utexture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { (void)t; (void)coords; (void)level; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_3 koi_utexture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_3 koi_utexture3d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_3 r = {0}; return r; }
-static inline unsigned koi_utexture3d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { (void)t; (void)s; (void)coords; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { (void)t; (void)s; (void)coords; (void)layer; (void)component; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_utexture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_utexture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; koi_u32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_utexture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_utexture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
-static inline float koi_depth_texture2d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; return 0; }
-static inline float koi_depth_texture2d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int level) { (void)t; (void)s; (void)coords; (void)level; return 0; }
-static inline float koi_depth_texture2d_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline float koi_depth_texture2d_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture2d_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline float koi_depth_texture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { (void)t; (void)coords; (void)level; return 0; }
-static inline koi_u32_2 koi_depth_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture2d_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture2d_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline float koi_depth_texture2d_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; return 0; }
-static inline float koi_depth_texture2d_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; return 0; }
-static inline float koi_depth_texture2d_array_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline float koi_depth_texture2d_array_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture2d_array_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline float koi_depth_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { (void)t; (void)coords; (void)layer; (void)level; return 0; }
-static inline koi_u32_2 koi_depth_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture2d_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture2d_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_depth_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline float koi_depth_texture_cube_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; return 0; }
-static inline float koi_depth_texture_cube_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int level) { (void)t; (void)s; (void)coords; (void)level; return 0; }
-static inline float koi_depth_texture_cube_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline float koi_depth_texture_cube_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { (void)t; (void)s; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture_cube_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { (void)t; (void)s; (void)coords; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture_cube_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline float koi_depth_texture_cube_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; return 0; }
-static inline float koi_depth_texture_cube_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int level) { (void)t; (void)s; (void)coords; (void)layer; (void)level; return 0; }
-static inline float koi_depth_texture_cube_array_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline float koi_depth_texture_cube_array_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; return 0; }
-static inline koi_f32_4 koi_depth_texture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { (void)t; (void)s; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline koi_f32_4 koi_depth_texture_cube_array_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { (void)t; (void)s; (void)coords; (void)layer; (void)ref; koi_f32_4 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_2 koi_depth_texture_cube_array_dimensions_level(koi__texture_arg t, int level) { (void)t; (void)level; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture_cube_array_num_levels(koi__texture_arg t) { (void)t; return 0; }
-static inline unsigned koi_depth_texture_cube_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline float koi_depth_texture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { (void)t; (void)coords; (void)sample; return 0; }
-static inline koi_u32_2 koi_depth_texture2d_ms_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_depth_texture2d_ms_num_samples(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_storage_texture1d_load(koi__texture_arg t, int coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture1d_store(koi__texture_arg t, int coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
-static inline unsigned koi_storage_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_storage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_2 koi_storage_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_f32_4 koi_storage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_f32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
-static inline koi_u32_2 koi_storage_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_storage_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_f32_4 koi_storage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { (void)t; (void)coords; koi_f32_4 r = {0}; return r; }
-static inline void koi_storage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_f32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_3 koi_storage_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_i32_4 koi_istorage_texture1d_load(koi__texture_arg t, int coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture1d_store(koi__texture_arg t, int coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
-static inline unsigned koi_istorage_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_istorage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_2 koi_istorage_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_i32_4 koi_istorage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_i32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
-static inline koi_u32_2 koi_istorage_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_istorage_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_i32_4 koi_istorage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { (void)t; (void)coords; koi_i32_4 r = {0}; return r; }
-static inline void koi_istorage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_i32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_3 koi_istorage_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
-static inline koi_u32_4 koi_ustorage_texture1d_load(koi__texture_arg t, int coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture1d_store(koi__texture_arg t, int coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
-static inline unsigned koi_ustorage_texture1d_dimensions(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_ustorage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_2 koi_ustorage_texture2d_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline koi_u32_4 koi_ustorage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { (void)t; (void)coords; (void)layer; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_u32_4 value) { (void)t; (void)coords; (void)layer; (void)value; }
-static inline koi_u32_2 koi_ustorage_texture2d_array_dimensions(koi__texture_arg t) { (void)t; koi_u32_2 r = {0}; return r; }
-static inline unsigned koi_ustorage_texture2d_array_num_layers(koi__texture_arg t) { (void)t; return 0; }
-static inline koi_u32_4 koi_ustorage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { (void)t; (void)coords; koi_u32_4 r = {0}; return r; }
-static inline void koi_ustorage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_u32_4 value) { (void)t; (void)coords; (void)value; }
-static inline koi_u32_3 koi_ustorage_texture3d_dimensions(koi__texture_arg t) { (void)t; koi_u32_3 r = {0}; return r; }
+/* (The host's texture functions are below, after koi_texture: "textures on
+ * the host". Derivatives are zero on the host.) */
 static inline float koi_f32_dpdx(float v) { (void)v; return 0; }
 static inline koi_f32_2 koi_f32_2_dpdx(koi_f32_2 v) { (void)v; koi_f32_2 r = {0}; return r; }
 static inline koi_f32_3 koi_f32_3_dpdx(koi_f32_3 v) { (void)v; koi_f32_3 r = {0}; return r; }
@@ -2850,9 +2658,10 @@ koi_result koiw_context_create(WGPUDevice device, koi_context **out);
 #endif
 /* A CPU context: kernels run on the host as their compiled C bodies (one
  * call per invocation, workgroups in parallel on a thread pool natively and
- * one at a time on wasm), and device memory is host memory. Compute only:
- * koiw_draw, textures and samplers return KOI_ERROR_UNSUPPORTED. Kernels can be
- * debugged like any C code. It can be used alongside GPU contexts.
+ * one at a time on wasm), and device memory is host memory, as are
+ * textures (koi_texture_create; kernels take them and koi_samplers, and the
+ * texture functions read and write their texels). Compute only: draws
+ * return KOI_ERROR_UNSUPPORTED. Kernels can be debugged like any C code. It can be used alongside GPU contexts.
  * koi_init makes one when KOI_ADAPTER=host or KOI_BACKEND=cpu. KOI_HOST_THREADS sets
  * the number of threads (default: one per CPU). */
 koi_result koi_init_host(koi_context **out);
@@ -2887,8 +2696,8 @@ int koi_device_has(koi_feature feature);
  * launching or drawing it: KOI_SUCCESS, or the error the launch or draw would
  * return, with its message (koi_get_error_string). It checks that its device
  * code is complete and that the device has what it uses (f16, subgroups);
- * on a CPU context, that it is a kernel with a C body and no textures or
- * samplers. Arguments and limits depend on the call and are not checked.
+ * on a CPU context, that it is a kernel with a C body. Arguments and
+ * limits depend on the call and are not checked.
  *
  *   if (koi_kernel_supported(reduce_subgroups) == KOI_SUCCESS) ... */
 #define koi_kernel_supported(kernel)                                \
@@ -3004,7 +2813,8 @@ koi_result koim_get_buffer(koi_dptr(const void) ptr, void **buffer, uint64_t *of
 #ifdef KOI_GLES20
 /* OpenGL ES 2.0 contexts. One is a CPU context, whose kernels run on the
  * CPU and whose device memory is host memory, that draws with OpenGL ES
- * 2.0 (koigles20_draw). koigles20_init wraps the EGL context current on
+ * 2.0 (koigles20_draw). Kernels use koi_textures through a copy in host
+ * memory (see "generic textures and samplers"). koigles20_init wraps the EGL context current on
  * this thread, which the program made (with its window surface), or, with
  * none current, creates its own headless one (on an EGL device: a hardware
  * one, or Mesa's software one, llvmpipe, with KOI_ADAPTER=cpu; else Mesa's
@@ -4055,7 +3865,8 @@ void koim__draw_mesh_start(const koim_draw_config *config, koi_dim3 groups);
  * pointers it reads at other indices are float data textures (float
  * elements only; needs OES_texture_float). Its textures are 2D and cube
  * textures, sampled with the state of the one sampler each is used with.
- * There are no compute shaders: kernels run on the CPU.
+ * There are no compute shaders: kernels run on the CPU (with koi_textures
+ * in host memory: see "generic textures and samplers").
  *
  * Raw handles: a texture parameter (koigles20_texture2d,
  * koigles20_texture_cube) takes a GL texture name, as
@@ -4341,7 +4152,30 @@ koi_result koi_wait_frame(void);
  * (koi_texture2d, koi_storage_texture2d, ...), and a koi_sampler the one
  * sampler parameters take; the runtime passes the backend's own handle at
  * each launch and draw. What a backend can't make fails with
- * KOI_ERROR_UNSUPPORTED; koi_format_supported checks first. */
+ * KOI_ERROR_UNSUPPORTED; koi_format_supported checks first.
+ *
+ * Kernels that run on the host (on the CPU runtime, and OpenGL ES 2.0's)
+ * take koi_textures and koi_samplers too, and the texture functions work
+ * there as on a GPU: loads, stores, sizes, and sampling (nearest and linear
+ * filtering, every address mode, mip levels, comparisons; the level of
+ * detail is 0 without derivatives), each reading and writing texels in the
+ * format the texture was made with. Out-of-range loads give 0 and
+ * out-of-range stores are dropped, as WebGPU allows. Raw backend handles
+ * (a GL texture name, say) read as zero there.
+ *   - On the CPU runtime textures are in host memory, in every dimension
+ *     and format with a texel size (not multisampled).
+ *   - On OpenGL ES 2.0 a texture GL can't hold (a format GL lacks, an array,
+ *     3D or 1D) is in host memory only: kernels and copies use it, draws
+ *     can't. A GL texture a kernel uses gets a copy in host memory at the
+ *     kernel's launch (from the start with KOI_TEXTURE_USAGE_STORAGE);
+ *     kernels' stores reach GL before its next draw (only the rows they
+ *     changed), koi_texture_read reads the copy, and writes go to both. A
+ *     draw into such a texture is read back before the next kernel uses it.
+ *     GL reads back only rgba8unorm textures of one level: other textures
+ *     that were written or drawn to before a kernel's first use can't get
+ *     their copy (the launch returns KOI_ERROR_UNSUPPORTED, saying so);
+ *     give them KOI_TEXTURE_USAGE_STORAGE. Textures no kernel uses have
+ *     no copy. */
 
 /* Texel formats, mapped to each backend's. Zero is RGBA8_UNORM. The depth
  * formats are WebGPU's: DEPTH24_PLUS has at least 24 bits (32-bit float on
@@ -4423,7 +4257,7 @@ typedef struct koi_texture_extent {
  *   koi_texture_write_extent(t, 0, 0, koi_texture_extent(.x = 32, .y = 48,
  *                            .width = 16, .height = 16), pixels, 0);
  * OpenGL ES 2.0 reads level 0 of rgba8unorm textures only, as
- * koi_texture_read. */
+ * koi_texture_read, except textures with a copy in host memory (above). */
 koi_result koi_texture_write_extent(koi_texture *texture, uint32_t level, uint32_t layer,
                                     const koi_texture_extent *extent, const void *src, size_t bytes_per_row);
 koi_result koi_texture_read_extent(koi_texture *texture, uint32_t level, uint32_t layer,
@@ -4492,6 +4326,703 @@ koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_text
 koigles20_sampler koi_sampler_get_koigles20(koi_sampler sampler);
 koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *out);
 #endif
+
+/* ------------------------------------------------------------- textures on the host
+ * Kernels and device functions that run on the host (on a CPU context, and
+ * OpenGL ES 2.0's kernels) use koi_textures through the same functions as
+ * device code: loads, stores, sizes and sampling read and write the
+ * texture's texels in host memory. The structures below are the runtime's
+ * and change with KOI__ABI_VERSION. */
+#ifndef __KOI_DEVICE__
+/* The header of Koi's objects (koi_texture, koi_sampler). */
+typedef struct koi__gobj {
+  unsigned kind; /* KOI__GOBJ_TEXTURE (1) or KOI__GOBJ_SAMPLER (2) */
+  unsigned bk;   /* KOI__BK_* */
+  koi_context *ctx;
+  int owned;    /* the native object is the wrapper's to free */
+  void *native; /* the handle generic parameters get */
+} koi__gobj;
+#define KOI__HTEX_MAX_LEVELS 16
+/* A texture's texels in host memory: each level's slices (layers, cube
+ * faces, or a 3D texture's depth) one after another, rows tightly packed. */
+typedef struct koi__htex {
+  unsigned char *data; /* NULL: none (a GPU texture, or OpenGL ES 2.0's before a kernel uses it) */
+  uint32_t format;     /* koi_format */
+  uint32_t bpp;        /* bytes per texel */
+  uint32_t width, height, depth; /* level 0; depth: layers (or faces), or a 3D texture's depth */
+  uint32_t levels, is3d;
+  size_t level_off[KOI__HTEX_MAX_LEVELS];
+  int dirty_lo, dirty_hi; /* rows of level 0 stores changed since the last upload (track) */
+  int track;              /* OpenGL ES 2.0: the texture is also on the GPU, so stores note their rows */
+} koi__htex;
+struct koi__htex_head { /* the start of a koi_texture */
+  koi__gobj h;
+  koi__htex x;
+};
+struct koi__hsamp_head { /* the start of a koi_sampler */
+  koi__gobj h;
+  koi_sampler_desc d;
+};
+
+static inline const koi__htex *koi__htex_of(const void *t) {
+  if ((uintptr_t)t < 4096) return NULL;
+  const struct koi__htex_head *o = (const struct koi__htex_head *)t;
+  return o->h.kind == 1 && o->x.data ? &o->x : NULL;
+}
+static inline const koi_sampler_desc *koi__hsamp_of(const void *s) {
+  static const koi_sampler_desc none = {KOI_ADDRESS_CLAMP_TO_EDGE, KOI_ADDRESS_CLAMP_TO_EDGE, KOI_ADDRESS_CLAMP_TO_EDGE,
+                                        KOI_FILTER_NEAREST, KOI_FILTER_NEAREST, KOI_FILTER_NEAREST, 0, 0,
+                                        KOI_COMPARE_NONE, 0};
+  if ((uintptr_t)s < 4096) return &none;
+  const struct koi__hsamp_head *o = (const struct koi__hsamp_head *)s;
+  return o->h.kind == 2 ? &o->d : &none;
+}
+/* The size of a level along an axis (0 x, 1 y, 2 z: a 3D texture's depth,
+ * else its layers), or 0. */
+static inline uint32_t koi__htx_size(const koi__htex *x, int level, int axis) {
+  if (!x || level < 0 || (uint32_t)level >= x->levels) return 0;
+  uint32_t n = axis == 0 ? x->width : axis == 1 ? x->height : x->depth;
+  if (axis == 2 && !x->is3d) return n;
+  n >>= level;
+  return n ? n : 1;
+}
+/* The texel at (cx, cy, cz) of a level (cz: a layer, face or depth slice), or NULL outside. */
+static inline unsigned char *koi__htx_at(const koi__htex *x, int level, int cx, int cy, int cz) {
+  uint32_t w = koi__htx_size(x, level, 0), h = koi__htx_size(x, level, 1), d = koi__htx_size(x, level, 2);
+  if (!w || cx < 0 || cy < 0 || cz < 0 || (uint32_t)cx >= w || (uint32_t)cy >= h || (uint32_t)cz >= d) return NULL;
+  return x->data + x->level_off[level] + (((size_t)cz * h + (uint32_t)cy) * w + (uint32_t)cx) * x->bpp;
+}
+
+/* ---- texel formats */
+static inline float koi__srgb_to_linear(float c) {
+  return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+static inline float koi__linear_to_srgb(float c) {
+  return c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+}
+static inline float koi__h16(const unsigned char *p) {
+  koi_f16 h;
+  __builtin_memcpy(&h, p, 2);
+  return koi_f16_to_f32(h);
+}
+static inline void koi__h16_put(unsigned char *p, float f) {
+  koi_f16 h = koi_f16_from_f32(f);
+  __builtin_memcpy(p, &h, 2);
+}
+static inline uint32_t koi__ld32(const unsigned char *p) {
+  uint32_t v;
+  __builtin_memcpy(&v, p, 4);
+  return v;
+}
+static inline void koi__st32(unsigned char *p, uint32_t v) { __builtin_memcpy(p, &v, 4); }
+static inline uint16_t koi__ld16(const unsigned char *p) {
+  uint16_t v;
+  __builtin_memcpy(&v, p, 2);
+  return v;
+}
+static inline void koi__st16(unsigned char *p, uint16_t v) { __builtin_memcpy(p, &v, 2); }
+/* An unsigned float of 5 exponent bits and m mantissa bits (rg11b10ufloat). */
+static inline float koi__uf_get(uint32_t v, int m) {
+  uint32_t e = v >> m, f = v & ((1u << m) - 1u);
+  if (e == 31) return f ? NAN : INFINITY;
+  if (!e) return ldexpf((float)f, -14 - m);
+  return ldexpf(1.0f + (float)f / (float)(1u << m), (int)e - 15);
+}
+static inline uint32_t koi__uf_put(float v, int m) {
+  if (v != v) return (31u << m) | 1u;
+  if (v <= 0) return 0;
+  float maxv = ldexpf(2.0f - ldexpf(1.0f, -m), 15);
+  if (v >= maxv) return v == INFINITY ? 31u << m : (30u << m) | ((1u << m) - 1u);
+  int e;
+  float f = frexpf(v, &e); /* v = f * 2^e, f in [0.5, 1) */
+  int be = e - 1 + 15;
+  if (be <= 0) return (uint32_t)lrintf(ldexpf(v, 14 + m)); /* subnormal */
+  uint32_t mant = (uint32_t)lrintf((f * 2.0f - 1.0f) * (float)(1u << m));
+  if (mant == (1u << m)) mant = 0, ++be;
+  return ((uint32_t)be << m) | mant;
+}
+static inline float koi__unorm(uint32_t v, uint32_t max) { return (float)v / (float)max; }
+static inline float koi__snorm(int v, int max) {
+  float f = (float)v / (float)max;
+  return f < -1.0f ? -1.0f : f;
+}
+static inline uint32_t koi__unorm_put(float f, uint32_t max) {
+  if (!(f > 0)) return 0;
+  if (f >= 1) return max;
+  return (uint32_t)(f * (float)max + 0.5f);
+}
+static inline uint32_t koi__snorm_put(float f, int max) {
+  if (f != f) return 0;
+  if (f < -1) f = -1;
+  if (f > 1) f = 1;
+  float s = f * (float)max;
+  return (uint32_t)(int)(s < 0 ? s - 0.5f : s + 0.5f);
+}
+
+/* A texel decoded: floats (float, normalized and depth formats) or 32-bit
+ * integers (integer formats and stencil8; signed ones sign-extended). */
+typedef struct {
+  float f[4];
+  uint32_t u[4];
+  int isint;
+} koi__texel;
+static inline koi__texel koi__htx_decode(uint32_t fmt, const unsigned char *p) {
+  koi__texel t = {{0, 0, 0, 1}, {0, 0, 0, 1}, 0};
+  int i;
+  switch (fmt) {
+  case KOI_FORMAT_RGBA8_UNORM:
+    for (i = 0; i < 4; ++i) t.f[i] = koi__unorm(p[i], 255);
+    break;
+  case KOI_FORMAT_RGBA8_UNORM_SRGB:
+    for (i = 0; i < 4; ++i) t.f[i] = i < 3 ? koi__srgb_to_linear(koi__unorm(p[i], 255)) : koi__unorm(p[i], 255);
+    break;
+  case KOI_FORMAT_BGRA8_UNORM:
+  case KOI_FORMAT_BGRA8_UNORM_SRGB:
+    for (i = 0; i < 4; ++i) t.f[i] = koi__unorm(p[i == 3 ? 3 : 2 - i], 255);
+    if (fmt == KOI_FORMAT_BGRA8_UNORM_SRGB)
+      for (i = 0; i < 3; ++i) t.f[i] = koi__srgb_to_linear(t.f[i]);
+    break;
+  case KOI_FORMAT_RGBA8_SNORM:
+    for (i = 0; i < 4; ++i) t.f[i] = koi__snorm((signed char)p[i], 127);
+    break;
+  case KOI_FORMAT_R8_UNORM: t.f[0] = koi__unorm(p[0], 255); break;
+  case KOI_FORMAT_R8_SNORM: t.f[0] = koi__snorm((signed char)p[0], 127); break;
+  case KOI_FORMAT_RG8_UNORM: t.f[0] = koi__unorm(p[0], 255), t.f[1] = koi__unorm(p[1], 255); break;
+  case KOI_FORMAT_RG8_SNORM: t.f[0] = koi__snorm((signed char)p[0], 127), t.f[1] = koi__snorm((signed char)p[1], 127); break;
+  case KOI_FORMAT_RGBA8_UINT: t.isint = 1; for (i = 0; i < 4; ++i) t.u[i] = p[i]; break;
+  case KOI_FORMAT_RGBA8_SINT: t.isint = 1; for (i = 0; i < 4; ++i) t.u[i] = (uint32_t)(int)(signed char)p[i]; break;
+  case KOI_FORMAT_R8_UINT: case KOI_FORMAT_STENCIL8: t.isint = 1, t.u[0] = p[0]; break;
+  case KOI_FORMAT_R8_SINT: t.isint = 1, t.u[0] = (uint32_t)(int)(signed char)p[0]; break;
+  case KOI_FORMAT_RG8_UINT: t.isint = 1, t.u[0] = p[0], t.u[1] = p[1]; break;
+  case KOI_FORMAT_RG8_SINT: t.isint = 1, t.u[0] = (uint32_t)(int)(signed char)p[0], t.u[1] = (uint32_t)(int)(signed char)p[1]; break;
+  case KOI_FORMAT_R16_UINT: case KOI_FORMAT_RG16_UINT: case KOI_FORMAT_RGBA16_UINT: {
+    int n = fmt == KOI_FORMAT_R16_UINT ? 1 : fmt == KOI_FORMAT_RG16_UINT ? 2 : 4;
+    t.isint = 1;
+    for (i = 0; i < n; ++i) t.u[i] = koi__ld16(p + 2 * i);
+    break;
+  }
+  case KOI_FORMAT_R16_SINT: case KOI_FORMAT_RG16_SINT: case KOI_FORMAT_RGBA16_SINT: {
+    int n = fmt == KOI_FORMAT_R16_SINT ? 1 : fmt == KOI_FORMAT_RG16_SINT ? 2 : 4;
+    t.isint = 1;
+    for (i = 0; i < n; ++i) t.u[i] = (uint32_t)(int)(int16_t)koi__ld16(p + 2 * i);
+    break;
+  }
+  case KOI_FORMAT_R16_FLOAT: case KOI_FORMAT_RG16_FLOAT: case KOI_FORMAT_RGBA16_FLOAT: {
+    int n = fmt == KOI_FORMAT_R16_FLOAT ? 1 : fmt == KOI_FORMAT_RG16_FLOAT ? 2 : 4;
+    for (i = 0; i < n; ++i) t.f[i] = koi__h16(p + 2 * i);
+    break;
+  }
+  case KOI_FORMAT_R32_UINT: case KOI_FORMAT_R32_SINT: case KOI_FORMAT_RG32_UINT: case KOI_FORMAT_RG32_SINT:
+  case KOI_FORMAT_RGBA32_UINT: case KOI_FORMAT_RGBA32_SINT: {
+    int n = fmt == KOI_FORMAT_R32_UINT || fmt == KOI_FORMAT_R32_SINT     ? 1
+            : fmt == KOI_FORMAT_RG32_UINT || fmt == KOI_FORMAT_RG32_SINT ? 2
+                                                                         : 4;
+    t.isint = 1;
+    for (i = 0; i < n; ++i) t.u[i] = koi__ld32(p + 4 * i);
+    break;
+  }
+  case KOI_FORMAT_R32_FLOAT: case KOI_FORMAT_RG32_FLOAT: case KOI_FORMAT_RGBA32_FLOAT: case KOI_FORMAT_DEPTH32_FLOAT: {
+    int n = fmt == KOI_FORMAT_RG32_FLOAT ? 2 : fmt == KOI_FORMAT_RGBA32_FLOAT ? 4 : 1;
+    for (i = 0; i < n; ++i) t.f[i] = koi_u32_as_f32(koi__ld32(p + 4 * i));
+    break;
+  }
+  case KOI_FORMAT_RGB10A2_UNORM: {
+    uint32_t v = koi__ld32(p);
+    t.f[0] = koi__unorm(v & 1023u, 1023), t.f[1] = koi__unorm((v >> 10) & 1023u, 1023);
+    t.f[2] = koi__unorm((v >> 20) & 1023u, 1023), t.f[3] = koi__unorm(v >> 30, 3);
+    break;
+  }
+  case KOI_FORMAT_RG11B10_UFLOAT: {
+    uint32_t v = koi__ld32(p);
+    t.f[0] = koi__uf_get(v & 2047u, 6), t.f[1] = koi__uf_get((v >> 11) & 2047u, 6), t.f[2] = koi__uf_get(v >> 22, 5);
+    break;
+  }
+  case KOI_FORMAT_DEPTH16_UNORM: t.f[0] = koi__unorm(koi__ld16(p), 65535); break;
+  default: break;
+  }
+  return t;
+}
+/* Stores a texel: floats into float formats, u into integer ones. */
+static inline void koi__htx_encode(uint32_t fmt, unsigned char *p, const float *f, const uint32_t *u) {
+  int i;
+  switch (fmt) {
+  case KOI_FORMAT_RGBA8_UNORM:
+    for (i = 0; i < 4; ++i) p[i] = (unsigned char)koi__unorm_put(f[i], 255);
+    break;
+  case KOI_FORMAT_RGBA8_UNORM_SRGB:
+    for (i = 0; i < 4; ++i) p[i] = (unsigned char)koi__unorm_put(i < 3 ? koi__linear_to_srgb(f[i]) : f[i], 255);
+    break;
+  case KOI_FORMAT_BGRA8_UNORM:
+  case KOI_FORMAT_BGRA8_UNORM_SRGB:
+    for (i = 0; i < 4; ++i) {
+      float c = f[i == 3 ? 3 : 2 - i];
+      if (fmt == KOI_FORMAT_BGRA8_UNORM_SRGB && i < 3) c = koi__linear_to_srgb(c);
+      p[i] = (unsigned char)koi__unorm_put(c, 255);
+    }
+    break;
+  case KOI_FORMAT_RGBA8_SNORM: for (i = 0; i < 4; ++i) p[i] = (unsigned char)koi__snorm_put(f[i], 127); break;
+  case KOI_FORMAT_R8_UNORM: p[0] = (unsigned char)koi__unorm_put(f[0], 255); break;
+  case KOI_FORMAT_R8_SNORM: p[0] = (unsigned char)koi__snorm_put(f[0], 127); break;
+  case KOI_FORMAT_RG8_UNORM: for (i = 0; i < 2; ++i) p[i] = (unsigned char)koi__unorm_put(f[i], 255); break;
+  case KOI_FORMAT_RG8_SNORM: for (i = 0; i < 2; ++i) p[i] = (unsigned char)koi__snorm_put(f[i], 127); break;
+  case KOI_FORMAT_RGBA8_UINT: case KOI_FORMAT_RGBA8_SINT: for (i = 0; i < 4; ++i) p[i] = (unsigned char)u[i]; break;
+  case KOI_FORMAT_R8_UINT: case KOI_FORMAT_R8_SINT: case KOI_FORMAT_STENCIL8: p[0] = (unsigned char)u[0]; break;
+  case KOI_FORMAT_RG8_UINT: case KOI_FORMAT_RG8_SINT: p[0] = (unsigned char)u[0], p[1] = (unsigned char)u[1]; break;
+  case KOI_FORMAT_R16_UINT: case KOI_FORMAT_R16_SINT: koi__st16(p, (uint16_t)u[0]); break;
+  case KOI_FORMAT_RG16_UINT: case KOI_FORMAT_RG16_SINT: for (i = 0; i < 2; ++i) koi__st16(p + 2 * i, (uint16_t)u[i]); break;
+  case KOI_FORMAT_RGBA16_UINT: case KOI_FORMAT_RGBA16_SINT: for (i = 0; i < 4; ++i) koi__st16(p + 2 * i, (uint16_t)u[i]); break;
+  case KOI_FORMAT_R16_FLOAT: koi__h16_put(p, f[0]); break;
+  case KOI_FORMAT_RG16_FLOAT: for (i = 0; i < 2; ++i) koi__h16_put(p + 2 * i, f[i]); break;
+  case KOI_FORMAT_RGBA16_FLOAT: for (i = 0; i < 4; ++i) koi__h16_put(p + 2 * i, f[i]); break;
+  case KOI_FORMAT_R32_UINT: case KOI_FORMAT_R32_SINT: koi__st32(p, u[0]); break;
+  case KOI_FORMAT_RG32_UINT: case KOI_FORMAT_RG32_SINT: for (i = 0; i < 2; ++i) koi__st32(p + 4 * i, u[i]); break;
+  case KOI_FORMAT_RGBA32_UINT: case KOI_FORMAT_RGBA32_SINT: for (i = 0; i < 4; ++i) koi__st32(p + 4 * i, u[i]); break;
+  case KOI_FORMAT_R32_FLOAT: case KOI_FORMAT_DEPTH32_FLOAT: koi__st32(p, koi_f32_as_u32(f[0])); break;
+  case KOI_FORMAT_RG32_FLOAT: for (i = 0; i < 2; ++i) koi__st32(p + 4 * i, koi_f32_as_u32(f[i])); break;
+  case KOI_FORMAT_RGBA32_FLOAT: for (i = 0; i < 4; ++i) koi__st32(p + 4 * i, koi_f32_as_u32(f[i])); break;
+  case KOI_FORMAT_RGB10A2_UNORM:
+    koi__st32(p, koi__unorm_put(f[0], 1023) | koi__unorm_put(f[1], 1023) << 10 | koi__unorm_put(f[2], 1023) << 20 |
+                     koi__unorm_put(f[3], 3) << 30);
+    break;
+  case KOI_FORMAT_RG11B10_UFLOAT:
+    koi__st32(p, koi__uf_put(f[0], 6) | koi__uf_put(f[1], 6) << 11 | koi__uf_put(f[2], 5) << 22);
+    break;
+  case KOI_FORMAT_DEPTH16_UNORM: koi__st16(p, (uint16_t)koi__unorm_put(f[0], 65535)); break;
+  default: break;
+  }
+}
+static inline koi_f32_4 koi__htx_getf(const koi__htex *x, const unsigned char *p) {
+  koi_f32_4 r = {0, 0, 0, 0};
+  if (!p) return r;
+  koi__texel t = koi__htx_decode(x->format, p);
+  if (t.isint) { /* (an integer texture read as floats: its values) */
+    r.x = (float)(int)t.u[0], r.y = (float)(int)t.u[1], r.z = (float)(int)t.u[2], r.w = (float)(int)t.u[3];
+    return r;
+  }
+  r.x = t.f[0], r.y = t.f[1], r.z = t.f[2], r.w = t.f[3];
+  return r;
+}
+static inline koi_u32_4 koi__htx_getu(const koi__htex *x, const unsigned char *p) {
+  koi_u32_4 r = {0, 0, 0, 0};
+  if (!p) return r;
+  koi__texel t = koi__htx_decode(x->format, p);
+  if (!t.isint) {
+    r.x = (uint32_t)(int)t.f[0], r.y = (uint32_t)(int)t.f[1], r.z = (uint32_t)(int)t.f[2], r.w = (uint32_t)(int)t.f[3];
+    return r;
+  }
+  r.x = t.u[0], r.y = t.u[1], r.z = t.u[2], r.w = t.u[3];
+  return r;
+}
+static inline koi_i32_4 koi__htx_geti(const koi__htex *x, const unsigned char *p) {
+  koi_u32_4 u = koi__htx_getu(x, p);
+  koi_i32_4 r = {(int)u.x, (int)u.y, (int)u.z, (int)u.w};
+  return r;
+}
+/* Notes row y as changed, for the upload to the GPU (OpenGL ES 2.0). */
+static inline void koi__htx_dirty(const koi__htex *cx, int y) {
+  koi__htex *x = (koi__htex *)(uintptr_t)cx;
+  int lo = __atomic_load_n(&x->dirty_lo, __ATOMIC_RELAXED);
+  while (y < lo && !__atomic_compare_exchange_n(&x->dirty_lo, &lo, y, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+  }
+  int hi = __atomic_load_n(&x->dirty_hi, __ATOMIC_RELAXED);
+  while (y + 1 > hi && !__atomic_compare_exchange_n(&x->dirty_hi, &hi, y + 1, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+  }
+}
+static inline void koi__htx_putf(const koi__htex *x, unsigned char *p, koi_f32_4 v, int y) {
+  if (!p) return; /* outside: dropped */
+  float f[4] = {v.x, v.y, v.z, v.w};
+  uint32_t u[4] = {(uint32_t)(int)v.x, (uint32_t)(int)v.y, (uint32_t)(int)v.z, (uint32_t)(int)v.w};
+  koi__htx_encode(x->format, p, f, u);
+  if (x->track) koi__htx_dirty(x, y);
+}
+static inline void koi__htx_putu(const koi__htex *x, unsigned char *p, koi_u32_4 v, int y) {
+  if (!p) return;
+  float f[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
+  uint32_t u[4] = {v.x, v.y, v.z, v.w};
+  koi__htx_encode(x->format, p, f, u);
+  if (x->track) koi__htx_dirty(x, y);
+}
+static inline void koi__htx_puti(const koi__htex *x, unsigned char *p, koi_i32_4 v, int y) {
+  koi_u32_4 u = {(uint32_t)v.x, (uint32_t)v.y, (uint32_t)v.z, (uint32_t)v.w};
+  if (!p) return;
+  float f[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
+  uint32_t w[4] = {u.x, u.y, u.z, u.w};
+  koi__htx_encode(x->format, p, f, w);
+  if (x->track) koi__htx_dirty(x, y);
+}
+
+/* ---- sampling */
+static inline int koi__hfloor(float f) {
+  if (!(f > -1e9f)) return f != f ? 0 : -1000000000;
+  if (f > 1e9f) return 1000000000;
+  return (int)floorf(f);
+}
+static inline int koi__hwrap(int i, int n, koi_address_mode m) {
+  if (m == KOI_ADDRESS_REPEAT) {
+    i %= n;
+    return i < 0 ? i + n : i;
+  }
+  if (m == KOI_ADDRESS_MIRROR_REPEAT) {
+    int p = 2 * n;
+    i %= p;
+    if (i < 0) i += p;
+    return i < n ? i : p - 1 - i;
+  }
+  return i < 0 ? 0 : i >= n ? n - 1 : i;
+}
+static inline int koi__hcompare(koi_compare c, float ref, float d) {
+  switch (c) {
+  case KOI_COMPARE_NEVER: return 0;
+  case KOI_COMPARE_LESS: return ref < d;
+  case KOI_COMPARE_EQUAL: return ref == d;
+  case KOI_COMPARE_LESS_EQUAL: return ref <= d;
+  case KOI_COMPARE_GREATER: return ref > d;
+  case KOI_COMPARE_NOT_EQUAL: return ref != d;
+  case KOI_COMPARE_GREATER_EQUAL: return ref >= d;
+  default: return 1;
+  }
+}
+/* One level, filtered: u, v, w normalized (w: a 3D texture's), at slice
+ * `layer` otherwise. cmp: compare each texel's red to ref (depth). */
+static inline koi_f32_4 koi__hfilter(const koi__htex *x, const koi_sampler_desc *s, int level, float u, float v, float w,
+                                     int layer, int linear, int cmp, float ref) {
+  int n[3] = {(int)koi__htx_size(x, level, 0), (int)koi__htx_size(x, level, 1), x->is3d ? (int)koi__htx_size(x, level, 2) : 1};
+  float c[3] = {u, v, w};
+  koi_address_mode am[3] = {s->address_u, s->address_v, s->address_w};
+  int i0[3], i1[3];
+  float a[3];
+  for (int k = 0; k < 3; ++k) {
+    if (linear) {
+      float t = c[k] * (float)n[k] - 0.5f;
+      int f = koi__hfloor(t);
+      a[k] = t - floorf(t);
+      if (a[k] != a[k]) a[k] = 0;
+      i0[k] = koi__hwrap(f, n[k], am[k]), i1[k] = koi__hwrap(f + 1, n[k], am[k]);
+    } else {
+      i0[k] = i1[k] = koi__hwrap(koi__hfloor(c[k] * (float)n[k]), n[k], am[k]);
+      a[k] = 0;
+    }
+  }
+  koi_f32_4 r = {0, 0, 0, 0};
+  for (int corner = 0; corner < 8; ++corner) {
+    float wt = 1;
+    int at[3];
+    for (int k = 0; k < 3; ++k) {
+      int hi = (corner >> k) & 1;
+      wt *= hi ? a[k] : 1 - a[k];
+      at[k] = hi ? i1[k] : i0[k];
+    }
+    if (wt == 0) continue;
+    koi_f32_4 t = koi__htx_getf(x, koi__htx_at(x, level, at[0], at[1], x->is3d ? at[2] : layer));
+    if (cmp) t.x = t.y = t.z = t.w = (float)koi__hcompare(s->compare, ref, t.x);
+    r.x += wt * t.x, r.y += wt * t.y, r.z += wt * t.z, r.w += wt * t.w;
+  }
+  return r;
+}
+/* textureSample and friends: lod is the level of detail (0 without
+ * derivatives on the host), clamped to the sampler's range and the levels. */
+static inline koi_f32_4 koi__hsample(const koi__htex *x, const koi_sampler_desc *s, float u, float v, float w, int layer,
+                                     float lod, int cmp, float ref) {
+  koi_f32_4 z = {0, 0, 0, 0};
+  if (!x) return z;
+  if (!x->is3d) layer = layer < 0 ? 0 : (uint32_t)layer >= x->depth ? (int)x->depth - 1 : layer;
+  float lmax = s->lod_min == 0 && s->lod_max == 0 ? 32.0f : s->lod_max;
+  if (!(lod >= s->lod_min)) lod = s->lod_min;
+  if (lod > lmax) lod = lmax;
+  int linear = (lod <= 0 ? s->mag_filter : s->min_filter) == KOI_FILTER_LINEAR;
+  float top = (float)(x->levels - 1);
+  if (lod < 0) lod = 0;
+  if (lod > top) lod = top;
+  if (s->mipmap_filter != KOI_FILTER_LINEAR || lod == floorf(lod)) {
+    int l = s->mipmap_filter == KOI_FILTER_LINEAR ? (int)lod : (int)ceilf(lod + 0.5f) - 1;
+    return koi__hfilter(x, s, l < 0 ? 0 : l, u, v, w, layer, linear, cmp, ref);
+  }
+  int l0 = (int)floorf(lod);
+  float t = lod - (float)l0;
+  koi_f32_4 a = koi__hfilter(x, s, l0, u, v, w, layer, linear, cmp, ref);
+  koi_f32_4 b = koi__hfilter(x, s, l0 + 1, u, v, w, layer, linear, cmp, ref);
+  a.x += (b.x - a.x) * t, a.y += (b.y - a.y) * t, a.z += (b.z - a.z) * t, a.w += (b.w - a.w) * t;
+  return a;
+}
+/* The level of detail of explicit gradients (in normalized coordinates). */
+static inline float koi__hlod(const koi__htex *x, float dxu, float dxv, float dxw, float dyu, float dyv, float dyw) {
+  if (!x) return 0;
+  float w = (float)x->width, h = (float)x->height, d = x->is3d ? (float)x->depth : 0;
+  float a = (dxu * w) * (dxu * w) + (dxv * h) * (dxv * h) + (dxw * d) * (dxw * d);
+  float b = (dyu * w) * (dyu * w) + (dyv * h) * (dyv * h) + (dyw * d) * (dyw * d);
+  float m = a > b ? a : b;
+  return m > 0 ? 0.5f * log2f(m) : -32.0f;
+}
+/* A cube direction's face and coordinates on it. */
+static inline int koi__hcube_face(koi_f32_3 d, float *u, float *v) {
+  float ax = fabsf(d.x), ay = fabsf(d.y), az = fabsf(d.z), ma, sc, tc;
+  int face;
+  if (ax >= ay && ax >= az) face = d.x >= 0 ? 0 : 1, ma = ax, sc = d.x >= 0 ? -d.z : d.z, tc = -d.y;
+  else if (ay >= az) face = d.y >= 0 ? 2 : 3, ma = ay, sc = d.x, tc = d.y >= 0 ? d.z : -d.z;
+  else face = d.z >= 0 ? 4 : 5, ma = az, sc = d.z >= 0 ? d.x : -d.x, tc = -d.y;
+  if (!(ma > 0)) ma = 1;
+  *u = 0.5f * (sc / ma + 1.0f), *v = 0.5f * (tc / ma + 1.0f);
+  return face;
+}
+static inline koi_f32_4 koi__hcube(const koi__htex *x, const koi_sampler_desc *s, koi_f32_3 d, int cube, float lod, int cmp,
+                                   float ref) {
+  koi_sampler_desc e = *s; /* (cube faces clamp to their edges) */
+  e.address_u = e.address_v = e.address_w = KOI_ADDRESS_CLAMP_TO_EDGE;
+  float u, v;
+  int face = koi__hcube_face(d, &u, &v);
+  if (x && x->depth >= 6) cube = cube < 0 ? 0 : (uint32_t)cube >= x->depth / 6 ? (int)(x->depth / 6) - 1 : cube;
+  return koi__hsample(x, &e, u, v, 0, face + 6 * cube, lod, cmp, ref);
+}
+/* textureGather: component comp of the four texels linear filtering of
+ * level 0 would read, (u0, v1), (u1, v1), (u1, v0), (u0, v0), as floats
+ * (or compared with ref) or as integers (u). */
+static inline void koi__hgather(const koi__htex *x, const koi_sampler_desc *s, float u, float v, int layer, int comp, int cmp,
+                                float ref, float *f, uint32_t *ui) {
+  for (int i = 0; i < 4; ++i) f[i] = 0, ui[i] = 0;
+  if (!x || comp < 0 || comp > 3) return;
+  layer = layer < 0 ? 0 : (uint32_t)layer >= x->depth ? (int)x->depth - 1 : layer;
+  int w = (int)x->width, h = (int)x->height;
+  int fu = koi__hfloor(u * (float)w - 0.5f), fv = koi__hfloor(v * (float)h - 0.5f);
+  int u0 = koi__hwrap(fu, w, s->address_u), u1 = koi__hwrap(fu + 1, w, s->address_u);
+  int v0 = koi__hwrap(fv, h, s->address_v), v1 = koi__hwrap(fv + 1, h, s->address_v);
+  const int at[4][2] = {{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}};
+  for (int i = 0; i < 4; ++i) {
+    const unsigned char *p = koi__htx_at(x, 0, at[i][0], at[i][1], layer);
+    if (!p) continue;
+    koi__texel t = koi__htx_decode(x->format, p);
+    if (t.isint) ui[i] = t.u[comp], f[i] = (float)(int)t.u[comp];
+    else f[i] = t.f[comp], ui[i] = (uint32_t)(int)t.f[comp];
+    if (cmp) f[i] = (float)koi__hcompare(s->compare, ref, t.f[0]);
+  }
+}
+static inline koi_f32_4 koi__hgatherf(const koi__htex *x, const koi_sampler_desc *s, float u, float v, int layer, int comp,
+                                      int cmp, float ref) {
+  float f[4];
+  uint32_t ui[4];
+  koi__hgather(x, s, u, v, layer, comp, cmp, ref, f, ui);
+  koi_f32_4 r = {f[0], f[1], f[2], f[3]};
+  return r;
+}
+static inline koi_u32_4 koi__hgatheru(const koi__htex *x, const koi_sampler_desc *s, float u, float v, int layer, int comp) {
+  float f[4];
+  uint32_t ui[4];
+  koi__hgather(x, s, u, v, layer, comp, 0, 0, f, ui);
+  koi_u32_4 r = {ui[0], ui[1], ui[2], ui[3]};
+  return r;
+}
+static inline koi_i32_4 koi__hgatheri(const koi__htex *x, const koi_sampler_desc *s, float u, float v, int layer, int comp) {
+  koi_u32_4 g = koi__hgatheru(x, s, u, v, layer, comp);
+  koi_i32_4 r = {(int)g.x, (int)g.y, (int)g.z, (int)g.w};
+  return r;
+}
+/* Gathers on a cube face (the face of the direction; texels clamp to it). */
+static inline int koi__hcube_at(const koi__htex *x, const koi_sampler_desc *s, koi_f32_3 d, int cube, koi_sampler_desc *e,
+                                float *u, float *v) {
+  *e = *s;
+  e->address_u = e->address_v = e->address_w = KOI_ADDRESS_CLAMP_TO_EDGE;
+  int face = koi__hcube_face(d, u, v);
+  if (x && x->depth >= 6) cube = cube < 0 ? 0 : (uint32_t)cube >= x->depth / 6 ? (int)(x->depth / 6) - 1 : cube;
+  return face + 6 * cube;
+}
+
+/* The texture functions on the host (their device versions are above). */
+static inline koi_f32_4 koi_texture1d_sample(koi__texture_arg t, koi__sampler_arg s, float coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords, 0.5f, 0, 0, 0, 0, 0); }
+static inline koi_f32_4 koi_texture1d_load(koi__texture_arg t, int coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, level, coords, 0, 0)); }
+static inline unsigned koi_texture1d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, 0, 0); }
+static inline unsigned koi_texture1d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, level, 0); }
+static inline unsigned koi_texture1d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_f32_4 koi_texture2d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, 0, 0, 0); }
+static inline koi_f32_4 koi_texture2d_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float bias) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, bias, 0, 0); }
+static inline koi_f32_4 koi_texture2d_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, koi_f32_2 ddx, koi_f32_2 ddy) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, koi__hlod(x, ddx.x, ddx.y, 0, ddy.x, ddy.y, 0), 0, 0); }
+static inline koi_f32_4 koi_texture2d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, (float)level, 0, 0); }
+static inline koi_f32_4 koi_texture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatherf(x, sd, coords.x, coords.y, 0, component, 0, 0); }
+static inline koi_f32_4 koi_texture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, level, coords.x, coords.y, 0)); }
+static inline koi_u32_2 koi_texture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_texture2d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_texture2d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_f32_4 koi_texture2d_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, 0, 0, 0); }
+static inline koi_f32_4 koi_texture2d_array_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float bias) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, bias, 0, 0); }
+static inline koi_f32_4 koi_texture2d_array_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, koi_f32_2 ddx, koi_f32_2 ddy) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, koi__hlod(x, ddx.x, ddx.y, 0, ddy.x, ddy.y, 0), 0, 0); }
+static inline koi_f32_4 koi_texture2d_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, (float)level, 0, 0); }
+static inline koi_f32_4 koi_texture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatherf(x, sd, coords.x, coords.y, layer, component, 0, 0); }
+static inline koi_f32_4 koi_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, level, coords.x, coords.y, layer)); }
+static inline koi_u32_2 koi_texture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_texture2d_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_texture2d_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_texture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline koi_f32_4 koi_texture3d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, coords.z, 0, 0, 0, 0); }
+static inline koi_f32_4 koi_texture3d_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float bias) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, coords.z, 0, bias, 0, 0); }
+static inline koi_f32_4 koi_texture3d_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, coords.z, 0, koi__hlod(x, ddx.x, ddx.y, ddx.z, ddy.x, ddy.y, ddy.z), 0, 0); }
+static inline koi_f32_4 koi_texture3d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, coords.z, 0, (float)level, 0, 0); }
+static inline koi_f32_4 koi_texture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, level, coords.x, coords.y, coords.z)); }
+static inline koi_u32_3 koi_texture3d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1), koi__htx_size(x, 0, 2)}; return r; }
+static inline koi_u32_3 koi_texture3d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1), koi__htx_size(x, level, 2)}; return r; }
+static inline unsigned koi_texture3d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_f32_4 koi_texture_cube_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, 0, 0, 0); }
+static inline koi_f32_4 koi_texture_cube_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float bias) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, bias, 0, 0); }
+static inline koi_f32_4 koi_texture_cube_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, koi_f32_3 ddx, koi_f32_3 ddy) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, koi__hlod(x, ddx.x, ddx.y, ddx.z, ddy.x, ddy.y, ddy.z), 0, 0); }
+static inline koi_f32_4 koi_texture_cube_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, (float)level, 0, 0); }
+static inline koi_f32_4 koi_texture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, 0, &e, &u, &v); return koi__hgatherf(x, &e, u, v, l, component, 0, 0); }
+static inline koi_u32_2 koi_texture_cube_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_texture_cube_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_texture_cube_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_f32_4 koi_texture_cube_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, 0, 0, 0); }
+static inline koi_f32_4 koi_texture_cube_array_sample_bias(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float bias) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, bias, 0, 0); }
+static inline koi_f32_4 koi_texture_cube_array_sample_grad(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, koi_f32_3 ddx, koi_f32_3 ddy) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, koi__hlod(x, ddx.x, ddx.y, ddx.z, ddy.x, ddy.y, ddy.z), 0, 0); }
+static inline koi_f32_4 koi_texture_cube_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, (float)level, 0, 0); }
+static inline koi_f32_4 koi_texture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, layer, &e, &u, &v); return koi__hgatherf(x, &e, u, v, l, component, 0, 0); }
+static inline koi_u32_2 koi_texture_cube_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_texture_cube_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_texture_cube_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_texture_cube_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth / 6 : 0; }
+static inline koi_f32_4 koi_texture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, sample == 0 ? koi__htx_at(x, 0, coords.x, coords.y, 0) : NULL); }
+static inline koi_u32_2 koi_texture2d_ms_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_texture2d_ms_num_samples(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? 1u : 0u; }
+static inline koi_i32_4 koi_itexture1d_load(koi__texture_arg t, int coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, level, coords, 0, 0)); }
+static inline unsigned koi_itexture1d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, 0, 0); }
+static inline unsigned koi_itexture1d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, level, 0); }
+static inline unsigned koi_itexture1d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_i32_4 koi_itexture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatheri(x, sd, coords.x, coords.y, 0, component); }
+static inline koi_i32_4 koi_itexture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, level, coords.x, coords.y, 0)); }
+static inline koi_u32_2 koi_itexture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_itexture2d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_itexture2d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_i32_4 koi_itexture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatheri(x, sd, coords.x, coords.y, layer, component); }
+static inline koi_i32_4 koi_itexture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, level, coords.x, coords.y, layer)); }
+static inline koi_u32_2 koi_itexture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_itexture2d_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_itexture2d_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_itexture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline koi_i32_4 koi_itexture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, level, coords.x, coords.y, coords.z)); }
+static inline koi_u32_3 koi_itexture3d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1), koi__htx_size(x, 0, 2)}; return r; }
+static inline koi_u32_3 koi_itexture3d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1), koi__htx_size(x, level, 2)}; return r; }
+static inline unsigned koi_itexture3d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_i32_4 koi_itexture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, 0, &e, &u, &v); return koi__hgatheri(x, &e, u, v, l, component); }
+static inline koi_u32_2 koi_itexture_cube_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_itexture_cube_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_itexture_cube_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_i32_4 koi_itexture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, layer, &e, &u, &v); return koi__hgatheri(x, &e, u, v, l, component); }
+static inline koi_u32_2 koi_itexture_cube_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_itexture_cube_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_itexture_cube_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_itexture_cube_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth / 6 : 0; }
+static inline koi_i32_4 koi_itexture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, sample == 0 ? koi__htx_at(x, 0, coords.x, coords.y, 0) : NULL); }
+static inline koi_u32_2 koi_itexture2d_ms_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_itexture2d_ms_num_samples(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? 1u : 0u; }
+static inline koi_u32_4 koi_utexture1d_load(koi__texture_arg t, int coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, level, coords, 0, 0)); }
+static inline unsigned koi_utexture1d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, 0, 0); }
+static inline unsigned koi_utexture1d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, level, 0); }
+static inline unsigned koi_utexture1d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_u32_4 koi_utexture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatheru(x, sd, coords.x, coords.y, 0, component); }
+static inline koi_u32_4 koi_utexture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, level, coords.x, coords.y, 0)); }
+static inline koi_u32_2 koi_utexture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_utexture2d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_utexture2d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_u32_4 koi_utexture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatheru(x, sd, coords.x, coords.y, layer, component); }
+static inline koi_u32_4 koi_utexture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, level, coords.x, coords.y, layer)); }
+static inline koi_u32_2 koi_utexture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_utexture2d_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_utexture2d_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_utexture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline koi_u32_4 koi_utexture3d_load(koi__texture_arg t, koi_i32_3 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, level, coords.x, coords.y, coords.z)); }
+static inline koi_u32_3 koi_utexture3d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1), koi__htx_size(x, 0, 2)}; return r; }
+static inline koi_u32_3 koi_utexture3d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1), koi__htx_size(x, level, 2)}; return r; }
+static inline unsigned koi_utexture3d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_u32_4 koi_utexture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, 0, &e, &u, &v); return koi__hgatheru(x, &e, u, v, l, component); }
+static inline koi_u32_2 koi_utexture_cube_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_utexture_cube_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_utexture_cube_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline koi_u32_4 koi_utexture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int component) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, layer, &e, &u, &v); return koi__hgatheru(x, &e, u, v, l, component); }
+static inline koi_u32_2 koi_utexture_cube_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_utexture_cube_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_utexture_cube_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_utexture_cube_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth / 6 : 0; }
+static inline koi_u32_4 koi_utexture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, sample == 0 ? koi__htx_at(x, 0, coords.x, coords.y, 0) : NULL); }
+static inline koi_u32_2 koi_utexture2d_ms_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_utexture2d_ms_num_samples(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? 1u : 0u; }
+static inline float koi_depth_texture2d_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, 0, 0, 0).x; }
+static inline float koi_depth_texture2d_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, (float)level, 0, 0).x; }
+static inline float koi_depth_texture2d_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, 0, 1, ref).x; }
+static inline float koi_depth_texture2d_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, 0, 0, 1, ref).x; }
+static inline koi_f32_4 koi_depth_texture2d_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatherf(x, sd, coords.x, coords.y, 0, 0, 0, 0); }
+static inline koi_f32_4 koi_depth_texture2d_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatherf(x, sd, coords.x, coords.y, 0, 0, 1, ref); }
+static inline float koi_depth_texture2d_load(koi__texture_arg t, koi_i32_2 coords, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, level, coords.x, coords.y, 0)).x; }
+static inline koi_u32_2 koi_depth_texture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_depth_texture2d_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_depth_texture2d_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline float koi_depth_texture2d_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, 0, 0, 0).x; }
+static inline float koi_depth_texture2d_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, int level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, (float)level, 0, 0).x; }
+static inline float koi_depth_texture2d_array_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, 0, 1, ref).x; }
+static inline float koi_depth_texture2d_array_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hsample(x, sd, coords.x, coords.y, 0, layer, 0, 1, ref).x; }
+static inline koi_f32_4 koi_depth_texture2d_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatherf(x, sd, coords.x, coords.y, layer, 0, 0, 0); }
+static inline koi_f32_4 koi_depth_texture2d_array_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_2 coords, int layer, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hgatherf(x, sd, coords.x, coords.y, layer, 0, 1, ref); }
+static inline float koi_depth_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer, int level) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, level, coords.x, coords.y, layer)).x; }
+static inline koi_u32_2 koi_depth_texture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_depth_texture2d_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_depth_texture2d_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_depth_texture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline float koi_depth_texture_cube_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, 0, 0, 0).x; }
+static inline float koi_depth_texture_cube_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, (float)level, 0, 0).x; }
+static inline float koi_depth_texture_cube_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, 0, 1, ref).x; }
+static inline float koi_depth_texture_cube_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, 0, 0, 1, ref).x; }
+static inline koi_f32_4 koi_depth_texture_cube_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, 0, &e, &u, &v); return koi__hgatherf(x, &e, u, v, l, 0, 0, 0); }
+static inline koi_f32_4 koi_depth_texture_cube_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, 0, &e, &u, &v); return koi__hgatherf(x, &e, u, v, l, 0, 1, ref); }
+static inline koi_u32_2 koi_depth_texture_cube_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_depth_texture_cube_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_depth_texture_cube_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline float koi_depth_texture_cube_array_sample(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, 0, 0, 0).x; }
+static inline float koi_depth_texture_cube_array_sample_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, int level) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, (float)level, 0, 0).x; }
+static inline float koi_depth_texture_cube_array_sample_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, 0, 1, ref).x; }
+static inline float koi_depth_texture_cube_array_sample_compare_level(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); return koi__hcube(x, sd, coords, layer, 0, 1, ref).x; }
+static inline koi_f32_4 koi_depth_texture_cube_array_gather(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, layer, &e, &u, &v); return koi__hgatherf(x, &e, u, v, l, 0, 0, 0); }
+static inline koi_f32_4 koi_depth_texture_cube_array_gather_compare(koi__texture_arg t, koi__sampler_arg s, koi_f32_3 coords, int layer, float ref) { const koi__htex *x = koi__htex_of(t.k); const koi_sampler_desc *sd = koi__hsamp_of(s.k); koi_sampler_desc e; float u, v; int l = koi__hcube_at(x, sd, coords, layer, &e, &u, &v); return koi__hgatherf(x, &e, u, v, l, 0, 1, ref); }
+static inline koi_u32_2 koi_depth_texture_cube_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_2 koi_depth_texture_cube_array_dimensions_level(koi__texture_arg t, int level) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, level, 0), koi__htx_size(x, level, 1)}; return r; }
+static inline unsigned koi_depth_texture_cube_array_num_levels(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->levels : 0; }
+static inline unsigned koi_depth_texture_cube_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth / 6 : 0; }
+static inline float koi_depth_texture2d_ms_load(koi__texture_arg t, koi_i32_2 coords, int sample) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, sample == 0 ? koi__htx_at(x, 0, coords.x, coords.y, 0) : NULL).x; }
+static inline koi_u32_2 koi_depth_texture2d_ms_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_depth_texture2d_ms_num_samples(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? 1u : 0u; }
+static inline koi_f32_4 koi_storage_texture1d_load(koi__texture_arg t, int coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, 0, coords, 0, 0)); }
+static inline void koi_storage_texture1d_store(koi__texture_arg t, int coords, koi_f32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putf(x, koi__htx_at(x, 0, coords, 0, 0), value, 0); }
+static inline unsigned koi_storage_texture1d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, 0, 0); }
+static inline koi_f32_4 koi_storage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, 0, coords.x, coords.y, 0)); }
+static inline void koi_storage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_f32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putf(x, koi__htx_at(x, 0, coords.x, coords.y, 0), value, coords.y); }
+static inline koi_u32_2 koi_storage_texture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_f32_4 koi_storage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, 0, coords.x, coords.y, layer)); }
+static inline void koi_storage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_f32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putf(x, koi__htx_at(x, 0, coords.x, coords.y, layer), value, coords.y); }
+static inline koi_u32_2 koi_storage_texture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_storage_texture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline koi_f32_4 koi_storage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getf(x, koi__htx_at(x, 0, coords.x, coords.y, coords.z)); }
+static inline void koi_storage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_f32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putf(x, koi__htx_at(x, 0, coords.x, coords.y, coords.z), value, coords.y); }
+static inline koi_u32_3 koi_storage_texture3d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1), koi__htx_size(x, 0, 2)}; return r; }
+static inline koi_i32_4 koi_istorage_texture1d_load(koi__texture_arg t, int coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, 0, coords, 0, 0)); }
+static inline void koi_istorage_texture1d_store(koi__texture_arg t, int coords, koi_i32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_puti(x, koi__htx_at(x, 0, coords, 0, 0), value, 0); }
+static inline unsigned koi_istorage_texture1d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, 0, 0); }
+static inline koi_i32_4 koi_istorage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, 0, coords.x, coords.y, 0)); }
+static inline void koi_istorage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_i32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_puti(x, koi__htx_at(x, 0, coords.x, coords.y, 0), value, coords.y); }
+static inline koi_u32_2 koi_istorage_texture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_i32_4 koi_istorage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, 0, coords.x, coords.y, layer)); }
+static inline void koi_istorage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_i32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_puti(x, koi__htx_at(x, 0, coords.x, coords.y, layer), value, coords.y); }
+static inline koi_u32_2 koi_istorage_texture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_istorage_texture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline koi_i32_4 koi_istorage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_geti(x, koi__htx_at(x, 0, coords.x, coords.y, coords.z)); }
+static inline void koi_istorage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_i32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_puti(x, koi__htx_at(x, 0, coords.x, coords.y, coords.z), value, coords.y); }
+static inline koi_u32_3 koi_istorage_texture3d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1), koi__htx_size(x, 0, 2)}; return r; }
+static inline koi_u32_4 koi_ustorage_texture1d_load(koi__texture_arg t, int coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, 0, coords, 0, 0)); }
+static inline void koi_ustorage_texture1d_store(koi__texture_arg t, int coords, koi_u32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putu(x, koi__htx_at(x, 0, coords, 0, 0), value, 0); }
+static inline unsigned koi_ustorage_texture1d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_size(x, 0, 0); }
+static inline koi_u32_4 koi_ustorage_texture2d_load(koi__texture_arg t, koi_i32_2 coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, 0, coords.x, coords.y, 0)); }
+static inline void koi_ustorage_texture2d_store(koi__texture_arg t, koi_i32_2 coords, koi_u32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putu(x, koi__htx_at(x, 0, coords.x, coords.y, 0), value, coords.y); }
+static inline koi_u32_2 koi_ustorage_texture2d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline koi_u32_4 koi_ustorage_texture2d_array_load(koi__texture_arg t, koi_i32_2 coords, int layer) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, 0, coords.x, coords.y, layer)); }
+static inline void koi_ustorage_texture2d_array_store(koi__texture_arg t, koi_i32_2 coords, int layer, koi_u32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putu(x, koi__htx_at(x, 0, coords.x, coords.y, layer), value, coords.y); }
+static inline koi_u32_2 koi_ustorage_texture2d_array_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_2 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1)}; return r; }
+static inline unsigned koi_ustorage_texture2d_array_num_layers(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); return x ? x->depth : 0; }
+static inline koi_u32_4 koi_ustorage_texture3d_load(koi__texture_arg t, koi_i32_3 coords) { const koi__htex *x = koi__htex_of(t.k); return koi__htx_getu(x, koi__htx_at(x, 0, coords.x, coords.y, coords.z)); }
+static inline void koi_ustorage_texture3d_store(koi__texture_arg t, koi_i32_3 coords, koi_u32_4 value) { const koi__htex *x = koi__htex_of(t.k); if (x) koi__htx_putu(x, koi__htx_at(x, 0, coords.x, coords.y, coords.z), value, coords.y); }
+static inline koi_u32_3 koi_ustorage_texture3d_dimensions(koi__texture_arg t) { const koi__htex *x = koi__htex_of(t.k); koi_u32_3 r = {koi__htx_size(x, 0, 0), koi__htx_size(x, 0, 1), koi__htx_size(x, 0, 2)}; return r; }
+#endif /* !__KOI_DEVICE__ */
 
 /* ------------------------------------------------------------- generic draws
  * koi_draw(vs, fs, config, (vertex shader args), (fragment shader args))
@@ -4673,7 +5204,7 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 14
+#define KOI__ABI_VERSION 15
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -5140,6 +5671,7 @@ KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <strings.h>
 #include <unistd.h>
 #ifdef __EMSCRIPTEN__
@@ -6110,6 +6642,7 @@ static koi_result koi__init_default(koi_context **out);
 static const char *koi__backend_name(unsigned bk);
 static unsigned koi__context_backend(const koi_context *c);
 koi_result koi__native_handles(koi_context *c, const koi__kernel *k, void *const *in, void **out);
+static koi_result koi__host_handles(koi_context *c, const koi__kernel *k, void *const *handles);
 void koi__gobj_forget(koi_context *c);
 #ifdef KOI__DAWN
 /* Dawn's allow_unsafe_apis toggle, for its native memory features
@@ -8410,7 +8943,7 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
 #endif
     }
 #ifdef KOI_WEBGPU
-    if (c->validate) {
+    if (c->validate && !c->host) {
       koi_result r = koi__validate_handle(c, k, p, h);
       if (r != KOI_SUCCESS) return r;
     }
@@ -8901,7 +9434,15 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
     c = NULL;
   }
   void *nh[KOI__MAX_HANDLES];
-  if (c && (r = koi__native_handles(c, k, handles, nh)) != KOI_SUCCESS) c = NULL;
+  if (c && c->host) { /* kernels on the host read the koi_textures themselves */
+    if ((r = koi__host_handles(c, k, handles)) != KOI_SUCCESS) c = NULL;
+    else
+      for (unsigned i = 0, n = 0; i < k->nparams && n < KOI__MAX_HANDLES; ++i)
+        if (k->params[i].kind == KOI__PARAM_TEXTURE || k->params[i].kind == KOI__PARAM_STORAGE_TEXTURE ||
+            k->params[i].kind == KOI__PARAM_SAMPLER)
+          nh[n] = handles[n], ++n;
+  } else if (c && (r = koi__native_handles(c, k, handles, nh)) != KOI_SUCCESS)
+    c = NULL;
   if (c) {
     pthread_mutex_lock(&c->lock);
     r = koi__launch_kernel(c, k, ptrs, args, nh, frame);
@@ -13200,7 +13741,7 @@ void koi__wgsl_host(const char *file, int line) {
 
 static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g);
 
-/* What a CPU context needs of a kernel: a C body, without textures or samplers. */
+/* What a CPU context needs of a kernel: a C body. */
 static koi_result koi__host_check(const koi__kernel *k) {
   if (k->stage != KOI__STAGE_COMPUTE)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: CPU contexts cannot draw", k->name);
@@ -13211,8 +13752,8 @@ static koi_result koi__host_check(const koi__kernel *k) {
     return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has a WGSL body (koiw_wgsl_file) and no C body, which CPU contexts "
                     "need", k->name);
   if (!k->host)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s uses textures or samplers, which CPU contexts do not support",
-                   k->name);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has no C body for the CPU backend (generate its file again with "
+                     "this koicc)", k->name);
   return KOI_SUCCESS;
 }
 
@@ -18400,7 +18941,8 @@ koi_result koim_get_buffer(const void *ptr, void **buffer, uint64_t *offset) {
 #ifdef KOI_GLES20
 /* ------------------------------------------------------------- gles20
  * OpenGL ES 2.0 contexts: a CPU context (kernels run on the CPU, device
- * memory is host memory) that draws with OpenGL ES 2.0. EGL and OpenGL ES
+ * memory is host memory, koi_textures kernels use have a copy there:
+ * koi__gl_shadow) that draws with OpenGL ES 2.0. EGL and OpenGL ES
  * are loaded at run time, without their headers: the constants and
  * prototypes Koi uses are below. A shader's code is the device pass's GLSL
  * ES 1.00 (koi__kernel.gles): its body is the whole source, and its decls
@@ -20087,19 +20629,25 @@ static const koi__gfmt koi__gfmts[KOI_FORMAT_COUNT] = {
 const char *koi_format_name(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT ? koi__gfmts[f].name : NULL; }
 unsigned koi_format_size(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT ? koi__gfmts[f].size : 0; }
 
-/* The objects. Both start with the header the hash set's users read. */
+/* The objects. Both start with the header the hash set's users read
+ * (koi__gobj, in the header), and then what kernels on the host read
+ * (struct koi__htex_head and koi__hsamp_head). */
 enum { KOI__GOBJ_TEXTURE = 1, KOI__GOBJ_SAMPLER = 2 };
-typedef struct {
-  unsigned kind;
-  unsigned bk; /* KOI__BK_* */
-  koi_context *ctx;
-  int owned;    /* the native object is the wrapper's to free */
-  void *native; /* the handle generic parameters get */
-} koi__gobj;
 
 struct koi_texture {
   koi__gobj h;
+  koi__htex x; /* the texels in host memory: a CPU context's, or OpenGL ES 2.0's host copy (koi__gl_shadow) */
   koi_texture_desc desc;
+  /* OpenGL ES 2.0. Without a GL texture (host_only) the texels are only
+   * in x, for kernels and copies. Otherwise x is a copy made when a kernel
+   * first uses the texture (or at creation with KOI_TEXTURE_USAGE_STORAGE):
+   * kernels' stores note their rows in x (dirty), uploaded before the
+   * texture's next use by GL (koi__gl_flush); draws into the texture make
+   * it stale, read back before kernels use it again. Before there is a
+   * copy, gl_written says GL holds texels the host hasn't seen (written or
+   * drawn), else it holds zeros or gl_clear (gl_cleared). */
+  int host_only, stale, gl_written, gl_cleared;
+  koi_clear_value gl_clear;
 #ifdef KOI_WEBGPU
   koiw_texture w;
   koiw_texture *sub; /* WebGPU: views of each level and layer, for clears (made when needed) */
@@ -20117,7 +20665,10 @@ struct koi_texture {
 };
 struct koi__sampler {
   koi__gobj h;
+  koi_sampler_desc d; /* (for kernels on the host) */
 };
+_Static_assert(offsetof(struct koi_texture, x) == offsetof(struct koi__htex_head, x), "koi__htex_head");
+_Static_assert(offsetof(struct koi__sampler, d) == offsetof(struct koi__hsamp_head, d), "koi__hsamp_head");
 
 static pthread_mutex_t koi__gobj_lock = PTHREAD_MUTEX_INITIALIZER;
 static koi__gobj **koi__gobj_tab;
@@ -20223,6 +20774,9 @@ static koi_result koi__gtex_param_view(koi_texture *t, const koi__param *p, void
   }
 }
 
+#ifdef KOI_GLES20
+static koi_result koi__gl_flush(koi_texture *t, const char *what);
+#endif
 static koi_result koi__native_handle(koi_context *c, void **h, const koi__param *p, const char *what, const char *kname,
                                      const char *pname) {
   if (!*h || (uintptr_t)*h < 4096) return KOI_SUCCESS; /* NULL, or a raw OpenGL ES 2.0 texture name */
@@ -20231,6 +20785,20 @@ static koi_result koi__native_handle(koi_context *c, void **h, const koi__param 
   if (c && o->ctx != c)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a %s of another context", what, kname, pname,
                      o->kind == KOI__GOBJ_TEXTURE ? "texture" : "sampler");
+#ifdef KOI_GLES20
+  if (o->kind == KOI__GOBJ_TEXTURE && o->bk == KOI__BK_GLES20) {
+    koi_texture *t = (koi_texture *)o;
+    if (t->host_only)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a texture only kernels can use (OpenGL ES 2.0 "
+                       "has no %s textures%s, so it is in host memory)", what, kname, pname,
+                       koi__gfmts[t->desc.format].name, t->desc.depth_or_layers > 1 && t->desc.dimension != KOI_TEXTURE_CUBE
+                                                             ? " with layers" : "");
+    char w[160];
+    snprintf(w, sizeof w, "%s %s: argument '%s'", what, kname, pname);
+    koi_result r = koi__gl_flush(t, w); /* what kernels stored */
+    if (r != KOI_SUCCESS) return r;
+  }
+#endif
   if (o->kind == KOI__GOBJ_TEXTURE && !o->native)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a texture shaders can't read (an OpenGL ES 2.0 "
                      "depth or stencil renderbuffer)", what, kname, pname);
@@ -20273,14 +20841,8 @@ void koi__gobj_forget(koi_context *c) {
 
 /* The current context, for a generic call. */
 static koi_context *koi__gctx(const char *what, koi_result *r) {
-  koi_context *c = koi__current(r);
-  if (!c) return NULL;
-  unsigned bk = koi__context_backend(c);
-  if (bk == KOI__BK_CPU) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures and samplers are not supported on a CPU context", what);
-    return NULL;
-  }
-  return c;
+  (void)what;
+  return koi__current(r);
 }
 /* t, if it is a texture of the current context. */
 static koi_texture *koi__gtex(const koi_texture *t, const char *what, koi_result *r) {
@@ -20297,6 +20859,22 @@ static koi_texture *koi__gtex(const koi_texture *t, const char *what, koi_result
   }
   return (koi_texture *)o;
 }
+
+#ifdef KOI_GLES20
+/* NULL if OpenGL ES 2.0 has textures of format f on c, else why not. */
+static const char *koi__gl_format(koi_context *c, koi_format f) {
+  const koi__gfmt *m = &koi__gfmts[f];
+  struct koigles20__ctx *gl = c->gl;
+  if (!m->gl_format)
+    return "it has rgba8unorm, r8unorm, r16float, rgba16float, r32float, rgba32float, depth16unorm, depth24plus, "
+           "depth24plus-stencil8 and stencil8";
+  if (m->gl_type == KOI__GL_FLOAT && !gl->has_float) return "they need OES_texture_float";
+  if (m->gl_type == KOI__GL_HALF && !koigles20__ext(gl, "GL_OES_texture_half_float") && gl->float_internal == KOI__GL_RGBA)
+    return "they need OES_texture_half_float";
+  if (m->gl_format == KOI__GL_D24S8 && !gl->has_depth24) return "they need OES_packed_depth_stencil";
+  return NULL;
+}
+#endif
 
 /* Whether the format can be made on c, with the reason if not. */
 static koi_result koi__format_check(koi_context *c, koi_format f, const char *what) {
@@ -20332,20 +20910,17 @@ static koi_result koi__format_check(koi_context *c, koi_format f, const char *wh
 #endif
 #ifdef KOI_GLES20
   case KOI__BK_GLES20: {
-    if (!m->gl_format)
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no %s textures (it has rgba8unorm, r8unorm, r16float, "
-                       "rgba16float, r32float, rgba32float, depth16unorm, depth24plus, depth24plus-stencil8 and stencil8)",
-                       what, m->name);
-    struct koigles20__ctx *gl = c->gl;
-    if (m->gl_type == KOI__GL_FLOAT && !gl->has_float)
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs OES_texture_float", what, m->name);
-    if (m->gl_type == KOI__GL_HALF && !koigles20__ext(gl, "GL_OES_texture_half_float") && gl->float_internal == KOI__GL_RGBA)
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs OES_texture_half_float", what, m->name);
-    if (m->gl_format == KOI__GL_D24S8 && !gl->has_depth24)
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s needs OES_packed_depth_stencil", what, m->name);
-    return KOI_SUCCESS;
+    /* What GL lacks is kept in host memory, for kernels (koi__gl_format). */
+    const char *why = koi__gl_format(c, f);
+    if (!why || m->size) return KOI_SUCCESS;
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no %s textures (%s), and %s can't be kept in host memory",
+                     what, m->name, why, m->name);
   }
 #endif
+  case KOI__BK_CPU:
+    if (m->size) return KOI_SUCCESS;
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: a CPU context has no %s textures (its texels have no size of their own)",
+                     what, m->name);
   default:
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures are not supported on a %s context", what,
                      koi__backend_name(koi__context_backend(c)));
@@ -20369,10 +20944,163 @@ static koi_texture *koi__gtex_new(koi_context *c, const koi_texture_desc *d) {
 }
 static koi_result koi__gtex_register(koi_texture *t, koi_texture **out) {
   if (!koi__gobj_add(&t->h)) {
+    free(t->x.data);
     free(t);
     return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   }
   *out = t;
+  return KOI_SUCCESS;
+}
+
+/* ---- texels in host memory: a CPU context's textures, and OpenGL ES 2.0's
+ * for its kernels (which run on the host). */
+static size_t koi__htex_bytes(const koi__htex *x) {
+  uint32_t l = x->levels - 1;
+  return x->level_off[l] + (size_t)koi__htx_size(x, (int)l, 0) * koi__htx_size(x, (int)l, 1) *
+                               koi__htx_size(x, (int)l, 2) * x->bpp;
+}
+/* Lays out t's texels in t->x and allocates them, zeroed. track: stores
+ * note the rows they change (a texture also on the GPU). */
+static koi_result koi__htex_alloc(koi_texture *t, int track, const char *what) {
+  const koi_texture_desc *d = &t->desc;
+  koi__htex *x = &t->x;
+  const koi__gfmt *m = &koi__gfmts[d->format];
+  if (!m->size)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures can't be kept in host memory", what, m->name);
+  if (d->sample_count > 1)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures in host memory aren't multisampled", what);
+  if (d->width > 16384 || d->height > 16384 || d->depth_or_layers > 2048 || d->mip_levels > KOI__HTEX_MAX_LEVELS)
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s: %ux%ux%u, %u levels is larger than textures in host memory can be "
+                     "(16384x16384, 2048 layers or slices, %d levels)", what, d->width, d->height, d->depth_or_layers,
+                     d->mip_levels, KOI__HTEX_MAX_LEVELS);
+  koi__htex h;
+  memset(&h, 0, sizeof h);
+  h.format = (uint32_t)d->format, h.bpp = m->size;
+  h.width = d->width, h.height = d->height, h.depth = d->depth_or_layers;
+  h.levels = d->mip_levels, h.is3d = d->dimension == KOI_TEXTURE_3D;
+  uint64_t off = 0;
+  for (uint32_t l = 0; l < h.levels; ++l) {
+    h.level_off[l] = (size_t)off;
+    off += (uint64_t)koi__htx_size(&h, (int)l, 0) * koi__htx_size(&h, (int)l, 1) * koi__htx_size(&h, (int)l, 2) * h.bpp;
+  }
+  if (off > SIZE_MAX / 2) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "%s: the texture is too large for host memory", what);
+  h.data = calloc(1, off ? (size_t)off : 1);
+  if (!h.data) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  h.dirty_lo = INT_MAX, h.dirty_hi = 0, h.track = track;
+  *x = h;
+  return KOI_SUCCESS;
+}
+/* Every texel set to the clear value (koi_texture_clear). */
+static void koi__htex_fill(koi__htex *x, const koi_clear_value *v) {
+  unsigned char texel[16];
+  float f[4];
+  uint32_t u[4];
+  char kind = koi__gfmts[x->format].kind;
+  for (int i = 0; i < 4; ++i) {
+    double c = v->color[i];
+    f[i] = (float)c;
+    u[i] = c >= 4294967296.0 || c <= -2147483649.0 || c != c ? 0 : c < 0 ? (uint32_t)(int32_t)c : (uint32_t)c;
+  }
+  if (kind == 'd') f[0] = (float)v->depth;
+  if (kind == 't') u[0] = v->stencil;
+  koi__htx_encode(x->format, texel, f, u);
+  size_t n = koi__htex_bytes(x);
+  for (size_t i = 0; i < n; i += x->bpp) memcpy(x->data + i, texel, x->bpp);
+}
+/* koi_texture_write and _read against host memory: extent e (resolved) of
+ * a level and layer (3D: e's slices). */
+static koi_result koi__htex_copy(koi__htex *x, uint32_t level, uint32_t layer, const koi_texture_extent *e, void *host,
+                                 size_t bpr, int write, const char *what) {
+  size_t row = (size_t)e->width * x->bpp;
+  if (!bpr) bpr = row;
+  if (bpr < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row %zu is less than a row (%zu)", what, bpr, row);
+  for (uint32_t z = 0; z < (x->is3d ? e->depth : 1u); ++z)
+    for (uint32_t y = 0; y < e->height; ++y) {
+      unsigned char *p = koi__htx_at(x, (int)level, (int)e->x, (int)(e->y + y), (int)(x->is3d ? e->z + z : layer));
+      unsigned char *h = (unsigned char *)host + ((size_t)z * e->height + y) * bpr;
+      if (write) memcpy(p, h, row);
+      else memcpy(h, p, row);
+    }
+  return KOI_SUCCESS;
+}
+
+#ifdef KOI_GLES20
+/* OpenGL ES 2.0: the host copy of t for a kernel, made or brought up to
+ * date (see struct koi_texture). */
+static koi_result koi__gl_shadow(koi_texture *t, const char *what) {
+  if (t->host_only || (t->x.data && !t->stale)) return KOI_SUCCESS;
+  if (!t->g.texture)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture is an OpenGL ES 2.0 depth or stencil renderbuffer, which "
+                     "kernels can't read", what);
+  koi_result r;
+  if (!t->x.data && !t->gl_written) { /* GL holds zeros, or a clear value */
+    if ((r = koi__htex_alloc(t, 1, what)) != KOI_SUCCESS) return r;
+    if (t->gl_cleared) koi__htex_fill(&t->x, &t->gl_clear);
+    return KOI_SUCCESS;
+  }
+  /* GL holds texels the host hasn't seen: read them back */
+  const koi_texture_desc *d = &t->desc;
+  if (d->format != KOI_FORMAT_RGBA8_UNORM || d->mip_levels > 1 || d->dimension != KOI_TEXTURE_2D)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the %s texture was %s before a kernel used it, and OpenGL ES 2.0 reads "
+                     "back only rgba8unorm textures of one level (make it with KOI_TEXTURE_USAGE_STORAGE: it then has a "
+                     "copy in host memory from the start)", what, koi__gfmts[d->format].name,
+                     t->stale ? "drawn to" : "written");
+  if (!t->x.data && (r = koi__htex_alloc(t, 1, what)) != KOI_SUCCESS) return r;
+  if ((r = koigles20__texture_read(&t->g, 0, 0, 0, d->width, d->height, t->x.data, what)) != KOI_SUCCESS) return r;
+  t->stale = 0;
+  t->x.dirty_lo = INT_MAX, t->x.dirty_hi = 0;
+  return KOI_SUCCESS;
+}
+/* OpenGL ES 2.0: uploads the rows kernels stored to since the last upload,
+ * before GL uses the texture. */
+static koi_result koi__gl_flush(koi_texture *t, const char *what) {
+  koi__htex *x = &t->x;
+  if (!x->data || t->host_only || !t->g.texture) return KOI_SUCCESS;
+  int lo = x->dirty_lo, hi = x->dirty_hi;
+  if (lo >= hi) return KOI_SUCCESS;
+  x->dirty_lo = INT_MAX, x->dirty_hi = 0;
+  koi_result r = KOI_SUCCESS;
+  for (uint32_t face = 0; face < (t->g.cube ? 6u : 1u) && r == KOI_SUCCESS; ++face) /* (rows of level 0, every face) */
+    r = koigles20__texture_write(&t->g, 0, face, 0, (uint32_t)lo, x->width, (uint32_t)(hi - lo),
+                                 koi__htx_at(x, 0, 0, lo, (int)face), what);
+  return r;
+}
+#endif
+
+/* Kernels on the host take koi_textures and koi_samplers of the context,
+ * whose texels and descriptors the texture functions read directly: checks
+ * the arguments, and on OpenGL ES 2.0 makes the textures' host copies. */
+static koi_result koi__host_handles(koi_context *c, const koi__kernel *k, void *const *handles) {
+  unsigned nh = 0;
+  for (unsigned i = 0; i < k->nparams && nh < KOI__MAX_HANDLES; ++i) {
+    const koi__param *p = &k->params[i];
+    if (p->kind != KOI__PARAM_TEXTURE && p->kind != KOI__PARAM_STORAGE_TEXTURE && p->kind != KOI__PARAM_SAMPLER)
+      continue;
+    void *h = handles[nh++];
+    int smp = p->kind == KOI__PARAM_SAMPLER;
+    if (!h)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: %s argument '%s' is NULL", k->name, smp ? "sampler" : "texture",
+                       p->name);
+    koi__gobj *o = koi__gobj_get(h, smp ? KOI__GOBJ_SAMPLER : KOI__GOBJ_TEXTURE);
+    if (!o || o->ctx != c)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: argument '%s' is not a %s of this context (kernels that run "
+                       "on the host take koi_textures and koi_samplers)", k->name, p->name,
+                       smp ? "koi_sampler" : "koi_texture");
+    if (smp) continue;
+    koi_texture *t = (koi_texture *)o;
+    const char *fn = koi__gfmts[t->desc.format].name;
+    if (p->kind == KOI__PARAM_STORAGE_TEXTURE && p->format && strcmp(p->format, fn) != 0)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: parameter '%s' takes %s textures, not %s", k->name, p->name,
+                       p->format, fn);
+#ifdef KOI_GLES20
+    if (c->gl) {
+      char what[160];
+      snprintf(what, sizeof what, "kernel %s: argument '%s'", k->name, p->name);
+      koi_result r = koi__gl_shadow(t, what);
+      if (r != KOI_SUCCESS) return r;
+    }
+#endif
+  }
   return KOI_SUCCESS;
 }
 
@@ -20399,15 +21127,25 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   unsigned bk = koi__context_backend(c);
   if ((bk == KOI__BK_VULKAN || bk == KOI__BK_METAL) && d.dimension != KOI_TEXTURE_2D)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures are 2D (and 2D arrays) for now", what, koi__backend_name(bk));
-  if (bk == KOI__BK_GLES20 && (d.dimension == KOI_TEXTURE_3D || d.dimension == KOI_TEXTURE_1D ||
-                               (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1) ||
-                               (d.dimension == KOI_TEXTURE_CUBE && d.depth_or_layers > 6) || d.sample_count > 1))
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has 2D and cube textures only (one layer or cube, no "
-                     "multisampling)", what);
+  /* OpenGL ES 2.0 has 2D and cube textures (one layer or cube) of some
+   * formats; the rest are kept in host memory, for kernels and copies. */
+  int host_only = bk == KOI__BK_CPU;
+#ifdef KOI_GLES20
+  if (bk == KOI__BK_GLES20) {
+    if (d.sample_count > 1) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no multisampled textures", what);
+    host_only = d.dimension == KOI_TEXTURE_3D || d.dimension == KOI_TEXTURE_1D ||
+                (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1) ||
+                (d.dimension == KOI_TEXTURE_CUBE && d.depth_or_layers > 6) || koi__gl_format(c, d.format);
+  }
+#endif
   koi_texture *t = koi__gtex_new(c, &d);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   t->h.owned = 1;
-  switch (bk) {
+  t->host_only = host_only;
+  switch (host_only ? KOI__BK_CPU : bk) {
+  case KOI__BK_CPU:
+    r = koi__htex_alloc(t, 0, what);
+    break;
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
     koiw_texture_desc wd = {0};
@@ -20469,6 +21207,10 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
                                  d.dimension == KOI_TEXTURE_CUBE};
     r = koigles20_texture_create(&gd, &t->g);
     t->h.native = (void *)(uintptr_t)t->g.texture; /* 0 for renderbuffers */
+    /* a storage texture: kernels use it, so a host copy from the start */
+    if (r == KOI_SUCCESS && (d.usage & KOI_TEXTURE_USAGE_STORAGE) && t->g.texture &&
+        (r = koi__htex_alloc(t, 1, what)) != KOI_SUCCESS)
+      koigles20_texture_destroy(&t->g);
     break;
   }
 #endif
@@ -20521,7 +21263,8 @@ void koi_texture_destroy(koi_texture *texture) {
     [(id<MTLTexture>)t->m_other release];
   }
 #endif
-  if (t->h.owned) switch (t->h.bk) {
+  free(t->x.data);
+  if (t->h.owned && !t->host_only) switch (t->h.bk) {
 #ifdef KOI_WEBGPU
     case KOI__BK_WEBGPU: koiw_texture_destroy(t->w); break;
 #endif
@@ -20574,6 +21317,16 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   if (!e.height) e.height = lh - e.y;
   if (!e.depth) e.depth = ld - e.z;
   (void)e;
+  /* Texels in host memory: a CPU context's, OpenGL ES 2.0's without a GL
+   * texture, and OpenGL ES 2.0's host copy unless draws changed the GL
+   * texture since (stale), which writes also go to. */
+  if (t->x.data && (t->host_only || !t->stale)) {
+    r = koi__htex_copy(&t->x, level, layer, &e, host, bpr, write, what);
+    if (r != KOI_SUCCESS || t->host_only || !write) return r;
+  }
+#ifdef KOI_GLES20
+  if (t->h.bk == KOI__BK_GLES20 && write && !t->x.data) t->gl_written = 1, t->gl_cleared = 0;
+#endif
   switch (t->h.bk) {
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
@@ -20644,6 +21397,15 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
   const koi__gfmt *m = (unsigned)t->desc.format < KOI_FORMAT_COUNT ? &koi__gfmts[t->desc.format] : NULL;
   int ds = m && (m->kind == 'd' || m->kind == 'x' || m->kind == 't');
   (void)v, (void)ds; /* not on every backend */
+  if (t->x.data) { /* texels in host memory (and OpenGL ES 2.0's GL texture below) */
+    koi__htex_fill(&t->x, v);
+    t->x.dirty_lo = INT_MAX, t->x.dirty_hi = 0;
+    t->stale = 0;
+    if (t->host_only) return KOI_SUCCESS;
+  }
+#ifdef KOI_GLES20
+  if (t->h.bk == KOI__BK_GLES20 && !t->x.data) t->gl_cleared = 1, t->gl_clear = *v, t->gl_written = 0;
+#endif
   switch (t->h.bk) {
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
@@ -20693,6 +21455,12 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
 #endif
 #ifdef KOI_GLES20
   case KOI__BK_GLES20:
+    if (t->x.data && t->g.texture) { /* the host copy, cleared above, uploaded (GL can't render to every format) */
+      for (uint32_t l = 0; l < t->x.levels && r == KOI_SUCCESS; ++l)
+        for (uint32_t f = 0; f < (t->g.cube ? 6u : 1u) && r == KOI_SUCCESS; ++f)
+          r = koigles20__texture_write(&t->g, l, f, 0, 0, 0, 0, koi__htx_at(&t->x, (int)l, 0, 0, (int)f), what);
+      return r;
+    }
     return koigles20_texture_clear(&t->g, v->color, v->depth, v->stencil);
 #endif
   default:
@@ -20723,7 +21491,9 @@ koi_result koi_sampler_create(const koi_sampler_desc *desc, koi_sampler *out) {
   s->h.bk = koi__context_backend(c);
   s->h.ctx = c;
   s->h.owned = 1;
+  s->d = d;
   switch (s->h.bk) {
+  case KOI__BK_CPU: break; /* (a descriptor for kernels on the host) */
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: {
     static const WGPUAddressMode am[] = {WGPUAddressMode_ClampToEdge, WGPUAddressMode_Repeat, WGPUAddressMode_MirrorRepeat};
@@ -20979,6 +21749,7 @@ koigles20_texture koi_texture_get_koigles20(const koi_texture *texture) {
   const koi_texture *t = koi__gtex_on(texture, KOI__BK_GLES20);
   koigles20_texture z;
   memset(&z, 0, sizeof z);
+  if (t) koi__gl_flush((koi_texture *)(uintptr_t)t, "koi_texture_get_koigles20"); /* what kernels stored */
   return t ? t->g : z;
 }
 koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_texture **out) {
@@ -21405,8 +22176,15 @@ static koi_result koi__gdraw_gles20(const koi_draw_config *d) {
   for (unsigned i = 0; i < n; ++i) {
     const koi_color_target *c = &d->color[i];
     if (c->resolve) return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has no multisampled targets");
+    if (c->texture->host_only)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u is a texture only kernels can use (in host "
+                       "memory: OpenGL ES 2.0 has no such textures)", i);
     if (!c->texture->g.texture)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u is a depth or stencil renderbuffer", i);
+    /* what kernels stored goes first; then the GL texture is ahead of the host copy */
+    if ((r = koi__gl_flush(c->texture, "koi_draw")) != KOI_SUCCESS) return r;
+    if (c->texture->x.data) c->texture->stale = 1;
+    else c->texture->gl_written = 1, c->texture->gl_cleared = 0;
     if (koi__gdraw_blend(d, i) != b0 || c->write_mask != wm0)
       return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: OpenGL ES 2.0 has one blend state and write mask for every "
                        "target");
@@ -21508,6 +22286,7 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
   out->max_workgroup_memory = 16384;
   out->min_subgroup_size = out->max_subgroup_size = 1;
   out->max_buffer_size = (uint64_t)SIZE_MAX / 2;
+  out->max_texture_2d = 8192; /* (textures in host memory: WebGPU's portable limit) */
   switch (bk) {
 #ifdef KOI_VULKAN
   case KOI__BK_VULKAN: {
