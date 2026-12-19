@@ -167,4 +167,6 @@ install(FILES koi.h DESTINATION include)
 # The runtime for builds without koicc (M28): one file that includes koi.h
 # with KOI_IMPLEMENTATION, in C, and in Objective-C for Metal on macOS.
 install(FILES runtime/koi.c runtime/koi.m DESTINATION share/koi)
+# koi_generate, for CMake projects that ship Koi libraries.
+install(FILES cmake/KoiGenerate.cmake DESTINATION share/koi/cmake)
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION share/doc/koi)

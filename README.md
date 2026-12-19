@@ -367,6 +367,44 @@ must be built with the runtime's `koi.h`: a generated file doesn't compile
 with another version's, and a runtime stops a program whose libraries were
 built for another.
 
+### Shipping a Koi library
+
+A library written with Koi can ship so that its users need neither `koicc`
+nor anything of Koi's but `koi.h` and the runtime (`share/koi/koi.c`, or
+`koi.m` on macOS with Metal). With CMake, `koi_generate` does it:
+
+```cmake
+include(${KOI_ROOT}/share/koi/cmake/KoiGenerate.cmake)
+add_library(shapes src/fill.c src/draw.c)
+koi_generate(shapes SOURCES src/fill.c src/draw.c OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/gen)
+```
+
+With `koicc` (`KOI_KOICC`, else the `PATH`), the build runs
+`koicc --koi-emit` and adds `gen/fill.koi.c`, `gen/draw.koi.c` and
+`gen/koi-link.c` to the target. It regenerates them when a source, or a
+header one includes, changes, and passes the target's include directories,
+definitions and C standard to `koicc`. The sources themselves are compiled
+by the project's own compiler. Without `koicc`, the files already in `gen`
+are used as they are, so committing `gen` (or putting it in source
+releases) lets anyone build the library with any C compiler. `BACKENDS`
+narrows the backends, and `OPTIONS` passes more flags to `koicc`.
+
+Without CMake, run `koicc --koi-emit=gen src/fill.c src/draw.c` from the
+project, with `-MMD` for a dependency file (`gen/koi-link.d`) that lists
+what the sources read.
+
+The program that uses the library compiles the runtime once, whatever
+libraries it has:
+
+```sh
+cc -I koi/include app.c libshapes.a koi/share/koi/koi.c -lpthread -ldl -lm   # WebGPU: Dawn too, or -DKOI_NO_WEBGPU
+```
+
+A library calls `koi_init_shared` for its context (above). A static
+library's `koi-link.c` is linked whenever one of its kernels is: each
+generated file refers to it. Until Koi's first release, build libraries and
+the runtime with the same version of `koi.h`.
+
 | Variable | Meaning |
 |---|---|
 | `KOI_HOSTCC` | Host C compiler (default `cc`) |
