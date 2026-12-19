@@ -15411,6 +15411,7 @@ struct koiv__tex {
   VkImage image;
   VkDeviceMemory mem;
   VkImageView view;
+  VkImageView other; /* a view of the other kind, for parameters (koiv__param_view), or none */
   VkFormat format;
   VkImageAspectFlags aspect;
   uint32_t width, height, layers, levels;
@@ -15458,6 +15459,7 @@ static VkImageAspectFlags koiv__aspect(VkFormat f) {
 
 static void koiv__tex_free(struct koiv__ctx *v, struct koiv__tex *t) {
   if (t->view) v->f.vkDestroyImageView(v->dev, t->view, NULL);
+  if (t->other) v->f.vkDestroyImageView(v->dev, t->other, NULL);
   if (t->image) v->f.vkDestroyImage(v->dev, t->image, NULL);
   if (t->mem) v->f.vkFreeMemory(v->dev, t->mem, NULL);
   t->magic = 0;
@@ -15580,6 +15582,34 @@ void koiv_texture_destroy(koiv_texture *texture) {
   memset(texture, 0, sizeof *texture);
 }
 
+
+/* For a parameter of the other kind than texture's own view (a 2D array or
+ * not, koi__gtex_param_view): a view of its image as a 2D array of all its
+ * layers, or as 2D of layer 0. Made once (under koi__gview_lock), freed
+ * with the texture. Images Koi didn't make keep the view given. */
+static pthread_mutex_t koi__gview_lock = PTHREAD_MUTEX_INITIALIZER;
+static koi_result koiv__param_view(const koiv_texture *texture, int array, void **h) {
+  struct koiv__tex *t = koiv__tex_of(texture->koi_internal);
+  if (!t || (t->layers > 1) == array) return KOI_SUCCESS;
+  struct koiv__ctx *v = t->ctx->vk;
+  VkResult vr = VK_SUCCESS;
+  pthread_mutex_lock(&koi__gview_lock);
+  if (!t->other) {
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = t->image;
+    vi.viewType = array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = t->format;
+    vi.subresourceRange.aspectMask = t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : t->aspect;
+    vi.subresourceRange.levelCount = t->levels;
+    vi.subresourceRange.layerCount = array ? t->layers : 1;
+    vr = v->f.vkCreateImageView(v->dev, &vi, NULL, &t->other);
+  }
+  VkImageView x = t->other;
+  pthread_mutex_unlock(&koi__gview_lock);
+  if (vr != VK_SUCCESS) return koiv__error(vr, "binding a texture");
+  *h = (void *)x;
+  return KOI_SUCCESS;
+}
 
 /* A texture of the current Vulkan context, for the texture functions. */
 static struct koiv__tex *koiv__texture(const koiv_texture *texture, const char *what, koi_context **cp, koi_result *r) {
@@ -20079,6 +20109,7 @@ struct koi_texture {
 #endif
 #ifdef KOI_METAL
   koim_texture m;
+  void *m_other; /* Metal: a view of the other kind, for parameters (koi__gtex_param_view), or NULL */
 #endif
 #ifdef KOI_GLES20
   koigles20_texture g;
@@ -20151,7 +20182,49 @@ static koi__gobj *koi__gobj_get(const void *p, unsigned kind) {
   return o && (!kind || o->kind == kind) ? o : NULL;
 }
 
-static koi_result koi__native_handle(koi_context *c, void **h, const char *what, const char *kname, const char *pname) {
+#if !defined(KOI_VULKAN) && defined(KOI_METAL)
+static pthread_mutex_t koi__gview_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+/* Vulkan and Metal give a texture one view, a 2D array when it has layers
+ * (WebGPU picks its view per parameter, koi__texture_view). A parameter is
+ * a 2D array or not whatever it is given, and binding the other kind reads
+ * wrong texels (Metal doesn't diagnose it). So a texture of one layer given
+ * to an array parameter, or of several given to a 2D one, binds a view of
+ * the parameter's kind: all layers, or layer 0 as on WebGPU. Made once. */
+static koi_result koi__gtex_param_view(koi_texture *t, const koi__param *p, void **h) {
+  if (p->dim != 2 && p->dim != 3) return KOI_SUCCESS; /* (WGPUTextureViewDimension 2D, 2DArray) */
+  int array = p->dim == 3;
+  if (t->desc.dimension != KOI_TEXTURE_2D) return KOI_SUCCESS;
+  switch (t->h.bk) {
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: return koiv__param_view(&t->v, array, h);
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: {
+    id<MTLTexture> base = (id<MTLTexture>)t->m.texture;
+    MTLTextureType ty = [base textureType];
+    int ms = ty == MTLTextureType2DMultisample || ty == MTLTextureType2DMultisampleArray;
+    if ((ty == MTLTextureType2DArray || ty == MTLTextureType2DMultisampleArray) == array) return KOI_SUCCESS;
+    pthread_mutex_lock(&koi__gview_lock);
+    if (!t->m_other)
+      t->m_other = [base newTextureViewWithPixelFormat:[base pixelFormat]
+                                           textureType:array ? (ms ? MTLTextureType2DMultisampleArray : MTLTextureType2DArray)
+                                                             : (ms ? MTLTextureType2DMultisample : MTLTextureType2D)
+                                                levels:NSMakeRange(0, [base mipmapLevelCount])
+                                                slices:NSMakeRange(0, array ? [base arrayLength] : 1)];
+    void *x = t->m_other;
+    pthread_mutex_unlock(&koi__gview_lock);
+    if (!x) return koi__fail(KOI_ERROR_UNSUPPORTED, "Metal can't make a %s view of this texture", array ? "2D array" : "2D");
+    *h = x;
+    return KOI_SUCCESS;
+  }
+#endif
+  default: (void)array, (void)h; return KOI_SUCCESS;
+  }
+}
+
+static koi_result koi__native_handle(koi_context *c, void **h, const koi__param *p, const char *what, const char *kname,
+                                     const char *pname) {
   if (!*h || (uintptr_t)*h < 4096) return KOI_SUCCESS; /* NULL, or a raw OpenGL ES 2.0 texture name */
   koi__gobj *o = koi__gobj_get(*h, 0);
   if (!o) return KOI_SUCCESS; /* a raw handle (backend parameter types) */
@@ -20162,7 +20235,7 @@ static koi_result koi__native_handle(koi_context *c, void **h, const char *what,
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a texture shaders can't read (an OpenGL ES 2.0 "
                      "depth or stencil renderbuffer)", what, kname, pname);
   *h = o->native;
-  return KOI_SUCCESS;
+  return o->kind == KOI__GOBJ_TEXTURE ? koi__gtex_param_view((koi_texture *)o, p, h) : KOI_SUCCESS;
 }
 /* The handles of a launch or draw with generic ones turned into their
  * backend's. */
@@ -20174,7 +20247,7 @@ koi_result koi__native_handles(koi_context *c, const koi__kernel *k, void *const
       continue;
     if (nh >= KOI__MAX_HANDLES) break;
     out[nh] = in[nh];
-    koi_result r = koi__native_handle(c, &out[nh], koi__what(k), k->name, p->name);
+    koi_result r = koi__native_handle(c, &out[nh], p, koi__what(k), k->name, p->name);
     if (r != KOI_SUCCESS) return r;
     ++nh;
   }
@@ -20441,6 +20514,12 @@ void koi_texture_destroy(koi_texture *texture) {
   koi__gobj_del(&t->h);
 #ifdef KOI_WEBGPU
   koi__gtex_free_subs(t);
+#endif
+#ifdef KOI_METAL
+  if (t->m_other) { /* (Vulkan's is freed with its image) */
+    koim__before_release();
+    [(id<MTLTexture>)t->m_other release];
+  }
 #endif
   if (t->h.owned) switch (t->h.bk) {
 #ifdef KOI_WEBGPU
