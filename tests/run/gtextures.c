@@ -29,6 +29,30 @@ __compute__ koi_workgroup_size(1, 1, 1) void gt_sample(koi_texture2d t, koi_samp
   out[0] = koi_texture2d_sample_level(t, s, koi_f32_2_make(0.5f, 0.5f), 0.0f).x;
 }
 
+__compute__ koi_workgroup_size(1, 1, 1) void gt_load_array(koi_texture2d_array t, int x, int y, int layer, float *out) {
+  koi_f32_4 v = koi_texture2d_array_load(t, koi_i32_2_make(x, y), layer, 0);
+  out[0] = v.x, out[1] = v.y, out[2] = v.z, out[3] = v.w;
+}
+/* A full-target triangle whose fragments copy one layer of an array
+ * (constant layers: on lavapipe a fragment shader's by-value arguments
+ * can read as zero, see gdraw.c). */
+typedef struct {
+  koi_f32_4 pos __position__;
+} GtVaryings;
+__vertex__ GtVaryings gtvs_full(void) {
+  int i = (int)koi_vertex_index;
+  float x = i == 1 ? 2.0f : 0.0f, y = i == 2 ? 2.0f : 0.0f;
+  GtVaryings o;
+  o.pos = koi_f32_4_make(x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f);
+  return o;
+}
+__fragment__ koi_f32_4 gtfs_layer0(GtVaryings in, koi_texture2d_array t) {
+  return koi_texture2d_array_load(t, koi_i32_2_make((int)koi_frag_coord.x, (int)koi_frag_coord.y), 0, 0);
+}
+__fragment__ koi_f32_4 gtfs_layer1(GtVaryings in, koi_texture2d_array t) {
+  return koi_texture2d_array_load(t, koi_i32_2_make((int)koi_frag_coord.x, (int)koi_frag_coord.y), 1, 0);
+}
+
 /* ------------------------------------------------------------- helpers */
 static int gt_kernels(void) { return koitest_webgpu() || koitest_vulkan() || koitest_metal(); }
 static int gt_none(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_CPU; }
@@ -197,6 +221,56 @@ void test_gtextures_kernels(void) {
   TEST_ASSERT_EQUAL_UINT(1000u + 2 * 4 + 3, got);
   OK(koi_free(d));
   koi_texture_destroy(u);
+}
+
+/* Distinct texels for layer l: (x * 16, y * 16, x + y + 64 l, 255). */
+static void gt_pattern(unsigned char *p, int l) {
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      unsigned char *q = p + (y * W + x) * 4;
+      q[0] = (unsigned char)(x * 16), q[1] = (unsigned char)(y * 16), q[2] = (unsigned char)(x + y + 64 * l), q[3] = 255;
+    }
+}
+static void gt_expect_texel(const float *got, const unsigned char *want, int x, int y) {
+  const unsigned char *w = want + (y * W + x) * 4;
+  for (int i = 0; i < 4; ++i) TEST_ASSERT_FLOAT_WITHIN(1e-3f, (float)w[i] / 255.0f, got[i]);
+}
+
+/* A texture is bound as the kind its parameter is: one layer through a
+ * koi_texture2d_array (Vulkan and Metal give it a 2D view of its own), and
+ * layer 0 of an array through a koi_texture2d; in kernels and draws. */
+void test_gtextures_array_params(void) {
+  GT_ONLY();
+  if (!gt_kernels()) TEST_IGNORE_MESSAGE("no texture arrays here (OpenGL ES 2.0)");
+  static unsigned char want[2][W * H * 4], img[W * H * 4];
+  gt_pattern(want[0], 0);
+  gt_pattern(want[1], 1);
+  koi_dptr(float) d;
+  OK(koi_malloc(&d, 4 * sizeof(float)));
+  static const int at[][2] = {{0, 0}, {1, 0}, {0, 1}, {5, 9}, {15, 15}, {15, 0}, {7, 12}};
+  for (int layers = 1; layers <= 2; ++layers) {
+    koi_texture *t;
+    OK(koi_texture_create(koi_texture_desc(.width = W, .height = H, .depth_or_layers = (uint32_t)layers), &t));
+    for (int l = 0; l < layers; ++l) OK(koi_texture_write(t, 0, (uint32_t)l, want[l], 0));
+    int l = layers - 1;
+    for (size_t i = 0; i < sizeof at / sizeof *at; ++i) {
+      float px[4];
+      OK(koi_launch(gt_load_array, koi_dim3_make(1, 1, 1), t, at[i][0], at[i][1], l, d));
+      OK(koi_memcpy(px, d, sizeof px));
+      gt_expect_texel(px, want[l], at[i][0], at[i][1]);
+      gt_texel(t, at[i][0], at[i][1], px); /* a koi_texture2d parameter: layer 0 */
+      gt_expect_texel(px, want[0], at[i][0], at[i][1]);
+    }
+    koi_texture *rt;
+    OK(koi_texture_create(koi_texture_desc(.width = W, .height = H), &rt));
+    if (layers == 1) OK(koi_draw(gtvs_full, gtfs_layer0, koi_draw_config(.color = {{rt}}, .vertex_count = 3), (), (t)));
+    else OK(koi_draw(gtvs_full, gtfs_layer1, koi_draw_config(.color = {{rt}}, .vertex_count = 3), (), (t)));
+    OK(koi_texture_read(rt, 0, 0, img, 0));
+    TEST_ASSERT_EQUAL_MEMORY(want[l], img, sizeof img);
+    koi_texture_destroy(rt);
+    koi_texture_destroy(t);
+  }
+  OK(koi_free(d));
 }
 
 void test_gtextures_clear(void) {
