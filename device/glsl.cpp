@@ -153,7 +153,7 @@ public:
         {"koi_f32_2x2", "mat2"},   {"koi_f32_3x3", "mat3"},     {"koi_f32_4x4", "mat4"},   {"koi_u8_4", "u8vec4"},
         {"koi_i8_4", "i8vec4"},    {"koi_u16_2", "u16vec2"},    {"koi_i16_2", "i16vec2"},  {"koi_unorm8x4", "uint"},
         {"koi_snorm8x4", "uint"},  {"koi_unorm16x2", "uint"},   {"koi_snorm16x2", "uint"}, {"koi_unorm10_10_10_2", "uint"},
-        {"koi_unorm16x4", "uvec2"}, {"koi_snorm16x4", "uvec2"},
+        {"koi_unorm16x4", "uvec2"}, {"koi_snorm16x4", "uvec2"}, {"koi_float16x2", "uint"}, {"koi_float16x4", "uvec2"},
     };
     auto It = M.find(RD->getName().str());
     return It == M.end() ? "" : It->second;
@@ -1093,6 +1093,8 @@ public:
     auto *RT = BT.getCanonicalType()->getAs<RecordType>();
     if (RT && !vecName(RT->getDecl()).empty()) {
       if (isMatrix(BT)) return B; // .c: the matrix's columns
+      std::string V = vecName(RT->getDecl());
+      if (F->getName() == "bits" && (V == "uint" || V == "uvec2")) return B; // packed formats: the word(s)
       return B + "." + F->getName().str();
     }
     return B + "." + ident("m_" + F->getName().str());

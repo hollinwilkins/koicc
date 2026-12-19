@@ -131,7 +131,7 @@ public:
         {"koi_f32_2x2", "float2x2"}, {"koi_f32_3x3", "float3x3"}, {"koi_f32_4x4", "float4x4"}, {"koi_u8_4", "uchar4"},
         {"koi_i8_4", "char4"},      {"koi_u16_2", "ushort2"},    {"koi_i16_2", "short2"},     {"koi_unorm8x4", "uint"},
         {"koi_snorm8x4", "uint"},   {"koi_unorm16x2", "uint"},   {"koi_snorm16x2", "uint"}, {"koi_unorm10_10_10_2", "uint"},
-        {"koi_unorm16x4", "uint2"}, {"koi_snorm16x4", "uint2"},
+        {"koi_unorm16x4", "uint2"}, {"koi_snorm16x4", "uint2"}, {"koi_float16x2", "uint"}, {"koi_float16x4", "uint2"},
     };
     auto It = M.find(RD->getName().str());
     return It == M.end() ? "" : It->second;
@@ -1022,6 +1022,7 @@ public:
         {"koi_unorm16x4_pack", "uint2(pack_float_to_unorm2x16($0.xy), pack_float_to_unorm2x16($0.zw))"},
         {"koi_snorm16x4_unpack", "float4(unpack_snorm2x16_to_float($0.x), unpack_snorm2x16_to_float($0.y))"},
         {"koi_snorm16x4_pack", "uint2(pack_float_to_snorm2x16($0.xy), pack_float_to_snorm2x16($0.zw))"},
+        {"koi_float16x4_unpack", "float4(koi_unpack_half2($0.x), koi_unpack_half2($0.y))"},
         {"koi_f32_2x2_identity", "float2x2(1.0f)"}, {"koi_f32_3x3_identity", "float3x3(1.0f)"},
         {"koi_f32_4x4_identity", "float4x4(1.0f)"},
         // byte and 16-bit vectors are real vectors in MSL (packed u32s in WGSL)
@@ -1118,6 +1119,10 @@ public:
       return "0";
     }
     if (N.compare(0, 23, "__koim_simdgroup_matrix") == 0) return simdgroupCall(C, N.substr(24), L);
+    // koi.h's half packing: Metal's float -> half conversion rounds to
+    // nearest even, as koi.h's integer code (for the other backends) does.
+    if (N == "koi_float16x2_pack" && C->getNumArgs() == 1) return "koi_pack_half2(" + expr(C->getArg(0)) + ")";
+    if (N == "koi_float16x4_pack" && C->getNumArgs() == 1) return "koi_pack_half4(" + expr(C->getArg(0)) + ")";
     if (N == "__koi_glsl" || N.compare(0, 7, "__koiv_") == 0) {
       err(L, "'" + N + "' is Vulkan-only: use it in __koiv_ code or under #ifdef __KOI_BACKEND_VULKAN__");
       return "0";

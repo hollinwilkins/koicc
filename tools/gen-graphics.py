@@ -178,6 +178,9 @@ WRAP = [
      "vec2<u32>(pack2x16unorm($0.xy), pack2x16unorm($0.zw))", 4),
     ("snorm16x4", 2, "vec4<f32>(unpack2x16snorm($0.x), unpack2x16snorm($0.y))",
      "vec2<u32>(pack2x16snorm($0.xy), pack2x16snorm($0.zw))", 4),
+    # (float16x2/x4 _pack in device code: koi.h's "half packing")
+    ("float16x2", 1, "unpack2x16float($0)", None, 2),
+    ("float16x4", 2, "vec4<f32>(unpack2x16float($0.x), unpack2x16float($0.y))", None, 4),
     ("unorm10_10_10_2", 1,
      "(vec4<f32>(vec4<u32>($0 & 1023u, ($0 >> 10u) & 1023u, ($0 >> 20u) & 1023u, $0 >> 30u)) / "
      "vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))",
@@ -301,10 +304,17 @@ w("""/*
  *       Every WebGPU vertex format is available. A struct with such fields
  *       can only be used as a vertex attribute record in device code.
  *   koi_unorm8x4 color;   (also snorm8x4, unorm16x2/x4, snorm16x2/x4,
- *                           unorm10_10_10_2)
+ *                           float16x2/x4, unorm10_10_10_2)
  *       a packed value usable anywhere, buffers included, converted with
  *       koi_unorm8x4_unpack(p) and koi_unorm8x4_pack(v) (WGSL's
  *       unpack4x8unorm and friends on the device, the same math on the host).
+ *       koi_float16x2/x4 hold IEEE halves, x in the low 16 bits (WGSL's
+ *       pack2x16float): packing rounds to nearest even, keeps infinities and
+ *       NaN, and gives a signed zero below the smallest subnormal and a
+ *       signed infinity above 65504; subnormals convert both ways. The
+ *       device gives the host's bits: unpacking is WGSL's unpack2x16float
+ *       (exact); packing is Metal's half2 conversion on Metal and integer
+ *       code elsewhere, since GPUs round pack2x16float as they like.
  */
 /* ------------------------------------------------------------- handles */
 /* Generic textures and samplers are Koi objects (koi_texture_create,
@@ -313,9 +323,11 @@ typedef struct koi_texture koi_texture;
 typedef struct koi__sampler *koi_sampler, *koi_sampler_nonfiltering, *koi_sampler_comparison;
 /* The host versions of the texture functions take any backend's handle
  * (the generic ones, WebGPU's, or the Vulkan API's VkImageView and
- * VkSampler); only the device versions read them. WebGPU's handles are
- * named by their structs (webgpu.h's WGPUTextureView and WGPUSampler), so
- * this needs no WebGPU headers. */
+ * VkSampler), so that code for every backend compiles for the host. On the
+ * host they read and write koi_textures (see "textures on the host" below);
+ * other handles read as zero. WebGPU's handles are named by their structs
+ * (webgpu.h's WGPUTextureView and WGPUSampler), so this needs no WebGPU
+ * headers. */
 #ifndef __KOI_DEVICE__
 typedef union { koi_texture *k; struct WGPUTextureViewImpl *w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; } koi__texture_arg __attribute__((transparent_union));
 typedef union { struct koi__sampler *k; struct WGPUSamplerImpl *w; struct VkSampler_T *v; struct koim__sampler *m; struct koigles20__sampler *g; } koi__sampler_arg __attribute__((transparent_union));
@@ -363,7 +375,11 @@ def emit_fns(lst):
         ps = ", ".join(f"{t} {n}" for t, n in params)
         w(f'KOI__INTRINSIC("{wgsl}") {ret} {name}({ps});')
     w("#else")
+    w("""/* (The host's texture functions are below, after koi_texture: "textures on
+ * the host". Derivatives are zero on the host.) */""")
     for ret, name, params, wgsl in lst:
+        if any(t in kinds for t, n in params):
+            continue
         ps = ", ".join(f"{host_type(t)} {n}" for t, n in params)
         z = zero(ret)
         unused = "".join(f"(void){n}; " for t, n in params)  # host stubs: quiet under -Wextra
@@ -405,6 +421,8 @@ for name, words, unp, pk, n in WRAP:
     T = f"koi_{name}"
     V = f"koi_f32_{n}"
     w(f'KOI__INTRINSIC("{unp}") {V} {T}_unpack({T} p);')
+    if name.startswith("float16"):
+        continue  # the device pack is below, under "half packing"
     w(f'KOI__INTRINSIC("{pk}") {T} {T}_pack({V} v);')
 w("#else")
 w("""static inline float koi__clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
@@ -450,6 +468,17 @@ for name, words, unp, pk, n in WRAP:
         p0 = f"(koi__packn(v.x, {lo}, {sc}, 0xffffu) | (koi__packn(v.y, {lo}, {sc}, 0xffffu) << 16))"
         p1 = f"(koi__packn(v.z, {lo}, {sc}, 0xffffu) | (koi__packn(v.w, {lo}, {sc}, 0xffffu) << 16))"
         w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{{{{p0}, {p1}}}}}; return r; }}")
+    elif name == "float16x2":
+        w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{koi__f16_bits_to_f32(p.bits & 0xffffu), "
+          f"koi__f16_bits_to_f32(p.bits >> 16)}}; return r; }}")
+        w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{koi__f16_bits_from_f32(v.x) | "
+          f"(koi__f16_bits_from_f32(v.y) << 16)}}; return r; }}")
+    elif name == "float16x4":
+        w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{koi__f16_bits_to_f32(p.bits[0] & 0xffffu), "
+          f"koi__f16_bits_to_f32(p.bits[0] >> 16), koi__f16_bits_to_f32(p.bits[1] & 0xffffu), "
+          f"koi__f16_bits_to_f32(p.bits[1] >> 16)}}; return r; }}")
+        w(f"static inline {T} {T}_pack({V} v) {{ {T} r = {{{{koi__f16_bits_from_f32(v.x) | (koi__f16_bits_from_f32(v.y) << 16), "
+          f"koi__f16_bits_from_f32(v.z) | (koi__f16_bits_from_f32(v.w) << 16)}}}}; return r; }}")
     else:  # unorm10_10_10_2
         w(f"static inline {V} {T}_unpack({T} p) {{ {V} r = {{(float)(p.bits & 1023u) / 1023.0f, "
           f"(float)((p.bits >> 10) & 1023u) / 1023.0f, (float)((p.bits >> 20) & 1023u) / 1023.0f, "
