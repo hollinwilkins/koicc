@@ -1,5 +1,6 @@
 add_executable(koicc koicc.cpp linkcheck.cpp devlink.cpp)
 target_compile_options(koicc PRIVATE -Wall -Wextra)
+target_compile_definitions(koicc PRIVATE KOI_ABI_VERSION=${KOI_ABI_VERSION})
 # The link step compiles Vulkan kernels' GLSL to SPIR-V with glslang.
 if(NOT APPLE)
   target_compile_definitions(koicc PRIVATE KOI_LINK_GLSLANG)

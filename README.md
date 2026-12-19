@@ -357,6 +357,16 @@ generated file as plain C, and warns when its source changed after it was
 generated. Build a library's sources with the C compiler when you use its
 generated files: `koicc` would compile their kernels a second time.
 
+One runtime serves every library in a program. Each library's link file
+keeps its kernels' device code apart, so libraries may reuse file and
+kernel names (a hidden kernel, or one in another shared library). A library
+calls `koi_init_shared(&ctx)` rather than `koi_init`: it gets the context
+current on the thread, else the program's (the first one made), else a new
+one that becomes the program's. Until Koi's first release, every library
+must be built with the runtime's `koi.h`: a generated file doesn't compile
+with another version's, and a runtime stops a program whose libraries were
+built for another.
+
 | Variable | Meaning |
 |---|---|
 | `KOI_HOSTCC` | Host C compiler (default `cc`) |
@@ -858,7 +868,8 @@ by the next call that waits (a device-to-host copy,
 `koi_device_synchronize()` or `koi_event_wait()`).
 
 Contexts can be shared between threads, or each thread can have its own;
-the current context is per thread (`koi_set_context`). Dawn's `webgpu.h` is
+the current context is per thread (`koi_set_context`). Libraries use the
+program's context with `koi_init_shared`. Dawn's `webgpu.h` is
 on the include path, so programs can mix Koi with their own WebGPU code
 (`koiw_context_create`, `koiw_context_get_device`).
 

@@ -651,6 +651,142 @@ def cmd_emit(a):
     print("PASS")
 
 
+# Two libraries for one runtime (M28): the same file name, generated in the
+# same place, each with a hidden kernel 'apply' and a static device function
+# 'step', and a printf on the same line with different text.
+LIBS_SRC = """#include <stdio.h>
+#include <koi.h>
+__device__ static float step(float v) { return v OP; }
+__compute__ koi_workgroup_size(64, 1, 1) void apply(float *p, int n) {
+  int i = (int)koi_global_id.x;
+  if (i < n) p[i] = step(p[i]);
+  if (i == 0) printf("LIB: TEXT %d\\n", n);
+}
+__attribute__((visibility("default"))) int LIB_run(float *v, int n, koi_context **used) {
+  koi_context *c;
+  if (koi_init_shared(&c) != KOI_SUCCESS) return 1;
+  koi_dptr(float) d;
+  size_t bytes = (size_t)n * sizeof *v;
+  int bad = koi_malloc(&d, bytes) || koi_memcpy(d, v, bytes) || koi_launch(apply, koi_dim3_make(1, 1, 1), d, n) ||
+            koi_memcpy(v, d, bytes) || koi_free(d);
+  *used = c;
+  return bad;
+}
+"""
+
+LIBS_MAIN = """#include <koi.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+int liba_run(float *v, int n, koi_context **used);
+int libb_run(float *v, int n, koi_context **used);
+static float vb[4] = {1, 2, 3, 4};
+static koi_context *cb;
+static int bad_b;
+static void *run_b(void *arg) { (void)arg; bad_b = libb_run(vb, 4, &cb); return 0; }
+int main(int argc, char **argv) {
+  int own = argc > 1 && !strcmp(argv[1], "own");
+  koi_context *ctx = NULL;
+  if (own && koi_init(NULL, &ctx) != KOI_SUCCESS) { printf("koi_init: %s\\n", koi_get_error_string()); return 1; }
+  float va[4] = {1, 2, 3, 4};
+  koi_context *ca;
+  if (liba_run(va, 4, &ca)) { printf("liba: %s\\n", koi_get_error_string()); return 1; }
+  /* The program's context: libb on another thread finds it there too. */
+  if (own) {
+    pthread_t t;
+    pthread_create(&t, 0, run_b, 0);
+    pthread_join(t, 0);
+  } else run_b(0);
+  if (bad_b) { printf("libb failed\\n"); return 1; }
+  for (int i = 0; i < 4; ++i)
+    if (va[i] != (float)(i + 1) + 1.0f || vb[i] != (float)(i + 1) * 3.0f) {
+      printf("wrong at %d: %g %g\\n", i, va[i], vb[i]);
+      return 1;
+    }
+  if (own ? ca != ctx || cb != ctx || koi_get_context() != ctx : ca != cb || koi_get_context() != ca) {
+    printf("libraries used other contexts\\n");
+    return 1;
+  }
+  printf("libs: ok (%s)\\n", own ? "the program's context" : "a shared context");
+  return 0;
+}
+"""
+
+
+def cmd_libs(a):
+    """M28: two libraries generated separately, from files of the same name
+    in the same place with a hidden kernel of the same name, are shared
+    libraries of one program with one runtime. They use the program's
+    context (on its thread and another), or share one they make; their
+    kernels and printf formats stay apart. A generated file doesn't build
+    with a koi.h of another ABI, and a runtime of another ABI stops the
+    program with the library named."""
+    work = fresh(a.work)
+    koicc = os.path.join(a.bin, "koicc")
+    src = os.path.join(work, "src")
+    os.makedirs(src)
+    libs = {"liba": ("+ 1.0f", "plus one"), "libb": ("* 3.0f", "times three")}
+    for lib, (op, text) in libs.items():
+        code = LIBS_SRC.replace("OP", op).replace("TEXT", text).replace("LIB", lib)
+        with open(os.path.join(src, "lib.c"), "w") as f:
+            f.write(code)
+        sh([koicc, "--koi-emit=" + lib, "lib.c"], cwd=src)
+        with open(os.path.join(src, lib, "lib.c"), "w") as f:
+            f.write(code)
+    with open(os.path.join(work, "main.c"), "w") as f:
+        f.write(LIBS_MAIN)
+    cc = "gcc" if shutil.which("gcc") else os.path.join(a.llvm, "bin", "clang")
+    inc = ["-I" + a.include, "-idirafter", a.vulkan_include]
+    flags = ["-std=c11", "-O2", "-Wall", "-Werror", "-DKOI_NO_WEBGPU"]
+
+    def build(tag, include):
+        sos = []
+        for lib in libs:
+            d = os.path.join(src, lib)
+            sos.append(os.path.join(work, tag, lib + ".so"))
+            os.makedirs(os.path.dirname(sos[-1]), exist_ok=True)
+            sh([cc] + flags + inc + ["-shared", "-fPIC", "-fvisibility=hidden", os.path.join(d, "lib.c"),
+                os.path.join(d, "lib.koi.c"), os.path.join(d, "koi-link.c"), "-o", sos[-1]])
+        exe = os.path.join(work, tag, "app")
+        sh([cc] + flags + ["-I" + include, "-idirafter", a.vulkan_include, "-rdynamic",
+            os.path.join(work, "main.c"), os.path.join(a.include, "runtime", "koi.c")] + sos +
+           ["-Wl,-rpath," + os.path.dirname(exe), "-lpthread", "-ldl", "-lm", "-o", exe])
+        return exe
+
+    exe = build("ok", a.include)
+    for backend in ("vulkan", "gles20", "cpu"):
+        for mode in ("own", "shared"):
+            env = adapter_env(dict(os.environ), a.adapter)
+            env["KOI_BACKEND"] = backend
+            r = subprocess.run([exe, mode], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            print("%s %s: %s" % (backend, mode, r.stdout.strip()))
+            want = "libs: ok (%s)" % ("the program's context" if mode == "own" else "a shared context")
+            if r.returncode != 0 or want not in r.stdout or "liba: plus one 4" not in r.stdout or \
+                    "libb: times three 4" not in r.stdout:
+                sys.exit("expected '%s' and both libraries' printf" % want)
+    # Another ABI: a koi.h whose KOI__ABI_VERSION differs.
+    other = os.path.join(work, "other")
+    os.makedirs(other)
+    with open(os.path.join(a.include, "koi.h")) as f:
+        h = f.read()
+    m = re.search(r"^#define KOI__ABI_VERSION (\d+)$", h, re.M)
+    abi = int(m.group(1))
+    with open(os.path.join(other, "koi.h"), "w") as f:
+        f.write(h[:m.start()] + "#define KOI__ABI_VERSION %d" % (abi + 1) + h[m.end():])
+    r = sh([cc] + flags + ["-I" + other, "-c", os.path.join(src, "liba", "lib.koi.c"), "-o",
+                           os.path.join(work, "x.o")], check=False, capture=True)
+    if r.returncode == 0 or "the Koi code of lib.c was generated for Koi's runtime ABI %d" % abi not in r.stdout:
+        sys.exit("expected the generated file not to build with another ABI's koi.h")
+    exe = build("abi", other)
+    r = subprocess.run([exe, "own"], env=adapter_env(dict(os.environ), a.adapter), text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(r.stdout)
+    if r.returncode == 0 or ("the Koi code of lib.c was built for runtime ABI %d, and this runtime is ABI %d"
+                             % (abi, abi + 1)) not in r.stdout:
+        sys.exit("expected a runtime of another ABI to stop the program")
+    print("PASS")
+
+
 SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
@@ -763,7 +899,7 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header", "emit"])
+                                     "header", "emit", "libs"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -806,6 +942,8 @@ def main():
         cmd_header(a)
     elif a.mode == "emit":
         cmd_emit(a)
+    elif a.mode == "libs":
+        cmd_libs(a)
     elif a.mode == "backends":
         cmd_backends(a)
     elif a.mode == "nowebgpu":

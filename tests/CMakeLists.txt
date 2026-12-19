@@ -487,6 +487,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME driver.emit COMMAND ${RUNNER} emit --bin ${BIN} --work ${WORK}/emit --include ${PROJECT_SOURCE_DIR}
            --vulkan-include ${KOI_VULKAN_HEADERS_DIR}/include --llvm ${KOI_LLVM_DIR} --adapter cpu ${header_emsdk})
   set_tests_properties(driver.emit PROPERTIES LABELS "driver;cpu")
+  # Libraries generated separately, sharing one runtime and context.
+  add_test(NAME driver.libs COMMAND ${RUNNER} libs --bin ${BIN} --work ${WORK}/libs --include ${PROJECT_SOURCE_DIR}
+           --vulkan-include ${KOI_VULKAN_HEADERS_DIR}/include --llvm ${KOI_LLVM_DIR} --adapter cpu)
+  set_tests_properties(driver.libs PROPERTIES LABELS "driver;cpu")
 endif()
 # Checks across files when koicc links (M13), native and wasm.
 add_test(NAME driver.linkcheck COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck)

@@ -1530,3 +1530,25 @@ A project written with Koi builds with a vanilla C compiler (User: "I want a use
 - `driver/devlink.cpp`: the link file's guards, `Complete`, and a header naming the sources.
 - `driver/koicc.cpp`: `--koi-emit` (`emitFiles`), generated files compiled as plain C with the stale check.
 - Tests: `driver.emit` (Linux). A two-file library with a cross-file device function, a by-value struct and a `char` is generated once. gcc and the pinned Clang build it without `koicc`, with `-Wall -Werror`, and it runs on Vulkan, OpenGL ES 2.0 and the CPU. `koicc` links the generated files with objects gcc compiled, and runs them on WebGPU. A changed source makes its files stale, a set without the device function is an error, and a file with a pointer in a device struct fails to compile for wasm32, with the message.
+
+### One runtime, many libraries
+
+#### Decisions
+
+- **What the runtime matched across modules** (I28.3, found). After PR 2, the runtime matches three things across everything registered:
+  - Kernels find their linked device code by kernel name and their file's hash. The hash was a 32-bit hash of the file's real path. A kernel's name is a C symbol, so two libraries can share one only when it is hidden or in another shared library. But two libraries generated in the same place (`/src` in a container) and sharing a kernel name had the same key, and one ran the other's code. The new test reproduced it: on Vulkan, library B ran library A's kernel.
+  - Printf and assert formats are found by an id hashing kind, file name, line and text. Formats that match are the same text, so libraries can't print each other's. Two different formats share an id only by chance, and the runtime already reports that at load. Nothing to change.
+  - Texture formats are matched by name against the runtime's own table, which no module registers into. Nothing to change.
+- **The file's hash is of its text and name** (Claude). It hashes the main file's bytes and its name as given, not its path. A generated file is now the same wherever it is generated, and libraries generated in one place differ unless their files are identical. Identical files that differ only in macros (one file compiled twice with different `-D`s) still share a hash, as they did before.
+- **`koi_init_shared` instead of acquire and release** (Claude). The first version had `koi_context_acquire` and `koi_context_release`, which destroyed a context it had made at the last release. The test showed the cost: a library that acquires and releases around each call made a new device each time. `koi_init_shared(&ctx)` returns the thread's current context; else the program's context (the first context made that still exists), made current on the thread; else a new one from `koi_init(NULL)`, which becomes the program's. Libraries never destroy what it returns. Every backend's init records the program's context, and `koi_context_destroy` clears it.
+- **The ABI rule** (User, from the plan; how: Claude). Until the release, a library must be built with the runtime's `koi.h`. Two checks:
+  - Generated files: a stub and a link file write the ABI they were generated for (from `koi.h`, read by CMake) and fail to compile with a `koi.h` of another ABI, naming the source. Before, they used the `koi.h` macro, so a mismatch compiled and the descriptors' initializers could land in the wrong fields.
+  - Built libraries: every file with kernels now registers its module, not only files with printf formats, so the runtime checks every library's ABI at load. It still stops the program, now with the library's source and what to do.
+- **Unloading a library is not supported** (Claude). The runtime keeps pointers to registered formats and link tables, and caches pipelines by kernel descriptor address, so `dlclose` of a library with kernels leaves them dangling. Libraries stay loaded while the runtime runs; unloading is a question for the release.
+- **No ABI change**: no descriptor changed.
+
+#### Built
+
+- `koi.h`: `koi_init_shared` and the program's context; the ABI messages.
+- `device/emitter.cpp`: the file's hash. `device/stub.cpp`, `driver/devlink.cpp`: the ABI check; a module for every file with kernels. CMake reads `KOI__ABI_VERSION` from `koi.h` and reconfigures when `koi.h` changes.
+- Tests: `driver.libs` (Linux). Two libraries are generated from `src/lib.c`, one after the other. Each has a hidden kernel `apply`, a static device function `step`, and a printf on the same line with different text. gcc builds each as a shared library with `-fvisibility=hidden`, and the program links the runtime once. On Vulkan, OpenGL ES 2.0 and the CPU, both libraries use the program's context (on its thread and on another) or share the one the first makes, and each prints its own format. A generated file doesn't compile with a `koi.h` of another ABI, and a runtime of another ABI stops the program, naming `lib.c`.
