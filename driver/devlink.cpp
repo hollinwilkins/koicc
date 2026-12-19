@@ -270,13 +270,23 @@ const char Prelude[] =
     "  }\n"
     "}\n"
     "int koi_frexp_e(float x) { int e; frexp(x, e); return e; }\n"
-    "uint koi_extract_bits(uint e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "int koi_extract_bits(int e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uvec2 koi_extract_bits(uvec2 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uvec3 koi_extract_bits(uvec3 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uvec4 koi_extract_bits(uvec4 e, uint o, uint c) { return bitfieldExtract(e, int(o), int(c)); }\n"
-    "uint koi_insert_bits(uint e, uint n, uint o, uint c) { return bitfieldInsert(e, n, int(o), int(c)); }\n"
-    "int koi_insert_bits(int e, int n, uint o, uint c) { return bitfieldInsert(e, n, int(o), int(c)); }\n"
+    // WGSL's bit built-ins: offset and count clamped as WGSL clamps them
+    // (GLSL leaves offset + count > 32 undefined), results of the argument's
+    // type (GLSL's bitCount, findLSB and findMSB return int).
+    "#define KOI_BITS_OC uint oc = min(o, 32u); uint cc = min(c, 32u - oc);\n"
+    "uint koi_extract_bits(uint e, uint o, uint c) { KOI_BITS_OC return bitfieldExtract(e, int(oc), int(cc)); }\n"
+    "int koi_extract_bits(int e, uint o, uint c) { KOI_BITS_OC return bitfieldExtract(e, int(oc), int(cc)); }\n"
+    "uvec2 koi_extract_bits(uvec2 e, uint o, uint c) { KOI_BITS_OC return bitfieldExtract(e, int(oc), int(cc)); }\n"
+    "uvec3 koi_extract_bits(uvec3 e, uint o, uint c) { KOI_BITS_OC return bitfieldExtract(e, int(oc), int(cc)); }\n"
+    "uvec4 koi_extract_bits(uvec4 e, uint o, uint c) { KOI_BITS_OC return bitfieldExtract(e, int(oc), int(cc)); }\n"
+    "uint koi_insert_bits(uint e, uint n, uint o, uint c) { KOI_BITS_OC return bitfieldInsert(e, n, int(oc), int(cc)); }\n"
+    "int koi_insert_bits(int e, int n, uint o, uint c) { KOI_BITS_OC return bitfieldInsert(e, n, int(oc), int(cc)); }\n"
+    "uint koi_count_one_bits(uint x) { return uint(bitCount(x)); }\n"
+    "int koi_count_one_bits(int x) { return bitCount(x); }\n"
+    "uint koi_first_trailing_bit(uint x) { return uint(findLSB(x)); }\n"
+    "int koi_first_trailing_bit(int x) { return findLSB(x); }\n"
+    "uint koi_first_leading_bit(uint x) { return uint(findMSB(x)); }\n"
+    "int koi_first_leading_bit(int x) { return findMSB(x); }\n"
     "#define koi_select(f, t, c) ((c) ? (t) : (f))\n"
     "#define koi_saturate(x) clamp((x), 0.0, 1.0)\n";
 const char SubgroupExt[] =

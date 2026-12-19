@@ -129,6 +129,21 @@
  * koi_f32_as_u32, koi_u32_as_f32, koi_f32_as_i32 and
  * koi_i32_as_f32 reinterpret the bits of a 32-bit value.
  *
+ * Bit operations on unsigned and int (WGSL's built-ins of the same names,
+ * also as koi_u32_<op> and koi_i32_<op>):
+ *   koi_count_one_bits(x)       the number of 1 bits
+ *   koi_first_trailing_bit(x)   the lowest 1 bit's index; ~0 (-1) for 0
+ *   koi_first_leading_bit(x)    the highest 1 bit's index (for a negative
+ *                               int, the highest 0 bit's); ~0 (-1) for 0
+ *                               (and for -1)
+ *   koi_reverse_bits(x)         the bits in reverse order
+ *   koi_extract_bits(x, offset, count)     bits offset .. offset + count - 1,
+ *                               in the low bits (sign-extended for int)
+ *   koi_insert_bits(x, y, offset, count)   x with those bits replaced by
+ *                               y's low count bits
+ *   offset and count are unsigned, clamped as WGSL clamps them: offset to
+ *   32, then count to 32 - offset; count 0 extracts 0 and inserts nothing.
+ *
  * Packed types are how device code stores bytes and 16-bit values: GPU memory
  * is written in 32-bit words, so a kernel writes a whole koi_u8_4 (or
  * reads single bytes through an unsigned char pointer). Their components are
@@ -586,6 +601,41 @@ static inline int koi_f32_as_i32(float v) { union { float a; int b; } u; u.a = v
 static inline float koi_u32_as_f32(unsigned v) { union { unsigned a; float b; } u; u.a = v; return u.b; }
 static inline float koi_i32_as_f32(int v) { union { int a; float b; } u; u.a = v; return u.b; }
 #endif
+
+/* ------------------------------------------------------------- bit operations */
+#ifdef __KOI_DEVICE__
+KOI__INTRINSIC("countOneBits($0)") unsigned koi_u32_count_one_bits(unsigned x);
+KOI__INTRINSIC("firstTrailingBit($0)") unsigned koi_u32_first_trailing_bit(unsigned x);
+KOI__INTRINSIC("firstLeadingBit($0)") unsigned koi_u32_first_leading_bit(unsigned x);
+KOI__INTRINSIC("reverseBits($0)") unsigned koi_u32_reverse_bits(unsigned x);
+KOI__INTRINSIC("extractBits($0, $1, $2)") unsigned koi_u32_extract_bits(unsigned x, unsigned offset, unsigned count);
+KOI__INTRINSIC("insertBits($0, $1, $2, $3)") unsigned koi_u32_insert_bits(unsigned x, unsigned y, unsigned offset, unsigned count);
+KOI__INTRINSIC("countOneBits($0)") int koi_i32_count_one_bits(int x);
+KOI__INTRINSIC("firstTrailingBit($0)") int koi_i32_first_trailing_bit(int x);
+KOI__INTRINSIC("firstLeadingBit($0)") int koi_i32_first_leading_bit(int x);
+KOI__INTRINSIC("reverseBits($0)") int koi_i32_reverse_bits(int x);
+KOI__INTRINSIC("extractBits($0, $1, $2)") int koi_i32_extract_bits(int x, unsigned offset, unsigned count);
+KOI__INTRINSIC("insertBits($0, $1, $2, $3)") int koi_i32_insert_bits(int x, int y, unsigned offset, unsigned count);
+#else
+static inline unsigned koi_u32_count_one_bits(unsigned x) { return (unsigned)__builtin_popcount((unsigned)x); }
+static inline unsigned koi_u32_first_trailing_bit(unsigned x) { return x == 0 ? 0xffffffffu : (unsigned)__builtin_ctz((unsigned)x); }
+static inline unsigned koi_u32_first_leading_bit(unsigned x) { return x == 0u ? 0xffffffffu : 31u - (unsigned)__builtin_clz(x); }
+static inline unsigned koi_u32_reverse_bits(unsigned x) { unsigned u = (unsigned)x; u = ((u >> 1) & 0x55555555u) | ((u & 0x55555555u) << 1); u = ((u >> 2) & 0x33333333u) | ((u & 0x33333333u) << 2); u = ((u >> 4) & 0x0f0f0f0fu) | ((u & 0x0f0f0f0fu) << 4); u = ((u >> 8) & 0x00ff00ffu) | ((u & 0x00ff00ffu) << 8); return (unsigned)((u >> 16) | (u << 16)); }
+static inline unsigned koi_u32_extract_bits(unsigned x, unsigned offset, unsigned count) { unsigned o = offset < 32u ? offset : 32u, c = count < 32u - o ? count : 32u - o; if (c == 0u) return 0u; return (x >> o) & (c == 32u ? 0xffffffffu : (1u << c) - 1u); }
+static inline unsigned koi_u32_insert_bits(unsigned x, unsigned y, unsigned offset, unsigned count) { unsigned o = offset < 32u ? offset : 32u, c = count < 32u - o ? count : 32u - o; if (c == 0u) return x; unsigned m = (c == 32u ? 0xffffffffu : (1u << c) - 1u) << o; return (unsigned)(((unsigned)x & ~m) | (((unsigned)y << o) & m)); }
+static inline int koi_i32_count_one_bits(int x) { return (int)__builtin_popcount((unsigned)x); }
+static inline int koi_i32_first_trailing_bit(int x) { return x == 0 ? -1 : (int)__builtin_ctz((unsigned)x); }
+static inline int koi_i32_first_leading_bit(int x) { unsigned u = x < 0 ? ~(unsigned)x : (unsigned)x; return u == 0u ? -1 : 31 - __builtin_clz(u); }
+static inline int koi_i32_reverse_bits(int x) { unsigned u = (unsigned)x; u = ((u >> 1) & 0x55555555u) | ((u & 0x55555555u) << 1); u = ((u >> 2) & 0x33333333u) | ((u & 0x33333333u) << 2); u = ((u >> 4) & 0x0f0f0f0fu) | ((u & 0x0f0f0f0fu) << 4); u = ((u >> 8) & 0x00ff00ffu) | ((u & 0x00ff00ffu) << 8); return (int)((u >> 16) | (u << 16)); }
+static inline int koi_i32_extract_bits(int x, unsigned offset, unsigned count) { unsigned o = offset < 32u ? offset : 32u, c = count < 32u - o ? count : 32u - o; if (c == 0u) return 0; return (int)((unsigned)x << (32u - o - c)) >> (32u - c); }
+static inline int koi_i32_insert_bits(int x, int y, unsigned offset, unsigned count) { unsigned o = offset < 32u ? offset : 32u, c = count < 32u - o ? count : 32u - o; if (c == 0u) return x; unsigned m = (c == 32u ? 0xffffffffu : (1u << c) - 1u) << o; return (int)(((unsigned)x & ~m) | (((unsigned)y << o) & m)); }
+#endif
+#define koi_count_one_bits(x) _Generic((x), unsigned: koi_u32_count_one_bits, int: koi_i32_count_one_bits)(x)
+#define koi_first_trailing_bit(x) _Generic((x), unsigned: koi_u32_first_trailing_bit, int: koi_i32_first_trailing_bit)(x)
+#define koi_first_leading_bit(x) _Generic((x), unsigned: koi_u32_first_leading_bit, int: koi_i32_first_leading_bit)(x)
+#define koi_reverse_bits(x) _Generic((x), unsigned: koi_u32_reverse_bits, int: koi_i32_reverse_bits)(x)
+#define koi_extract_bits(x, offset, count) _Generic((x), unsigned: koi_u32_extract_bits, int: koi_i32_extract_bits)(x, offset, count)
+#define koi_insert_bits(x, y, offset, count) _Generic((x), unsigned: koi_u32_insert_bits, int: koi_i32_insert_bits)(x, y, offset, count)
 
 /* ------------------------------------------------------------- types */
 typedef struct koi_f32_2 { _Alignas(8) float x; float y; } koi_f32_2;
@@ -17553,8 +17603,16 @@ static const char koim__prelude[] =
     "inline uint koi_dot(uint2 a, uint2 b) { return a.x * b.x + a.y * b.y; }\n"
     "inline uint koi_dot(uint3 a, uint3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }\n"
     "inline uint koi_dot(uint4 a, uint4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n"
-    "template <class T> T koi_extract_bits(T e, uint o, uint c) { return extract_bits(e, o, c); }\n"
-    "template <class T> T koi_insert_bits(T e, T n, uint o, uint c) { return insert_bits(e, n, o, c); }\n"
+    /* offset and count clamped as WGSL clamps them; counts 0 and 32 by hand
+     * (MSL leaves offset + count > 32, and offsets or counts of 32, undefined) */
+    "template <class T> T koi_extract_bits(T e, uint o, uint c) {\n"
+    "  o = min(o, 32u); c = min(c, 32u - o);\n"
+    "  return c == 0u ? T(0) : c == 32u ? e : extract_bits(e, o, c);\n"
+    "}\n"
+    "template <class T> T koi_insert_bits(T e, T n, uint o, uint c) {\n"
+    "  o = min(o, 32u); c = min(c, 32u - o);\n"
+    "  return c == 0u ? e : c == 32u ? n : insert_bits(e, n, o, c);\n"
+    "}\n"
     "inline uint koi_first_leading_bit(uint x) { return x == 0u ? 0xffffffffu : 31u - clz(x); }\n"
     "inline int koi_first_leading_bit(int x) { uint u = x < 0 ? ~uint(x) : uint(x); return u == 0u ? -1 : int(31u - clz(u)); }\n"
     "inline uint koi_first_trailing_bit(uint x) { return x == 0u ? 0xffffffffu : ctz(x); }\n"
