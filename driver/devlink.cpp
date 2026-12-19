@@ -468,6 +468,15 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
     << "#error \"this link file was generated for Koi's runtime ABI " << KOI_ABI_VERSION
     << ", and this koi.h is another: build it with the koi.h of the Koi that generated it, or generate it again\"\n"
     << "#endif\n\n";
+  // What each file's stub refers to, so that a linker taking the stub from
+  // an archive takes this file too (else nothing refers to it). Weak: two
+  // libraries may hold the same file.
+  {
+    std::set<std::string> Tus;
+    for (auto &K : Ks)
+      if (Tus.insert(K.Tu).second) S << "__attribute__((weak)) const char koi__link_file_" << K.Tu << " = 0;\n";
+    if (!Tus.empty()) S << "\n";
+  }
   // The items kernels use, once each.
   auto table = [&](const char *Pfx, std::vector<const Item *> &Used) {
     for (auto *I : Used) S << "static const koi__item " << Pfx << I->Index << " = {" << cstr(I->Name) << ", "

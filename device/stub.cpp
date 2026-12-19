@@ -60,6 +60,15 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << cstr(F.Func) << "},\n";
     OS << "};\n";
   }
+  // The link file (koicc's, or --koi-emit's koi-link.c) defines this: the
+  // reference makes a linker take it from an archive with this file.
+  // (Only kernels with GPU code are linked: see the note's K lines below.)
+  bool Linked = false;
+  for (auto &K : T.Kernels)
+    Linked |= K.HasWgsl || (K.HasGlsl && !(K.Glsl.Flags & FlagBroken)) || (K.HasMsl && !(K.Msl.Flags & FlagBroken));
+  if (Linked)
+    OS << "extern const char koi__link_file_" << T.TuHash << ";\n"
+       << "__attribute__((used)) static const char *const koi__link_file = &koi__link_file_" << T.TuHash << ";\n";
   // Registered by every file with formats or kernels: the runtime checks
   // its ABI when the program or library is loaded.
   if (!T.Fmts.empty() || !T.Kernels.empty())

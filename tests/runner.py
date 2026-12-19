@@ -787,6 +787,153 @@ def cmd_libs(a):
     print("PASS")
 
 
+# A Koi library shipped with its generated files (M28's done check): a
+# CMake project whose library has a kernel and a draw, generated with
+# koi_generate into the source tree.
+SHIP_PROJECT = {
+    "CMakeLists.txt": """cmake_minimum_required(VERSION 3.20)
+project(ship C)
+if(APPLE)
+  enable_language(OBJC) # the runtime with Metal is koi.m
+endif()
+include(${KOI_CMAKE}/KoiGenerate.cmake)
+add_library(shapes STATIC src/fill.c src/draw.c)
+target_include_directories(shapes PUBLIC include)
+koi_generate(shapes SOURCES src/fill.c src/draw.c OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/gen)
+add_executable(app app/main.c ${KOI_RUNTIME})
+target_include_directories(app PRIVATE ${KOI_INCLUDE_DIR})
+target_link_libraries(app shapes ${APP_LIBS})
+""",
+    "include/shapes.h": """#include <koi.h>
+koi_result shapes_fill(koi_dptr(float) out, int n);
+koi_result shapes_draw(koi_texture *target);
+""",
+    "src/params.h": "#define SCALE 3.0f\n",
+    "src/fill.c": """#include "shapes.h"
+#include "params.h"
+__compute__ koi_workgroup_size(64, 1, 1) void shapes_fill_k(float *out, int n) {
+  int i = (int)koi_global_id.x;
+  if (i < n) out[i] = (float)i * SCALE;
+}
+koi_result shapes_fill(koi_dptr(float) out, int n) {
+  return koi_launch(shapes_fill_k, koi_dim3_make((unsigned)(n + 63) / 64, 1, 1), out, n);
+}
+""",
+    "src/draw.c": """#include "shapes.h"
+typedef struct { koi_f32_4 pos __position__; } shapes_v;
+__vertex__ shapes_v shapes_vs(void) {
+  int i = (int)koi_vertex_index;
+  float x = i == 1 ? 2.0f : 0.0f, y = i == 2 ? 2.0f : 0.0f;
+  shapes_v o;
+  o.pos = koi_f32_4_make(x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f);
+  return o;
+}
+__fragment__ koi_f32_4 shapes_fs(shapes_v in) { return koi_f32_4_make(1.0f, 0.5f, 0.0f, 1.0f); }
+koi_result shapes_draw(koi_texture *target) {
+  return koi_draw(shapes_vs, shapes_fs, koi_draw_config(.color = {{target, .clear = 1}}, .vertex_count = 3), (), ());
+}
+""",
+    "app/main.c": """#include <shapes.h>
+#include <stdio.h>
+#define CHECK(x) do { if ((x) != KOI_SUCCESS) { printf("%s: %s\\n", #x, koi_get_error_string()); return 1; } } while (0)
+int main(void) {
+  koi_context *c;
+  CHECK(koi_init_shared(&c));
+  enum { N = 100 };
+  float h[N];
+  koi_dptr(float) d;
+  CHECK(koi_malloc(&d, sizeof h));
+  CHECK(shapes_fill(d, N));
+  CHECK(koi_memcpy(h, d, sizeof h));
+  printf("fill: %g\\n", h[10]);
+  if (koi_context_get_backend(c) != KOI_BACKEND_CPU) {
+    koi_texture *t;
+    unsigned char px[8 * 8 * 4];
+    CHECK(koi_texture_create(koi_texture_desc(.width = 8, .height = 8), &t));
+    CHECK(shapes_draw(t));
+    CHECK(koi_texture_read(t, 0, 0, px, 0));
+    printf("draw: %d %d %d %d\\n", px[0], px[1], px[2], px[3]);
+    koi_texture_destroy(t);
+  }
+  printf("ship: ok (%s)\\n", koi_backend_name(koi_context_get_backend(c)));
+  return 0;
+}
+""",
+}
+
+
+def cmd_ship(a):
+    """M28's done check: a library's author builds it with CMake and
+    koi_generate, which writes the generated files into the source tree and
+    regenerates them when a source's header changes. A consumer builds that
+    tree with gcc and the system's Clang, without koicc, Koi's LLVM or
+    glslang, and it runs on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU."""
+    work = fresh(a.work)
+    proj = os.path.join(work, "proj")
+    for name, text in SHIP_PROJECT.items():
+        os.makedirs(os.path.dirname(os.path.join(proj, name)), exist_ok=True)
+        with open(os.path.join(proj, name), "w") as f:
+            f.write(text)
+    src_root = a.include  # the Koi source tree: koi.h, runtime/, cmake/
+    webgpu = bool(a.webgpu_include)
+    cflags = "-idirafter %s" % a.vulkan_include + (" -idirafter %s" % a.webgpu_include if webgpu else " -DKOI_NO_WEBGPU")
+    libs = ";".join(a.link + ["pthread", "dl", "m"])
+    backends = (["webgpu"] if webgpu else []) + ["vulkan", "gles20", "cpu"]
+
+    def configure(src, build, cc, koicc):
+        sh(["cmake", "-S", src, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=" + cc,
+            "-DCMAKE_C_FLAGS=" + cflags, "-DKOI_CMAKE=" + os.path.join(src_root, "cmake"),
+            "-DKOI_RUNTIME=" + os.path.join(src_root, "runtime", "koi.c"), "-DKOI_INCLUDE_DIR=" + src_root,
+            "-DKOI_KOICC=" + koicc, "-DAPP_LIBS=" + libs])
+
+    def build(b):
+        return sh(["cmake", "--build", b], capture=True).stdout
+
+    def run_all(b, fill):
+        for backend in backends:
+            env = adapter_env(dict(os.environ), a.adapter)
+            env["KOI_BACKEND"] = backend
+            r = subprocess.run([os.path.join(b, "app")], env=env, text=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+            print("%s: %s" % (backend, " | ".join(r.stdout.strip().splitlines())))
+            if r.returncode != 0 or "ship: ok" not in r.stdout or "fill: %s\n" % fill not in r.stdout or \
+                    (backend != "cpu" and "draw: 255 128 0 255" not in r.stdout):
+                sys.exit("expected the library to run on %s" % backend)
+
+    # The author: koicc writes proj/gen.
+    author = os.path.join(work, "author")
+    configure(proj, author, "gcc" if shutil.which("gcc") else "cc", os.path.join(a.bin, "koicc"))
+    out = build(author)
+    if "Generating the Koi code of shapes" not in out:
+        sys.exit("expected koi_generate to run koicc")
+    for g in ("fill.koi.c", "draw.koi.c", "koi-link.c"):
+        if not os.path.exists(os.path.join(proj, "gen", g)):
+            sys.exit("expected gen/" + g)
+    run_all(author, "30")
+    if "Generating" in build(author):
+        sys.exit("expected nothing to regenerate")
+    with open(os.path.join(proj, "src", "params.h"), "w") as f:
+        f.write("#define SCALE 5.0f\n")
+    if "Generating the Koi code of shapes" not in build(author):
+        sys.exit("expected a changed header to regenerate the files")
+    run_all(author, "50")
+    # Consumers: the tree as shipped, without koicc.
+    shipped = os.path.join(work, "shipped")
+    shutil.copytree(proj, shipped)
+    clangs = sorted(glob.glob("/usr/bin/clang-[0-9]*"), key=lambda p: int(re.sub(r"\D", "", p) or 0))
+    system_clang = shutil.which("clang") or (clangs[-1] if clangs else "")
+    compilers = [c for c in [shutil.which("gcc"), system_clang] if c]
+    if not compilers:
+        sys.exit("no gcc or system clang")
+    for cc in compilers:
+        b = os.path.join(work, "consumer-" + os.path.basename(cc))
+        configure(shipped, b, cc, "")
+        if "Generating" in build(b):
+            sys.exit("expected the consumer build to use the shipped files")
+        run_all(b, "50")
+    print("PASS")
+
+
 SIMD_VARIANTS = {  # name -> (expected KOI_SIMD, compiler, flags)
     "sse2": ("sse2", "clang", []),
     "sse41": ("sse4.1", "clang", ["-msse4.1", "-mssse3"]),
@@ -899,7 +1046,7 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header", "emit", "libs"])
+                                     "header", "emit", "libs", "ship"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -944,6 +1091,8 @@ def main():
         cmd_emit(a)
     elif a.mode == "libs":
         cmd_libs(a)
+    elif a.mode == "ship":
+        cmd_ship(a)
     elif a.mode == "backends":
         cmd_backends(a)
     elif a.mode == "nowebgpu":

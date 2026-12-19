@@ -54,6 +54,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <fcntl.h>
@@ -988,6 +989,60 @@ std::string linkObject(const Config &cfg, const Toolchain &tc, const Invocation 
 // check, every backend the target has, Metal's on Linux too), checks them
 // together as a link would, and writes DIR/<name>.koi.c per source and
 // DIR/koi-link.c for the set (see "generated files" above).
+// --koi-emit's dependency file (see emitFiles): the generated files in dir
+// depend on every prerequisite of the sources' own dependency files, as
+// absolute paths (build systems read them from another directory).
+void writeEmitDeps(const std::string &out, const std::vector<std::string> &depFiles, const Args &srcs,
+                   const std::string &dir) {
+  char cwd[4096];
+  std::string base = getcwd(cwd, sizeof cwd) ? std::string(cwd) + "/" : "";
+  std::vector<std::string> deps;
+  std::set<std::string> seen;
+  for (auto &df : depFiles) {
+    std::string d = readAll(df), tok;
+    size_t colon = std::string::npos;
+    for (size_t i = 0; i < d.size(); ++i) // after the first rule's targets
+      if (d[i] == ':' && (i + 1 == d.size() || isspace((unsigned char)d[i + 1]))) {
+        colon = i;
+        break;
+      }
+    if (colon == std::string::npos) continue;
+    auto flush = [&] {
+      if (tok.empty() || tok == ":") return tok.clear();
+      std::string p = tok[0] == '/' ? tok : base + tok;
+      if (seen.insert(p).second) deps.push_back(p);
+      tok.clear();
+    };
+    for (size_t i = colon + 1; i < d.size(); ++i) {
+      char c = d[i];
+      if (c == '\\' && i + 1 < d.size() && d[i + 1] == '\n') ++i, flush();
+      else if (c == '\\' && i + 1 < d.size() && (d[i + 1] == ' ' || d[i + 1] == '#')) tok += d[++i];
+      else if (c == '$' && i + 1 < d.size() && d[i + 1] == '$') tok += d[++i];
+      else if (isspace((unsigned char)c)) flush();
+      else tok += c;
+    }
+    flush();
+  }
+  auto esc = [](const std::string &p) {
+    std::string o;
+    for (char c : p) {
+      if (c == ' ' || c == '#') o += '\\';
+      if (c == '$') o += '$';
+      o += c;
+    }
+    return o;
+  };
+  std::string text = esc(dir + "/koi-link.c");
+  for (auto &s : srcs) text += " " + esc(dir + "/" + stripExt(baseName(s)) + ".koi.c");
+  text += ":";
+  for (auto &p : deps) text += " \\\n  " + esc(p);
+  text += "\n";
+  for (auto &p : deps) text += esc(p) + ":\n"; // (a removed header is no error)
+  std::ofstream f(out, std::ios::binary);
+  f << text;
+  if (!f) die("cannot write " + out);
+}
+
 int emitFiles(const Config &cfg, const Toolchain &tc, const Invocation &inv, const std::string &tmp) {
   if (inv.compileOnly || !inv.output.empty())
     die("--koi-emit writes DIR/<name>.koi.c per source and DIR/koi-link.c; it takes no -c or -o");
@@ -1002,9 +1057,37 @@ int emitFiles(const Config &cfg, const Toolchain &tc, const Invocation &inv, con
     srcs.push_back(in.path);
   }
   if (srcs.empty()) die("--koi-emit: no sources");
+  // -MD or -MMD (-MF FILE, default DIR/koi-link.d): one dependency file whose
+  // targets are the generated files, and whose prerequisites are what every
+  // source read (headers, koiw_wgsl_file's .wgsl files), for build systems
+  // to regenerate them (koi_generate). Each source's own is made apart.
+  Invocation each = inv;
+  std::string depOut, depFlag;
+  if (inv.hasMD) {
+    each.flags.clear();
+    for (size_t i = 0; i < inv.flags.size(); ++i) {
+      const std::string &a = inv.flags[i];
+      if (!isDepFlag(a)) {
+        each.flags.push_back(a);
+        continue;
+      }
+      if (a == "-MD" || a == "-MMD") depFlag = a;
+      if (a == "-MF" && i + 1 < inv.flags.size()) depOut = inv.flags[i + 1];
+      else if (startsWith(a, "-MF") && a.size() > 3) depOut = a.substr(3);
+      if (takesValue(a)) ++i;
+    }
+    if (depOut.empty()) depOut = inv.emit + "/koi-link.d";
+    each.hasMF = each.hasMT = true;
+  }
+  std::vector<std::string> depFiles;
   for (size_t k = 0; k < srcs.size(); ++k) {
     std::string obj = tmp + "/" + std::to_string(k) + "-" + stripExt(baseName(srcs[k])) + ".o";
-    std::string stub = compileOne(cfg, tc, inv, srcs[k], obj, tmp, (int)k);
+    Invocation one = each;
+    if (inv.hasMD) {
+      depFiles.push_back(stripExt(obj) + ".d");
+      one.flags.insert(one.flags.end(), {depFlag, "-MF", depFiles.back(), "-MT", "koi-emit"});
+    }
+    std::string stub = compileOne(cfg, tc, one, srcs[k], obj, tmp, (int)k);
     if (stub.empty()) die("--koi-emit: " + srcs[k] + " is a generated file");
     objs.push_back(obj);
     stubs.push_back(stub);
@@ -1041,6 +1124,7 @@ int emitFiles(const Config &cfg, const Toolchain &tc, const Invocation &inv, con
     f.close();
     if (!f || rename(part.c_str(), out.c_str())) die("cannot write " + out);
   }
+  if (inv.hasMD) writeEmitDeps(depOut, depFiles, srcs, dir);
   return 0;
 }
 

@@ -491,6 +491,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME driver.libs COMMAND ${RUNNER} libs --bin ${BIN} --work ${WORK}/libs --include ${PROJECT_SOURCE_DIR}
            --vulkan-include ${KOI_VULKAN_HEADERS_DIR}/include --llvm ${KOI_LLVM_DIR} --adapter cpu)
   set_tests_properties(driver.libs PROPERTIES LABELS "driver;cpu")
+  # M28's done check: a CMake project that ships a library's generated files
+  # (koi_generate), built by its author with koicc and by consumers without.
+  set(ship_webgpu "")
+  if(KOI_WEBGPU)
+    set(ship_webgpu --webgpu-include ${KOI_DAWN_DIR}/include --link=${KOI_DAWN_LIB} --link=stdc++)
+  endif()
+  add_test(NAME driver.ship COMMAND ${RUNNER} ship --bin ${BIN} --work ${WORK}/ship --include ${PROJECT_SOURCE_DIR}
+           --vulkan-include ${KOI_VULKAN_HEADERS_DIR}/include --adapter cpu ${ship_webgpu})
+  set_tests_properties(driver.ship PROPERTIES LABELS "driver;cpu")
 endif()
 # Checks across files when koicc links (M13), native and wasm.
 add_test(NAME driver.linkcheck COMMAND ${RUNNER} linkcheck --bin ${BIN} --work ${WORK}/linkcheck)
