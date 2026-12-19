@@ -214,6 +214,21 @@ w("""/*
  * koi_f32_as_u32, koi_u32_as_f32, koi_f32_as_i32 and
  * koi_i32_as_f32 reinterpret the bits of a 32-bit value.
  *
+ * Bit operations on unsigned and int (WGSL's built-ins of the same names,
+ * also as koi_u32_<op> and koi_i32_<op>):
+ *   koi_count_one_bits(x)       the number of 1 bits
+ *   koi_first_trailing_bit(x)   the lowest 1 bit's index; ~0 (-1) for 0
+ *   koi_first_leading_bit(x)    the highest 1 bit's index (for a negative
+ *                               int, the highest 0 bit's); ~0 (-1) for 0
+ *                               (and for -1)
+ *   koi_reverse_bits(x)         the bits in reverse order
+ *   koi_extract_bits(x, offset, count)     bits offset .. offset + count - 1,
+ *                               in the low bits (sign-extended for int)
+ *   koi_insert_bits(x, y, offset, count)   x with those bits replaced by
+ *                               y's low count bits
+ *   offset and count are unsigned, clamped as WGSL clamps them: offset to
+ *   32, then count to 32 - offset; count 0 extracts 0 and inserts nothing.
+ *
  * Packed types are how device code stores bytes and 16-bit values: GPU memory
  * is written in 32-bit words, so a kernel writes a whole koi_u8_4 (or
  * reads single bytes through an unsigned char pointer). Their components are
@@ -672,6 +687,49 @@ for a, ac, b, bc in (("f32", "float", "u32", "unsigned"), ("f32", "float", "i32"
     casts.append(Fn(bc, f"koi_{a}_as_{b}", f"{ac} v", f"bitcast<{b}>($0)",
                     f"{{ union {{ {ac} a; {bc} b; }} u; u.a = v; return u.b; }}"))
 emit_fns(casts)
+w("")
+
+w("/* ------------------------------------------------------------- bit operations */")
+# WGSL's integer bit built-ins, for unsigned and int (koi_count_one_bits(x)
+# and so on pick by type). Offsets and counts are unsigned and clamped as
+# WGSL clamps them: o = min(offset, 32), c = min(count, 32 - o).
+bits = []
+for s, C in (("u32", "unsigned"), ("i32", "int")):
+    none = "0xffffffffu" if s == "u32" else "-1"
+    bits.append(Fn(C, f"koi_{s}_count_one_bits", f"{C} x", "countOneBits($0)",
+                   f"{{ return ({C})__builtin_popcount((unsigned)x); }}"))
+    bits.append(Fn(C, f"koi_{s}_first_trailing_bit", f"{C} x", "firstTrailingBit($0)",
+                   f"{{ return x == 0 ? {none} : ({C})__builtin_ctz((unsigned)x); }}"))
+    if s == "u32":
+        lead = "{ return x == 0u ? 0xffffffffu : 31u - (unsigned)__builtin_clz(x); }"
+    else:  # the highest bit that differs from the sign bit
+        lead = "{ unsigned u = x < 0 ? ~(unsigned)x : (unsigned)x; return u == 0u ? -1 : 31 - __builtin_clz(u); }"
+    bits.append(Fn(C, f"koi_{s}_first_leading_bit", f"{C} x", "firstLeadingBit($0)", lead))
+    bits.append(Fn(C, f"koi_{s}_reverse_bits", f"{C} x", "reverseBits($0)",
+                   "{ unsigned u = (unsigned)x; "
+                   "u = ((u >> 1) & 0x55555555u) | ((u & 0x55555555u) << 1); "
+                   "u = ((u >> 2) & 0x33333333u) | ((u & 0x33333333u) << 2); "
+                   "u = ((u >> 4) & 0x0f0f0f0fu) | ((u & 0x0f0f0f0fu) << 4); "
+                   "u = ((u >> 8) & 0x00ff00ffu) | ((u & 0x00ff00ffu) << 8); "
+                   f"return ({C})((u >> 16) | (u << 16)); }}"))
+    clampoc = "unsigned o = offset < 32u ? offset : 32u, c = count < 32u - o ? count : 32u - o; "
+    if s == "u32":
+        ext = ("{ " + clampoc + "if (c == 0u) return 0u; "
+               "return (x >> o) & (c == 32u ? 0xffffffffu : (1u << c) - 1u); }")
+    else:  # sign-extended from bit o + c - 1
+        ext = ("{ " + clampoc + "if (c == 0u) return 0; "
+               "return (int)((unsigned)x << (32u - o - c)) >> (32u - c); }")
+    bits.append(Fn(C, f"koi_{s}_extract_bits", f"{C} x, unsigned offset, unsigned count",
+                   "extractBits($0, $1, $2)", ext))
+    bits.append(Fn(C, f"koi_{s}_insert_bits", f"{C} x, {C} y, unsigned offset, unsigned count",
+                   "insertBits($0, $1, $2, $3)",
+                   "{ " + clampoc + "if (c == 0u) return x; "
+                   "unsigned m = (c == 32u ? 0xffffffffu : (1u << c) - 1u) << o; "
+                   f"return ({C})(((unsigned)x & ~m) | (((unsigned)y << o) & m)); }}"))
+emit_fns(bits)
+for op, n in (("count_one_bits", "x"), ("first_trailing_bit", "x"), ("first_leading_bit", "x"),
+              ("reverse_bits", "x"), ("extract_bits", "x, offset, count"), ("insert_bits", "x, y, offset, count")):
+    w(f"#define koi_{op}({n}) _Generic((x), unsigned: koi_u32_{op}, int: koi_i32_{op})({n})")
 w("")
 
 w("/* ------------------------------------------------------------- types */")
