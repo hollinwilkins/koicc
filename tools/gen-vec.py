@@ -241,6 +241,14 @@ w("""/*
 #ifndef __KOI_DEVICE__
 #include <math.h>
 #endif
+/* Host code is the CPU backend's device code too (see the top). Nested, so
+ * the device pass never sees __KOI_BACKEND_CPU__ tested here: a file that
+ * tests a backend macro is parsed once per backend. */
+#ifndef __KOI_DEVICE__
+#  if !defined(KOI_NO_CPU) && !defined(__KOI_BACKEND_CPU__)
+#    define __KOI_BACKEND_CPU__ 1
+#  endif
+#endif
 
 #ifdef __KOI_DEVICE__
 #  define KOI__INTRINSIC(wgsl) __attribute__((koi_host, koi_device, annotate("koi_intrinsic:" wgsl)))
@@ -273,33 +281,31 @@ half_fns = [
 w("#ifdef __KOI_DEVICE__")
 for f in half_fns:
     w(f'KOI__INTRINSIC("{f.wgsl}") {f.ret} {f.name}({f.params});')
-w("#elif defined(KOI_HAVE_FLOAT16)")
-w("static inline koi_f16 koi_f16_from_f32(float f) { return (koi_f16)f; }")
-w("static inline float koi_f16_to_f32(koi_f16 h) { return (float)h; }")
 w("#else")
-w("""/* Round to nearest even, as a float -> _Float16 conversion would. */
-static inline koi_f16 koi_f16_from_f32(float f) {
+w("""/* IEEE binary16 bits from a float, rounding to nearest even (as WGSL's
+ * conversions and a float -> _Float16 conversion do): infinities and NaN
+ * kept, values too small for a subnormal to a signed zero, values too large
+ * for a half to a signed infinity. */
+static inline unsigned koi__f16_bits_from_f32(float f) {
   union { float f; unsigned u; } v = {f};
   unsigned u = v.u, sign = (u >> 16) & 0x8000u, e = (u >> 23) & 0xffu, m = u & 0x7fffffu;
-  koi_f16 h;
-  if (e == 0xffu) { h.bits = (unsigned short)(sign | 0x7c00u | (m ? 0x200u : 0u)); return h; }
+  if (e == 0xffu) return sign | 0x7c00u | (m ? 0x200u : 0u);
   int ex = (int)e - 127 + 15;
-  if (ex >= 31) { h.bits = (unsigned short)(sign | 0x7c00u); return h; }
+  if (ex >= 31) return sign | 0x7c00u;
   if (ex <= 0) {
-    if (ex < -10) { h.bits = (unsigned short)sign; return h; }
+    if (ex < -10) return sign;
     m |= 0x800000u;
     unsigned shift = (unsigned)(14 - ex), r = m >> shift, rem = m & ((1u << shift) - 1u), half = 1u << (shift - 1);
     if (rem > half || (rem == half && (r & 1u))) ++r;
-    h.bits = (unsigned short)(sign | r);
-    return h;
+    return sign | r;
   }
   unsigned r = ((unsigned)ex << 10) | (m >> 13), rem = m & 0x1fffu;
   if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r; /* may carry into the exponent: correct */
-  h.bits = (unsigned short)(sign | r);
-  return h;
+  return sign | r;
 }
-static inline float koi_f16_to_f32(koi_f16 h) {
-  unsigned sign = (unsigned)(h.bits & 0x8000u) << 16, e = (h.bits >> 10) & 0x1fu, m = h.bits & 0x3ffu, u;
+/* The float a binary16 value (the low 16 bits of h) stands for. */
+static inline float koi__f16_bits_to_f32(unsigned h) {
+  unsigned sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu, m = h & 0x3ffu, u;
   if (e == 0x1fu) u = sign | 0x7f800000u | (m << 13);
   else if (e) u = sign | ((e - 15u + 127u) << 23) | (m << 13);
   else if (!m) u = sign;
@@ -311,6 +317,13 @@ static inline float koi_f16_to_f32(koi_f16 h) {
   union { unsigned u; float f; } v = {u};
   return v.f;
 }""")
+w("#ifdef KOI_HAVE_FLOAT16")
+w("static inline koi_f16 koi_f16_from_f32(float f) { return (koi_f16)f; }")
+w("static inline float koi_f16_to_f32(koi_f16 h) { return (float)h; }")
+w("#else")
+w("static inline koi_f16 koi_f16_from_f32(float f) { koi_f16 h; h.bits = (unsigned short)koi__f16_bits_from_f32(f); return h; }")
+w("static inline float koi_f16_to_f32(koi_f16 h) { return koi__f16_bits_to_f32(h.bits); }")
+w("#endif")
 w("#endif\n")
 
 w(r"""/* ------------------------------------------------------------- SIMD */

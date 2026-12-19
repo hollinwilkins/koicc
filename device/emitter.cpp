@@ -426,6 +426,7 @@ const VecInfo *vecInfo(const RecordDecl *RD) {
       {"koi_unorm16x2", {"u32", 4, 4, false, false}},  {"koi_snorm16x2", {"u32", 4, 4, false, false}},
       {"koi_unorm10_10_10_2", {"u32", 4, 4, false, false}},
       {"koi_unorm16x4", {"vec2<u32>", 8, 8, false, false}}, {"koi_snorm16x4", {"vec2<u32>", 8, 8, false, false}},
+      {"koi_float16x2", {"u32", 4, 4, false, false}}, {"koi_float16x4", {"vec2<u32>", 8, 8, false, false}},
   };
   auto It = M.find(RD->getName().str());
   return It == M.end() ? nullptr : &It->second;
@@ -1946,7 +1947,8 @@ public:
     if (auto *RT = T.getCanonicalType()->getAs<RecordType>()) {
       StringRef N = RT->getDecl()->getName();
       return N == "koi_unorm8x4" || N == "koi_snorm8x4" || N == "koi_unorm16x2" || N == "koi_snorm16x2" ||
-             N == "koi_unorm16x4" || N == "koi_snorm16x4" || N == "koi_unorm10_10_10_2";
+             N == "koi_unorm16x4" || N == "koi_snorm16x4" || N == "koi_unorm10_10_10_2" || N == "koi_float16x2" ||
+             N == "koi_float16x4";
     }
     return false;
   }

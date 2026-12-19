@@ -191,33 +191,31 @@ typedef struct koi_f16 { unsigned short bits; } koi_f16;
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("f16($0)") koi_f16 koi_f16_from_f32(float f);
 KOI__INTRINSIC("f32($0)") float koi_f16_to_f32(koi_f16 h);
-#elif defined(KOI_HAVE_FLOAT16)
-static inline koi_f16 koi_f16_from_f32(float f) { return (koi_f16)f; }
-static inline float koi_f16_to_f32(koi_f16 h) { return (float)h; }
 #else
-/* Round to nearest even, as a float -> _Float16 conversion would. */
-static inline koi_f16 koi_f16_from_f32(float f) {
+/* IEEE binary16 bits from a float, rounding to nearest even (as WGSL's
+ * conversions and a float -> _Float16 conversion do): infinities and NaN
+ * kept, values too small for a subnormal to a signed zero, values too large
+ * for a half to a signed infinity. */
+static inline unsigned koi__f16_bits_from_f32(float f) {
   union { float f; unsigned u; } v = {f};
   unsigned u = v.u, sign = (u >> 16) & 0x8000u, e = (u >> 23) & 0xffu, m = u & 0x7fffffu;
-  koi_f16 h;
-  if (e == 0xffu) { h.bits = (unsigned short)(sign | 0x7c00u | (m ? 0x200u : 0u)); return h; }
+  if (e == 0xffu) return sign | 0x7c00u | (m ? 0x200u : 0u);
   int ex = (int)e - 127 + 15;
-  if (ex >= 31) { h.bits = (unsigned short)(sign | 0x7c00u); return h; }
+  if (ex >= 31) return sign | 0x7c00u;
   if (ex <= 0) {
-    if (ex < -10) { h.bits = (unsigned short)sign; return h; }
+    if (ex < -10) return sign;
     m |= 0x800000u;
     unsigned shift = (unsigned)(14 - ex), r = m >> shift, rem = m & ((1u << shift) - 1u), half = 1u << (shift - 1);
     if (rem > half || (rem == half && (r & 1u))) ++r;
-    h.bits = (unsigned short)(sign | r);
-    return h;
+    return sign | r;
   }
   unsigned r = ((unsigned)ex << 10) | (m >> 13), rem = m & 0x1fffu;
   if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r; /* may carry into the exponent: correct */
-  h.bits = (unsigned short)(sign | r);
-  return h;
+  return sign | r;
 }
-static inline float koi_f16_to_f32(koi_f16 h) {
-  unsigned sign = (unsigned)(h.bits & 0x8000u) << 16, e = (h.bits >> 10) & 0x1fu, m = h.bits & 0x3ffu, u;
+/* The float a binary16 value (the low 16 bits of h) stands for. */
+static inline float koi__f16_bits_to_f32(unsigned h) {
+  unsigned sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu, m = h & 0x3ffu, u;
   if (e == 0x1fu) u = sign | 0x7f800000u | (m << 13);
   else if (e) u = sign | ((e - 15u + 127u) << 23) | (m << 13);
   else if (!m) u = sign;
@@ -229,6 +227,13 @@ static inline float koi_f16_to_f32(koi_f16 h) {
   union { unsigned u; float f; } v = {u};
   return v.f;
 }
+#ifdef KOI_HAVE_FLOAT16
+static inline koi_f16 koi_f16_from_f32(float f) { return (koi_f16)f; }
+static inline float koi_f16_to_f32(koi_f16 h) { return (float)h; }
+#else
+static inline koi_f16 koi_f16_from_f32(float f) { koi_f16 h; h.bits = (unsigned short)koi__f16_bits_from_f32(f); return h; }
+static inline float koi_f16_to_f32(koi_f16 h) { return koi__f16_bits_to_f32(h.bits); }
+#endif
 #endif
 
 /* ------------------------------------------------------------- SIMD */
@@ -1374,10 +1379,17 @@ static inline koi_f32_4x4 koi_f32_4x4_transpose(koi_f32_4x4 m) { koi_f32_4x4 r =
  *       Every WebGPU vertex format is available. A struct with such fields
  *       can only be used as a vertex attribute record in device code.
  *   koi_unorm8x4 color;   (also snorm8x4, unorm16x2/x4, snorm16x2/x4,
- *                           unorm10_10_10_2)
+ *                           float16x2/x4, unorm10_10_10_2)
  *       a packed value usable anywhere, buffers included, converted with
  *       koi_unorm8x4_unpack(p) and koi_unorm8x4_pack(v) (WGSL's
  *       unpack4x8unorm and friends on the device, the same math on the host).
+ *       koi_float16x2/x4 hold IEEE halves, x in the low 16 bits (WGSL's
+ *       pack2x16float): packing rounds to nearest even, keeps infinities and
+ *       NaN, and gives a signed zero below the smallest subnormal and a
+ *       signed infinity above 65504; subnormals convert both ways. The
+ *       device gives the host's bits: unpacking is WGSL's unpack2x16float
+ *       (exact); packing is Metal's half2 conversion on Metal and integer
+ *       code elsewhere, since GPUs round pack2x16float as they like.
  */
 /* ------------------------------------------------------------- handles */
 /* Generic textures and samplers are Koi objects (koi_texture_create,
@@ -1721,6 +1733,8 @@ typedef struct koi_unorm16x2 { unsigned bits; } koi_unorm16x2;
 typedef struct koi_snorm16x2 { unsigned bits; } koi_snorm16x2;
 typedef struct koi_unorm16x4 { _Alignas(8) unsigned bits[2]; } koi_unorm16x4;
 typedef struct koi_snorm16x4 { _Alignas(8) unsigned bits[2]; } koi_snorm16x4;
+typedef struct koi_float16x2 { unsigned bits; } koi_float16x2;
+typedef struct koi_float16x4 { _Alignas(8) unsigned bits[2]; } koi_float16x4;
 typedef struct koi_unorm10_10_10_2 { unsigned bits; } koi_unorm10_10_10_2;
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("unpack4x8unorm($0)") koi_f32_4 koi_unorm8x4_unpack(koi_unorm8x4 p);
@@ -1735,6 +1749,8 @@ KOI__INTRINSIC("vec4<f32>(unpack2x16unorm($0.x), unpack2x16unorm($0.y))") koi_f3
 KOI__INTRINSIC("vec2<u32>(pack2x16unorm($0.xy), pack2x16unorm($0.zw))") koi_unorm16x4 koi_unorm16x4_pack(koi_f32_4 v);
 KOI__INTRINSIC("vec4<f32>(unpack2x16snorm($0.x), unpack2x16snorm($0.y))") koi_f32_4 koi_snorm16x4_unpack(koi_snorm16x4 p);
 KOI__INTRINSIC("vec2<u32>(pack2x16snorm($0.xy), pack2x16snorm($0.zw))") koi_snorm16x4 koi_snorm16x4_pack(koi_f32_4 v);
+KOI__INTRINSIC("unpack2x16float($0)") koi_f32_2 koi_float16x2_unpack(koi_float16x2 p);
+KOI__INTRINSIC("vec4<f32>(unpack2x16float($0.x), unpack2x16float($0.y))") koi_f32_4 koi_float16x4_unpack(koi_float16x4 p);
 KOI__INTRINSIC("(vec4<f32>(vec4<u32>($0 & 1023u, ($0 >> 10u) & 1023u, ($0 >> 20u) & 1023u, $0 >> 30u)) / vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))") koi_f32_4 koi_unorm10_10_10_2_unpack(koi_unorm10_10_10_2 p);
 KOI__INTRINSIC("dot(vec4<u32>(round(clamp($0, vec4<f32>(0.0f), vec4<f32>(1.0f)) * vec4<f32>(1023.0f, 1023.0f, 1023.0f, 3.0f))), vec4<u32>(1u, 1024u, 1048576u, 1073741824u))") koi_unorm10_10_10_2 koi_unorm10_10_10_2_pack(koi_f32_4 v);
 #else
@@ -1761,6 +1777,10 @@ static inline koi_f32_4 koi_unorm16x4_unpack(koi_unorm16x4 p) { koi_f32_4 r = {(
 static inline koi_unorm16x4 koi_unorm16x4_pack(koi_f32_4 v) { koi_unorm16x4 r = {{(koi__packn(v.x, 0.0f, 65535.0f, 0xffffu) | (koi__packn(v.y, 0.0f, 65535.0f, 0xffffu) << 16)), (koi__packn(v.z, 0.0f, 65535.0f, 0xffffu) | (koi__packn(v.w, 0.0f, 65535.0f, 0xffffu) << 16))}}; return r; }
 static inline koi_f32_4 koi_snorm16x4_unpack(koi_snorm16x4 p) { koi_f32_4 r = {koi__unpacks(p.bits[0] >> 0, 16, 32767.0f), koi__unpacks(p.bits[0] >> 16, 16, 32767.0f), koi__unpacks(p.bits[1] >> 0, 16, 32767.0f), koi__unpacks(p.bits[1] >> 16, 16, 32767.0f)}; return r; }
 static inline koi_snorm16x4 koi_snorm16x4_pack(koi_f32_4 v) { koi_snorm16x4 r = {{(koi__packn(v.x, -1.0f, 32767.0f, 0xffffu) | (koi__packn(v.y, -1.0f, 32767.0f, 0xffffu) << 16)), (koi__packn(v.z, -1.0f, 32767.0f, 0xffffu) | (koi__packn(v.w, -1.0f, 32767.0f, 0xffffu) << 16))}}; return r; }
+static inline koi_f32_2 koi_float16x2_unpack(koi_float16x2 p) { koi_f32_2 r = {koi__f16_bits_to_f32(p.bits & 0xffffu), koi__f16_bits_to_f32(p.bits >> 16)}; return r; }
+static inline koi_float16x2 koi_float16x2_pack(koi_f32_2 v) { koi_float16x2 r = {koi__f16_bits_from_f32(v.x) | (koi__f16_bits_from_f32(v.y) << 16)}; return r; }
+static inline koi_f32_4 koi_float16x4_unpack(koi_float16x4 p) { koi_f32_4 r = {koi__f16_bits_to_f32(p.bits[0] & 0xffffu), koi__f16_bits_to_f32(p.bits[0] >> 16), koi__f16_bits_to_f32(p.bits[1] & 0xffffu), koi__f16_bits_to_f32(p.bits[1] >> 16)}; return r; }
+static inline koi_float16x4 koi_float16x4_pack(koi_f32_4 v) { koi_float16x4 r = {{koi__f16_bits_from_f32(v.x) | (koi__f16_bits_from_f32(v.y) << 16), koi__f16_bits_from_f32(v.z) | (koi__f16_bits_from_f32(v.w) << 16)}}; return r; }
 static inline koi_f32_4 koi_unorm10_10_10_2_unpack(koi_unorm10_10_10_2 p) { koi_f32_4 r = {(float)(p.bits & 1023u) / 1023.0f, (float)((p.bits >> 10) & 1023u) / 1023.0f, (float)((p.bits >> 20) & 1023u) / 1023.0f, (float)(p.bits >> 30) / 3.0f}; return r; }
 static inline koi_unorm10_10_10_2 koi_unorm10_10_10_2_pack(koi_f32_4 v) { koi_unorm10_10_10_2 r = {koi__packn(v.x, 0.0f, 1023.0f, 1023u) | (koi__packn(v.y, 0.0f, 1023.0f, 1023u) << 10) | (koi__packn(v.z, 0.0f, 1023.0f, 1023u) << 20) | (koi__packn(v.w, 0.0f, 3.0f, 3u) << 30)}; return r; }
 #endif
@@ -5650,6 +5670,43 @@ KOI__F float koi__cbrtf(float x) {
   return x < 0.0f ? -r : r;
 }
 KOI__F float koi__hypotf(float x, float y) { return sqrtf(x * x + y * y); }
+
+/* ------------------------------------------------------------- half packing */
+/* koi_float16x2_pack and koi_float16x4_pack in device code. WGSL and SPIR-V
+ * leave the rounding of pack2x16float / PackHalf2x16 to the GPU (NVIDIA's
+ * round toward zero and saturate at 65504), so device code converts with
+ * the host's integer code, which gives the same bits everywhere. On Metal,
+ * koicc calls Metal's float -> half conversion instead (as_type<uint>(half2(v))),
+ * which rounds to nearest even. */
+#ifdef __KOI_DEVICE__
+KOI__F unsigned koi__f16_bits_from_f32(float f) { /* as on the host (see koi_f16_from_f32) */
+  unsigned u = koi_f32_as_u32(f), sign = (u >> 16) & 0x8000u, e = (u >> 23) & 0xffu, m = u & 0x7fffffu;
+  if (e == 0xffu) return sign | 0x7c00u | (m != 0u ? 0x200u : 0u);
+  int ex = (int)e - 127 + 15;
+  if (ex >= 31) return sign | 0x7c00u;
+  if (ex <= 0) {
+    if (ex < -10) return sign;
+    m |= 0x800000u;
+    unsigned shift = (unsigned)(14 - ex), r = m >> shift, rem = m & ((1u << shift) - 1u), half = 1u << (shift - 1u);
+    if (rem > half || (rem == half && (r & 1u) != 0u)) r += 1u;
+    return sign | r;
+  }
+  unsigned r = ((unsigned)ex << 10) | (m >> 13), rem = m & 0x1fffu;
+  if (rem > 0x1000u || (rem == 0x1000u && (r & 1u) != 0u)) r += 1u;
+  return sign | r;
+}
+KOI__F koi_float16x2 koi_float16x2_pack(koi_f32_2 v) {
+  koi_float16x2 r;
+  r.bits = koi__f16_bits_from_f32(v.x) | (koi__f16_bits_from_f32(v.y) << 16);
+  return r;
+}
+KOI__F koi_float16x4 koi_float16x4_pack(koi_f32_4 v) {
+  koi_float16x4 r;
+  r.bits[0] = koi__f16_bits_from_f32(v.x) | (koi__f16_bits_from_f32(v.y) << 16);
+  r.bits[1] = koi__f16_bits_from_f32(v.z) | (koi__f16_bits_from_f32(v.w) << 16);
+  return r;
+}
+#endif
 
 #endif /* KOI_H */
 
@@ -17503,6 +17560,7 @@ static const char koim__prelude[] =
     "inline uint koi_first_trailing_bit(uint x) { return x == 0u ? 0xffffffffu : ctz(x); }\n"
     "inline int koi_first_trailing_bit(int x) { return x == 0 ? -1 : int(ctz(uint(x))); }\n"
     "inline uint koi_pack_half2(float2 v) { return as_type<uint>(half2(v)); }\n"
+    "inline uint2 koi_pack_half4(float4 v) { return uint2(as_type<uint>(half2(v.xy)), as_type<uint>(half2(v.zw))); }\n"
     "inline float2 koi_unpack_half2(uint u) { return float2(as_type<half2>(u)); }\n"
     "inline uint4 koi_ballot(bool b) {\n"
     "  ulong m = static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(b)));\n"
