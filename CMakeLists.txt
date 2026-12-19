@@ -123,6 +123,14 @@ endif()
 # the runtime, which koicc compiles itself. The build tree's include/ holds
 # a copy, mirroring the install layout koicc expects.
 set(KOI_HEADER "${CMAKE_BINARY_DIR}/include/koi.h")
+# Generated files check that they are built with a koi.h of the runtime ABI
+# they were generated for: koi-device and koicc take it from koi.h.
+file(STRINGS "${PROJECT_SOURCE_DIR}/koi.h" KOI_ABI_LINE REGEX "^#define KOI__ABI_VERSION [0-9]+$")
+string(REGEX MATCH "[0-9]+$" KOI_ABI_VERSION "${KOI_ABI_LINE}")
+if(NOT KOI_ABI_VERSION)
+  message(FATAL_ERROR "no #define KOI__ABI_VERSION in koi.h")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/koi.h")
 add_custom_command(OUTPUT "${KOI_HEADER}"
   COMMAND ${CMAKE_COMMAND} -E copy "${PROJECT_SOURCE_DIR}/koi.h" "${KOI_HEADER}"
   DEPENDS "${PROJECT_SOURCE_DIR}/koi.h" VERBATIM)

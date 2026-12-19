@@ -15,7 +15,7 @@ set(KOI_DEVICE_SOURCES attrs.cpp emitter.cpp gles.cpp glsl.cpp msl.cpp stub.cpp)
 
 function(koi_device_flags tgt)
   target_include_directories(${tgt} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
-  target_compile_definitions(${tgt} PRIVATE ${LLVM_DEFINITIONS_LIST})
+  target_compile_definitions(${tgt} PRIVATE ${LLVM_DEFINITIONS_LIST} KOI_ABI_VERSION=${KOI_ABI_VERSION})
   # LLVM release builds have no RTTI.
   target_compile_options(${tgt} PRIVATE -fno-rtti -Wall -Wno-unused-parameter)
 endfunction()

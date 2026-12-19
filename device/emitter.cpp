@@ -5552,9 +5552,11 @@ public:
     auto &SM = Ctx.getSourceManager();
     TuOutput T;
     T.Source = SM.getFileEntryRefForID(SM.getMainFileID())->getName().str();
-    llvm::SmallString<256> Real;
-    if (llvm::sys::fs::real_path(T.Source, Real)) Real = T.Source;
-    T.TuHash = hex8(llvm::xxh3_64bits(Real.str()));
+    // The file's hash, which suffixes its static names and finds a kernel's
+    // linked code: of its text and its name as given, not its path, so a
+    // generated file is the same wherever it was generated, and two
+    // libraries generated in the same place (/src in a container) differ.
+    T.TuHash = hex8(llvm::xxh3_64bits(SM.getBufferData(SM.getMainFileID()).str() + '\0' + T.Source));
     unsigned Ns = checkNamespaced(Ctx); // (code for a missing backend is skipped below)
     bool Wgsl = has("webgpu") || ((Ns & BkWebgpu) && avail("webgpu"));
     bool Glsl = has("vulkan") || ((Ns & BkVulkan) && avail("vulkan"));

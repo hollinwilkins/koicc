@@ -2861,6 +2861,13 @@ void koi_set_context(koi_context *ctx);
 koi_context *koi_get_context(void);
 /* Waits for outstanding work and frees the context's resources. */
 void koi_context_destroy(koi_context *ctx);
+/* For libraries, which use the program's context rather than make their
+ * own (one runtime serves every library in a program): the context
+ * current on this thread; else the program's context (the first context
+ * made that still exists), made current on this thread; else a new one
+ * from koi_init(NULL), which becomes the program's context. A library
+ * calls it whenever it needs a context, and never destroys what it gets. */
+koi_result koi_init_shared(koi_context **out);
 #ifdef KOI_WEBGPU
 /* The context's WebGPU device, for interoperation with other WebGPU code. */
 WGPUDevice koiw_context_get_device(koi_context *ctx);
@@ -4738,7 +4745,12 @@ typedef struct koi__item {
   unsigned flags;   /* koi__flags */
 } koi__item;
 
-/* What one object file registers: its printf formats and asserts. */
+/* What one object file with kernels or formats registers: its printf
+ * formats and asserts. Registering checks the ABI: until Koi's first
+ * release, a program or library must be built with the runtime's koi.h
+ * (the same KOI__ABI_VERSION), and the runtime stops the program otherwise;
+ * from the release on, the runtime will accept modules of every earlier
+ * release. */
 typedef struct koi__module {
   unsigned abi_version;
   const char *source; /* source file, for messages */
@@ -5858,6 +5870,40 @@ koi_context *koi__current(koi_result *r) {
 void koi_set_context(koi_context *ctx) { koi__tls_ctx = ctx; }
 koi_context *koi_get_context(void) { return koi__tls_ctx; }
 
+/* The program's context, for koi_init_shared: the first context made
+ * that still exists. Every backend's init makes its new context current
+ * with koi__made. */
+static pthread_mutex_t koi__shared_lock = PTHREAD_MUTEX_INITIALIZER;
+static koi_context *koi__program_ctx;
+static void koi__made(koi_context *c) {
+  koi__tls_ctx = c;
+  pthread_mutex_lock(&koi__shared_lock);
+  if (!koi__program_ctx) koi__program_ctx = c;
+  pthread_mutex_unlock(&koi__shared_lock);
+}
+static void koi__unmade(koi_context *c) {
+  if (koi__tls_ctx == c) koi__tls_ctx = NULL;
+  pthread_mutex_lock(&koi__shared_lock);
+  if (koi__program_ctx == c) koi__program_ctx = NULL;
+  pthread_mutex_unlock(&koi__shared_lock);
+}
+
+koi_result koi_init_shared(koi_context **out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_init_shared: out is NULL");
+  *out = koi__tls_ctx;
+  if (*out) return KOI_SUCCESS;
+  static pthread_mutex_t init_lock = PTHREAD_MUTEX_INITIALIZER; /* (two threads make one context) */
+  pthread_mutex_lock(&init_lock);
+  pthread_mutex_lock(&koi__shared_lock);
+  koi_context *c = koi__program_ctx;
+  pthread_mutex_unlock(&koi__shared_lock);
+  koi_result r = c ? KOI_SUCCESS : koi_init(NULL, &c);
+  pthread_mutex_unlock(&init_lock);
+  if (r != KOI_SUCCESS) return r;
+  koi__tls_ctx = *out = c;
+  return KOI_SUCCESS;
+}
+
 #ifdef KOI_WEBGPU
 #ifdef KOI__WGPU_NATIVE
 /* Errors outside an error scope (wgpu-native's default handler panics):
@@ -5994,7 +6040,7 @@ static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
   c->validate = validate && *validate && strcmp(validate, "0") != 0;
   koi__submit_limit_from_env(c);
   pthread_mutex_init(&c->lock, NULL);
-  koi__tls_ctx = c;
+  koi__made(c);
   if (out) *out = c;
   return KOI_SUCCESS;
 }
@@ -6392,23 +6438,21 @@ WGPUDevice koiw_context_get_device(koi_context *c) { return c ? c->device : NULL
 
 void koi_context_destroy(koi_context *c) {
   if (!c) return;
+  koi__unmade(c);
   koi__gobj_forget(c);
 #ifdef KOI_VULKAN
   if (c->vk) {
-    if (koi__tls_ctx == c) koi__tls_ctx = NULL;
     koiv__free_context(c);
     return;
   }
 #endif
 #ifdef KOI_METAL
   if (c->mt) {
-    if (koi__tls_ctx == c) koi__tls_ctx = NULL;
     koim__free_context(c);
     return;
   }
 #endif
   if (c->host) {
-    if (koi__tls_ctx == c) koi__tls_ctx = NULL;
 #ifdef KOI_GLES20
     if (c->gl) koigles20__destroy(c);
 #endif
@@ -6826,8 +6870,9 @@ static pthread_mutex_t koi__registry_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void koi__register_module(const koi__module *m) {
   if (m->abi_version != KOI__ABI_VERSION) {
-    fprintf(stderr, "koi: %s was built for runtime ABI %u, this runtime is ABI %u; rebuild it\n", m->source,
-            m->abi_version, KOI__ABI_VERSION);
+    fprintf(stderr, "koi: the Koi code of %s was built for runtime ABI %u, and this runtime is ABI %u: build the "
+            "program or library with the koi.h of this runtime (until Koi's first release, the ABIs must match)\n",
+            m->source, m->abi_version, KOI__ABI_VERSION);
     abort();
   }
   if (m->nfmts) koi__register_fmts(m);
@@ -6894,7 +6939,8 @@ static size_t koi__nlinks;
 
 void koi__register_link(const koi__link_table *t) {
   if (t->abi_version != KOI__ABI_VERSION) {
-    fprintf(stderr, "koi: a link file was built for runtime ABI %u, this runtime is ABI %u; rebuild it\n",
+    fprintf(stderr, "koi: a Koi link file was built for runtime ABI %u, and this runtime is ABI %u: build the "
+            "program or library with the koi.h of this runtime (until Koi's first release, the ABIs must match)\n",
             t->abi_version, KOI__ABI_VERSION);
     abort();
   }
@@ -13246,7 +13292,7 @@ koi_result koi_init_host(koi_context **out) {
   if (n > 1) c->pool = koi__pool_create(n - 1);
 #endif
   if (getenv("KOI_DEBUG")) fprintf(stderr, "koi: adapter: host (CPU runtime)\n");
-  koi_set_context(c);
+  koi__made(c);
   if (out) *out = c;
   return KOI_SUCCESS;
 }
@@ -15009,7 +15055,7 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
             v->mapped ? "mapped" : "staged");
   koi__submit_limit_from_env(c);
   *out = c;
-  koi__tls_ctx = c;
+  koi__made(c);
   return KOI_SUCCESS;
 }
 
@@ -18258,7 +18304,7 @@ static koi_result koim__new(id<MTLDevice> dev, id<MTLCommandQueue> queue, koi_co
     fprintf(stderr, "koi: adapter: %s (Metal, Apple%d)\n", [[dev name] UTF8String], m->apple_family);
   koi__submit_limit_from_env(c);
   *out = c;
-  koi__tls_ctx = c;
+  koi__made(c);
   return KOI_SUCCESS;
 }
 
