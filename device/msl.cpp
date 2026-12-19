@@ -136,11 +136,16 @@ public:
     auto It = M.find(RD->getName().str());
     return It == M.end() ? "" : It->second;
   }
-  // Packed types: one or two words in MSL (as in WGSL), not structs.
-  bool isPacked(const RecordDecl *RD) {
-    const VecInfo *VI = vecInfo(RD); // packed into a uint (unorm8x4 etc.), not MSL's own uchar4 / uint2
-    std::string V = vecName(RD);
-    return VI && VI->PackBits && (V == "uint" || V == "uint2");
+  // The packed formats: one or two words in MSL (uint, uint2; as in WGSL),
+  // not structs. (koi_u8_4 and friends are MSL's own uchar4 and so on.)
+  bool isPacked(const RecordDecl *RD) { return isPackedFormat(RD); }
+  // p.bits of a packed format with two words (koi_unorm16x4, ...): the uint2.
+  bool isPackedPair(const Expr *E) {
+    auto *ME = dyn_cast<MemberExpr>(E->IgnoreParenImpCasts());
+    if (!ME) return false;
+    QualType BT = ME->isArrow() ? ME->getBase()->getType()->getPointeeType() : ME->getBase()->getType();
+    auto *RT = BT.getCanonicalType()->getAs<RecordType>();
+    return RT && isPacked(RT->getDecl()) && ME->getType()->isArrayType();
   }
 
   // The MSL type; arrays as T[N]. Pointers are device pointers (the space of
@@ -634,6 +639,11 @@ public:
     }
     if (auto *AS = dyn_cast<ArraySubscriptExpr>(E)) {
       const Expr *B = AS->getBase(), *I = AS->getIdx();
+      if (isPackedPair(B)) { // p.bits[0] / [1] of a two-word packed format: the uint2's .x / .y
+        Expr::EvalResult ER;
+        if (I->EvaluateAsInt(ER, Ctx) && ER.Val.getInt().getZExtValue() < 2)
+          return expr(B) + (ER.Val.getInt().getZExtValue() ? ".y" : ".x");
+      }
       return expr(B) + "[" + expr(I) + "]";
     }
     if (auto *IL = dyn_cast<InitListExpr>(E)) return initExpr(IL, E->getType());
@@ -750,8 +760,10 @@ public:
       const RecordDecl *RD = RT->getDecl();
       std::string V = vecName(RD);
       if (!V.empty()) {
-        if (isPacked(RD)) return IL->getNumInits() ? initExpr(IL->getInit(0), RD->field_begin()->getType()) : V + "(0)";
-        if (isMatrix(C)) { // { { c0, c1, ... } }
+        bool Pair = isPacked(RD) && RD->field_begin()->getType()->isArrayType();
+        if (isPacked(RD) && !Pair) return IL->getNumInits() ? initExpr(IL->getInit(0), RD->field_begin()->getType()) : V + "(0)";
+        // { { c0, c1, ... } }: a matrix's columns, or a two-word packed format's words
+        if (isMatrix(C) || Pair) {
           std::string R = V + "(";
           const InitListExpr *In = IL->getNumInits() == 1 ? dyn_cast<InitListExpr>(skipParens(IL->getInit(0))) : nullptr;
           QualType Col = RD->field_begin()->getType()->getAsArrayTypeUnsafe()->getElementType();

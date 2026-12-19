@@ -51,6 +51,9 @@ struct VecInfo {
   bool PackSigned = false;
 };
 const VecInfo *vecInfo(const clang::RecordDecl *RD);
+// The packed formats (koi_unorm8x4, ..., koi_float16x2/x4): one word (u32)
+// or two (vec2<u32>) on the device, read and written whole as .bits.
+bool isPackedFormat(const clang::RecordDecl *RD);
 // char and short.
 bool isSmall(clang::QualType T);
 // koi_dptr(U) in the device pass.

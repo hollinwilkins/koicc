@@ -409,6 +409,13 @@ std::string printDecl(const std::string &Group) {
 // Koi's vector and matrix types (koi.h) and their WGSL equivalents.
 // Packed types (koi_u8_4, ...) are one u32 word on the device; their
 // components are bit fields of PackBits bits.
+bool isPackedFormat(const RecordDecl *RD) {
+  StringRef N = RD->getName();
+  return N == "koi_unorm8x4" || N == "koi_snorm8x4" || N == "koi_unorm16x2" || N == "koi_snorm16x2" ||
+         N == "koi_unorm16x4" || N == "koi_snorm16x4" || N == "koi_unorm10_10_10_2" || N == "koi_float16x2" ||
+         N == "koi_float16x4";
+}
+
 const VecInfo *vecInfo(const RecordDecl *RD) {
   static const std::map<std::string, VecInfo> M = {
       {"koi_f32_2", {"vec2<f32>", 8, 8, false, false}},    {"koi_f32_3", {"vec3<f32>", 12, 16, false, false}},
@@ -1944,12 +1951,7 @@ public:
   }
   // The packed vertex-format types (koi_unorm8x4, ...): one or two opaque words.
   static bool isWrapType(QualType T) {
-    if (auto *RT = T.getCanonicalType()->getAs<RecordType>()) {
-      StringRef N = RT->getDecl()->getName();
-      return N == "koi_unorm8x4" || N == "koi_snorm8x4" || N == "koi_unorm16x2" || N == "koi_snorm16x2" ||
-             N == "koi_unorm16x4" || N == "koi_snorm16x4" || N == "koi_unorm10_10_10_2" || N == "koi_float16x2" ||
-             N == "koi_float16x4";
-    }
+    if (auto *RT = T.getCanonicalType()->getAs<RecordType>()) return isPackedFormat(RT->getDecl());
     return false;
   }
   // A pointer element that can be named several times.
@@ -2448,6 +2450,15 @@ public:
         return T + "()";
       }
       IL = Cols;
+    } else if (isWrapType(QT) && IL->getNumInits() == 1) { // {{w0, w1}}: a two-word packed format's words
+      if (auto *Words = dyn_cast<InitListExpr>(IL->getInit(0))) {
+        if (Words->getNumInits() == 0) return T + "()";
+        std::string W0 = expr(Words->getInit(0));
+        std::string W1 = Words->getNumInits() > 1 ? expr(Words->getInit(1)) : "0u";
+        if (Words->getNumInits() > 1 && needsPre(Words->getInit(1)) && Words->getInit(0)->HasSideEffects(Ctx))
+          W0 = letTmp(W0);
+        return T + "(" + W0 + ", " + W1 + ")";
+      }
     }
     for (unsigned i = 0; i < IL->getNumInits(); ++i) Inits.push_back(IL->getInit(i));
     if (auto *AT = Ctx.getAsConstantArrayType(IL->getType())) {
