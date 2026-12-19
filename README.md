@@ -101,8 +101,9 @@ What works:
 - The CPU runtime: `koi_init_host` (or `KOI_ADAPTER=host`) makes a context
   whose kernels run on the host as their compiled C bodies, with workgroups
   in parallel on a thread pool natively and one at a time on wasm, and
-  barriers as fibers. Device memory is host memory. It is compute only, can
-  be used alongside GPU contexts, and kernels can be stepped in a debugger:
+  barriers as fibers. Device memory is host memory, and so are its
+  textures, which kernels load, store and sample as on a GPU. It is compute
+  only, can be used alongside GPU contexts, and kernels can be stepped in a debugger:
   build with `-g`, `break` on the kernel, and print built-ins as
   `__koi_builtin_local_index` and so on (`koi_local_index` is a macro). It
   runs natively and on wasm (node, Chrome, Firefox; JSPI and Asyncify).
@@ -565,7 +566,31 @@ OpenGL ES 2.0 has 2D and cube textures in `rgba8unorm`, `r8unorm`,
 `r16float`, `rgba16float`, `r32float` and `rgba32float` (the float formats
 with their extensions) and depth and stencil renderbuffers, samples the base
 level only, has no comparison samplers and reads back level 0 of
-`rgba8unorm` textures. The CPU runtime has no textures.
+`rgba8unorm` textures. The CPU runtime keeps textures in host memory, in
+every dimension and in every format whose texels have a size of their own.
+
+Kernels that run on the host (the CPU runtime's, and OpenGL ES 2.0's) take
+`koi_texture`s and `koi_sampler`s like any other, and the texture functions
+work there as on a GPU: loads, stores, sizes, and sampling with nearest or
+linear filtering, every address mode, mip levels and comparisons (without
+derivatives the level of detail is 0). Texels are read and written in the
+texture's format. Out-of-range loads give 0 and out-of-range stores are
+dropped. So one kernel can fill, say, an `rgba32uint` storage texture on
+every backend. On OpenGL ES 2.0:
+
+- A texture GL can't hold (a format GL lacks, such as `rgba32uint`, or an
+  array, 3D or 1D texture) is kept in host memory only. Kernels and copies
+  use it; draws can't.
+- A GL texture gets a copy in host memory when a kernel first uses it, or
+  from the start with `KOI_TEXTURE_USAGE_STORAGE`; textures no kernel uses
+  have none. Kernels' stores reach GL before its next draw (only the rows
+  they changed), `koi_texture_read` reads the copy in any format, writes go
+  to both, and a draw into the texture is read back before the next kernel
+  uses it.
+- GL reads back only `rgba8unorm` textures of one level. Another texture
+  written or drawn to before any kernel used it can't get its copy: the
+  launch returns `KOI_ERROR_UNSUPPORTED`, saying so. Make such textures with
+  `KOI_TEXTURE_USAGE_STORAGE`.
 
 Native objects go both ways: `koi_texture_get_koiw` (`_koiv`, `_koim`,
 `_koigles20`) gives the backend's texture of a `koi_texture`, and
@@ -794,8 +819,9 @@ draws and the tile shader share tile memory, as the hardware intends.
 ### OpenGL ES 2.0
 
 An OpenGL ES 2.0 context (`koigles20_init`, or `KOI_BACKEND=gles20`) is the
-CPU runtime plus OpenGL ES 2.0 for graphics: kernels run on the CPU, device
-memory is host memory, and `koigles20_draw` draws with GLES. EGL and GLES are
+CPU runtime plus OpenGL ES 2.0 for graphics: kernels run on the CPU (with
+`koi_texture`s through a copy in host memory, see above), device memory is
+host memory, and `koigles20_draw` draws with GLES. EGL and GLES are
 loaded at run time (`libEGL.so.1` and `libGLESv2.so.2`; ANGLE's dylibs from
 `KOI_ANGLE_DIR` on macOS, which `tools/fetch-deps.sh angle` fetches from
 Chrome for Testing), so nothing new is linked. On the web it is WebGL 1

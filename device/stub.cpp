@@ -163,9 +163,10 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
       OS << "};\n";
     }
     // CPU runtime: the kernel's own host body, called once per invocation
-    // with the stub's arguments (the frame).
+    // with the stub's arguments (the frame). Textures and samplers are the
+    // koi_textures and koi_samplers passed, which koi.h's texture functions
+    // read on the host.
     bool Host = K.Stage == StageCompute && !K.NoCBody && !K.Only && (T.Backends & BkCpu);
-    for (auto &Q : K.Params) Host &= !Q.isHandle();
     std::string Frame, Call;
     unsigned NA = 0;
     for (auto &Q : K.Params) {
