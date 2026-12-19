@@ -1093,8 +1093,7 @@ public:
     auto *RT = BT.getCanonicalType()->getAs<RecordType>();
     if (RT && !vecName(RT->getDecl()).empty()) {
       if (isMatrix(BT)) return B; // .c: the matrix's columns
-      std::string V = vecName(RT->getDecl());
-      if (F->getName() == "bits" && (V == "uint" || V == "uvec2")) return B; // packed formats: the word(s)
+      if (isPackedFormat(RT->getDecl())) return B; // .bits: the word(s)
       return B + "." + F->getName().str();
     }
     return B + "." + ident("m_" + F->getName().str());
@@ -1358,7 +1357,8 @@ public:
       const RecordDecl *RD = RT->getDecl();
       std::string V = vecName(RD);
       if (!V.empty()) {
-        if (isMatrix(C)) { // { { c0, c1, ... } }
+        // { { c0, c1, ... } }: a matrix's columns, or a two-word packed format's words
+        if (isMatrix(C) || (isPackedFormat(RD) && RD->field_begin()->getType()->isArrayType())) {
           std::string R = V + "(";
           const InitListExpr *In = IL->getNumInits() == 1 ? dyn_cast<InitListExpr>(skipParens(IL->getInit(0))) : nullptr;
           QualType Col = RD->field_begin()->getType()->getAsArrayTypeUnsafe()->getElementType();
