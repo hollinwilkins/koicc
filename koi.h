@@ -22027,6 +22027,7 @@ struct koi_texture {
 #ifdef KOI_WEBGPU
   koiw_texture w;
   koiw_texture *sub; /* WebGPU: views of each level and layer, for clears (made when needed) */
+  int w_raw;         /* WebGPU: wrapped, and not a koiw_texture: koiw's texture functions don't know it */
 #endif
 #ifdef KOI_VULKAN
   koiv_texture v;
@@ -22621,9 +22622,22 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
 static void koi__gtex_free_subs(koi_texture *t) {
   if (!t->sub) return;
   for (uint32_t i = 0; i < t->desc.mip_levels * t->desc.depth_or_layers; ++i)
-    if (t->sub[i].view) koiw_texture_destroy(t->sub[i]);
+    if (!t->sub[i].view) continue;
+    else if (t->w_raw) wgpuTextureViewRelease(t->sub[i].view);
+    else koiw_texture_destroy(t->sub[i]);
   free(t->sub);
   t->sub = NULL;
+}
+
+/* WebGPU: copies between the host and a region of t. */
+static koi_result koi__gtex_wcopy(koi_texture *t, const koiw_texture_region *rg, void *host, size_t bpr, int write) {
+  if (!t->w_raw) return write ? koiw_texture_write(t->w, rg, host, bpr, 0) : koiw_texture_read(host, t->w, rg, bpr, 0);
+  WGPUTexelCopyTextureInfo ti = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  ti.texture = t->w.texture;
+  ti.mipLevel = rg->mip_level;
+  ti.origin = (WGPUOrigin3D){rg->x, rg->y, rg->z};
+  WGPUExtent3D sz = {rg->width, rg->height, rg->depth};
+  return write ? koiw_memcpy_to_texture(&ti, &sz, host, bpr, 0) : koiw_memcpy_from_texture(host, &ti, &sz, bpr, 0);
 }
 
 /* WebGPU: views of each level and layer (for clears and draw targets). */
@@ -22634,8 +22648,19 @@ static koi_result koi__gtex_make_subs(koi_texture *t) {
   if (!t->sub) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   for (uint32_t l = 0; l < d->mip_levels && r == KOI_SUCCESS; ++l)
     for (uint32_t a = 0; a < d->depth_or_layers && r == KOI_SUCCESS; ++a) {
+      koiw_texture *s = &t->sub[l * d->depth_or_layers + a];
+      if (t->w_raw) { /* (3D textures' levels are cleared by writes, and drawn into through the whole view) */
+        if (d->dimension == KOI_TEXTURE_3D) continue;
+        WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+        vd.dimension = WGPUTextureViewDimension_2D;
+        vd.baseMipLevel = l, vd.mipLevelCount = 1, vd.baseArrayLayer = a, vd.arrayLayerCount = 1;
+        s->texture = t->w.texture;
+        if (!(s->view = wgpuTextureCreateView(t->w.texture, &vd)))
+          r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of device memory (a texture view)");
+        continue;
+      }
       koiw_texture_view_desc vd = {l, 1, a, 1, WGPUTextureFormat_Undefined};
-      r = koiw_texture_view(t->w, &vd, &t->sub[l * d->depth_or_layers + a]);
+      r = koiw_texture_view(t->w, &vd, s);
     }
   if (r != KOI_SUCCESS) koi__gtex_free_subs(t);
   return r;
@@ -22728,7 +22753,7 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   case KOI__BK_WEBGPU: {
     koiw_texture_region rg = {level, e.x, e.y, is3d ? e.z : layer, e.width, e.height, is3d ? e.depth : 1,
                               WGPUTextureAspect_All};
-    return write ? koiw_texture_write(t->w, &rg, host, bpr, 0) : koiw_texture_read(host, t->w, &rg, bpr, 0);
+    return koi__gtex_wcopy(t, &rg, host, bpr, write);
   }
 #endif
 #ifdef KOI_VULKAN
@@ -22819,7 +22844,7 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
         void *zero = calloc(1, n ? n : 1);
         if (!zero) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
         koiw_texture_region rg = {l, 0, 0, 0, 0, 0, 0, WGPUTextureAspect_All};
-        r = koiw_texture_write(t->w, &rg, zero, 0, 0);
+        r = koi__gtex_wcopy(t, &rg, zero, 0, 1);
         free(zero);
       }
       return r;
@@ -22828,7 +22853,7 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
     if (n > 1 && !t->sub && (r = koi__gtex_make_subs(t)) != KOI_SUCCESS) return r;
     for (uint32_t i = 0; i < n && r == KOI_SUCCESS; ++i) {
       WGPUTextureView view = n > 1 ? t->sub[i].view : t->w.view;
-      if (ds) r = koiw_clear_depth(view, WGPUTextureFormat_Undefined, (float)v->depth, v->stencil);
+      if (ds) r = koiw_clear_depth(view, wgpuTextureGetFormat(t->w.texture), (float)v->depth, v->stencil);
       else r = koiw_texture_clear(view, (WGPUColor){v->color[0], v->color[1], v->color[2], v->color[3]});
     }
     return r;
@@ -23075,6 +23100,9 @@ koi_result koi_texture_from_koiw(koiw_texture texture, koi_texture **out) {
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   t->w = texture;
   t->h.native = texture.view;
+  pthread_mutex_lock(&c->lock);
+  t->w_raw = !koi__registry_find(c, texture.view);
+  pthread_mutex_unlock(&c->lock);
   return koi__gtex_register(t, out);
 }
 WGPUSampler koi_sampler_get_koiw(koi_sampler sampler) { return (WGPUSampler)koi__gsmp_native(sampler, KOI__BK_WEBGPU); }
@@ -23291,6 +23319,8 @@ static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
     const koi_color_target *c = &d->color[i];
     koiw_color_attachment *a = &w->color[i];
     if (!(a->view = koi__gtex_view(c->texture, c->level, c->layer, &r))) return r;
+    /* (a wrapped texture's view is not in the koiw registry, so give its format) */
+    a->format = wgpuTextureGetFormat(c->texture->w.texture), a->sample_count = c->texture->desc.sample_count;
     if (c->texture->desc.dimension == KOI_TEXTURE_3D) a->depth_slice = c->layer;
     if (c->resolve && !(a->resolve_view = koi__gtex_view(c->resolve, 0, 0, &r))) return r;
     a->discard = c->discard || (c->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT);
@@ -23314,9 +23344,10 @@ static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
   if (d->depth.texture) {
     const koi_depth_target *t = &d->depth;
     if (!(w->depth.view = koi__gtex_view(t->texture, t->level, t->layer, &r))) return r;
+    w->depth.format = wgpuTextureGetFormat(t->texture->w.texture), w->depth.sample_count = t->texture->desc.sample_count;
     w->depth.depth_read_only = t->read_only;
     w->depth.discard = t->discard || (t->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT);
-    if (t->clear && (r = koiw_clear_depth(w->depth.view, WGPUTextureFormat_Undefined, (float)t->clear_depth,
+    if (t->clear && (r = koiw_clear_depth(w->depth.view, w->depth.format, (float)t->clear_depth,
                                           t->clear_stencil)) != KOI_SUCCESS)
       return r;
     w->depth_stencil.depthCompare = d->depth_compare ? (WGPUCompareFunction)d->depth_compare : WGPUCompareFunction_Less;

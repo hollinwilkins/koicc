@@ -361,3 +361,74 @@ void test_gdraw_targets(void) {
   koi_texture_destroy(t0);
   koi_texture_destroy(t1);
 }
+
+/* Into textures the program made with WebGPU and wrapped with
+ * koi_texture_from_koiw: their views are not koiw's, so the draw gives
+ * their formats itself. */
+void test_gdraw_wrapped(void) {
+#ifdef KOI_WEBGPU
+  if (koi_context_get_backend(NULL) != KOI_BACKEND_WEBGPU) TEST_IGNORE_MESSAGE("WebGPU only");
+  WGPUDevice dev = koiw_context_get_device(koi_get_context());
+  WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+  td.size = (WGPUExtent3D){W, H, 1};
+  td.format = WGPUTextureFormat_RGBA8Unorm;
+  td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
+             WGPUTextureUsage_TextureBinding;
+  WGPUTexture ct = wgpuDeviceCreateTexture(dev, &td);
+  td.format = WGPUTextureFormat_Depth16Unorm;
+  td.usage = WGPUTextureUsage_RenderAttachment;
+  WGPUTexture dt = wgpuDeviceCreateTexture(dev, &td);
+  koiw_texture cw = {ct, wgpuTextureCreateView(ct, NULL)}, dw = {dt, wgpuTextureCreateView(dt, NULL)};
+  koi_texture *rt, *ds;
+  OK(koi_texture_from_koiw(cw, &rt));
+  OK(koi_texture_from_koiw(dw, &ds));
+  unsigned char img[W * H * 4];
+  OK(koi_draw(gdvs_full, gdfs_color,
+              koi_draw_config(.color = {{rt, .clear = 1, .clear_color = {0, 0, 1, 1}}},
+                              .depth = {ds, .clear = 1, .clear_depth = 1.0}, .vertex_count = 3, .scissor = {0, 0, 8, 16}),
+              (0.25f), (koi_f32_4_make(1.0f, 0.5f, 0.0f, 1.0f))));
+  /* farther: fails the depth test where the first draw was */
+  OK(koi_draw(gdvs_full, gdfs_color, koi_draw_config(.color = {{rt}}, .depth = {ds}, .vertex_count = 3), (0.75f),
+              (koi_f32_4_make(0.0f, 1.0f, 0.0f, 1.0f))));
+  gd_read(rt, img);
+  GPX(img, 2, 5, 255, 128, 0, 255);
+  GPX(img, 12, 5, 0, 255, 0, 255);
+  /* writes, and a depth clear by koi_texture_clear */
+  memset(img, 7, sizeof img);
+  OK(koi_texture_write(rt, 0, 0, img, 0));
+  OK(koi_texture_clear(ds, &(koi_clear_value){.depth = 0.5}));
+  OK(koi_draw(gdvs_full, gdfs_color, koi_draw_config(.color = {{rt}}, .depth = {ds}, .vertex_count = 3,
+                                                     .scissor = {0, 0, 8, 16}),
+              (0.75f), (koi_f32_4_make(1.0f, 1.0f, 1.0f, 1.0f))));
+  gd_read(rt, img);
+  GPX(img, 2, 5, 7, 7, 7, 7);
+  /* a layer of an array texture: a view of it made for the draw */
+  td.size = (WGPUExtent3D){W, H, 2};
+  td.format = WGPUTextureFormat_RGBA8Unorm;
+  td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+  WGPUTexture at = wgpuDeviceCreateTexture(dev, &td);
+  WGPUTextureViewDescriptor avd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+  avd.dimension = WGPUTextureViewDimension_2DArray;
+  koiw_texture aw = {at, wgpuTextureCreateView(at, &avd)};
+  koi_texture *arr;
+  OK(koi_texture_from_koiw(aw, &arr));
+  OK(koi_texture_clear(arr, NULL));
+  OK(koi_draw(gdvs_full, gdfs_color, koi_draw_config(.color = {{arr, .layer = 1}}, .vertex_count = 3), (0.5f),
+              (koi_f32_4_make(0.0f, 0.0f, 1.0f, 1.0f))));
+  OK(koi_texture_read(arr, 0, 0, img, 0));
+  GPX(img, 4, 4, 0, 0, 0, 0);
+  OK(koi_texture_read(arr, 0, 1, img, 0));
+  GPX(img, 4, 4, 0, 0, 255, 255);
+  koi_texture_destroy(arr);
+  koi_texture_destroy(ds);
+  koi_texture_destroy(rt);
+  wgpuTextureViewRelease(aw.view);
+  wgpuTextureViewRelease(cw.view);
+  wgpuTextureViewRelease(dw.view);
+  wgpuTextureRelease(at);
+  wgpuTextureRelease(ct);
+  wgpuTextureRelease(dt);
+#else
+  TEST_IGNORE_MESSAGE("WebGPU only");
+#endif
+}

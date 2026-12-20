@@ -42,6 +42,12 @@ JOBS="$(getconf _NPROCESSORS_ONLN)"
 
 DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
+# One at a time: runs at once (CI's, a local build's) share the cache and
+# its .tmp directories. (Without flock, as on macOS, no lock.)
+if command -v flock >/dev/null; then
+  exec 9>"$DEPS/.lock"
+  flock 9
+fi
 what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn wgpu emsdk node unity)
