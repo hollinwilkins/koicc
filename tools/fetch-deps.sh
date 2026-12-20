@@ -42,8 +42,8 @@ JOBS="$(getconf _NPROCESSORS_ONLN)"
 
 DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
-# One at a time: CI jobs running at once share the cache (and its .tmp
-# directories). (macOS has no flock; it runs one job at a time.)
+# One at a time: runs at once (CI's, a local build's) share the cache and
+# its .tmp directories. (Without flock, as on macOS, no lock.)
 if command -v flock >/dev/null; then
   exec 9>"$DEPS/.lock"
   flock 9
