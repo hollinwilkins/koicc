@@ -2033,6 +2033,8 @@ extern "C" {
 #  define __workgroup__ static __attribute__((koi_workgroup))
 #  define __vertex__   __attribute__((koi_vertex))
 #  define __fragment__ __attribute__((koi_fragment))
+#  define __pixel_local__ __attribute__((koi_pixel_local))
+#  define __pixel_private__ __attribute__((koi_pixel_private))
 #  define __instance__ __attribute__((koi_instance))
 #  define __position__ __attribute__((koi_position))
 #  define __flat__     __attribute__((koi_flat))
@@ -2067,6 +2069,8 @@ extern "C" {
 #  endif
 #  define __vertex__   __attribute__((unused))
 #  define __fragment__ __attribute__((unused))
+#  define __pixel_local__
+#  define __pixel_private__
 #  define __instance__
 #  define __position__
 #  define __flat__
@@ -2391,6 +2395,69 @@ static inline koi_f32_4 koi_color_attachment_read(unsigned i) { (void)i; return 
 static inline koi_u32_4 koi_color_attachment_read_u(unsigned i) { (void)i; return (koi_u32_4){0, 0, 0, 0}; }
 static inline koi_i32_4 koi_color_attachment_read_i(unsigned i) { (void)i; return (koi_i32_4){0, 0, 0, 0}; }
 #endif
+
+/* Pixel-local storage. A fragment shader's second parameter, after its
+ * input, may be a pointer to a struct the shader keeps per pixel of the
+ * draw's targets, reading and writing it as it likes (dynamic indexing
+ * included), from one draw to the next within a render pass:
+ *
+ *   typedef struct State { koi_float16x4 stack[6]; unsigned depth; } State;
+ *   __fragment__ koi_f32_4 fs(Varyings in, __pixel_local__ State *state, float k);
+ *   koi_draw(vs, fs, config, (...), (KOI_PIXEL_LOCAL, 1.0f));
+ *
+ * The draw passes KOI_PIXEL_LOCAL for it. A shader has at most one, of
+ * 32-bit scalars and vectors (float, int, unsigned, koi_f32_4, ...), packed
+ * formats (koi_float16x4, koi_unorm8x4, ...), and structs and fixed arrays
+ * of them; the device pass rejects other members.
+ *   - koi_limits.pixel_local says whether the context has it: Metal on
+ *     Apple GPUs (an explicit imageblock in tile memory) and Vulkan with
+ *     VK_KHR_dynamic_rendering_local_read and eight color attachments
+ *     (16-byte rgba32ui attachments Koi makes, lazily allocated where the
+ *     device can, read as input attachments); not WebGPU, OpenGL ES 2.0 or
+ *     Intel and AMD Macs. Drawing such a shader where it's missing, or one
+ *     whose struct (its C size) exceeds koi_limits.max_pixel_local_bytes,
+ *     fails with KOI_ERROR_UNSUPPORTED: the size is checked when drawing,
+ *     as shaders are compiled for every backend.
+ *   - Lifetime: a render pass (see koi_draw_config) starts with the struct
+ *     undefined (write it before reading it, in the pass's first draw over
+ *     each pixel) and discards it at its end; it never reaches memory.
+ *   - Passes: consecutive draws to the same targets whose shaders take
+ *     pixel-local storage of the same size share the pass, under the usual
+ *     rules. A draw whose shader takes none or a different size ends it, as
+ *     does a change of targets or any other command: the next draw starts
+ *     a new pass with the struct undefined. Writes to it aren't memory
+ *     writes (they don't end the pass).
+ *   - Ordering is koi_color_attachment_read's: each draw sees what earlier
+ *     draws wrote; overlapping fragments of one draw see each other's in
+ *     order where koi_limits.color_attachment_read_ordered is set.
+ *   - Color outputs and koi_color_attachment_read work beside it. On
+ *     Vulkan it takes the last ceil(size / 16) of the eight color
+ *     attachments, leaving the rest for color targets (one with the
+ *     largest struct, 112 bytes). On Metal it shares Apple GPUs' 64 bytes
+ *     of tile memory per sample with the color targets (64 is
+ *     koi_limits.max_pixel_local_bytes there): a draw whose struct and
+ *     targets together take more fails with KOI_ERROR_UNSUPPORTED (a
+ *     56-byte struct leaves room for an rgba16float target, 8 bytes). */
+#define KOI_PIXEL_LOCAL 0
+
+/* Pixel-private memory. A fragment shader's pointer parameter marked
+ * __pixel_private__ promises that what the shader writes through it is
+ * read only by fragments of later draws in the same render pass at the
+ * same pixel, or after the pass (Koi doesn't check):
+ *
+ *   __fragment__ void fs(Varyings in, __pixel_private__ unsigned *coverage);
+ *
+ * Such writes don't end the render pass as other memory writes do (see
+ * koi_draw_config), so the targets and pixel-local storage stay in tile
+ * memory. On Metal the pointer is in raster order group 0: the accesses of
+ * overlapping fragments, of one draw or several, happen in draw order. On
+ * Vulkan Koi puts a by-region barrier from fragment shader writes to
+ * fragment shader reads before the pass's next draw (with
+ * VK_KHR_dynamic_rendering_local_read, as koi_limits.color_attachment_read
+ * tells; without it the pass ends); overlapping fragments of one draw are
+ * unordered. On WebGPU, which allows no buffer written and read in one
+ * pass, and OpenGL ES 2.0 the pass ends after the draw as without it. The
+ * pointer must not be const, void or an arena. */
 
 /* Tile memory (Metal, Apple GPUs). A fragment shader reads the color
  * attachments' current values at its pixel with
@@ -2745,6 +2812,13 @@ typedef struct koi_limits {
    * fragments of one draw read in rasterization order (Apple GPUs; Vulkan
    * with VK_EXT_rasterization_order_attachment_access). */
   uint32_t color_attachment_read, color_attachment_read_ordered;
+  /* KOI_TEXTURE_USAGE_TRANSIENT textures take no memory (Metal on Apple
+   * GPUs; Vulkan on devices with lazily allocated memory). */
+  uint32_t transient_textures;
+  /* Fragment shaders can take __pixel_local__ storage (Metal on Apple
+   * GPUs; Vulkan with VK_KHR_dynamic_rendering_local_read and eight color
+   * attachments), of at most max_pixel_local_bytes (its C size). */
+  uint32_t pixel_local, max_pixel_local_bytes;
 } koi_limits;
 /* ctx NULL: the current context's. */
 koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out);
@@ -3750,6 +3824,7 @@ typedef struct koim_texture_desc {
   unsigned long format;
   uint32_t width, height, layers, mip_levels, samples;
   unsigned long usage;
+  int memoryless; /* MTLStorageModeMemoryless (Apple GPUs): a render target only within render passes */
 } koim_texture_desc;
 #define koim_texture_desc(...) (&(const koim_texture_desc){__VA_ARGS__})
 koi_result koim_texture_create(const koim_texture_desc *desc, koim_texture *out);
@@ -4317,8 +4392,27 @@ typedef enum koi_texture_dimension {
 typedef enum koi_texture_usage {
   KOI_TEXTURE_USAGE_SAMPLED = 1,       /* texture parameters */
   KOI_TEXTURE_USAGE_STORAGE = 2,       /* storage texture parameters */
-  KOI_TEXTURE_USAGE_RENDER_TARGET = 4  /* draw targets */
+  KOI_TEXTURE_USAGE_RENDER_TARGET = 4, /* draw targets */
+  KOI_TEXTURE_USAGE_TRANSIENT = 8      /* with RENDER_TARGET alone: lives only within render passes */
 } koi_texture_usage;
+/* Transient textures (KOI_TEXTURE_USAGE_RENDER_TARGET |
+ * KOI_TEXTURE_USAGE_TRANSIENT) hold what draws keep between them within one
+ * render pass (see koi_draw_config) and nothing more: on tiled GPUs they
+ * need no memory at all (Metal's memoryless textures on Apple GPUs,
+ * Vulkan's lazily allocated transient attachments), which
+ * koi_limits.transient_textures tells; elsewhere they are ordinary
+ * textures used the same way (on WebGPU, stored with the discard op).
+ *   - Each pass starts them cleared (the target's clear) or undefined, and
+ *     what is drawn into them is never stored: they are discarded at the
+ *     pass's end whatever the target's discard says (a draw asking to keep
+ *     one with discard = 0 is fine: discard is implied).
+ *   - Draws may only use them as targets and read them back with
+ *     koi_color_attachment_read in a later draw of the same pass. Sampling,
+ *     storage, koi_texture_read, write, copy and clear, and generic
+ *     texture parameters of kernels and shaders fail with
+ *     KOI_ERROR_INVALID_VALUE (koi_texture_create fails likewise for usage
+ *     combining TRANSIENT with SAMPLED or STORAGE, or without
+ *     RENDER_TARGET). */
 /* width is required; zero fields take defaults: height, depth_or_layers,
  * mip_levels and sample_count 1, and usage everything the format allows on
  * the backend (copies are always allowed). */
@@ -5260,7 +5354,9 @@ typedef struct koi_scissor {
  * (koiv_set_command_buffer, koim_set_command_buffer) each have their own
  * pass, so the program can record between them. WebGPU likewise keeps one
  * pass for consecutive draws to the same targets (and color attachment
- * reads aren't available there). */
+ * reads aren't available there).
+ * A fragment shader's writes through a __pixel_private__ pointer don't end
+ * the pass (see __pixel_private__). */
 typedef struct koi_draw_config {
   koi_color_target color[KOI_MAX_COLOR_TARGETS];
   koi_depth_target depth;
@@ -5323,7 +5419,7 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 15
+#define KOI__ABI_VERSION 16
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -5344,8 +5440,12 @@ enum koi__flags {
   KOI__ATOMIC64 = 2048,      /* MSL: 64-bit atomics (min and max); Vulkan (linked): 64-bit atomics (Int64Atomics) */
   KOI__ATOMIC_FLOAT = 4096,  /* Vulkan (linked): float atomic add (AtomicFloat32AddEXT) */
   KOI__ATTACHMENT_READ = 8192, /* fragment shader: koi_color_attachment_read (koi_limits.color_attachment_read) */
+  KOI__PIXEL_LOCAL = 16384,  /* fragment shader: a __pixel_local__ parameter, of KOI__PLS_WORDS(flags) 32-bit words */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
+/* A __pixel_local__ struct's size in 32-bit words (its C size on the
+ * kernel's flags; on Vulkan's, the words its leaves pack into). */
+#define KOI__PLS_WORDS(flags) (((flags) >> 16) & 255u)
 
 /* The backends a kernel was compiled for (koi__kernel.backends). */
 enum koi__backend { KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4, KOI__BK_METAL = 8, KOI__BK_GLES20 = 16 };
@@ -5465,7 +5565,8 @@ enum koi__param_flags {
                              argument block at offset, after the block's own fields), a
                              handle in its own entry (offset still indexes the handles) */
   KOI__P_FILTERED = 128,   /* float texture: binds as filterable float (else unfilterable) */
-  KOI__P_NONFILTERING = 256 /* sampler: binds as non-filtering (else filtering, or comparison) */
+  KOI__P_NONFILTERING = 256, /* sampler: binds as non-filtering (else filtering, or comparison) */
+  KOI__P_PIXEL_PRIVATE = 512 /* fragment buffer: __pixel_private__ (its writes don't end the render pass) */
 };
 
 /* Texture sample kinds (koi__param.sample). */
@@ -6253,6 +6354,7 @@ typedef struct koi__rpass {
   WGPURenderPassEncoder pass;
   int begun;                  /* Koi's implicit pass (else the program's) */
   int vp_set, sc_set;         /* a draw set the viewport or scissor */
+  int hazard;                 /* a draw may have written memory: the next begins a new pass (WebGPU's usage scopes) */
   koi__tkey key;
   unsigned ncolor;
   WGPUTextureFormat color[KOIW_MAX_COLOR_ATTACHMENTS];
@@ -7691,6 +7793,17 @@ static koi_result koi__check_flags(koi_context *c, const koi__kernel *k, unsigne
   if ((flags & KOI__SUBGROUPS) && !c->subgroups)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses subgroups, but the device lacks the subgroups feature",
                      koi__what(k), k->name);
+  if (flags & KOI__PIXEL_LOCAL) {
+    koi_limits l;
+    unsigned bytes = KOI__PLS_WORDS(k->flags) * 4;
+    if (koi_context_get_limits(c, &l) == KOI_SUCCESS && !l.pixel_local)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s takes pixel-local storage (__pixel_local__), which this %s "
+                       "device cannot (koi_limits.pixel_local)", k->name, koi__backend_name(koi__context_backend(c)));
+    if (bytes > l.max_pixel_local_bytes)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s's pixel-local storage (__pixel_local__) is %u bytes, more than "
+                       "this %s device's %u (koi_limits.max_pixel_local_bytes)", k->name, bytes,
+                       koi__backend_name(koi__context_backend(c)), l.max_pixel_local_bytes);
+  }
   if (flags & KOI__ATTACHMENT_READ) {
     koi_limits l;
     if (koi_context_get_limits(c, &l) == KOI_SUCCESS && !l.color_attachment_read)
@@ -10910,7 +11023,8 @@ static WGPURenderPassEncoder koi__implicit_pass(koi_context *c, const koi__rpass
                                               WGPURenderPassDepthStencilAttachment *da, const koiw_draw_config *cfg) {
   koi__rpass *p = koi__cmd.rp;
   int vp = cfg->viewport.width > 0, sc = cfg->scissor.width > 0;
-  if (p && p->begun && !memcmp(&p->key, &t->key, sizeof t->key) && !(p->vp_set && !vp) && !(p->sc_set && !sc))
+  if (p && p->begun && !p->hazard && !memcmp(&p->key, &t->key, sizeof t->key) && !(p->vp_set && !vp) &&
+      !(p->sc_set && !sc))
     return p->pass;
   koi__cmd_end_pass();
   for (unsigned i = 0; i < t->ncolor; ++i) {
@@ -10937,6 +11051,7 @@ static WGPURenderPassEncoder koi__implicit_pass(koi_context *c, const koi__rpass
   *p = *t;
   p->ctx = c;
   p->begun = 1;
+  p->hazard = 0;
   WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
   rd.label = KOI__SV("koi render pass");
   rd.colorAttachmentCount = t->ncolor;
@@ -11441,6 +11556,13 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
     } else {
       wgpuRenderPassEncoderDraw(pe, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
     }
+    for (int s = 0; ca && s < 2; ++s) /* memory writes: a later draw reading what they wrote needs another pass */
+      for (unsigned i = 0; (s ? fk : vk) && i < (s ? fk : vk)->nparams; ++i) {
+        const koi__param *q = &(s ? fk : vk)->params[i];
+        if ((q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST)) ||
+            (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE)))
+          koi__cmd.rp->hazard = 1;
+      }
     koi__pop_scope_async(c);
   }
   free(vargs);
@@ -14457,7 +14579,15 @@ struct koiv__ctx {
     int hazard; /* a draw in it may write memory: the next can't join it */
     VkRenderingInfo ri;
     VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da, sa;
+    unsigned pls; /* its pixel-local storage attachments (koiv__gkey.pls) */
+    int private_writes; /* a draw in it wrote __pixel_private__ memory: a barrier before the next */
   } pass;
+  /* Pixel-local storage: rgba32ui attachments (transient, lazily allocated
+   * where the device can), as large as the largest targets drawn so far. */
+  struct {
+    struct koiv__tex *tex[KOIV_MAX_COLOR_ATTACHMENTS];
+    uint32_t w, h, n;
+  } pls;
   struct koiv__tex *texs;    /* textures of this context */
   struct koiv__smp *smps;    /* samplers of this context */
   struct koiv__gpipe *gpipes; /* graphics pipelines */
@@ -16236,13 +16366,9 @@ static void koiv__tex_free(struct koiv__ctx *v, struct koiv__tex *t) {
   free(t);
 }
 
-koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
+/* koiv_texture_create's work, with the context's lock held. */
+static koi_result koiv__texture_create(koi_context *c, const koiv_texture_desc *d, koiv_texture *out) {
   koi_result r = KOI_SUCCESS;
-  if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_create: desc and out are needed");
-  memset(out, 0, sizeof *out);
-  koi_context *c = koi__current(&r);
-  if (!c) return r;
-  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_create needs a Vulkan context");
   struct koiv__ctx *v = c->vk;
   if (!d->format || !d->width || !d->height)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_create: format, width and height are needed");
@@ -16287,12 +16413,15 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
   ci.usage = usage;
   ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  pthread_mutex_lock(&c->lock);
   VkResult vr = v->f.vkCreateImage(v->dev, &ci, NULL, &t->image);
   if (vr == VK_SUCCESS) {
     VkMemoryRequirements req;
     v->f.vkGetImageMemoryRequirements(v->dev, t->image, &req);
-    int mt = koiv__memtype(v, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    int mt = -1;
+    if (usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) /* (memory only tiles hold, where the GPU has it) */
+      mt = koiv__memtype(v, req.memoryTypeBits, VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, 0);
+    if (mt < 0) mt = koiv__memtype(v, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
+    if (mt < 0) mt = koiv__memtype(v, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
     if (mt < 0) mt = koiv__memtype(v, req.memoryTypeBits, 0, 0);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, (uint32_t)mt};
     vr = mt < 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : v->f.vkAllocateMemory(v->dev, &ai, NULL, &t->mem);
@@ -16320,12 +16449,10 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
   }
   if (r != KOI_SUCCESS) {
     koiv__tex_free(v, t);
-    pthread_mutex_unlock(&c->lock);
     return r;
   }
   t->next = v->texs;
   v->texs = t;
-  pthread_mutex_unlock(&c->lock);
   out->image = t->image;
   out->view = t->view;
   out->format = t->format;
@@ -16336,6 +16463,18 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
   out->samples = t->samples;
   out->koi_internal = t;
   return KOI_SUCCESS;
+}
+koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
+  koi_result r = KOI_SUCCESS;
+  if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_texture_create: desc and out are needed");
+  memset(out, 0, sizeof *out);
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_create needs a Vulkan context");
+  pthread_mutex_lock(&c->lock);
+  r = koiv__texture_create(c, d, out);
+  pthread_mutex_unlock(&c->lock);
+  return r;
 }
 
 void koiv_texture_destroy(koiv_texture *texture) {
@@ -16552,6 +16691,7 @@ typedef struct koiv__gkey {
   uint32_t depth_write, stencil_test;
   VkStencilOpState stencil_front, stencil_back; /* (reference 0: it is dynamic) */
   VkPipelineColorBlendAttachmentState blend[KOIV_MAX_COLOR_ATTACHMENTS];
+  uint32_t pls; /* pixel-local storage: rgba32ui attachments ncolor - pls to 7 (of 8, after gaps) */
 } koiv__gkey;
 typedef struct koiv__gpipe {
   struct koiv__gpipe *next;
@@ -16655,6 +16795,11 @@ static koi_result koiv__glayout(struct koiv__ctx *v, const koiv__gkey *key, unsi
     VkDescriptorSetLayoutBinding x = {100 + i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     b[n++] = x;
   }
+  /* pixel-local storage: attachment i (the last key->pls) at binding 100 + i too */
+  for (uint32_t i = KOIV_MAX_COLOR_ATTACHMENTS - key->pls; i < KOIV_MAX_COLOR_ATTACHMENTS; ++i) {
+    VkDescriptorSetLayoutBinding x = {100 + i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    b[n++] = x;
+  }
   *dsl = VK_NULL_HANDLE;
   if (n) {
     if (!v->push_descriptors)
@@ -16710,6 +16855,9 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
       *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s reads its color attachments (koi_color_attachment_read), which "
                      "must be single-sampled on Vulkan", key->fs->name);
   }
+  if (*r == KOI_SUCCESS && key->pls && key->samples != VK_SAMPLE_COUNT_1_BIT)
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s takes pixel-local storage (__pixel_local__), whose targets must be "
+                   "single-sampled on Vulkan", key->fs->name);
   if (*r == KOI_SUCCESS) *r = koiv__glayout(v, key, flags, &p->dsl, &p->layout);
   if (*r == KOI_SUCCESS) {
     VkVertexInputBindingDescription vb[16];
@@ -16757,21 +16905,32 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     ds.stencilTestEnable = key->stencil_test;
     ds.front = key->stencil_front;
     ds.back = key->stencil_back;
+    /* With pixel-local storage, all eight attachments: the targets, gaps,
+     * and the storage's at the end. */
+    uint32_t nca = key->pls ? KOIV_MAX_COLOR_ATTACHMENTS : key->ncolor;
+    VkFormat cf[KOIV_MAX_COLOR_ATTACHMENTS];
+    VkPipelineColorBlendAttachmentState cb[KOIV_MAX_COLOR_ATTACHMENTS];
+    memset(cb, 0, sizeof cb);
+    for (uint32_t i = 0; i < nca; ++i) {
+      int pl = i >= KOIV_MAX_COLOR_ATTACHMENTS - key->pls;
+      cf[i] = i < key->ncolor ? key->color[i] : pl ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_UNDEFINED;
+      if (i < key->ncolor) cb[i] = key->blend[i];
+      else if (pl) cb[i].colorWriteMask = 0xf;
+    }
     VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0,
-                                               VK_FALSE, VK_LOGIC_OP_COPY, key->ncolor, key->blend, {0, 0, 0, 0}};
-    if ((flags & KOI__ATTACHMENT_READ) && v->raster_order) /* reads in rasterization order within a draw too */
+                                               VK_FALSE, VK_LOGIC_OP_COPY, nca, cb, {0, 0, 0, 0}};
+    if (((flags & KOI__ATTACHMENT_READ) || key->pls) && v->raster_order) /* reads in rasterization order within a draw too */
       cbs.flags = VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT;
     VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
                              VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 4, dyn};
-    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, key->ncolor,
-                                        key->color, has_depth ? key->depth : VK_FORMAT_UNDEFINED,
-                                        VK_FORMAT_UNDEFINED};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, nca, cf,
+                                        has_depth ? key->depth : VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     if (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.stencilAttachmentFormat = key->depth;
     /* color attachment i is input attachment i (as koiv__draw maps them) */
     VkRenderingInputAttachmentIndexInfoKHR iai = {VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR, NULL,
-                                                  key->ncolor, koiv__identity, NULL, NULL};
-    if (flags & KOI__ATTACHMENT_READ) ri.pNext = &iai;
+                                                  nca, koiv__identity, NULL, NULL};
+    if ((flags & KOI__ATTACHMENT_READ) || key->pls) ri.pNext = &iai;
     VkGraphicsPipelineCreateInfo gi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ri;
     gi.stageCount = nst;
@@ -16876,6 +17035,46 @@ static koi_result koiv__stage_args_block(koi_context *c, koi__shader_call *s, in
   out->offset = at;
   out->range = n;
   v->args_used = at + n;
+  return KOI_SUCCESS;
+}
+
+/* Pixel-local storage on Vulkan: input attachments read in place (local
+ * read) and eight color attachments. */
+static int koiv__pls_ok(struct koiv__ctx *v) {
+  const VkPhysicalDeviceLimits *l = &v->props.limits;
+  return v->local_read && v->push_descriptors && l->maxColorAttachments >= KOIV_MAX_COLOR_ATTACHMENTS &&
+         l->maxFragmentOutputAttachments >= KOIV_MAX_COLOR_ATTACHMENTS &&
+         l->maxPerStageDescriptorInputAttachments >= KOIV_MAX_COLOR_ATTACHMENTS &&
+         l->maxDescriptorSetInputAttachments >= KOIV_MAX_COLOR_ATTACHMENTS;
+}
+/* n pixel-local storage attachments covering ext (caller holds the lock):
+ * made once, and again larger (after the work using the old ones). */
+static koi_result koiv__pls_images(koi_context *c, unsigned n, VkExtent2D ext) {
+  struct koiv__ctx *v = c->vk;
+  if (n <= v->pls.n && ext.width <= v->pls.w && ext.height <= v->pls.h) return KOI_SUCCESS;
+  uint32_t w = ext.width > v->pls.w ? ext.width : v->pls.w, h = ext.height > v->pls.h ? ext.height : v->pls.h;
+  unsigned m = n > v->pls.n ? n : v->pls.n;
+  koi_result r = KOI_SUCCESS;
+  if (v->pls.n && (r = koiv__idle(c)) != KOI_SUCCESS) return r;
+  for (unsigned i = 0; i < v->pls.n; ++i) {
+    for (struct koiv__tex **pp = &v->texs; *pp; pp = &(*pp)->next)
+      if (*pp == v->pls.tex[i]) {
+        *pp = v->pls.tex[i]->next;
+        break;
+      }
+    koiv__tex_free(v, v->pls.tex[i]);
+    v->pls.tex[i] = NULL;
+  }
+  v->pls.n = v->pls.w = v->pls.h = 0;
+  for (unsigned i = 0; i < m; ++i) {
+    koiv_texture t;
+    koiv_texture_desc d = {VK_FORMAT_R32G32B32A32_UINT, w, h, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+                               VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT};
+    if ((r = koiv__texture_create(c, &d, &t)) != KOI_SUCCESS) return r;
+    v->pls.tex[v->pls.n++] = t.koi_internal;
+  }
+  v->pls.w = w, v->pls.h = h;
   return KOI_SUCCESS;
 }
 
@@ -17008,6 +17207,16 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
                      fs->k->name, fs->k->ntargets, key.ncolor);
   for (uint32_t i = fs ? fs->k->ntargets : 0; i < key.ncolor; ++i) /* targets the shader doesn't write: kept */
     memset(&key.blend[i], 0, sizeof key.blend[i]);
+  if (fs && fs->k->glsl && (fs->k->glsl->flags & KOI__PIXEL_LOCAL)) { /* 16-byte attachments after the targets */
+    key.pls = (KOI__PLS_WORDS(fs->k->glsl->flags) + 3) / 4;
+    if (!own)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw: shader %s takes pixel-local storage (__pixel_local__), which "
+                       "needs the targets' views (.color), not the program's rendering", fs->k->name);
+    if (key.ncolor + key.pls > KOIV_MAX_COLOR_ATTACHMENTS)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw: shader %s's pixel-local storage takes %u of Vulkan's %u color "
+                       "attachments, leaving %u for the draw's %u color targets", fs->k->name, key.pls,
+                       KOIV_MAX_COLOR_ATTACHMENTS, KOIV_MAX_COLOR_ATTACHMENTS - key.pls, key.ncolor);
+  }
   key.topology = key.tcs ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
                  : cfg->topology == KOIV_TOPOLOGY_POINT_LIST ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
                  : cfg->topology ? cfg->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; /* 0 is a point list */
@@ -17017,6 +17226,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   koiv__gpipe *p = koiv__gpipeline(c, &key, &r);
   if (!p || mode == 1) return r;
   int reads = (p->flags & KOI__ATTACHMENT_READ) != 0; /* koi_color_attachment_read */
+  if (key.pls && (r = koiv__pls_images(c, key.pls, ext)) != KOI_SUCCESS) return r;
   if (reads && !own)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw: shader %s reads its color attachments "
                      "(koi_color_attachment_read), which needs the targets' views (.color), not the program's "
@@ -17028,11 +17238,13 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   VkDescriptorImageInfo ii[KOIV__NSTAGES * KOI__MAX_HANDLES + KOIV_MAX_COLOR_ATTACHMENTS];
   VkDescriptorBufferInfo bi[KOIV__NSTAGES];
   unsigned nw = 0, nii = 0;
-  int writes = 0; /* the shaders may write memory (non-const pointers, storage textures) */
+  int writes = 0, priv = 0; /* the shaders may write memory (non-const pointers, storage textures); __pixel_private__ */
   for (int s = 0; s < KOIV__NSTAGES; ++s)
     for (unsigned i = 0; sc[s] && i < sc[s]->k->nparams; ++i) {
       const koi__param *q = &sc[s]->k->params[i];
-      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST)) ||
+      int p = q->kind == KOI__PARAM_BUFFER && (q->flags & KOI__P_PIXEL_PRIVATE);
+      priv |= p;
+      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST) && !p) ||
                 (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE));
     }
   for (uint32_t i = 0; reads && i < key.ncolor; ++i) { /* color attachment i: input attachment i */
@@ -17041,6 +17253,14 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     ii[nii] = x;
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 100 + i, 0, 1,
                               VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, &ii[nii++], NULL, NULL};
+    wr[nw++] = w;
+  }
+  for (uint32_t j = 0; j < key.pls; ++j) { /* pixel-local storage chunk j: attachment and input 8 - pls + j */
+    VkDescriptorImageInfo x = {VK_NULL_HANDLE, v->pls.tex[j]->view, VK_IMAGE_LAYOUT_GENERAL};
+    ii[nii] = x;
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE,
+                              100 + KOIV_MAX_COLOR_ATTACHMENTS - key.pls + j, 0, 1, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
+                              &ii[nii++], NULL, NULL};
     wr[nw++] = w;
   }
   if (p->flags & KOI__PRINT) {
@@ -17123,10 +17343,21 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       x.clearValue = a->clear_value;
       ca[i] = x;
     }
+    uint32_t nca = key.pls ? KOIV_MAX_COLOR_ATTACHMENTS : key.ncolor;
+    for (uint32_t i = key.ncolor; i < nca; ++i) { /* gaps, then pixel-local storage: undefined, never stored */
+      VkRenderingAttachmentInfo x = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      if (i >= KOIV_MAX_COLOR_ATTACHMENTS - key.pls) {
+        x.imageView = v->pls.tex[i - (KOIV_MAX_COLOR_ATTACHMENTS - key.pls)]->view;
+        x.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        x.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        x.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+      }
+      ca[i] = x;
+    }
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent = ext;
     ri.layerCount = 1;
-    ri.colorAttachmentCount = key.ncolor;
+    ri.colorAttachmentCount = nca;
     ri.pColorAttachments = ca;
     if (cfg->depth.view) {
       VkRenderingAttachmentInfo x = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -17144,10 +17375,17 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
         ri.pStencilAttachment = &sa;
       }
     }
-    if (!koiv__prog(v) && koiv__same_pass(v, &ri)) { /* the open rendering's next draw */
+    if (!koiv__prog(v) && v->pass.pls == key.pls && koiv__same_pass(v, &ri)) { /* the open rendering's next draw */
       cb = v->cb;
       v->ncmds++;
-      if (reads) { /* what earlier draws wrote, before this one reads it */
+      if (v->pass.private_writes) { /* earlier draws' writes, read by this one's fragments at the same pixels */
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT,
+                             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+        v->f.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                  VK_DEPENDENCY_BY_REGION_BIT, 1, &b, 0, NULL, 0, NULL);
+        v->pass.private_writes = 0;
+      }
+      if (reads || key.pls) { /* what earlier draws wrote, before this one reads it */
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                              VK_ACCESS_INPUT_ATTACHMENT_READ_BIT};
         v->f.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -17160,17 +17398,22 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       if (!koiv__prog(v)) { /* left open for the next draw to these targets */
         v->pass.open = 1;
         v->pass.hazard = 0;
+        v->pass.private_writes = 0;
+        v->pass.pls = key.pls;
         v->pass.ri = ri;
-        memcpy(v->pass.ca, ca, key.ncolor * sizeof *ca);
+        memcpy(v->pass.ca, ca, nca * sizeof *ca);
         v->pass.ri.pColorAttachments = v->pass.ca;
         if (ri.pDepthAttachment) v->pass.da = da, v->pass.ri.pDepthAttachment = &v->pass.da;
         if (ri.pStencilAttachment) v->pass.sa = sa, v->pass.ri.pStencilAttachment = &v->pass.sa;
       }
     }
-    if (reads)
+    if (reads || key.pls)
       v->vkCmdSetRenderingInputAttachmentIndicesKHR(cb, &(VkRenderingInputAttachmentIndexInfoKHR){
-          VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR, NULL, key.ncolor, koiv__identity, NULL, NULL});
-    if (v->pass.open && cb == v->cb) v->pass.hazard |= writes;
+          VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR, NULL, nca, koiv__identity, NULL, NULL});
+    if (v->pass.open && cb == v->cb) { /* (private writes: barriers within the pass, where Vulkan allows them) */
+      v->pass.hazard |= writes || (priv && !v->local_read);
+      if (priv) v->pass.private_writes = 1;
+    }
   }
   /* y up in clip space, as WebGPU: a viewport of negative height */
   VkViewport vpt = cfg->viewport;
@@ -17283,8 +17526,13 @@ struct koim__ctx {
     unsigned ncolor;
     uint64_t gen; /* alloc_gen when renc last declared the allocations */
     int hazard;   /* a draw in it may write memory: the next can't join it */
+    NSUInteger pls; /* its imageblock's bytes per sample (pixel-local storage), or 0 */
   } pass;
 };
+/* Apple GPUs' tile memory: 64 bytes per sample for the color targets and
+ * imageblock together (the draw checks the total). */
+#define KOIM__TILE_BYTES 64u
+#define KOIM__PLS_MAX(m) ((void)(m), KOIM__TILE_BYTES)
 
 static koi_result koim__nserror(NSError *e, const char *what) {
   return koi__fail(KOI_ERROR_INTERNAL, "Metal: %s failed: %s", what,
@@ -18602,6 +18850,17 @@ static koi_result koim__stage_args(koi_context *c, koi__shader_call *s, unsigned
       }
     }
   }
+  /* __pixel_private__ buffers: fragment buffers 1, 2, ... (in raster order group 0) */
+  for (unsigned i = 0, np = 0, j = 0; r == KOI_SUCCESS && stage == 1 && i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    if (q->kind != KOI__PARAM_BUFFER) continue;
+    void *ptr = s->ptrs[np++];
+    if (!(q->flags & KOI__P_PIXEL_PRIVATE)) continue;
+    size_t off;
+    koim__buf *a = ptr ? koim__lookup(m, ptr, &off) : NULL;
+    if (!a) r = koi__fail(KOI_ERROR_INVALID_VALUE, "shader %s: argument %s is not a device pointer", k->name, q->name);
+    else [e setFragmentBuffer:a->buf offset:off atIndex:1 + j++];
+  }
   if (r == KOI_SUCCESS) r = koim__bind_handles(k, s->handles, e, stage + 1);
   if (pc != stack) free(pc);
   return r;
@@ -18785,12 +19044,19 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     const koi__shader_call *x = s == 0 ? vs : s == 1 ? fs : os;
     for (unsigned i = 0; x && i < x->k->nparams; ++i) {
       const koi__param *q = &x->k->params[i];
-      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST)) ||
+      /* (__pixel_private__ buffers: raster order group 0 orders their accesses within the pass) */
+      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & (KOI__P_CONST | KOI__P_PIXEL_PRIVATE))) ||
                 (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE));
     }
   }
   id<MTLRenderCommandEncoder> e;
-  if (own && mode != 3 && koim__same_pass(m, cfg, key.ncolor)) { /* the open pass's next draw */
+  /* pixel-local storage: an imageblock the pass keeps for its draws */
+  NSUInteger pls = fs && (fs->k->flags & KOI__PIXEL_LOCAL) ? [p->pso imageblockSampleLength] : 0;
+  if (pls > KOIM__TILE_BYTES)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_draw: shader %s's pixel-local storage and the color targets take %lu "
+                     "bytes per sample, more than the %u of Apple GPUs' tile memory", fs->k->name, (unsigned long)pls,
+                     KOIM__TILE_BYTES);
+  if (own && mode != 3 && m->pass.pls == pls && koim__same_pass(m, cfg, key.ncolor)) { /* the open pass's next draw */
     e = m->renc;
     if (m->pass.gen != m->alloc_gen) {
       koim__use_all(m, e);
@@ -18838,6 +19104,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
         x.clearStencil = cfg->depth.clear_stencil;
       }
       if (mode == 3) rp.tileWidth = twg[0], rp.tileHeight = twg[1], rp.threadgroupMemoryLength = p->tgmem;
+      if (pls) rp.imageblockSampleLength = pls;
       e = [[koim__cb(m) renderCommandEncoderWithDescriptor:rp] retain];
     }
     if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: Metal could not begin a render pass on these targets");
@@ -18849,6 +19116,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
       m->pass.ncolor = key.ncolor;
       m->pass.gen = m->alloc_gen;
       m->pass.hazard = 0;
+      m->pass.pls = pls;
     }
   } else {
     e = koim__tls_prog.renc;
@@ -19002,8 +19270,8 @@ koi_result koim_texture_create(const koim_texture_desc *d, koim_texture *out) {
     td.arrayLength = layers;
     td.mipmapLevelCount = mips;
     td.sampleCount = samples;
-    td.storageMode = MTLStorageModePrivate;
-    td.usage = d->usage ? (MTLTextureUsage)d->usage
+    td.storageMode = d->memoryless ? MTLStorageModeMemoryless : MTLStorageModePrivate;
+    td.usage = d->memoryless ? MTLTextureUsageRenderTarget : d->usage ? (MTLTextureUsage)d->usage
                         : MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
                               (!ds && samples == 1 ? MTLTextureUsageShaderWrite : 0);
     t = [c->mt->dev newTextureWithDescriptor:td];
@@ -21204,6 +21472,9 @@ static koi_result koi__native_handle(koi_context *c, void **h, const koi__param 
     if (r != KOI_SUCCESS) return r;
   }
 #endif
+  if (o->kind == KOI__GOBJ_TEXTURE && (((koi_texture *)o)->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a transient texture (draws read it only with "
+                     "koi_color_attachment_read)", what, kname, pname);
   if (o->kind == KOI__GOBJ_TEXTURE && !o->native)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a texture shaders can't read (an OpenGL ES 2.0 "
                      "depth or stencil renderbuffer)", what, kname, pname);
@@ -21493,6 +21764,9 @@ static koi_result koi__host_handles(koi_context *c, const koi__kernel *k, void *
                        smp ? "koi_sampler" : "koi_texture");
     if (smp) continue;
     koi_texture *t = (koi_texture *)o;
+    if (t->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: argument '%s' is a transient texture (draws read it only "
+                       "with koi_color_attachment_read)", k->name, p->name);
     const char *fn = koi__gfmts[t->desc.format].name;
     if (p->kind == KOI__PARAM_STORAGE_TEXTURE && p->format && strcmp(p->format, fn) != 0)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: parameter '%s' takes %s textures, not %s", k->name, p->name,
@@ -21527,6 +21801,14 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   if (d.dimension == KOI_TEXTURE_CUBE && (d.width != d.height || d.depth_or_layers % 6))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: cube textures are square, with a multiple of 6 layers", what);
   if ((r = koi__format_check(c, d.format, what)) != KOI_SUCCESS) return r;
+  if ((d.usage & KOI_TEXTURE_USAGE_TRANSIENT) &&
+      (d.usage & (KOI_TEXTURE_USAGE_SAMPLED | KOI_TEXTURE_USAGE_STORAGE | KOI_TEXTURE_USAGE_RENDER_TARGET)) !=
+          KOI_TEXTURE_USAGE_RENDER_TARGET)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: transient textures are render targets only (usage RENDER_TARGET | "
+                     "TRANSIENT)", what);
+  if (d.usage & ~(unsigned)15) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: usage 0x%x has unknown bits", what, d.usage);
+  if ((d.usage & KOI_TEXTURE_USAGE_TRANSIENT) && (d.mip_levels > 1 || d.dimension == KOI_TEXTURE_3D))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: transient textures have one mip level and aren't 3D", what);
   const koi__gfmt *m = &koi__gfmts[d.format];
   (void)m; /* not on every backend */
   unsigned bk = koi__context_backend(c);
@@ -21560,7 +21842,8 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
     wd.width = d.width, wd.height = d.height, wd.depth_or_layers = d.depth_or_layers;
     wd.mip_levels = d.mip_levels, wd.sample_count = d.sample_count;
     wd.format = m->w;
-    if (d.usage) {
+    if (d.usage & KOI_TEXTURE_USAGE_TRANSIENT) wd.usage = WGPUTextureUsage_RenderAttachment;
+    else if (d.usage) {
       wd.usage = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
       if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) wd.usage |= WGPUTextureUsage_TextureBinding;
       if (d.usage & KOI_TEXTURE_USAGE_STORAGE) wd.usage |= WGPUTextureUsage_StorageBinding;
@@ -21582,7 +21865,8 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
     }
     if (d.usage) {
       int ds = m->kind == 'd' || m->kind == 'x' || m->kind == 't';
-      vd.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      vd.usage = d.usage & KOI_TEXTURE_USAGE_TRANSIENT ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT
+                                                        : VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
       if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) vd.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
       if (d.usage & KOI_TEXTURE_USAGE_STORAGE) vd.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
       if (d.usage & KOI_TEXTURE_USAGE_RENDER_TARGET)
@@ -21600,6 +21884,7 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
       if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) md.usage |= MTLTextureUsageShaderRead;
       if (d.usage & KOI_TEXTURE_USAGE_STORAGE) md.usage |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
       if (d.usage & KOI_TEXTURE_USAGE_RENDER_TARGET) md.usage |= MTLTextureUsageRenderTarget;
+      md.memoryless = (d.usage & KOI_TEXTURE_USAGE_TRANSIENT) && c->mt->apple_family > 0;
     }
     r = koim_texture_create(&md, &t->m);
     t->h.native = t->m.texture;
@@ -21703,6 +21988,9 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   koi_result r = KOI_SUCCESS;
   koi_texture *t = koi__gtex(texture, what, &r);
   if (!t) return r;
+  if (t->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture is transient (only draws' targets keep anything in it)",
+                     what);
   if (!host) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the host pointer must not be NULL", what);
   (void)bpr, (void)write; /* without a GPU backend */
   const koi_texture_desc *d = &t->desc;
@@ -21797,6 +22085,9 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
   koi_result r = KOI_SUCCESS;
   koi_texture *t = koi__gtex(texture, what, &r);
   if (!t) return r;
+  if (t->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture is transient: clear it as a draw's target (.clear = 1)",
+                     what);
   koi_clear_value z = {{0, 0, 0, 0}, 0, 0};
   const koi_clear_value *v = value ? value : &z;
   const koi__gfmt *m = (unsigned)t->desc.format < KOI_FORMAT_COUNT ? &koi__gfmts[t->desc.format] : NULL;
@@ -22224,6 +22515,9 @@ KOI__UNUSED static koi_result koi__gdraw_targets(const koi_draw_config *d, unsig
   for (unsigned i = 0; i < k; ++i) {
     if (!koi__gtex(d->color[i].texture, "koi_draw: color target", &r)) return r;
     if (d->color[i].resolve && !koi__gtex(d->color[i].resolve, "koi_draw: resolve target", &r)) return r;
+    if (d->color[i].resolve && (d->color[i].resolve->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u's resolve target is transient (resolves are "
+                       "stored)", i);
     const koi_texture_desc *td = &d->color[i].texture->desc;
     if (d->color[i].level >= td->mip_levels ||
         (td->dimension != KOI_TEXTURE_3D && d->color[i].layer >= td->depth_or_layers))
@@ -22296,7 +22590,7 @@ static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
     if (!(a->view = koi__gtex_view(c->texture, c->level, c->layer, &r))) return r;
     if (c->texture->desc.dimension == KOI_TEXTURE_3D) a->depth_slice = c->layer;
     if (c->resolve && !(a->resolve_view = koi__gtex_view(c->resolve, 0, 0, &r))) return r;
-    a->discard = c->discard;
+    a->discard = c->discard || (c->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT);
     a->write_mask = c->write_mask == KOI_COLOR_WRITE_NONE ? KOIW_COLOR_WRITE_NONE : (WGPUColorWriteMask)c->write_mask;
     const koi_blend *b = koi__gdraw_blend(d, i);
     if (b) {
@@ -22318,7 +22612,7 @@ static koi_result koi__gdraw_webgpu(const koi_draw_config *d) {
     const koi_depth_target *t = &d->depth;
     if (!(w->depth.view = koi__gtex_view(t->texture, t->level, t->layer, &r))) return r;
     w->depth.depth_read_only = t->read_only;
-    w->depth.discard = t->discard;
+    w->depth.discard = t->discard || (t->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT);
     if (t->clear && (r = koiw_clear_depth(w->depth.view, WGPUTextureFormat_Undefined, (float)t->clear_depth,
                                           t->clear_stencil)) != KOI_SUCCESS)
       return r;
@@ -22389,8 +22683,9 @@ static koi_result koi__gdraw_vulkan(const koi_draw_config *d) {
     if (c->level || c->layer)
       return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan draws to level 0, layer 0 of a texture for now");
     a->view = c->texture->v.view;
-    a->load_op = c->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    a->store_op = c->discard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    int transient = (c->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT) != 0;
+    a->load_op = c->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : transient ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+    a->store_op = c->discard || transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
     char kind = koi__gfmt_kind(c->texture);
     for (int j = 0; j < 4; ++j) {
       if (kind == 'u') a->clear_value.color.uint32[j] = (uint32_t)c->clear_color[j];
@@ -22421,9 +22716,12 @@ static koi_result koi__gdraw_vulkan(const koi_draw_config *d) {
     if (d->depth_compare == KOI_COMPARE_NEVER)
       return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan's depth test can't be \"never\" through koi_draw");
     v->depth.view = t->texture->v.view;
-    v->depth.load_op = v->depth.stencil_load_op = t->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    int transient = (t->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT) != 0;
+    v->depth.load_op = v->depth.stencil_load_op = t->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                  : transient ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                                                              : VK_ATTACHMENT_LOAD_OP_LOAD;
     v->depth.store_op = v->depth.stencil_store_op =
-        t->discard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        t->discard || transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
     v->depth.clear_value.depthStencil.depth = (float)t->clear_depth;
     v->depth.clear_value.depthStencil.stencil = t->clear_stencil;
     v->depth.read_only = t->read_only;
@@ -22496,8 +22794,9 @@ static koi_result koi__gdraw_metal(const koi_draw_config *d) {
     koim_color_attachment *a = &m->color[i];
     a->texture = c->texture->m.texture;
     a->level = c->level, a->slice = c->layer;
-    a->load_action = c->clear ? MTLLoadActionClear : 0;
-    a->store_action = c->discard ? KOIM_DONT_CARE : 0;
+    int transient = (c->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT) != 0;
+    a->load_action = c->clear ? MTLLoadActionClear : transient ? KOIM_DONT_CARE : 0;
+    a->store_action = c->discard || transient ? KOIM_DONT_CARE : 0;
     memcpy(a->clear_color, c->clear_color, sizeof a->clear_color);
     if (c->resolve) a->resolve_texture = c->resolve->m.texture;
     const koi_blend *b = koi__gdraw_blend(d, i);
@@ -22521,8 +22820,9 @@ static koi_result koi__gdraw_metal(const koi_draw_config *d) {
     const koi_depth_target *t = &d->depth;
     m->depth.texture = t->texture->m.texture;
     m->depth.level = t->level, m->depth.slice = t->layer;
-    m->depth.load_action = m->depth.stencil_load_action = t->clear ? MTLLoadActionClear : 0;
-    m->depth.store_action = m->depth.stencil_store_action = t->discard ? KOIM_DONT_CARE : 0;
+    int transient = (t->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT) != 0;
+    m->depth.load_action = m->depth.stencil_load_action = t->clear ? MTLLoadActionClear : transient ? KOIM_DONT_CARE : 0;
+    m->depth.store_action = m->depth.stencil_store_action = t->discard || transient ? KOIM_DONT_CARE : 0;
     m->depth.clear_depth = t->clear_depth;
     m->depth.clear_stencil = t->clear_stencil;
     m->depth.read_only = t->read_only;
@@ -22707,6 +23007,10 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
                                                                            : ((uint64_t)1 << 32) - 4;
     out->color_attachment_read = v->local_read;
     out->color_attachment_read_ordered = v->local_read && v->raster_order;
+    for (uint32_t i = 0; i < v->mp.memoryTypeCount; ++i)
+      if (v->mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) out->transient_textures = 1;
+    out->pixel_local = koiv__pls_ok(v);
+    out->max_pixel_local_bytes = out->pixel_local ? 16 * (KOIV_MAX_COLOR_ATTACHMENTS - 1) : 0;
     break;
   }
 #endif
@@ -22726,6 +23030,9 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     out->max_buffer_size = (uint64_t)[m->dev maxBufferLength];
     /* framebuffer fetch: Apple GPUs, in rasterization order */
     out->color_attachment_read = out->color_attachment_read_ordered = m->apple_family > 0;
+    out->transient_textures = m->apple_family > 0;
+    out->pixel_local = m->apple_family > 0;
+    out->max_pixel_local_bytes = out->pixel_local ? KOIM__PLS_MAX(m) : 0;
     break;
   }
 #endif

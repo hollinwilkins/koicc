@@ -1962,7 +1962,8 @@ public:
     // shader's first; a mesh shader's when marked __koim_payload__), then a
     // mesh shader's vertex and index arrays, staged in threadgroup memory
     // and copied to the mesh at the end. The stub ignores them.
-    std::string LeadSig, LeadInit, MeshDecls, MeshCopy;
+    std::string LeadSig, LeadInit, MeshDecls, MeshCopy, PlsDecl, PrivArgs;
+    unsigned NPriv = 0; // fragment: __pixel_private__ buffers
     if (Stage == StageTask || Stage == StageMesh) {
       auto lead = [&](unsigned i, const std::string &What) -> QualType {
         const ParmVarDecl *P = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
@@ -2069,6 +2070,22 @@ public:
         Prologue += "  " + Dst + " = koi_in." + N + ";\n";
       }
       shaderParam(PN);
+      if (FD->getNumParams() > 1 && hasOwnAnnotation(FD->getParamDecl(1), NPixelLocal)) {
+        // Pixel-local storage: the struct in an explicit imageblock, which
+        // stays in tile memory across the render pass's draws.
+        const ParmVarDecl *Q = FD->getParamDecl(1);
+        QualType E = Q->getType()->isPointerType() ? Q->getType()->getPointeeType() : QualType();
+        First = 2;
+        ++K.NLead;
+        if (!E.isNull() && E->getAs<RecordType>() && !E.isConstQualified() && pixelLocalBad(E).empty()) {
+          std::string T = type(E.getUnqualifiedType(), Q->getLocation()), QN = name(Q);
+          uint64_t Words = (Ctx.getTypeSizeInChars(E).getQuantity() + 3) / 4;
+          CurFlags |= FlagPixelLocal | (unsigned)(std::min<uint64_t>(Words, 255) << 16);
+          PlsDecl = "struct KoiPls {\n  " + T + " s [[raster_order_group(0)]];\n};\n";
+          shaderParam(QN);
+          Prologue += "  thread " + T + " *" + QN + " = &koi_plsb.s;\n";
+        }
+      }
     }
     for (unsigned i = First; i < FD->getNumParams(); ++i) {
       const ParmVarDecl *P = FD->getParamDecl(i);
@@ -2221,8 +2238,17 @@ public:
         KC.Push.push_back({PI.Name, (unsigned)O});
         End = O + 8;
         MaxA = std::max<uint64_t>(MaxA, 8);
-        Prologue += "  " + PT + " " + PN + " = " + (PP ? "reinterpret_cast<" + PT + ">(koi_pc." + A + ")" : "koi_pc." + A) +
-                    ";\n";
+        if (Stage == StageFragment && !E.isConstQualified() && !Arena && hasOwnAnnotation(P, NPixelPrivate)) {
+          // __pixel_private__: an entry argument of its own (buffer 1, 2,
+          // ... in order), in raster order group 0, which orders the pass's
+          // fragments' accesses at each pixel across draws.
+          std::string N = std::to_string(NPriv++ + 1);
+          PrivArgs += ", " + PT + " koi_pp" + N + " [[buffer(" + N + "), raster_order_group(0)]]";
+          Prologue += "  " + PT + " " + PN + " = koi_pp" + N + ";\n";
+        } else {
+          Prologue += "  " + PT + " " + PN + " = " +
+                      (PP ? "reinterpret_cast<" + PT + ">(koi_pc." + A + ")" : "koi_pc." + A) + ";\n";
+        }
         shaderParam(PN);
         K.Params.push_back(PI);
         continue;
@@ -2380,7 +2406,13 @@ public:
         }
         K.NTargets = NC;
         std::string In = VIn.empty() ? "" : "KoiVIn koi_in [[stage_in]], ";
-        std::string Ex;
+        std::string Ex = PrivArgs;
+        if (!PlsDecl.empty()) { // (read before the body, written back after)
+          Ex += ", KoiPls koi_plsb [[imageblock_data]]";
+          Out += "  KoiPls koi_plsb [[imageblock_data]];\n";
+          Writes += "  koi_o.koi_plsb = koi_plsb;\n";
+          KC.Decls += PlsDecl;
+        }
         if (U.count("koi_c.sid")) Ex += ", uint koi_sid [[sample_id]]", Init += "  koi_c.sid = koi_sid;\n";
         for (auto &[I, T] : CaType) {
           // Metal: an attachment read where the shader also writes it has
@@ -2400,14 +2432,17 @@ public:
         if (U.count("koi_c.sglane") || U.count("koi_c.sgsize"))
           Ex += ", uint koi_sgsize [[threads_per_simdgroup]], uint koi_sglane [[thread_index_in_simdgroup]]",
               Init += "  koi_c.sgsize = koi_sgsize; koi_c.sglane = koi_sglane;\n";
+        bool HasOut = RT != "void" || !PlsDecl.empty();
+        if (HasOut) Ret = "KoiOut";
         KC.Decls += (VIn.empty() ? "" : "struct KoiVIn {\n" + VIn + "};\n") +
-                    (RT == "void" ? "" : "struct KoiOut {\n" + Out + "};\n");
+                    (HasOut ? "struct KoiOut {\n" + Out + "};\n" : "");
         KC.Body = Entry + "fragment " + Ret + " koi_main(" + In + "float4 koi_fc [[position]], bool koi_ff [[front_facing]]" +
                   Ex + ",\n    constant KoiArgs &koi_pc [[buffer(0)]]" + Handles + ") {\n" + Init +
                   "  koi_c.fcoord = koi_fc; koi_c.front = koi_ff;\n" + Prologue +
-                  (RT == "void" ? "  koi_entry(" + Args + ");\n}\n"
-                                : "  " + RT + " koi_r = koi_entry(" + Args + ");\n  KoiOut koi_o;\n" + Writes +
-                                      "  return koi_o;\n}\n");
+                  (RT == "void" && !HasOut ? "  koi_entry(" + Args + ");\n}\n"
+                   : RT == "void" ? "  koi_entry(" + Args + ");\n  KoiOut koi_o;\n" + Writes + "  return koi_o;\n}\n"
+                                  : "  " + RT + " koi_r = koi_entry(" + Args + ");\n  KoiOut koi_o;\n" + Writes +
+                                        "  return koi_o;\n}\n");
       }
     }
     KC.Deps = joinDeps();

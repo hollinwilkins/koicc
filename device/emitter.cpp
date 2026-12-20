@@ -417,6 +417,40 @@ bool isPackedFormat(const RecordDecl *RD) {
          N == "koi_float16x4";
 }
 
+std::string pixelLocalBad(QualType T) {
+  T = T.getCanonicalType().getUnqualifiedType();
+  if (auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr())) return pixelLocalBad(AT->getElementType());
+  if (T->isArrayType()) return "arrays of unknown size";
+  if (auto *BT = T->getAs<BuiltinType>()) {
+    switch (BT->getKind()) {
+    case BuiltinType::Float: case BuiltinType::Int: case BuiltinType::UInt: return "";
+    default: return "'" + T.getAsString() + "' (pixel-local storage holds 32-bit scalars and vectors, packed formats, "
+                    "and structs and arrays of them)";
+    }
+  }
+  if (auto *ET = T->getAs<EnumType>()) return pixelLocalBad(ET->getDecl()->getIntegerType());
+  if (auto *RT = T->getAs<RecordType>()) {
+    const RecordDecl *RD = RT->getDecl();
+    if (isPackedFormat(RD)) return "";
+    if (const VecInfo *V = vecInfo(RD)) {
+      if (V->F16 || V->Matrix || V->PackBits)
+        return "'" + RD->getName().str() + "' (pixel-local storage holds 32-bit scalars and vectors, packed formats "
+               "such as koi_float16x4, and structs and arrays of them)";
+      return "";
+    }
+    if (RD->isUnion()) return "unions";
+    if (RD->field_empty()) return "empty structs";
+    for (const FieldDecl *F : RD->fields()) {
+      if (F->isBitField()) return "bit-fields";
+      std::string X = pixelLocalBad(F->getType());
+      if (!X.empty()) return X;
+    }
+    return "";
+  }
+  return "'" + T.getAsString() + "' (pixel-local storage holds 32-bit scalars and vectors, packed formats, and "
+         "structs and arrays of them)";
+}
+
 const VecInfo *vecInfo(const RecordDecl *RD) {
   static const std::map<std::string, VecInfo> M = {
       {"koi_f32_2", {"vec2<f32>", 8, 8, false, false}},    {"koi_f32_3", {"vec3<f32>", 12, 16, false, false}},
@@ -4478,6 +4512,29 @@ public:
           else Prologue += "  var v_" + PN + " = p_" + PN + ";\n";
         }
       }
+      // Pixel-local storage: the second parameter, a pointer to a struct.
+      // WebGPU has none (the runtime refuses the shader): a private copy
+      // keeps the WGSL valid.
+      if (FD->getNumParams() > 1 && hasOwnAnnotation(FD->getParamDecl(1), NPixelLocal)) {
+        const ParmVarDecl *P = FD->getParamDecl(1);
+        QualType T = P->getType();
+        QualType E = T->isPointerType() ? T->getPointeeType() : QualType();
+        First = 2;
+        ++K.NLead;
+        if (E.isNull() || E.isConstQualified() || !E->getAs<RecordType>() || vecInfo(E->getAs<RecordType>()->getDecl())) {
+          err(P->getLocation(), "a __pixel_local__ parameter is a pointer to a struct (__pixel_local__ State *state)");
+        } else if (std::string Bad = pixelLocalBad(E); !Bad.empty()) {
+          err(P->getLocation(), "a __pixel_local__ struct can't hold " + Bad);
+        } else {
+          uint64_t Words = (Ctx.getTypeSizeInChars(E).getQuantity() + 3) / 4;
+          if (Words > 255) err(P->getLocation(), "a __pixel_local__ struct has at most 1020 bytes");
+          CurFlags |= FlagPixelLocal | (unsigned)(std::min<uint64_t>(Words, 255) << 16);
+          std::string PN = P->getName().str(); // (as ptrExpr names its offset)
+          SP.Privates += "var<private> koi_pls: array<" + type(E.getUnqualifiedType(), P->getLocation()) + ", 1>;\n";
+          PtrVars[P] = {"koi_pls", "koi_pls", E};
+          Prologue += "  var v_" + PN + ": u32 = 0u;\n";
+        }
+      }
     }
     for (unsigned i = First; i < FD->getNumParams(); ++i) {
       const ParmVarDecl *P = FD->getParamDecl(i);
@@ -4485,6 +4542,16 @@ public:
       ParamInfo PI;
       PI.Name = P->getName().empty() ? "_" + std::to_string(i) : P->getName().str();
       QualType T = P->getType();
+      if (hasOwnAnnotation(P, NPixelLocal)) {
+        err(PL, "a __pixel_local__ parameter is a fragment shader's second, after its input");
+        continue;
+      }
+      bool PixPriv = hasOwnAnnotation(P, NPixelPrivate);
+      if (PixPriv && (Stage != StageFragment || !T->isPointerType() || T->getPointeeType().isConstQualified() ||
+                      T->getPointeeType()->isVoidType() || isArenaParam(P))) {
+        err(PL, "__pixel_private__ marks a fragment shader's pointer to memory it writes (not const, void or an arena)");
+        PixPriv = false;
+      }
       bool IsAttr = hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance);
       if (IsAttr && Stage != StageVertex) {
         err(PL, "__vertex__ and __instance__ parameters are vertex attributes, for vertex shaders only");
@@ -4604,6 +4671,7 @@ public:
           err(PL, "vertex shaders cannot write memory: declare the parameter as a pointer to const");
         PI.Kind = PBuffer;
         if (E.isConstQualified()) PI.Flags |= PFConst;
+        if (PixPriv) PI.Flags |= PFPixelPrivate;
         PI.WgslType = isSmall(E) ? "u32" : type(E, PL); // bytes and halfwords live in 32-bit words
         if (!isSmall(E) && !isSmall(atomicValue(E))) requireShareable(E, PL, "buffer element", true);
         PI.CType = "void *";

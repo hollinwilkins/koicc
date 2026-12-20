@@ -870,6 +870,47 @@ public:
       return "KOI_NONPRIVATE shared " + type(VD->getType(), VD->getLocation()) + " " + N + "[1] = {};\n";
     return "KOI_NONPRIVATE shared " + decl(VD->getType(), N, VD->getLocation()) + " = {};\n";
   }
+  // Pixel-local storage (Vulkan): a fragment shader's __pixel_local__
+  // struct lives in a private global, an item named per type (so helpers
+  // reach it as they reach workgroup arrays); main loads it from 16-byte
+  // input attachments before the body and stores it to the same color
+  // attachments after.
+  std::string plsVar(QualType E, SourceLocation L) {
+    std::set<std::string> Saved;
+    Saved.swap(CurDeps);
+    std::string T = type(E, L), N = ident("koi_pls_" + T);
+    std::string Deps;
+    for (auto &X : CurDeps) Deps += (Deps.empty() ? "" : ",") + X;
+    Saved.swap(CurDeps);
+    bool Have = false;
+    for (auto &I : Out.GlslItems) Have |= I.Name == N;
+    if (!Have) addItem(&Out.GlslItems, N, Deps, T + " " + N + "[1];\n", 0, "");
+    CurDeps.insert(N);
+    return N;
+  }
+  // The 32-bit words of T at lvalue V, with their kinds ('f', 'i', 'u'), in
+  // order (pixelLocalBad has checked T).
+  void plsWords(QualType T, const std::string &V, SourceLocation L, std::vector<std::pair<std::string, char>> &W) {
+    T = T.getCanonicalType().getUnqualifiedType();
+    if (auto *AT = Ctx.getAsConstantArrayType(T)) {
+      for (uint64_t i = 0; i < AT->getSize().getZExtValue(); ++i)
+        plsWords(AT->getElementType(), V + "[" + std::to_string(i) + "]", L, W);
+      return;
+    }
+    if (auto *ET = T->getAs<EnumType>()) T = ET->getDecl()->getIntegerType();
+    auto *RT = T->getAs<RecordType>();
+    if (RT && !vecInfo(RT->getDecl())) {
+      for (const FieldDecl *F : RT->getDecl()->fields()) plsWords(F->getType(), member(V, T, F), F->getLocation(), W);
+      return;
+    }
+    std::string G = type(T, L);
+    char K = G[0] == 'u' ? 'u' : G[0] == 'i' ? 'i' : 'f';
+    unsigned N = isdigit((unsigned char)G.back()) ? (unsigned)(G.back() - '0') : 1;
+    if (N == 1) W.push_back({V, K});
+    else
+      for (unsigned c = 0; c < N; ++c) W.push_back({V + "." + "xyzw"[c], K});
+  }
+
   std::string sharedName(const VarDecl *VD) {
     const FunctionDecl *F = dyn_cast_or_null<FunctionDecl>(VD->getDeclContext());
     std::string N = "w_" + (F ? F->getName().str() + "_" : std::string()) + VD->getName().str();
@@ -2835,6 +2876,7 @@ public:
     uint64_t End = PushBase, ArgsEnd = 0, MaxA = 4;
     unsigned NSlot = 0, NLoc = 0, NHandle = 0, First = 0;
     KernelCode KC;
+    std::string PlsIn, PlsOut; // fragment: pixel-local storage loaded before the body and stored after
     if (Stage == StageFragment && FD->getNumParams() > 0) {
       // the input: the vertex shader's output, field by field
       const ParmVarDecl *P = FD->getParamDecl(0);
@@ -2848,6 +2890,52 @@ public:
         if (X.Builtin.empty())
           Globals += "layout(location = " + std::to_string(X.Loc) + ") " + X.Qual + "in " + X.Type + " " + Src + ";\n";
         Prologue += "  " + (X.F ? member(V, T, X.F) : V) + " = " + Src + ";\n";
+      }
+      if (FD->getNumParams() > 1 && hasOwnAnnotation(FD->getParamDecl(1), NPixelLocal)) {
+        // Pixel-local storage: words in rgba32ui attachments at the top
+        // of the eight (locations 8 - chunks to 7).
+        const ParmVarDecl *Q = FD->getParamDecl(1);
+        QualType E = Q->getType()->isPointerType() ? Q->getType()->getPointeeType() : QualType();
+        First = 2;
+        ++K.NLead;
+        std::string Bad = E.isNull() ? "x" : pixelLocalBad(E);
+        if (!E.isNull() && E->getAs<RecordType>() && !E.isConstQualified() && Bad.empty()) {
+          std::string N = plsVar(E.getUnqualifiedType(), Q->getLocation());
+          GPtr G;
+          G.S = GPtr::Shared;
+          G.Base = N;
+          G.Off = "0";
+          G.Elem = E;
+          PtrVars[Q] = G;
+          std::vector<std::pair<std::string, char>> W;
+          plsWords(E, N + "[0]", Q->getLocation(), W);
+          unsigned Chunks = (unsigned)(W.size() + 3) / 4;
+          if (Chunks > 7) err(Q->getLocation(), "a __pixel_local__ struct has at most 112 bytes on Vulkan");
+          else {
+            CurFlags |= FlagPixelLocal | (unsigned)W.size() << 16;
+            for (unsigned c = 0; c < Chunks; ++c) {
+              std::string Lc = std::to_string(8 - Chunks + c);
+              Globals = "layout(input_attachment_index = " + Lc + ", set = 0, binding = " +
+                        std::to_string(100 + 8 - Chunks + c) + ") uniform usubpassInput koi_pli" + Lc + ";\n" + Globals;
+              Globals += "layout(location = " + Lc + ") out uvec4 koi_plo" + Lc + ";\n";
+              PlsIn += "  uvec4 koi_plw" + std::to_string(c) + " = subpassLoad(koi_pli" + Lc + ");\n";
+              std::string Ws;
+              for (unsigned j = 0; j < 4; ++j) {
+                size_t i = c * 4 + j;
+                std::string Word = "0u";
+                if (i < W.size()) {
+                  std::string Src = "koi_plw" + std::to_string(c) + "." + "xyzw"[j];
+                  char Kd = W[i].second;
+                  PlsIn += "  " + W[i].first + " = " + (Kd == 'f' ? "uintBitsToFloat(" + Src + ")" : Kd == 'i' ? "int(" + Src + ")" : Src) + ";\n";
+                  Word = Kd == 'f' ? "floatBitsToUint(" + W[i].first + ")" : Kd == 'i' ? "uint(" + W[i].first + ")" : W[i].first;
+                }
+                Ws += (j ? ", " : "") + Word;
+              }
+              PlsOut += "  koi_plo" + Lc + " = uvec4(" + Ws + ");\n";
+            }
+          }
+        }
+        // (the WGSL pass reports bad __pixel_local__ parameters)
       }
     }
     std::string Layout; // the stage's input and output layout declarations
@@ -3293,8 +3381,8 @@ public:
       std::string Tail;
       if (GT != "void" && !endsInReturn(FD->getBody())) Tail = "  return " + zero(RT, FD->getLocation()) + ";\n";
       KC.Decls = Layout + Push + Globals + (Stage == StageFragment ? "#define koi_discard() discard\n" : "") + Shared;
-      KC.Body = GT + " koi_entry() {\n" + Prologue + join(B) + Tail + "}\nvoid main() {\n" +
-                (GT == "void" ? "  koi_entry();\n" : "  " + GT + " r = koi_entry();\n" + Writes) + "}\n";
+      KC.Body = GT + " koi_entry() {\n" + Prologue + join(B) + Tail + "}\nvoid main() {\n" + PlsIn +
+                (GT == "void" ? "  koi_entry();\n" : "  " + GT + " r = koi_entry();\n" + Writes) + PlsOut + "}\n";
     }
     KC.Deps = joinDeps();
     KC.Flags = CurFlags;

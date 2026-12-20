@@ -32,7 +32,7 @@ extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[]
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
     NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
-    NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[];
+    NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[], NPixelLocal[], NPixelPrivate[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval, KTask,
             KMesh, KTile };
@@ -56,12 +56,13 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
                   FlagWorkgroupVar = 1024 /* MSL item: a workgroup variable */,
                   FlagAtomic64 = 2048 /* MSL: 64-bit atomics */,
                   FlagAttachmentRead = 8192 /* koi_color_attachment_read */,
+                  FlagPixelLocal = 16384 /* a __pixel_local__ parameter: its size in 32-bit words in bits 16-23 */,
                   FlagBroken = 1u << 30 /* GLSL: not translatable; the text is the reason */ };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
-                  PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256 };
+                  PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256, PFPixelPrivate = 512 };
 // (Must match koi__stage in koi.h.) Tessellation and geometry are Vulkan's.
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2, StageTessControl = 3, StageTessEval = 4,
                   StageGeometry = 5, StageTask = 6, StageMesh = 7, StageTile = 8 };
