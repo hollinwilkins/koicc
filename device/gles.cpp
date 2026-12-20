@@ -1665,6 +1665,9 @@ public:
                                           : "OpenGL ES 2.0 has vertex and fragment shaders only";
       return unsupported(FD, SN);
     }
+    if (Stg == StageFragment && FD->getNumParams() > 1 && hasOwnAnnotation(FD->getParamDecl(1), NPixelLocal))
+      return unsupported(FD, "pixel-local storage (__pixel_local__) is not available on OpenGL ES 2.0 (see "
+                             "koi_limits.pixel_local)");
     beginFn(FD);
     Stage = Stg;
     const bool Vert = Stg == StageVertex;

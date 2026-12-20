@@ -56,6 +56,10 @@ const VecInfo *vecInfo(const clang::RecordDecl *RD);
 bool isPackedFormat(const clang::RecordDecl *RD);
 // char and short.
 bool isSmall(clang::QualType T);
+// Why T can't be a __pixel_local__ struct's member (pixel-local storage
+// holds 32-bit words: 32-bit scalars and vectors, packed formats, and
+// structs and fixed arrays of them), or "".
+std::string pixelLocalBad(clang::QualType T);
 // koi_dptr(U) in the device pass.
 bool isDptr(clang::QualType T);
 

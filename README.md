@@ -656,7 +656,53 @@ draw clears nothing and keeps the store actions, and no earlier draw in the
 pass may write memory (a non-const pointer or writable storage texture
 parameter). Any other command (a kernel launch, a copy or fill, a texture
 read, write or clear, `koi_device_synchronize`, a submission) ends the pass;
-draws into the program's own command buffer get a pass each.
+draws into the program's own command buffer get a pass each. WebGPU keeps a
+pass the same way.
+
+A fragment shader can also keep a struct per pixel across the draws of a
+pass: pixel-local storage, its second parameter (after the input), marked
+`__pixel_local__`. It reads and writes the struct as it likes, with dynamic
+indexing, and the draw passes `KOI_PIXEL_LOCAL` in its place:
+
+```c
+typedef struct State { koi_float16x4 stack[6]; unsigned depth; } State;
+__fragment__ void push(Varyings in, __pixel_local__ State *s, koi_f32_4 v) {
+  s->stack[s->depth++] = koi_float16x4_pack(v);
+}
+__fragment__ koi_f32_4 resolve(Varyings in, __pixel_local__ State *s) { ... }
+
+koi_draw(vs, push, koi_draw_config(.color = {{target}}, ...), (...), (KOI_PIXEL_LOCAL, color));
+```
+
+The struct holds 32-bit scalars and vectors, packed formats
+(`koi_float16x4`, ...), and structs and fixed arrays of them. It is
+undefined when a pass starts and discarded when it ends, never stored;
+draws whose shaders take one of the same size share the pass under the
+usual rules, and a draw that takes none or another size ends it. Writes to
+it aren't memory writes, and draws see what earlier ones wrote, ordered as
+`koi_color_attachment_read` is. `koi_limits.pixel_local` says whether the
+context has it: Metal on Apple GPUs (an explicit imageblock; the struct and
+color targets share 64 bytes per sample) and Vulkan with
+`VK_KHR_dynamic_rendering_local_read` (16-byte `rgba32ui` attachments after
+the color targets, lazily allocated where the device can, up to 112 bytes);
+`koi_limits.max_pixel_local_bytes` is the largest struct. Elsewhere, and
+for larger structs, the draw is `KOI_ERROR_UNSUPPORTED`.
+
+A fragment shader's pointer marked `__pixel_private__` promises that what
+it writes there is read only by later draws' fragments at the same pixel in
+the pass, or after it; those writes don't end the pass. Metal puts the
+pointer in raster order group 0 (overlapping fragments access it in draw
+order); Vulkan puts a by-region barrier before the pass's next draw;
+WebGPU and OpenGL ES 2.0 end the pass as for other writes.
+
+Transient textures (`KOI_TEXTURE_USAGE_RENDER_TARGET |
+KOI_TEXTURE_USAGE_TRANSIENT`) are targets that live only within a pass:
+cleared or undefined when it starts and never stored, read back with
+`koi_color_attachment_read` by later draws in it. They take no memory on
+Apple GPUs (memoryless) and on Vulkan devices with lazily allocated memory
+(`koi_limits.transient_textures`), and are ordinary discarded targets
+elsewhere. Sampling, storage, copies, clears and reads of them fail with
+`KOI_ERROR_INVALID_VALUE`.
 
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
 `__KOI_BACKEND_VULKAN__`, `__KOI_BACKEND_METAL__`, `__KOI_BACKEND_GLES20__`
