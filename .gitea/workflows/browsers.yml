@@ -8,6 +8,12 @@ on:
   pull_request:
     types: [synchronize, reopened, labeled]
 
+# A new commit on the same branch (or pull request) cancels this workflow's
+# runs still going for the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   browsers:
     if: contains(github.event.pull_request.labels.*.name, 'gfx')
