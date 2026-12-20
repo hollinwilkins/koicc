@@ -42,6 +42,12 @@ JOBS="$(getconf _NPROCESSORS_ONLN)"
 
 DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
+# One at a time: CI jobs running at once share the cache (and its .tmp
+# directories). (macOS has no flock; it runs one job at a time.)
+if command -v flock >/dev/null; then
+  exec 9>"$DEPS/.lock"
+  flock 9
+fi
 what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn wgpu emsdk node unity)
