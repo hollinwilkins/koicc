@@ -1020,6 +1020,9 @@ public:
         {"koim_color_attachment_read", "as_type<float4>(koi_c.ca[$0])"},
         {"koim_color_attachment_read_u", "koi_c.ca[$0]"},
         {"koim_color_attachment_read_i", "as_type<int4>(koi_c.ca[$0])"},
+        {"koi_color_attachment_read", "as_type<float4>(koi_c.ca[$0])"},
+        {"koi_color_attachment_read_u", "koi_c.ca[$0]"},
+        {"koi_color_attachment_read_i", "as_type<int4>(koi_c.ca[$0])"},
         {"koim_color_attachment_write", "(koi_c.ca[$0] = as_type<uint4>(float4($1)))"},
         {"koim_color_attachment_write_u", "(koi_c.ca[$0] = uint4($1))"},
         {"koim_color_attachment_write_i", "(koi_c.ca[$0] = as_type<uint4>(int4($1)))"},
@@ -1188,6 +1191,7 @@ public:
         return "0";
       }
       if (T.compare(0, 4, "simd") == 0 || T.compare(0, 9, "koi_ballo") == 0) CurFlags |= FlagSubgroups;
+      if (N.compare(0, 25, "koi_color_attachment_read") == 0) CurFlags |= FlagAttachmentRead;
       for (size_t i = 0; i < T.size(); ++i) {
         if (T[i] == '$' && i + 1 < T.size() && isdigit((unsigned char)T[i + 1])) {
           unsigned K2 = T[++i] - '0';
@@ -1899,7 +1903,8 @@ public:
       if (const FunctionDecl *FD = C->getDirectCallee()) {
         std::string N = FD->getName().str();
         if (N.find("subgroup") != std::string::npos) U.insert("koi_c.sglane");
-        if (N.compare(0, 21, "koim_color_attachment") == 0 && C->getNumArgs() >= 1) {
+        if ((N.compare(0, 21, "koim_color_attachment") == 0 || N.compare(0, 25, "koi_color_attachment_read") == 0) &&
+            C->getNumArgs() >= 1) {
           // "ca<i><f|u|i><r|w>": attachment i read or written as float, uint or int
           auto I = C->getArg(0)->getIntegerConstantExpr(Ctx);
           if (!I || *I < 0 || *I >= 8)
@@ -2273,7 +2278,8 @@ public:
     }
     auto caTy = [](char T) { return std::string(T == 'u' ? "uint4" : T == 'i' ? "int4" : "float4"); };
     if (!CaType.empty() && Stage != StageFragment && Stage != StageTile)
-      err(FD->getLocation(), "koim_color_attachment_read and _write are for fragment and tile shaders");
+      err(FD->getLocation(), "koi_color_attachment_read (and koim_color_attachment_read and _write) are for fragment "
+                             "and tile shaders");
     if (CaWrite && Stage == StageFragment)
       err(FD->getLocation(), "fragment shaders write color attachments through their outputs, not "
                              "koim_color_attachment_write");
@@ -2356,6 +2362,7 @@ public:
                   ");\n  KoiOut koi_o;\n" + Writes + "  return koi_o;\n}\n";
       } else {
         unsigned NC = 0;
+        std::map<unsigned, std::string> OutTy; // color output types: an attachment read has the same
         for (auto &X : RT == "void" ? std::vector<IoVar>() : ioVars(RQ, true, FD->getLocation())) {
           std::string Src = X.F ? member("koi_r", RQ, X.F) : "koi_r";
           if (X.Builtin == "depth") {
@@ -2367,6 +2374,7 @@ public:
           } else {
             Out += "  " + X.Type + " c" + std::to_string(X.Loc) + " [[color(" + std::to_string(X.Loc) + ")]];\n";
             Writes += "  koi_o.c" + std::to_string(X.Loc) + " = " + Src + ";\n";
+            OutTy[X.Loc] = X.Type;
             ++NC;
           }
         }
@@ -2375,9 +2383,18 @@ public:
         std::string Ex;
         if (U.count("koi_c.sid")) Ex += ", uint koi_sid [[sample_id]]", Init += "  koi_c.sid = koi_sid;\n";
         for (auto &[I, T] : CaType) {
-          std::string N = std::to_string(I);
-          Ex += ", " + caTy(T) + " koi_ca" + N + " [[color(" + N + ")]]";
-          Init += "  koi_c.ca[" + N + "] = as_type<uint4>(koi_ca" + N + ");\n";
+          // Metal: an attachment read where the shader also writes it has
+          // the output's type (uint, half2, ...), widened here to 4 words.
+          std::string N = std::to_string(I), Ty = OutTy.count(I) ? OutTy[I] : caTy(T), V = "koi_ca" + N;
+          size_t D = Ty.find_first_of("234");
+          std::string Base = Ty.substr(0, D), Pad;
+          unsigned Width = D == std::string::npos ? 1 : Ty[D] - '0';
+          if (Base == "half") Base = "float";
+          if (Base == "short" || Base == "char") Base = "int";
+          if (Base == "ushort" || Base == "uchar") Base = "uint";
+          for (unsigned K2 = Width; K2 < 4; ++K2) Pad += ", 0";
+          Ex += ", " + Ty + " " + V + " [[color(" + N + ")]]";
+          Init += "  koi_c.ca[" + N + "] = as_type<uint4>(" + Base + "4(" + V + Pad + "));\n";
         }
         if (U.count("koi_c.smask")) Ex += ", uint koi_smi [[sample_mask]]", Init += "  koi_c.smask = koi_smi;\n";
         if (U.count("koi_c.sglane") || U.count("koi_c.sgsize"))

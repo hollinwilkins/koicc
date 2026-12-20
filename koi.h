@@ -2368,6 +2368,30 @@ static inline void koim_set_mesh_outputs(unsigned vertices, unsigned primitives)
 static inline void koim_emit_mesh_tasks(unsigned x, unsigned y, unsigned z) { (void)x; (void)y; (void)z; }
 #endif
 
+/* Color attachment reads. A fragment shader reads the current value of a
+ * color attachment at its pixel with koi_color_attachment_read(i)
+ * (koi_f32_4; _u and _i for integer formats; i a constant from 0 to 7),
+ * for blending of its own: it reads what earlier draws wrote and returns
+ * the final value (with blending off). koi_limits.color_attachment_read
+ * says whether the context can: Metal on Apple GPUs (framebuffer fetch)
+ * and Vulkan devices with VK_KHR_dynamic_rendering_local_read (input
+ * attachments), on single-sampled koi_textures; not WebGPU, OpenGL ES 2.0
+ * or Intel and AMD Macs, where drawing such a shader fails with
+ * KOI_ERROR_UNSUPPORTED. Each draw sees everything earlier draws wrote (on
+ * Vulkan Koi puts a by-region barrier before each such draw). Within one
+ * draw, fragments that overlap the same pixel read in an undefined order
+ * unless koi_limits.color_attachment_read_ordered is set (Apple GPUs,
+ * Vulkan devices with VK_EXT_rasterization_order_attachment_access). */
+#ifdef __KOI_DEVICE__
+KOI__INTRINSIC("koi_color_attachment_read") koi_f32_4 koi_color_attachment_read(unsigned i);
+KOI__INTRINSIC("koi_color_attachment_read_u") koi_u32_4 koi_color_attachment_read_u(unsigned i);
+KOI__INTRINSIC("koi_color_attachment_read_i") koi_i32_4 koi_color_attachment_read_i(unsigned i);
+#else
+static inline koi_f32_4 koi_color_attachment_read(unsigned i) { (void)i; return (koi_f32_4){0, 0, 0, 0}; }
+static inline koi_u32_4 koi_color_attachment_read_u(unsigned i) { (void)i; return (koi_u32_4){0, 0, 0, 0}; }
+static inline koi_i32_4 koi_color_attachment_read_i(unsigned i) { (void)i; return (koi_i32_4){0, 0, 0, 0}; }
+#endif
+
 /* Tile memory (Metal, Apple GPUs). A fragment shader reads the color
  * attachments' current values at its pixel with
  * koim_color_attachment_read(i) (koi_f32_4; _u and _i for integer
@@ -2716,6 +2740,11 @@ typedef struct koi_limits {
   uint32_t max_workgroup_memory;      /* bytes of __shared__ memory */
   uint32_t min_subgroup_size, max_subgroup_size; /* 0 when kernels have no subgroup operations */
   uint64_t max_buffer_size;           /* the largest koi_malloc */
+  /* Fragment shaders can koi_color_attachment_read (Metal on Apple GPUs;
+   * Vulkan with VK_KHR_dynamic_rendering_local_read); and overlapping
+   * fragments of one draw read in rasterization order (Apple GPUs; Vulkan
+   * with VK_EXT_rasterization_order_attachment_access). */
+  uint32_t color_attachment_read, color_attachment_read_ordered;
 } koi_limits;
 /* ctx NULL: the current context's. */
 koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out);
@@ -3522,7 +3551,12 @@ typedef struct koiv_render_targets {
  *   blend_constant: for VK_BLEND_FACTOR_CONSTANT_COLOR and friends
  *   indirect: a device pointer to draw_count (0 means 1) packed
  *     VkDrawIndirectCommand records, or VkDrawIndexedIndirectCommand ones
- *     with indices (index_count, instance_count and the rest unused) */
+ *     with indices (index_count, instance_count and the rest unused)
+ * Consecutive draws to the same views share one dynamic rendering instance
+ * (see koi_draw_config). Shaders that koi_color_attachment_read need the
+ * targets' views (not the program's rendering), single-sampled, made with
+ * VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT (koiv_textures with the default
+ * usage are) in VK_IMAGE_LAYOUT_GENERAL or _RENDERING_LOCAL_READ_KHR. */
 typedef struct koiv_draw_config {
   koiv_color_attachment color[KOIV_MAX_COLOR_ATTACHMENTS];
   koiv_depth_attachment depth;
@@ -3817,7 +3851,9 @@ typedef struct koim_render_targets {
  *     stencil_back, on a target with a stencil aspect
  *   indirect: a device pointer to draw_count (0 means 1) packed
  *     MTLDrawPrimitivesIndirectArguments records, or
- *     MTLDrawIndexedPrimitivesIndirectArguments ones with indices */
+ *     MTLDrawIndexedPrimitivesIndirectArguments ones with indices
+ * Consecutive draws to the same textures share one render encoder (see
+ * koi_draw_config); koim_dispatch_tile begins a pass of its own. */
 typedef struct koim_draw_config {
   koim_color_attachment color[KOIM_MAX_COLOR_ATTACHMENTS];
   koim_depth_attachment depth;
@@ -5211,7 +5247,20 @@ typedef struct koi_scissor {
  *   stencil_test: enables the stencil test with stencil_front and
  *     stencil_back, stencil_reference and the masks (0: 0xff)
  *   blend: for the color targets without their own; blend_constant for the
- *     CONSTANT factors */
+ *     CONSTANT factors
+ * Render passes (Vulkan, Metal): consecutive draws to the same targets
+ * share one render pass, so on tiled GPUs the targets stay in tile memory
+ * between them, when the later draw clears nothing and keeps the store
+ * actions (discard) and no earlier draw in the pass may write memory (a
+ * non-const pointer or writable storage texture parameter: declare
+ * read-only buffers const). The pass ends at the next other command on the
+ * context: a draw to other targets, a kernel launch, a copy, fill, texture
+ * write, read or clear, koi_device_synchronize, an event, or a submission
+ * (koi_set_submit_limit). Draws into the program's own command buffer
+ * (koiv_set_command_buffer, koim_set_command_buffer) each have their own
+ * pass, so the program can record between them. WebGPU likewise keeps one
+ * pass for consecutive draws to the same targets (and color attachment
+ * reads aren't available there). */
 typedef struct koi_draw_config {
   koi_color_target color[KOI_MAX_COLOR_TARGETS];
   koi_depth_target depth;
@@ -5294,6 +5343,7 @@ enum koi__flags {
   KOI__WGVAR = 1024,         /* MSL item: a workgroup variable, KOI_WGVAR(type, name, dims), declared by the kernel */
   KOI__ATOMIC64 = 2048,      /* MSL: 64-bit atomics (min and max); Vulkan (linked): 64-bit atomics (Int64Atomics) */
   KOI__ATOMIC_FLOAT = 4096,  /* Vulkan (linked): float atomic add (AtomicFloat32AddEXT) */
+  KOI__ATTACHMENT_READ = 8192, /* fragment shader: koi_color_attachment_read (koi_limits.color_attachment_read) */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
 
@@ -7641,6 +7691,13 @@ static koi_result koi__check_flags(koi_context *c, const koi__kernel *k, unsigne
   if ((flags & KOI__SUBGROUPS) && !c->subgroups)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses subgroups, but the device lacks the subgroups feature",
                      koi__what(k), k->name);
+  if (flags & KOI__ATTACHMENT_READ) {
+    koi_limits l;
+    if (koi_context_get_limits(c, &l) == KOI_SUCCESS && !l.color_attachment_read)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s reads its color attachments (koi_color_attachment_read), "
+                       "which this %s device cannot (koi_limits.color_attachment_read)", k->name,
+                       koi__backend_name(koi__context_backend(c)));
+  }
   return KOI_SUCCESS;
 }
 
@@ -14390,6 +14447,17 @@ struct koiv__ctx {
   int koi_device;       /* made by koiv_init (Koi chose its extensions) */
   int push_descriptors; /* VK_KHR_push_descriptor is enabled */
   PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR;
+  int local_read;       /* VK_KHR_dynamic_rendering_local_read is enabled (koi_color_attachment_read) */
+  int raster_order;     /* VK_EXT_rasterization_order_attachment_access is enabled */
+  PFN_vkCmdSetRenderingInputAttachmentIndicesKHR vkCmdSetRenderingInputAttachmentIndicesKHR;
+  /* The rendering Koi left open in cb for the next draw to the same targets
+   * (koiv__draw), ended by the next other command (koiv__cmd) or submit. */
+  struct {
+    int open;
+    int hazard; /* a draw in it may write memory: the next can't join it */
+    VkRenderingInfo ri;
+    VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da, sa;
+  } pass;
   struct koiv__tex *texs;    /* textures of this context */
   struct koiv__smp *smps;    /* samplers of this context */
   struct koiv__gpipe *gpipes; /* graphics pipelines */
@@ -14480,7 +14548,15 @@ static koi_result koiv__prog_fail(const char *what) {
                    "(koiv_set_command_buffer)", what, "finished work or a staging buffer");
 }
 
+/* Ends the rendering a draw left open. */
+static void koiv__end_pass(struct koiv__ctx *v) {
+  if (!v->pass.open) return;
+  v->f.vkCmdEndRendering(v->cb);
+  v->pass.open = 0;
+}
+
 static void koiv__barrier(struct koiv__ctx *v, VkPipelineStageFlags dst_stage, VkAccessFlags dst_access) {
+  koiv__end_pass(v);
   VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, dst_access};
   v->f.vkCmdPipelineBarrier(v->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst_stage, 0, 1, &b, 0, NULL, 0, NULL);
 }
@@ -15692,6 +15768,14 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
         (PFN_vkCmdPushDescriptorSetKHR)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdPushDescriptorSetKHR");
     v->push_descriptors = v->vkCmdPushDescriptorSetKHR != NULL;
   }
+  if (v->local_read)
+    v->vkCmdSetRenderingInputAttachmentIndicesKHR = (PFN_vkCmdSetRenderingInputAttachmentIndicesKHR)v->f.vkGetDeviceProcAddr(
+        v->dev, "vkCmdSetRenderingInputAttachmentIndicesKHR");
+  v->local_read = v->push_descriptors && v->vkCmdSetRenderingInputAttachmentIndicesKHR;
+  v->raster_order &= v->local_read;
+  if (getenv("KOI_DEBUG") && v->koi_device)
+    fprintf(stderr, "koi: color attachment reads: %s\n",
+            v->local_read ? v->raster_order ? "yes, in rasterization order" : "yes" : "no");
   if (v->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && v->props.vendorID == 0x10005 /* Mesa */) {
     koi_result r = koiv__buffer(v, KOIV__NULL_PAGE, v->mt_device, 1, &v->null_page);
     if (r != KOI_SUCCESS) return r;
@@ -15734,6 +15818,7 @@ static struct koiv__shared {
   VkPhysicalDevice pd;
   VkDevice dev;
   uint32_t qf;
+  int local_read, raster_order; /* the extensions enabled */
 } koiv__shared[8];
 static int koiv__nshared;
 static pthread_mutex_t koiv__shared_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -15769,6 +15854,8 @@ static koi_result koiv__init_locked(koi_context **out) {
       v->pd = koiv__shared[i].pd;
       v->dev = koiv__shared[i].dev;
       v->qf = koiv__shared[i].qf;
+      v->local_read = koiv__shared[i].local_read;
+      v->raster_order = koiv__shared[i].raster_order;
       v->koi_device = 1;
       koiv__load_fns(v);
       if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
@@ -15869,7 +15956,7 @@ static koi_result koiv__init_locked(koi_context **out) {
   e11.storageBuffer16BitAccess = 1;
   e11.uniformAndStorageBuffer16BitAccess = h11.uniformAndStorageBuffer16BitAccess;
   e11.storagePushConstant16 = h11.storagePushConstant16;
-  if (haf.shaderBufferFloat32AtomicAdd) e12.pNext = &eaf, eaf.pNext = NULL, e13.pNext = &eaf;
+  if (haf.shaderBufferFloat32AtomicAdd) eaf.pNext = NULL, e13.pNext = &eaf; /* (e2, e11, e12, e13, eaf) */
   VkPhysicalDeviceFeatures2 e2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e11};
   e2.features.shaderInt64 = 1;
   e2.features.shaderInt16 = 1;
@@ -15912,7 +15999,39 @@ static koi_result koiv__init_locked(koi_context **out) {
     ecm.pNext = e2.pNext;
     e2.pNext = &ecm;
   }
-  const char *exts[4];
+  /* Color attachment reads (koi_color_attachment_read): input attachments
+   * in dynamic rendering, which needs push descriptors to bind them; and
+   * reads in rasterization order within a draw, if the device has them. */
+  int push = koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+  VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR hlr = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+  VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR elr = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+  VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT hro = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
+  VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT ero = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
+  int local_read = push && h13.dynamicRendering && koiv__has_ext(v, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) &&
+                   !getenv("KOI_NO_ATTACHMENT_READ");
+  int raster_order = local_read && koiv__has_ext(v, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+  if (local_read) {
+    if (raster_order) hlr.pNext = &hro;
+    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hlr};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
+    local_read = hlr.dynamicRenderingLocalRead;
+    raster_order = local_read && raster_order && hro.rasterizationOrderColorAttachmentAccess;
+  }
+  if (local_read) {
+    elr.dynamicRenderingLocalRead = 1;
+    elr.pNext = e2.pNext;
+    e2.pNext = &elr;
+  }
+  if (raster_order) {
+    ero.rasterizationOrderColorAttachmentAccess = 1;
+    ero.pNext = e2.pNext;
+    e2.pNext = &ero;
+  }
+  const char *exts[8];
   VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &e2, .queueCreateInfoCount = 1,
                            .pQueueCreateInfos = &qi};
   if (coopmat) exts[di.enabledExtensionCount++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
@@ -15920,8 +16039,11 @@ static koi_result koiv__init_locked(koi_context **out) {
   if (mesh) exts[di.enabledExtensionCount++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
   v->mesh_ext = mesh;
   if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
-  if (koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
-    exts[di.enabledExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+  if (push) exts[di.enabledExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+  if (local_read) exts[di.enabledExtensionCount++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
+  if (raster_order) exts[di.enabledExtensionCount++] = VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME;
+  v->local_read = local_read;
+  v->raster_order = raster_order;
   di.ppEnabledExtensionNames = exts;
   v->koi_device = 1;
   vr = v->f.vkCreateDevice(v->pd, &di, NULL, &v->dev);
@@ -15930,7 +16052,7 @@ static koi_result koiv__init_locked(koi_context **out) {
     return koiv__error(vr, "vkCreateDevice");
   }
   if (koiv__nshared < (int)(sizeof koiv__shared / sizeof *koiv__shared)) {
-    koiv__shared[koiv__nshared++] = (struct koiv__shared){key, v->inst, v->pd, v->dev, v->qf};
+    koiv__shared[koiv__nshared++] = (struct koiv__shared){key, v->inst, v->pd, v->dev, v->qf, local_read, raster_order};
     v->owns = 0;
   }
   if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
@@ -16137,6 +16259,9 @@ koi_result koiv_texture_create(const koiv_texture_desc *d, koiv_texture *out) {
     if (ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (ff & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
   }
+  /* (koi_color_attachment_read reads color targets as input attachments) */
+  if ((usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && v->local_read && (!d->samples || d->samples == VK_SAMPLE_COUNT_1_BIT))
+    usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
   if (!ff) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_texture_create: the device doesn't support format %d", (int)d->format);
   struct koiv__tex *t = calloc(1, sizeof *t);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -16409,6 +16534,8 @@ const VkPipelineColorBlendAttachmentState koiv_blend_premultiplied_state = {
     VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
     VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, 0xf};
 
+static const uint32_t koiv__identity[KOIV_MAX_COLOR_ATTACHMENTS] = {0, 1, 2, 3, 4, 5, 6, 7};
+
 /* A graphics pipeline, for one combination of shaders, targets and state. */
 typedef struct koiv__gkey {
   const koi__kernel *vs, *fs;
@@ -16506,11 +16633,11 @@ static void koiv__stages(const koiv__gkey *key, const koi__kernel *ks[KOIV__NSTA
 /* A graphics pipeline's layout: push descriptors for every stage's textures
  * and samplers and the middle stages' arguments, and one push-constant range
  * for the vertex and fragment shaders. */
-static koi_result koiv__glayout(struct koiv__ctx *v, const koiv__gkey *key, VkDescriptorSetLayout *dsl,
+static koi_result koiv__glayout(struct koiv__ctx *v, const koiv__gkey *key, unsigned flags, VkDescriptorSetLayout *dsl,
                                 VkPipelineLayout *layout) {
   const koi__kernel *ks[KOIV__NSTAGES];
   koiv__stages(key, ks);
-  VkDescriptorSetLayoutBinding b[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1)];
+  VkDescriptorSetLayoutBinding b[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1) + KOIV_MAX_COLOR_ATTACHMENTS];
   unsigned n = 0, size = 0;
   for (int s = 0; s < KOIV__NSTAGES; ++s) {
     if (!ks[s]) continue;
@@ -16522,6 +16649,11 @@ static koi_result koiv__glayout(struct koiv__ctx *v, const koiv__gkey *key, VkDe
     } else if (ks[s]->glsl->push_size > size) {
       size = ks[s]->glsl->push_size;
     }
+  }
+  /* koi_color_attachment_read: color attachment i is input attachment i at binding 100 + i */
+  for (uint32_t i = 0; (flags & KOI__ATTACHMENT_READ) && i < key->ncolor; ++i) {
+    VkDescriptorSetLayoutBinding x = {100 + i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    b[n++] = x;
   }
   *dsl = VK_NULL_HANDLE;
   if (n) {
@@ -16570,7 +16702,15 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
   }
   koiv__gpipe *p = NULL;
   if (*r == KOI_SUCCESS && !(p = calloc(1, sizeof *p))) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  if (*r == KOI_SUCCESS) *r = koiv__glayout(v, key, &p->dsl, &p->layout);
+  if (*r == KOI_SUCCESS && (flags & KOI__ATTACHMENT_READ)) {
+    if (!v->local_read)
+      *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s reads its color attachments (koi_color_attachment_read), which "
+                     "needs VK_KHR_dynamic_rendering_local_read (koi_limits.color_attachment_read)", key->fs->name);
+    else if (key->samples != VK_SAMPLE_COUNT_1_BIT)
+      *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s reads its color attachments (koi_color_attachment_read), which "
+                     "must be single-sampled on Vulkan", key->fs->name);
+  }
+  if (*r == KOI_SUCCESS) *r = koiv__glayout(v, key, flags, &p->dsl, &p->layout);
   if (*r == KOI_SUCCESS) {
     VkVertexInputBindingDescription vb[16];
     VkVertexInputAttributeDescription va[32];
@@ -16619,6 +16759,8 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     ds.back = key->stencil_back;
     VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0,
                                                VK_FALSE, VK_LOGIC_OP_COPY, key->ncolor, key->blend, {0, 0, 0, 0}};
+    if ((flags & KOI__ATTACHMENT_READ) && v->raster_order) /* reads in rasterization order within a draw too */
+      cbs.flags = VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT;
     VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
                              VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 4, dyn};
@@ -16626,6 +16768,10 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
                                         key->color, has_depth ? key->depth : VK_FORMAT_UNDEFINED,
                                         VK_FORMAT_UNDEFINED};
     if (koiv__aspect(key->depth) & VK_IMAGE_ASPECT_STENCIL_BIT) ri.stencilAttachmentFormat = key->depth;
+    /* color attachment i is input attachment i (as koiv__draw maps them) */
+    VkRenderingInputAttachmentIndexInfoKHR iai = {VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR, NULL,
+                                                  key->ncolor, koiv__identity, NULL, NULL};
+    if (flags & KOI__ATTACHMENT_READ) ri.pNext = &iai;
     VkGraphicsPipelineCreateInfo gi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ri;
     gi.stageCount = nst;
@@ -16731,6 +16877,33 @@ static koi_result koiv__stage_args_block(koi_context *c, koi__shader_call *s, in
   out->range = n;
   v->args_used = at + n;
   return KOI_SUCCESS;
+}
+
+/* A draw to the targets of ri can join the rendering left open: the same
+ * attachments, nothing cleared, the same store operations, and no draw in
+ * it that may have written memory a later draw reads (which only a barrier
+ * outside rendering orders). */
+static int koiv__same_pass(struct koiv__ctx *v, const VkRenderingInfo *ri) {
+  const VkRenderingInfo *o = &v->pass.ri;
+  if (!v->pass.open || v->pass.hazard || ri->colorAttachmentCount != o->colorAttachmentCount ||
+      ri->renderArea.extent.width != o->renderArea.extent.width ||
+      ri->renderArea.extent.height != o->renderArea.extent.height || !ri->pDepthAttachment != !o->pDepthAttachment ||
+      !ri->pStencilAttachment != !o->pStencilAttachment)
+    return 0;
+  for (uint32_t i = 0; i < ri->colorAttachmentCount + 2; ++i) {
+    const VkRenderingAttachmentInfo *a = i < ri->colorAttachmentCount ? &ri->pColorAttachments[i]
+                                         : i == ri->colorAttachmentCount ? ri->pDepthAttachment
+                                                                         : ri->pStencilAttachment;
+    const VkRenderingAttachmentInfo *b = i < ri->colorAttachmentCount ? &o->pColorAttachments[i]
+                                         : i == ri->colorAttachmentCount ? o->pDepthAttachment
+                                                                         : o->pStencilAttachment;
+    if (!a) continue;
+    if (a->imageView != b->imageView || a->imageLayout != b->imageLayout || a->resolveMode != b->resolveMode ||
+        a->resolveImageView != b->resolveImageView || a->resolveImageLayout != b->resolveImageLayout ||
+        a->storeOp != b->storeOp || a->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+      return 0;
+  }
+  return 1;
 }
 
 static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
@@ -16843,13 +17016,33 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
   koi_result r = KOI_SUCCESS;
   koiv__gpipe *p = koiv__gpipeline(c, &key, &r);
   if (!p || mode == 1) return r;
+  int reads = (p->flags & KOI__ATTACHMENT_READ) != 0; /* koi_color_attachment_read */
+  if (reads && !own)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koiv_draw: shader %s reads its color attachments "
+                     "(koi_color_attachment_read), which needs the targets' views (.color), not the program's "
+                     "rendering", fs->k->name);
   unsigned char pc[256] = {0};
   if ((r = koiv__push_args(c, ps->k, ps->ptrs, ps->args, pc)) != KOI_SUCCESS) return r;
   if (fs && (r = koiv__push_args(c, fs->k, fs->ptrs, fs->args, pc)) != KOI_SUCCESS) return r;
-  VkWriteDescriptorSet wr[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1)];
-  VkDescriptorImageInfo ii[KOIV__NSTAGES * KOI__MAX_HANDLES];
+  VkWriteDescriptorSet wr[KOIV__NSTAGES * (KOI__MAX_HANDLES + 1) + KOIV_MAX_COLOR_ATTACHMENTS];
+  VkDescriptorImageInfo ii[KOIV__NSTAGES * KOI__MAX_HANDLES + KOIV_MAX_COLOR_ATTACHMENTS];
   VkDescriptorBufferInfo bi[KOIV__NSTAGES];
   unsigned nw = 0, nii = 0;
+  int writes = 0; /* the shaders may write memory (non-const pointers, storage textures) */
+  for (int s = 0; s < KOIV__NSTAGES; ++s)
+    for (unsigned i = 0; sc[s] && i < sc[s]->k->nparams; ++i) {
+      const koi__param *q = &sc[s]->k->params[i];
+      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST)) ||
+                (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE));
+    }
+  for (uint32_t i = 0; reads && i < key.ncolor; ++i) { /* color attachment i: input attachment i */
+    VkDescriptorImageInfo x = {VK_NULL_HANDLE, cfg->color[i].view,
+                               cfg->color[i].layout ? cfg->color[i].layout : VK_IMAGE_LAYOUT_GENERAL};
+    ii[nii] = x;
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 100 + i, 0, 1,
+                              VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, &ii[nii++], NULL, NULL};
+    wr[nw++] = w;
+  }
   if (p->flags & KOI__PRINT) {
     if ((r = koiv__print_buffer(c)) != KOI_SUCCESS) return r;
     memcpy(pc + ps->k->glsl->print_offset, &v->print.addr, 8);
@@ -16911,8 +17104,8 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     if (indoff + nd * rec > indb->size)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_draw: indirect holds fewer than %u records", nd);
   }
-  VkCommandBuffer cb;
-  if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  VkCommandBuffer cb = VK_NULL_HANDLE;
+  if (!own && (r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
   if (own) {
     VkRenderingAttachmentInfo ca[KOIV_MAX_COLOR_ATTACHMENTS], da, sa;
     for (uint32_t i = 0; i < key.ncolor; ++i) {
@@ -16951,7 +17144,33 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
         ri.pStencilAttachment = &sa;
       }
     }
-    v->f.vkCmdBeginRendering(cb, &ri);
+    if (!koiv__prog(v) && koiv__same_pass(v, &ri)) { /* the open rendering's next draw */
+      cb = v->cb;
+      v->ncmds++;
+      if (reads) { /* what earlier draws wrote, before this one reads it */
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                             VK_ACCESS_INPUT_ATTACHMENT_READ_BIT};
+        v->f.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 1, &b, 0, NULL, 0,
+                                  NULL);
+      }
+    } else {
+      if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r; /* (ends the open rendering) */
+      v->f.vkCmdBeginRendering(cb, &ri);
+      if (!koiv__prog(v)) { /* left open for the next draw to these targets */
+        v->pass.open = 1;
+        v->pass.hazard = 0;
+        v->pass.ri = ri;
+        memcpy(v->pass.ca, ca, key.ncolor * sizeof *ca);
+        v->pass.ri.pColorAttachments = v->pass.ca;
+        if (ri.pDepthAttachment) v->pass.da = da, v->pass.ri.pDepthAttachment = &v->pass.da;
+        if (ri.pStencilAttachment) v->pass.sa = sa, v->pass.ri.pStencilAttachment = &v->pass.sa;
+      }
+    }
+    if (reads)
+      v->vkCmdSetRenderingInputAttachmentIndicesKHR(cb, &(VkRenderingInputAttachmentIndexInfoKHR){
+          VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR, NULL, key.ncolor, koiv__identity, NULL, NULL});
+    if (v->pass.open && cb == v->cb) v->pass.hazard |= writes;
   }
   /* y up in clip space, as WebGPU: a viewport of negative height */
   VkViewport vpt = cfg->viewport;
@@ -16999,7 +17218,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     v->f.vkCmdDrawIndexed(cb, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
   else
     v->f.vkCmdDraw(cb, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
-  if (own) v->f.vkCmdEndRendering(cb);
+  if (own && koiv__prog(v)) v->f.vkCmdEndRendering(cb); /* (Koi's own command buffer: left open) */
   if (c->submit_commands && v->ncmds >= c->submit_commands) r = koiv__submit(c);
   return r;
 }
@@ -17055,6 +17274,16 @@ struct koim__ctx {
   uint64_t alloc_gen;                 /* changes when an allocation is made or freed */
   int apple_family; /* the highest MTLGPUFamilyAppleN the device supports */
   int msl32;        /* MSL 3.2 (atomic_thread_fence) */
+  /* The render pass a draw left open in cb for the next draw to the same
+   * targets (koim__draw), ended with the encoders (koim__end_encoder). */
+  id<MTLRenderCommandEncoder> renc;
+  struct {
+    koim_color_attachment color[KOIM_MAX_COLOR_ATTACHMENTS];
+    koim_depth_attachment depth;
+    unsigned ncolor;
+    uint64_t gen; /* alloc_gen when renc last declared the allocations */
+    int hazard;   /* a draw in it may write memory: the next can't join it */
+  } pass;
 };
 
 static koi_result koim__nserror(NSError *e, const char *what) {
@@ -17094,6 +17323,11 @@ static koi_result koim__check_cb(koi_context *c, id<MTLCommandBuffer> cb) {
 }
 
 static void koim__end_encoder(struct koim__ctx *m) {
+  if (m->renc) {
+    [m->renc endEncoding];
+    [m->renc release];
+    m->renc = nil;
+  }
   if (!m->enc) return;
   [m->enc endEncoding];
   [m->enc release];
@@ -17126,7 +17360,7 @@ static id<MTLCommandBuffer> koim__cb(struct koim__ctx *m) {
 /* The compute encoder to record a dispatch into. */
 static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) {
   id<MTLCommandBuffer> cb = koim__cb(m);
-  if (m->enc && m->enc_cb != cb) koim__end_encoder(m);
+  if (m->renc || (m->enc && m->enc_cb != cb)) koim__end_encoder(m);
   if (m->enc) return m->enc;
   m->enc = [[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial] retain];
   m->enc_cb = cb;
@@ -18399,6 +18633,27 @@ void koim__draw_mesh_start(const koim_draw_config *config, koi_dim3 groups) {
   koim__tls_mesh.groups = groups;
 }
 
+/* A draw to cfg's targets can join the render pass left open: the same
+ * attachments, nothing cleared, the same store actions, and no draw in it
+ * that may have written memory a later draw reads (which Metal only orders
+ * between passes). */
+static int koim__same_pass(struct koim__ctx *m, const koim_draw_config *cfg, unsigned ncolor) {
+  if (!m->renc || m->pass.hazard || m->pass.ncolor != ncolor || koim__prog(m)) return 0;
+  for (unsigned i = 0; i < ncolor; ++i) {
+    const koim_color_attachment *a = &cfg->color[i], *b = &m->pass.color[i];
+    if (a->texture != b->texture || a->level != b->level || a->slice != b->slice ||
+        a->resolve_texture != b->resolve_texture || koim__load(a->load_action) == MTLLoadActionClear ||
+        koim__store(a->store_action, 0) != koim__store(b->store_action, 0))
+      return 0;
+  }
+  const koim_depth_attachment *a = &cfg->depth, *b = &m->pass.depth;
+  return a->texture == b->texture && a->level == b->level && a->slice == b->slice &&
+         (!a->texture || (koim__load(a->load_action) != MTLLoadActionClear &&
+                          koim__load(a->stencil_load_action) != MTLLoadActionClear &&
+                          koim__store(a->store_action, 0) == koim__store(b->store_action, 0) &&
+                          koim__store(a->stencil_store_action, 0) == koim__store(b->stencil_store_action, 0)));
+}
+
 /* A draw: the shaders' calls are in koi__tls_draw (caller holds the lock). */
 static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
   struct koim__ctx *m = c->mt;
@@ -18525,8 +18780,31 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
   }
   if ((p->flags & KOI__PRINT) && (r = koim__print_buffer(c)) != KOI_SUCCESS) return r;
   if (p->flags & KOI__PRINT) c->print_dirty = 1;
+  int writes = 0; /* the shaders may write memory (non-const pointers, storage textures) */
+  for (int s = 0; s < 3; ++s) {
+    const koi__shader_call *x = s == 0 ? vs : s == 1 ? fs : os;
+    for (unsigned i = 0; x && i < x->k->nparams; ++i) {
+      const koi__param *q = &x->k->params[i];
+      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST)) ||
+                (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE));
+    }
+  }
   id<MTLRenderCommandEncoder> e;
-  if (own) {
+  if (own && mode != 3 && koim__same_pass(m, cfg, key.ncolor)) { /* the open pass's next draw */
+    e = m->renc;
+    if (m->pass.gen != m->alloc_gen) {
+      koim__use_all(m, e);
+      m->pass.gen = m->alloc_gen;
+    }
+    /* (the last draw's viewport and scissor stay set: the defaults again) */
+    id<MTLTexture> t = cfg->color[0].texture ? (id<MTLTexture>)cfg->color[0].texture : dt;
+    uint32_t lv = cfg->color[0].texture ? cfg->color[0].level : cfg->depth.level;
+    NSUInteger w = [t width] >> lv, h = [t height] >> lv;
+    if (!w) w = 1;
+    if (!h) h = 1;
+    if (cfg->viewport.width <= 0) [e setViewport:(MTLViewport){0, 0, (double)w, (double)h, 0, 1}];
+    if (cfg->scissor.width <= 0) [e setScissorRect:(MTLScissorRect){0, 0, w, h}];
+  } else if (own) {
     koim__end_encoder(m);
     @autoreleasepool {
       MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -18564,6 +18842,14 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     }
     if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: Metal could not begin a render pass on these targets");
     koim__use_all(m, e);
+    if (mode != 3 && !koim__prog(m)) { /* left open for the next draw to these targets */
+      m->renc = e;
+      memcpy(m->pass.color, cfg->color, key.ncolor * sizeof *cfg->color);
+      m->pass.depth = cfg->depth;
+      m->pass.ncolor = key.ncolor;
+      m->pass.gen = m->alloc_gen;
+      m->pass.hazard = 0;
+    }
   } else {
     e = koim__tls_prog.renc;
     if (mode == 3 && (twg[0] > [e tileWidth] || twg[1] > [e tileHeight]))
@@ -18629,8 +18915,11 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
            baseInstance:cfg->first_instance];
   }
   if (own) {
-    [e endEncoding];
-    [e release];
+    if (e == m->renc) m->pass.hazard |= writes; /* (Koi's own command buffer: left open) */
+    else {
+      [e endEncoding];
+      [e release];
+    }
     m->ncmds++;
     if (r == KOI_SUCCESS && !koim__prog(m) && c->submit_commands && m->ncmds >= c->submit_commands)
       r = koim__submit(c);
@@ -22416,6 +22705,8 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     out->max_subgroup_size = ctx->subgroups ? v->sg_max : 0;
     out->max_buffer_size = l->maxStorageBufferRange > ((uint64_t)1 << 32) - 4 ? l->maxStorageBufferRange
                                                                            : ((uint64_t)1 << 32) - 4;
+    out->color_attachment_read = v->local_read;
+    out->color_attachment_read_ordered = v->local_read && v->raster_order;
     break;
   }
 #endif
@@ -22433,6 +22724,8 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     out->min_subgroup_size = ctx->subgroups ? (m->apple_family ? 32 : 8) : 0;
     out->max_subgroup_size = ctx->subgroups ? (m->apple_family ? 32 : 64) : 0;
     out->max_buffer_size = (uint64_t)[m->dev maxBufferLength];
+    /* framebuffer fetch: Apple GPUs, in rasterization order */
+    out->color_attachment_read = out->color_attachment_read_ordered = m->apple_family > 0;
     break;
   }
 #endif

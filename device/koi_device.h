@@ -55,6 +55,7 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
                   FlagCoopmat = 512 /* GLSL: cooperative matrices (VK_KHR_cooperative_matrix) */,
                   FlagWorkgroupVar = 1024 /* MSL item: a workgroup variable */,
                   FlagAtomic64 = 2048 /* MSL: 64-bit atomics */,
+                  FlagAttachmentRead = 8192 /* koi_color_attachment_read */,
                   FlagBroken = 1u << 30 /* GLSL: not translatable; the text is the reason */ };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).

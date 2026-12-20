@@ -1001,6 +1001,10 @@ public:
         std::string TR;
         if (textureCall(N, C, TR)) return TR;
       }
+      if (N.rfind("koi_color_attachment_read", 0) == 0) {
+        err(L, "'" + N + "' is not available on OpenGL ES 2.0 (see koi_limits.color_attachment_read)");
+        return "vec4(0.0)";
+      }
       std::vector<std::string> A;
       for (unsigned i = 0; i < C->getNumArgs(); ++i) A.push_back(expr(C->getArg(i)));
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
