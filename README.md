@@ -888,6 +888,48 @@ In a pass of Koi's own, the targets are loaded and stored around the tile
 shader; in the program's render encoder (`koim_set_render_encoder`) the
 draws and the tile shader share tile memory, as the hardware intends.
 
+### GPU timestamps
+
+`koi_profile_begin(capacity)` starts recording when the GPU ran each launch,
+draw, copy, fill and clear; `koi_profile_end(records, &count)` waits for the
+work and returns `koi_profile_record`s (name, kind, start and end in
+nanoseconds after the first) in submission order, and
+`koi_timestamp_mark(label)` adds a timestamp after the work before it.
+
+```c
+koi_profile_begin(256);
+koi_launch(flatten, grid, ...);
+koi_draw(strip_vs, strip_fs, ...);
+koi_profile_record rec[256];
+uint32_t n = 256;
+koi_profile_end(rec, &n);
+for (uint32_t i = 0; i < n; ++i)
+  printf("%-40s %8.3f ms\n", rec[i].name, (rec[i].end_ns - rec[i].start_ns) / 1e6);
+```
+
+Launches are named after their kernels (`"flatten"`), draws after their
+shaders (`"strip_vs+strip_fs"`), and other commands by what they do
+(`"copy"`, `"upload"`, `"download"`, `"fill"`, `"texture write"`,
+`"texture read"`, `"clear"`). More commands than `capacity` return the
+first `capacity` records and `KOI_ERROR_OUT_OF_MEMORY`.
+
+How finely the GPU is timed is `koi_limits.timestamps`:
+
+| | `timestamps` | records |
+|---|---|---|
+| Vulkan | 2 | every command, each draw in a render pass too (`vkCmdWriteTimestamp` between Koi's barriers) |
+| Metal, Apple GPUs | 1 | each launch, copy and fill (in an encoder of its own while profiling); a render pass is one `KOI_PROFILE_PASS` record named after its draws (`"vs+fs; vs2+fs2"`); clears are not timed |
+| Metal, Intel and AMD GPUs | 2 | every launch, draw and copy (samples at dispatch, draw and blit boundaries) |
+| WebGPU | 1 | each launch (in a compute pass of its own while profiling), and render passes as on Apple GPUs; copies, fills and clears are not timed |
+| CPU, OpenGL ES 2.0 | 0 | none: `koi_profile_begin` returns `KOI_ERROR_UNSUPPORTED` |
+
+Draws in one Vulkan render pass are timed one after another inside it, so
+on tile-based GPUs their times are approximate. Profiling's own cost is a
+pair of timestamps per command, and on Metal and WebGPU a compute pass per
+launch where launches would have shared one. Dawn's rounding of
+timestamps is turned off; browsers keep theirs. WebGPU and Metal
+hold at most 2048 records per profile.
+
 ### OpenGL ES 2.0
 
 An OpenGL ES 2.0 context (`koigles20_init`, or `KOI_BACKEND=gles20`) is the
