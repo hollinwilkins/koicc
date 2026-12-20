@@ -632,6 +632,32 @@ records, which it reads on the host), resolve targets, or min and max blending, 
 The CPU runtime has no draws. [`examples/basics/triangle.c`](examples/basics/triangle.c)
 draws a textured triangle on any backend.
 
+A fragment shader can read its target's current value at its pixel with
+`koi_color_attachment_read(i)` (`_u`, `_i` for integer formats) and write
+the blended result itself, with blending off. Metal does it on Apple GPUs
+(framebuffer fetch) and Vulkan with `VK_KHR_dynamic_rendering_local_read`
+(input attachments, behind a by-region barrier Koi puts before each such
+draw); `koi_limits.color_attachment_read` says whether the context can,
+and elsewhere (WebGPU, OpenGL ES 2.0) such draws are
+`KOI_ERROR_UNSUPPORTED`. Fragments of one draw that overlap a pixel read in
+an undefined order unless `koi_limits.color_attachment_read_ordered` is
+set (Apple GPUs; Vulkan with `VK_EXT_rasterization_order_attachment_access`).
+
+```c
+__fragment__ koi_f32_4 over(Varyings in) {
+  koi_f32_4 dst = koi_color_attachment_read(0), src = in.color;
+  return koi_f32_4_add(src, koi_f32_4_scale(dst, 1.0f - src.w));  /* premultiplied "over" */
+}
+```
+
+Consecutive draws to the same targets share one render pass, so on tiled
+GPUs the targets stay in tile memory between them, as long as the later
+draw clears nothing and keeps the store actions, and no earlier draw in the
+pass may write memory (a non-const pointer or writable storage texture
+parameter). Any other command (a kernel launch, a copy or fill, a texture
+read, write or clear, `koi_device_synchronize`, a submission) ends the pass;
+draws into the program's own command buffer get a pass each.
+
 Code that must differ per backend tests `__KOI_BACKEND_WEBGPU__`,
 `__KOI_BACKEND_VULKAN__`, `__KOI_BACKEND_METAL__`, `__KOI_BACKEND_GLES20__`
 or `__KOI_BACKEND_CPU__`
@@ -915,6 +941,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_MEMORY` | Force a memory tier: `copy`, `map` or `wrap` (see "Memory tiers" in `koi.h`) |
 | `KOI_NO_SUBGROUPS=1` | Act as if the device lacks subgroups |
 | `KOI_NO_COOPMAT=1` | Don't enable cooperative matrices on Vulkan devices Koi creates |
+| `KOI_NO_ATTACHMENT_READ=1` | Don't enable color attachment reads (`VK_KHR_dynamic_rendering_local_read`) on Vulkan devices Koi creates |
 | `KOI_SUBMIT_COMMANDS=<n>` | Submit a thread's pending command encoder once it holds `n` commands (default: no limit; `koi_set_submit_limit`) |
 | `KOI_VALIDATE=1` | Check each raw texture view and sampler argument against its parameter, and report launches on memory acquired with `koi_host_acquire` |
 | `KOI_DUMP_WGSL=<dir>` | Write each generated WGSL module to `<dir>` |

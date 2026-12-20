@@ -77,8 +77,9 @@ std::string builtinCName(const std::string &W) { return W[0] == '!' ? W.substr(1
 // Intrinsics WGSL allows in fragment shaders only: discard, derivatives and
 // sampling with implicit derivatives.
 bool fragmentOnly(StringRef N) {
-  return N == "koi_discard" || N.contains("_dpdx") || N.contains("_dpdy") || N.contains("_fwidth") ||
-         N.ends_with("_sample") || N.ends_with("_sample_bias") || N.ends_with("_sample_compare");
+  return N == "koi_discard" || N.starts_with("koi_color_attachment_read") || N.contains("_dpdx") ||
+         N.contains("_dpdy") || N.contains("_fwidth") || N.ends_with("_sample") || N.ends_with("_sample_bias") ||
+         N.ends_with("_sample_compare");
 }
 const char *stageName(unsigned S) {
   return S == StageVertex ? "vertex shaders" : S == StageFragment ? "fragment shaders" : "kernels";
@@ -2758,6 +2759,14 @@ public:
     if (IsIntr && fragmentOnly(FD->getName())) CurBuiltins.insert("!" + FD->getName().str());
     if (IsIntr && (FD->getName() == "koi_workgroup_barrier" || FD->getName() == "koi_storage_barrier"))
       FnBarrier.insert(CurFn);
+    if (IsIntr && FD->getName().starts_with("koi_color_attachment_read")) {
+      // WebGPU can't read attachments: a placeholder, and the flag makes
+      // the runtime refuse the shader (koi_limits.color_attachment_read).
+      auto I = C->getNumArgs() ? C->getArg(0)->getIntegerConstantExpr(Ctx) : std::nullopt;
+      if (!I || *I < 0 || *I >= 8) err(L, FD->getName().str() + "'s attachment is a constant from 0 to 7");
+      CurFlags |= FlagAttachmentRead;
+      return FD->getName().ends_with("_u") ? "vec4<u32>()" : FD->getName().ends_with("_i") ? "vec4<i32>()" : "vec4<f32>()";
+    }
     if (IsIntr) { // "koi_intrinsic:<template>" with $0, $1, ...
       std::string T = Intr.substr(strlen(NIntrinsic) + 1), R;
       if (T.compare(0, 8, "subgroup") == 0) CurFlags |= FlagSubgroups;

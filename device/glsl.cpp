@@ -1847,6 +1847,15 @@ public:
         if (textureCall(N, A, L, TR)) return TR;
       }
       if (N == "koi_discard") return "koi_discard()";
+      if (N.rfind("koi_color_attachment_read", 0) == 0) { // an input attachment (attachmentReads)
+        auto I = C->getNumArgs() ? C->getArg(0)->getIntegerConstantExpr(Ctx) : std::nullopt;
+        if (!I || *I < 0 || *I >= 8) {
+          err(L, N + "'s attachment is a constant from 0 to 7");
+          return "vec4(0.0)";
+        }
+        CurFlags |= FlagAttachmentRead;
+        return "subpassLoad(koi_ca" + std::to_string(I->getExtValue()) + ")";
+      }
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
       if (T.compare(0, 8, "subgroup") == 0) CurFlags |= FlagSubgroups;
       if (T.find("texture") != std::string::npos) {
@@ -2573,6 +2582,25 @@ public:
     line(O, D, decl(T, N, L) + " = " + Init + ";");
   }
 
+  // The color attachments a shader and the functions it calls read with
+  // koi_color_attachment_read: index -> 'f', 'u' or 'i'.
+  void attachmentReads(const Stmt *S, std::map<unsigned, char> &R, std::set<const FunctionDecl *> &Seen) {
+    if (!S) return;
+    if (auto *C = dyn_cast<CallExpr>(S))
+      if (const FunctionDecl *FD = C->getDirectCallee()) {
+        std::string N = FD->getName().str();
+        if (N.rfind("koi_color_attachment_read", 0) == 0 && C->getNumArgs() == 1)
+          if (auto I = C->getArg(0)->getIntegerConstantExpr(Ctx); I && *I >= 0 && *I < 8) {
+            char T = N.size() > 2 && N[N.size() - 2] == '_' ? N.back() : 'f';
+            auto [It, New] = R.emplace((unsigned)I->getExtValue(), T);
+            if (!New && It->second != T)
+              err(C->getExprLoc(), "color attachment " + std::to_string(It->first) + " is read as two types");
+          }
+        if (const FunctionDecl *Def = FD->getDefinition(); Def && Seen.insert(Def).second)
+          attachmentReads(Def->getBody(), R, Seen);
+      }
+    for (const Stmt *Ch : S->children()) attachmentReads(Ch, R, Seen);
+  }
   void collectSharedAddr(const Stmt *S) {
     if (!S) return;
     if (auto *UO = dyn_cast<UnaryOperator>(S); UO && UO->getOpcode() == UO_AddrOf)
@@ -3206,6 +3234,18 @@ public:
                                   ", std430) readonly buffer KoiPush {\n"
                             : std::string("layout(push_constant, std430) uniform KoiPush {\n")) +
                        Members + "} koi_pc;\n" + "#define KOI_PRINT_ADDR koi_pc.koi_print\n";
+    // Color attachments read: input attachments i at binding 100 + i,
+    // mapped to color attachment i (VK_KHR_dynamic_rendering_local_read).
+    // devlink puts these declarations before the items that read them.
+    std::map<unsigned, char> Ca;
+    std::set<const FunctionDecl *> Seen;
+    attachmentReads(FD->getBody(), Ca, Seen);
+    if (!Ca.empty() && Stage != StageFragment)
+      err(FD->getLocation(), "koi_color_attachment_read is for fragment shaders");
+    for (auto &[I, T] : Ca)
+      Globals = "layout(input_attachment_index = " + std::to_string(I) + ", set = 0, binding = " +
+                std::to_string(100 + I) + ") uniform " + (T == 'u' ? "u" : T == 'i' ? "i" : "") + "subpassInput koi_ca" +
+                std::to_string(I) + ";\n" + Globals;
     if (Stage == StageCompute || Stage == StageTask || Stage == StageMesh) {
       KC.Decls = Layout + "layout(local_size_x = " + std::to_string(K.Wg[0]) + ", local_size_y = " + std::to_string(K.Wg[1]) +
                  ", local_size_z = " + std::to_string(K.Wg[2]) + ") in;\n" + Push + Globals + Shared;

@@ -324,8 +324,17 @@ std::string assembleGlsl(const Kernel &K, const Resolved &R) {
   if (F & FCoopmat) S += "#extension GL_KHR_cooperative_matrix : require\n#extension GL_KHR_memory_scope_semantics : require\n";
   S += "#extension GL_EXT_shader_atomic_int64 : enable\n";
   S += "#extension GL_EXT_shader_atomic_float : enable\n";
+  // The shader's input attachments (koi_color_attachment_read) go before
+  // the items, which may read them.
+  std::string Decls = K.GDecls;
+  for (size_t At; (At = Decls.find("layout(input_attachment_index")) != std::string::npos;) {
+    size_t E = Decls.find('\n', At);
+    E = E == std::string::npos ? Decls.size() : E + 1;
+    S += Decls.substr(At, E - At);
+    Decls.erase(At, E - At);
+  }
   for (auto *I : R.Items) S += I->Text;
-  S += K.GDecls;
+  S += Decls;
   S += PrintFns;
   S += K.GBody;
   return S;
