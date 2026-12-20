@@ -2819,6 +2819,11 @@ typedef struct koi_limits {
    * GPUs; Vulkan with VK_KHR_dynamic_rendering_local_read and eight color
    * attachments), of at most max_pixel_local_bytes (its C size). */
   uint32_t pixel_local, max_pixel_local_bytes;
+  /* GPU timestamps (koi_profile_begin): 0 none (the CPU runtime, OpenGL
+   * ES 2.0, devices without them), 1 at pass boundaries (Metal on Apple
+   * GPUs, WebGPU: render passes are timed whole), 2 at every launch and
+   * draw (Vulkan; Metal on Intel and AMD GPUs). */
+  uint32_t timestamps;
 } koi_limits;
 /* ctx NULL: the current context's. */
 koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out);
@@ -3107,6 +3112,67 @@ void *koi_arena_alloc(koi_arena_allocator a, unsigned size);
 /* Blocks until all submitted GPU work has finished. Also reports errors from
  * earlier asynchronous work. */
 koi_result koi_device_synchronize(void);
+
+/* ------------------------------------------------------------- profiling */
+/* GPU timestamps of the current context's work. Between koi_profile_begin
+ * and koi_profile_end every launch, draw, copy, fill and clear records when
+ * the GPU started and finished it, in submission order. For example:
+ *
+ *   koi_profile_begin(256);
+ *   ... launches and draws ...
+ *   koi_profile_record rec[256];
+ *   uint32_t n = 256;
+ *   koi_profile_end(rec, &n);
+ *   for (uint32_t i = 0; i < n; ++i)
+ *     printf("%s %.3f ms\n", rec[i].name, (rec[i].end_ns - rec[i].start_ns) / 1e6);
+ *
+ * Where commands are timed depends on koi_limits.timestamps:
+ *   - 2 (Vulkan; Metal on Intel and AMD GPUs): each launch, draw and copy
+ *     has its own record. Draws in one render pass are timed one after
+ *     another inside the pass: a draw starts when the draws before it have
+ *     finished, so on tile-based GPUs (which run a pass's draws together)
+ *     the times are approximate.
+ *   - 1 (Metal on Apple GPUs; WebGPU): timestamps at encoder and pass
+ *     boundaries. Each launch gets its own compute pass while profiling (on
+ *     Metal and WebGPU launches otherwise share one), so each still has a
+ *     record. A render pass is one KOI_PROFILE_PASS record named after its
+ *     draws ("vs+fs; vs2+fs2", shortened to fit). On WebGPU, copies, fills
+ *     and clears are not timed (they have no passes to time) and get no
+ *     records; on Metal, clears.
+ *   - 0 (the CPU runtime, OpenGL ES 2.0): koi_profile_begin returns
+ *     KOI_ERROR_UNSUPPORTED.
+ * Overhead: Vulkan writes two timestamps per command, between the barriers
+ * Koi already puts between commands. Metal and WebGPU end the compute pass
+ * after every launch, which costs a little where launches would have shared
+ * one. Work done by the program's own command buffers or encoders
+ * (koiv_set_command_buffer and the like) is not timed. Metal and WebGPU
+ * hold at most 2048 records (4096 timestamps); more count as overflow. */
+typedef enum koi_profile_kind {
+  KOI_PROFILE_LAUNCH = 1, /* a kernel launch: the kernel's name */
+  KOI_PROFILE_DRAW = 2,   /* a draw: "vs+fs" (or "ms+fs") */
+  KOI_PROFILE_PASS = 3,   /* a render pass's draws, timed together: "vs+fs; vs2+fs2" */
+  KOI_PROFILE_COPY = 4,   /* "copy", "upload", "download", "texture write", "texture read" */
+  KOI_PROFILE_FILL = 5,   /* koi_memset: "fill" */
+  KOI_PROFILE_CLEAR = 6,  /* a texture clear: "clear" */
+  KOI_PROFILE_MARK = 7    /* koi_timestamp_mark: its label; start_ns == end_ns */
+} koi_profile_kind;
+typedef struct koi_profile_record {
+  const char *name;          /* valid until the next koi_profile_begin or the context's end */
+  uint64_t start_ns, end_ns; /* GPU time, in nanoseconds after the first record's start */
+  uint32_t kind;             /* koi_profile_kind */
+} koi_profile_record;
+/* Starts recording, for up to capacity records. KOI_ERROR_UNSUPPORTED where
+ * koi_limits.timestamps is 0; KOI_ERROR_INVALID_VALUE if already recording. */
+koi_result koi_profile_begin(uint32_t capacity);
+/* Waits for the work, stops recording and returns the records in
+ * submission order: *count of them in records (room for the capacity
+ * koi_profile_begin was given; NULL to discard them). More commands than
+ * the capacity: the first capacity are returned and the result is
+ * KOI_ERROR_OUT_OF_MEMORY. */
+koi_result koi_profile_end(koi_profile_record *records, uint32_t *count);
+/* A KOI_PROFILE_MARK record: a GPU timestamp after the work submitted
+ * before it, among the other records. Only while recording. */
+koi_result koi_timestamp_mark(const char *label);
 
 /* Events mark a point in the context's single queue of GPU work. WebGPU has
  * one queue per device, so there are no streams: an event completes when all
@@ -5998,6 +6064,7 @@ typedef struct WGPUDeviceImpl *WGPUDevice;
 typedef struct WGPUInstanceImpl *WGPUInstance;
 typedef struct WGPUPipelineLayoutImpl *WGPUPipelineLayout;
 typedef struct WGPUQueueImpl *WGPUQueue;
+typedef struct WGPUQuerySetImpl *WGPUQuerySet;
 typedef struct WGPURenderPassEncoderImpl *WGPURenderPassEncoder;
 typedef struct WGPURenderPipelineImpl *WGPURenderPipeline;
 typedef struct WGPUSamplerImpl *WGPUSampler;
@@ -6032,6 +6099,23 @@ typedef struct koi__limits {
 
 /* Memory tiers (koi_context.memory; see "Memory tiers" in the API). */
 enum { KOI__MEM_COPY, KOI__MEM_MAP, KOI__MEM_WRAP };
+
+/* Profiling (koi_profile_begin): the records so far. A backend writes the
+ * timestamps of record i into queries qb and qe of its own query storage,
+ * and fills tb and te (GPU ticks) at the end. */
+typedef struct koi__prec {
+  char name[96];
+  unsigned kind;
+  uint32_t qb, qe;
+  uint64_t tb, te;
+} koi__prec;
+struct koi__prof {
+  int on;
+  uint32_t cap, n;    /* records: room, used */
+  uint32_t dropped;   /* commands past cap */
+  int open;           /* the record whose end is still to be written, or -1 */
+  koi__prec *rec;
+};
 
 struct koi_context {
   int host;              /* a CPU context (the cpu section): no WebGPU objects */
@@ -6105,7 +6189,27 @@ struct koi_context {
   size_t reg_cap, reg_n;
   int validate; /* KOI_VALIDATE=1: check raw handles against their parameters */
   struct koi__rpipe *rpipes; /* render pipeline cache (the render section) */
+  struct koi__prof prof; /* profiling (the profile section) */
+  int timestamps;     /* WebGPU: the device has timestamp-query */
+  WGPUQuerySet qset;  /* ... and profiling's queries: qn of qcap written */
+  WGPUBuffer qbuf;    /* (QueryResolve) */
+  uint32_t qcap, qn;
 };
+
+/* A new record, or -1 when not recording or full (counted as dropped). */
+static int koi__prof_add(struct koi__prof *p, const char *name, unsigned kind) {
+  if (!p->on) return -1;
+  if (p->n == p->cap) {
+    p->dropped++;
+    return -1;
+  }
+  koi__prec *r = &p->rec[p->n];
+  snprintf(r->name, sizeof r->name, "%s", name ? name : "");
+  r->kind = kind;
+  r->qb = r->qe = 0;
+  r->tb = r->te = 0;
+  return (int)p->n++;
+}
 
 #ifdef KOI_VULKAN
 /* The Vulkan backend (the vulkan section at the end). */
@@ -6131,6 +6235,15 @@ static koi_result koiv__check(koi_context *c, const struct koi__kernel *k, unsig
 static koi_result koiv__set_print_size(koi_context *c, size_t bytes);
 static int koiv__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
 static koi_result koiv__arena_reset(koi_context *c, const void *state);
+static koi_result koiv__profile_begin(koi_context *c);
+static koi_result koiv__profile_mark(koi_context *c, int i);
+static koi_result koiv__profile_end(koi_context *c);
+#endif
+#ifdef KOI_WEBGPU
+static int koi__wprof_add(koi_context *c, const char *name, unsigned kind, WGPUPassTimestampWrites *tw);
+static koi_result koi__profile_begin(koi_context *c);
+static koi_result koi__profile_mark(koi_context *c, int i);
+static koi_result koi__profile_end(koi_context *c);
 #endif
 #ifdef KOI_METAL
 /* The Metal backend (the metal section at the end). */
@@ -6155,6 +6268,9 @@ static koi_result koim__check(koi_context *c, const struct koi__kernel *k, unsig
 static koi_result koim__set_print_size(koi_context *c, size_t bytes);
 static int koim__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
 static koi_result koim__arena_reset(koi_context *c, const void *state);
+static koi_result koim__profile_begin(koi_context *c);
+static koi_result koim__profile_mark(koi_context *c, int i);
+static koi_result koim__profile_end(koi_context *c);
 #endif
 #ifdef KOI_GLES20
 /* The OpenGL ES 2.0 backend (the gles20 section at the end). */
@@ -6355,6 +6471,7 @@ typedef struct koi__rpass {
   int begun;                  /* Koi's implicit pass (else the program's) */
   int vp_set, sc_set;         /* a draw set the viewport or scissor */
   int hazard;                 /* a draw may have written memory: the next begins a new pass (WebGPU's usage scopes) */
+  int prec;                   /* Koi's implicit pass: its profiling record, or -1 */
   koi__tkey key;
   unsigned ncolor;
   WGPUTextureFormat color[KOIW_MAX_COLOR_ATTACHMENTS];
@@ -6818,6 +6935,7 @@ static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
                   c->limits.maxImmediateSize != WGPU_LIMIT_U32_UNDEFINED && c->limits.maxImmediateSize >= 16 &&
                   !getenv("KOI_NO_IMMEDIATES");
   c->f16 = wgpuDeviceHasFeature(c->device, WGPUFeatureName_ShaderF16);
+  c->timestamps = wgpuDeviceHasFeature(c->device, WGPUFeatureName_TimestampQuery);
   c->subgroups = wgpuDeviceHasFeature(c->device, WGPUFeatureName_Subgroups) && !getenv("KOI_NO_SUBGROUPS");
 #ifdef KOI__WGPU_NATIVE /* no WGSL language feature queries there */
   c->std_uniform = 0;
@@ -6908,6 +7026,9 @@ void koi__gobj_forget(koi_context *c);
  * (HostMappedPointer, BufferMapExtendedUsages). Dawn is pinned, so these
  * experimental APIs change only when Koi upgrades it. */
 static const char *const koi__toggles[] = {"allow_unsafe_apis"};
+/* ... and timestamps (koi_profile_begin) at the GPU's resolution, not
+ * rounded (a browser's protection, not a program's). */
+static const char *const koi__toggles_off[] = {"timestamp_quantization"};
 #endif
 
 /* The backends the program was compiled for (koicc defines it from
@@ -7137,6 +7258,7 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
 #endif
       WGPUFeatureName_DepthClipControl,   WGPUFeatureName_IndirectFirstInstance,
       WGPUFeatureName_DualSourceBlending, WGPUFeatureName_ClipDistances, WGPUFeatureName_Subgroups,
+      WGPUFeatureName_TimestampQuery,
 #ifdef KOI__DAWN
       WGPUFeatureName_HostMappedPointer,  WGPUFeatureName_BufferMapExtendedUsages,
 #endif
@@ -7154,6 +7276,8 @@ static koi_result koi__init_default(koi_context **out) { /* WebGPU */
   WGPUDawnTogglesDescriptor dtog = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
   dtog.enabledToggleCount = 1;
   dtog.enabledToggles = koi__toggles;
+  dtog.disabledToggleCount = 1;
+  dtog.disabledToggles = koi__toggles_off;
   dd.nextInChain = &dtog.chain;
 #endif
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -7230,6 +7354,9 @@ WGPUDevice koiw_context_get_device(koi_context *c) { return c ? c->device : NULL
 
 void koi_context_destroy(koi_context *c) {
   if (!c) return;
+  c->prof.on = 0;
+  free(c->prof.rec);
+  c->prof.rec = NULL;
   koi__unmade(c);
   koi__gobj_forget(c);
 #ifdef KOI_VULKAN
@@ -7271,6 +7398,8 @@ void koi_context_destroy(koi_context *c) {
   koi__free_all(c);
   koi__free_staging(c);
   if (c->print_buf) wgpuBufferRelease(c->print_buf);
+  if (c->qset) wgpuQuerySetRelease(c->qset);
+  if (c->qbuf) wgpuBufferRelease(c->qbuf);
   free(c->pending);
   wgpuQueueRelease(c->queue);
   if (c->owns_device) wgpuDeviceDestroy(c->device);
@@ -7284,6 +7413,135 @@ void koi_context_destroy(koi_context *c) {
   pthread_mutex_destroy(&c->lock);
   free(c);
 #endif
+}
+
+/* ------------------------------------------------------------- profile */
+koi_result koi_profile_begin(uint32_t capacity) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  koi_limits l;
+  if ((r = koi_context_get_limits(c, &l)) != KOI_SUCCESS) return r;
+  unsigned bk = koi__context_backend(c);
+  if (!l.timestamps)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_profile_begin: this %s device has no GPU timestamps "
+                     "(koi_limits.timestamps)", koi__backend_name(bk));
+  if (!capacity) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_profile_begin: capacity must not be 0");
+  if (capacity > (1u << 30)) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_profile_begin: capacity %u is too large", capacity);
+  pthread_mutex_lock(&c->lock);
+  struct koi__prof *p = &c->prof;
+  if (p->on) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_profile_begin: already recording (koi_profile_end first)");
+  else if (c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  else {
+    koi__prec *rec = realloc(p->rec, capacity * sizeof *rec);
+    if (!rec) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else {
+      p->rec = rec;
+      p->cap = capacity;
+      p->n = p->dropped = 0;
+      p->open = -1;
+      switch (bk) {
+#ifdef KOI_VULKAN
+      case KOI__BK_VULKAN: r = koiv__profile_begin(c); break;
+#endif
+#ifdef KOI_METAL
+      case KOI__BK_METAL: r = koim__profile_begin(c); break;
+#endif
+#ifdef KOI_WEBGPU
+      case KOI__BK_WEBGPU: r = koi__profile_begin(c); break;
+#endif
+      default: r = koi__fail(KOI_ERROR_UNSUPPORTED, "koi_profile_begin: no GPU timestamps");
+      }
+      if (r == KOI_SUCCESS) p->on = 1;
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koi_profile_end(koi_profile_record *records, uint32_t *count) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!count) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_profile_end: count must not be NULL");
+  *count = 0;
+  pthread_mutex_lock(&c->lock);
+  struct koi__prof *p = &c->prof;
+  if (!p->on) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_profile_end: not recording (koi_profile_begin first)");
+  }
+  switch (koi__context_backend(c)) {
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: r = koiv__profile_end(c); break;
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: r = koim__profile_end(c); break;
+#endif
+#ifdef KOI_WEBGPU
+  case KOI__BK_WEBGPU: r = koi__profile_end(c); break;
+#endif
+  default: break;
+  }
+  p->on = 0;
+  p->open = -1;
+  if (r == KOI_SUCCESS) {
+    /* Timestamps the GPU didn't write (0; Dawn on Metal skips an empty
+     * pass, a mark's): the record's other one, else the end of the record
+     * before (or the start of the first after). */
+    uint64_t prev = 0, first = 0;
+    for (uint32_t i = 0; i < p->n; ++i) {
+      koi__prec *x = &p->rec[i];
+      if (!x->tb) x->tb = x->te;
+      if (!x->te) x->te = x->tb;
+      if (!x->tb) x->tb = x->te = prev;
+      else if (!first) first = x->tb;
+      prev = x->te;
+    }
+    for (uint32_t i = 0; i < p->n && !p->rec[i].tb; ++i) p->rec[i].tb = p->rec[i].te = first;
+    uint64_t t0 = UINT64_MAX;
+    for (uint32_t i = 0; i < p->n; ++i)
+      if (p->rec[i].tb < t0) t0 = p->rec[i].tb;
+    for (uint32_t i = 0; records && i < p->n; ++i) {
+      koi__prec *x = &p->rec[i];
+      records[i].name = x->name;
+      records[i].kind = x->kind;
+      records[i].start_ns = x->tb - t0;
+      records[i].end_ns = (x->te > x->tb ? x->te : x->tb) - t0;
+    }
+    *count = p->n;
+    if (p->dropped)
+      r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "koi_profile_end: %u commands, capacity %u", p->n + p->dropped, p->cap);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koi_timestamp_mark(const char *label) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  struct koi__prof *p = &c->prof;
+  if (!p->on) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_timestamp_mark: not recording (koi_profile_begin first)");
+  else {
+    int i = koi__prof_add(p, label ? label : "mark", KOI_PROFILE_MARK);
+    if (i >= 0) switch (koi__context_backend(c)) {
+#ifdef KOI_VULKAN
+      case KOI__BK_VULKAN: r = koiv__profile_mark(c, i); break;
+#endif
+#ifdef KOI_METAL
+      case KOI__BK_METAL: r = koim__profile_mark(c, i); break;
+#endif
+#ifdef KOI_WEBGPU
+      case KOI__BK_WEBGPU: r = koi__profile_mark(c, i); break;
+#endif
+      default: break;
+      }
+    if (r != KOI_SUCCESS && i >= 0) p->n--; /* (the last record) */
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
 }
 
 /* ------------------------------------------------------------- sync */
@@ -9667,8 +9925,16 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
      * compute pass; in the program's each launch has its own. */
     int keep = !koi__cmd.program;
     WGPUComputePassEncoder pass = koi__cmd.cpass; /* NULL in the program's encoder */
+    /* Profiling: a pass of its own, timed. */
+    WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    if (keep && koi__wprof_add(c, k->name, KOI_PROFILE_LAUNCH, &tw) >= 0) {
+      cd.timestampWrites = &tw;
+      keep = 0;
+      pass = NULL;
+    }
     if (!pass || koi__cmd.ctx != c) {
-      pass = wgpuCommandEncoderBeginComputePass(koi__cmd_encoder(c), NULL);
+      pass = wgpuCommandEncoderBeginComputePass(koi__cmd_encoder(c), cd.timestampWrites ? &cd : NULL);
       if (keep) koi__cmd.cpass = pass;
     }
     wgpuComputePassEncoderSetPipeline(pass, m->pipe);
@@ -11014,6 +11280,104 @@ koi_result koiw_clear_depth(WGPUTextureView view, WGPUTextureFormat format, floa
   return koi__add_clear(view, format, 1, (WGPUColor){0, 0, 0, 0}, depth, stencil, "koiw_clear_depth");
 }
 
+/* ------------------------------------------------------------- profiling */
+/* A record timed by a pass's timestamp writes tw, or -1 (not recording,
+ * or no room: the query set holds at most 4096). Caller holds the lock. */
+static int koi__wprof_add(koi_context *c, const char *name, unsigned kind, WGPUPassTimestampWrites *tw) {
+  if (!c->prof.on || !c->qset) return -1;
+  if (c->qn + 2 > c->qcap) {
+    c->prof.dropped++;
+    return -1;
+  }
+  int i = koi__prof_add(&c->prof, name, kind);
+  if (i < 0) return -1;
+  tw->querySet = c->qset;
+  tw->beginningOfPassWriteIndex = c->prof.rec[i].qb = c->qn++;
+  tw->endOfPassWriteIndex = c->prof.rec[i].qe = c->qn++;
+  return i;
+}
+
+static koi_result koi__profile_begin(koi_context *c) {
+  koi_result r = koi__cmd_prep(c, KOI__CMD_USE, "koi_profile_begin");
+  if (r != KOI_SUCCESS) return r;
+  uint32_t need = c->prof.cap < 2048 ? 2 * c->prof.cap : 4096; /* (WebGPU's largest query set) */
+  if (c->qcap < need) {
+    if (c->qset) wgpuQuerySetRelease(c->qset); /* (wgpu-native's wgpuQuerySetDestroy and then release panics) */
+    if (c->qbuf) wgpuBufferDestroy(c->qbuf), wgpuBufferRelease(c->qbuf);
+    c->qset = NULL;
+    c->qbuf = NULL;
+    c->qcap = 0;
+    koi__push_scope(c);
+    WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+    qd.type = WGPUQueryType_Timestamp;
+    qd.count = need;
+    c->qset = wgpuDeviceCreateQuerySet(c->device, &qd);
+    WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+    bd.size = (uint64_t)need * 8;
+    bd.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+    c->qbuf = wgpuDeviceCreateBuffer(c->device, &bd);
+    if ((r = koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, "koi_profile_begin")) != KOI_SUCCESS) return r;
+    c->qcap = need;
+  }
+  if (koi__cmd.ctx == c) { /* (passes begun before are not timed) */
+    koi__cmd_end_pass();
+    koi__cmd_end_compute();
+  }
+  c->qn = 0;
+  return KOI_SUCCESS;
+}
+
+/* An empty compute pass's beginning: after the work before it. */
+static koi_result koi__profile_mark(koi_context *c, int i) {
+  koi_result r = koi__cmd_prep(c, KOI__CMD_USE, "koi_timestamp_mark");
+  if (r != KOI_SUCCESS) return r;
+  if (c->qn + 2 > c->qcap) {
+    c->prof.dropped++;
+    c->prof.n--; /* (the last record: this one) */
+    return KOI_SUCCESS;
+  }
+  WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+  tw.querySet = c->qset;
+  tw.beginningOfPassWriteIndex = c->prof.rec[i].qb = c->prof.rec[i].qe = c->qn++;
+  tw.endOfPassWriteIndex = c->qn++; /* (unused, but browsers want both) */
+  WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+  cd.timestampWrites = &tw;
+  koi__push_scope(c);
+  WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(koi__cmd_encoder(c), &cd);
+  wgpuComputePassEncoderEnd(pass);
+  wgpuComputePassEncoderRelease(pass);
+  koi__pop_scope_async(c);
+  return KOI_SUCCESS;
+}
+
+/* Submits, resolves the queries and reads them back. */
+static koi_result koi__profile_end(koi_context *c) {
+  koi_result r = koi__cmd_prep(c, KOI__CMD_SYNC, "koi_profile_end");
+  if (r != KOI_SUCCESS || !c->qn) return r;
+  koi__push_scope(c);
+  WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+  wgpuCommandEncoderResolveQuerySet(e, c->qset, 0, c->qn, c->qbuf, 0);
+  WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
+  koi__queue_submit(c, cb);
+  wgpuCommandBufferRelease(cb);
+  wgpuCommandEncoderRelease(e);
+  koi__pop_scope_async(c);
+  uint64_t *ts = malloc((size_t)c->qn * sizeof *ts);
+  if (!ts) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  r = koi__read_bytes(c, c->qbuf, 0, ts, (size_t)c->qn * sizeof *ts);
+  if (r == KOI_SUCCESS) r = koi__flush_errors(c);
+  double period = 1.0; /* (nanoseconds, but wgpu-native's raw ticks) */
+#ifdef KOI__WGPU_NATIVE
+  period = wgpuQueueGetTimestampPeriod(c->queue);
+#endif
+  for (uint32_t i = 0; r == KOI_SUCCESS && i < c->prof.n; ++i) {
+    c->prof.rec[i].tb = (uint64_t)((double)ts[c->prof.rec[i].qb] * period);
+    c->prof.rec[i].te = (uint64_t)((double)ts[c->prof.rec[i].qe] * period);
+  }
+  free(ts);
+  return r;
+}
+
 /* ------------------------------------------------------------- implicit passes */
 /* The render pass for a draw to t's targets (attachments ca, da): Koi's
  * current one when it has the same targets (and no dynamic state the draw
@@ -11057,6 +11421,9 @@ static WGPURenderPassEncoder koi__implicit_pass(koi_context *c, const koi__rpass
   rd.colorAttachmentCount = t->ncolor;
   rd.colorAttachments = ca;
   rd.depthStencilAttachment = t->key.depth ? da : NULL;
+  WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+  p->prec = koi__wprof_add(c, "", KOI_PROFILE_PASS, &tw); /* (named after its draws, as they come) */
+  if (p->prec >= 0) rd.timestampWrites = &tw;
   p->pass = wgpuCommandEncoderBeginRenderPass(e, &rd);
   koi__cmd.rp = p;
   return p->pass;
@@ -11382,6 +11749,17 @@ static _Thread_local struct {
   koi_result err;
 } koi__tls_draw;
 
+/* The draw's shaders, for profiling: "vs+fs". */
+__attribute__((unused)) static void koi__draw_name(char *buf, size_t cap) {
+  size_t o = 0;
+  buf[0] = 0;
+  for (int i = 0; i < koi__tls_draw.n && o + 1 < cap; ++i) {
+    int w = snprintf(buf + o, cap - o, "%s%s", i ? "+" : "", koi__tls_draw.call[i].k->name);
+    if (w < 0) break;
+    o += (size_t)w;
+  }
+}
+
 /* Starts collecting a draw's shader arguments (each backend's draw macros). */
 void koi__draw_begin(const void *config, int mode) {
   koi__tls_draw.active = 1;
@@ -11528,6 +11906,13 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
   if (r == KOI_SUCCESS && mode != 1) {
     koi__push_scope(c);
     WGPURenderPassEncoder pe = ca ? koi__implicit_pass(c, pass, ca, da, cfg) : koi__cmd.rp->pass;
+    if (ca && koi__cmd.rp->prec >= 0 && c->prof.on) { /* the pass's record: "vs+fs; vs2+fs2" */
+      char dn[96];
+      koi__draw_name(dn, sizeof dn);
+      char *nm = c->prof.rec[koi__cmd.rp->prec].name;
+      size_t l = strlen(nm);
+      if (l + 1 < sizeof c->prof.rec[0].name) snprintf(nm + l, sizeof c->prof.rec[0].name - l, "%s%s", l ? "; " : "", dn);
+    }
     const koiw_viewport *v = &cfg->viewport;
     if (v->width > 0) {
       int dz = v->min_depth == 0 && v->max_depth == 0;
@@ -14484,7 +14869,8 @@ koi_result koi_get_last_error(void) {
   X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindVertexBuffers)         \
   X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCreateDescriptorSetLayout)                              \
   X(vkDestroyDescriptorSetLayout) X(vkGetDeviceProcAddr) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect)              \
-  X(vkCmdSetStencilReference) X(vkCmdSetBlendConstants)
+  X(vkCmdSetStencilReference) X(vkCmdSetBlendConstants) X(vkCreateQueryPool) X(vkDestroyQueryPool)                 \
+  X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 
 typedef struct koiv__fns {
 #define KOIV__DECL(n) PFN_##n n;
@@ -14595,6 +14981,11 @@ struct koiv__ctx {
   char cache_path[512];
   size_t cache_loaded; /* bytes read from disk */
   koiv__pipe *pipes;
+  /* Profiling (koi_profile_begin): timestamps in qpool, qn of qcap written. */
+  struct koi__prof *prof;
+  VkQueryPool qpool;
+  uint32_t qcap, qn;
+  uint32_t ts_bits; /* the queue's timestampValidBits (0: no timestamps) */
 };
 
 #define KOIV__CHECK(call, what)                                                                                         \
@@ -14691,6 +15082,33 @@ static void koiv__barrier(struct koiv__ctx *v, VkPipelineStageFlags dst_stage, V
   v->f.vkCmdPipelineBarrier(v->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst_stage, 0, 1, &b, 0, NULL, 0, NULL);
 }
 
+/* Profiling: a timestamp in cb once the work before it has finished. */
+static uint32_t koiv__prof_ts(struct koiv__ctx *v) {
+  uint32_t q = v->qn++;
+  v->f.vkCmdWriteTimestamp(v->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->qpool, q);
+  return q;
+}
+
+/* Ends the open record: the command before has finished. */
+static void koiv__prof_close(struct koiv__ctx *v) {
+  struct koi__prof *p = v->prof;
+  if (!p || !p->on || p->open < 0 || !v->cb) return;
+  p->rec[p->open].qe = koiv__prof_ts(v);
+  p->open = -1;
+}
+
+/* Starts a record for the command about to be recorded into cb (none for
+ * the program's command buffer). */
+static void koiv__prof_open(struct koiv__ctx *v, VkCommandBuffer cb, const char *name, unsigned kind) {
+  struct koi__prof *p = v->prof;
+  if (!p || !p->on || !cb || cb != v->cb) return;
+  koiv__prof_close(v);
+  int i = koi__prof_add(p, name, kind);
+  if (i < 0) return;
+  p->rec[i].qb = koiv__prof_ts(v);
+  p->open = i;
+}
+
 /* The command buffer to record the next command into, after a barrier
  * ordering it after the previous one. */
 static koi_result koiv__cmd(struct koiv__ctx *v, VkCommandBuffer *out) {
@@ -14728,8 +15146,10 @@ static koi_result koiv__cmd(struct koiv__ctx *v, VkCommandBuffer *out) {
     }
     v->cb = cb;
     v->ncmds = 0;
-  } else
+  } else {
+    koiv__prof_close(v);
     koiv__barrier(v, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+  }
   v->ncmds++;
   *out = v->cb;
   return KOI_SUCCESS;
@@ -14742,6 +15162,7 @@ static pthread_mutex_t koiv__queue_lock = PTHREAD_MUTEX_INITIALIZER;
 static koi_result koiv__submit(koi_context *c) {
   struct koiv__ctx *v = c->vk;
   if (!v->cb) return KOI_SUCCESS;
+  koiv__prof_close(v);
   koiv__barrier(v, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
   VkCommandBuffer cb = v->cb;
   v->cb = NULL;
@@ -14986,6 +15407,7 @@ static koi_result koiv__write(koi_context *c, koiv__buf *a, size_t off, const vo
   }
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  koiv__prof_open(v, cb, "upload", KOI_PROFILE_COPY);
   if (small) { /* inline in the command buffer */
     v->f.vkCmdUpdateBuffer(cb, a->buf, off, n, src);
     return KOI_SUCCESS;
@@ -15021,6 +15443,7 @@ static koi_result koiv__read(koi_context *c, koiv__buf *a, size_t off, void *dst
   else if ((r = koiv__buffer(v, n, v->mt_readback, 0, &s)) != KOI_SUCCESS) return r;
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    koiv__prof_open(v, cb, "download", KOI_PROFILE_COPY);
     VkBufferCopy rg = {off, 0, n};
     v->f.vkCmdCopyBuffer(cb, a->buf, s.buf, 1, &rg);
     if (st) koiv__stage_done(v, st);
@@ -15056,6 +15479,7 @@ static koi_result koiv__memcpy(koi_context *c, void *dst, const void *src, size_
   } else {
     VkCommandBuffer cb;
     if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+      koiv__prof_open(v, cb, "copy", KOI_PROFILE_COPY);
       VkBufferCopy rg = {soff, doff, n};
       v->f.vkCmdCopyBuffer(cb, sa->buf, da->buf, 1, &rg);
     }
@@ -15076,6 +15500,7 @@ static koi_result koiv__memset(koi_context *c, void *dptr, int value, size_t n) 
   } else if (off % 4 == 0 && (n % 4 == 0 || off + n == a->size)) {
     VkCommandBuffer cb;
     if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+      koiv__prof_open(v, cb, "fill", KOI_PROFILE_FILL);
       uint32_t b = (uint32_t)(value & 0xff);
       v->f.vkCmdFillBuffer(cb, a->buf, off, n % 4 ? VK_WHOLE_SIZE : n, b | b << 8 | b << 16 | b << 24);
     }
@@ -15549,6 +15974,7 @@ static koi_result koiv__launch(koi_context *c, const koi__kernel *k, void *const
   if (!g.x || !g.y || !g.z) return KOI_SUCCESS;
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  koiv__prof_open(v, cb, k->name, KOI_PROFILE_LAUNCH);
   v->f.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
   if (nw) v->vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, nw, w);
   v->f.vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (k->glsl->push_size + 3) & ~3u, pc);
@@ -15567,6 +15993,67 @@ static koi_result koiv__synchronize(koi_context *c) {
   if (r == KOI_SUCCESS) r = pr;
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+
+/* ---- profiling (with c->lock held) */
+
+/* A query pool for twice the records (each record's start and end, or a
+ * mark's one), reset by the first command. */
+static koi_result koiv__profile_begin(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  if (koiv__prog(v)) return koiv__prog_fail("koi_profile_begin");
+  uint32_t need = 2 * c->prof.cap;
+  if (v->qcap < need) {
+    koi_result r = koiv__idle(c); /* (the old pool may be in flight) */
+    if (r != KOI_SUCCESS) return r;
+    if (v->qpool) v->f.vkDestroyQueryPool(v->dev, v->qpool, NULL);
+    v->qpool = VK_NULL_HANDLE;
+    v->qcap = 0;
+    VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, need, 0};
+    KOIV__CHECK(v->f.vkCreateQueryPool(v->dev, &qi, NULL, &v->qpool), "vkCreateQueryPool");
+    v->qcap = need;
+  }
+  VkCommandBuffer cb;
+  koi_result r = koiv__cmd(v, &cb);
+  if (r != KOI_SUCCESS) return r;
+  v->f.vkCmdResetQueryPool(cb, v->qpool, 0, need);
+  v->qn = 0;
+  return KOI_SUCCESS;
+}
+
+static koi_result koiv__profile_mark(koi_context *c, int i) {
+  struct koiv__ctx *v = c->vk;
+  if (koiv__prog(v)) return koiv__prog_fail("koi_timestamp_mark");
+  VkCommandBuffer cb;
+  koi_result r;
+  if (!v->cb && (r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r;
+  koiv__prof_close(v); /* (the command before it ends first) */
+  c->prof.rec[i].qb = c->prof.rec[i].qe = koiv__prof_ts(v);
+  return KOI_SUCCESS;
+}
+
+/* Waits for the work and converts the timestamps to nanoseconds. */
+static koi_result koiv__profile_end(koi_context *c) {
+  struct koiv__ctx *v = c->vk;
+  struct koi__prof *p = &c->prof;
+  koi_result r = koiv__idle(c);
+  if (r != KOI_SUCCESS || !v->qn) return r;
+  uint64_t *ts = malloc(v->qn * sizeof *ts);
+  if (!ts) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  VkResult vr = v->f.vkGetQueryPoolResults(v->dev, v->qpool, 0, v->qn, v->qn * sizeof *ts, ts, sizeof *ts,
+                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  if (vr != VK_SUCCESS) {
+    free(ts);
+    return koiv__error(vr, "vkGetQueryPoolResults");
+  }
+  uint64_t mask = v->ts_bits >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << v->ts_bits) - 1;
+  double period = v->props.limits.timestampPeriod;
+  for (uint32_t i = 0; i < p->n; ++i) {
+    p->rec[i].tb = (uint64_t)((double)(ts[p->rec[i].qb] & mask) * period);
+    p->rec[i].te = (uint64_t)((double)(ts[p->rec[i].qe] & mask) * period);
+  }
+  free(ts);
+  return KOI_SUCCESS;
 }
 
 /* Event state on Vulkan: the submission it waits for, and an asynchronous
@@ -15604,6 +16091,7 @@ static koi_result koiv__memcpy_async(koi_context *c, void *dst, const void *src,
       r = koiv__submit(c);
     } else if ((r = koiv__buffer(v, n, v->mt_readback, 0, &x->staging)) == KOI_SUCCESS &&
                (r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+      koiv__prof_open(v, cb, "download", KOI_PROFILE_COPY);
       VkBufferCopy rg = {soff, 0, n};
       v->f.vkCmdCopyBuffer(cb, sa->buf, x->staging.buf, 1, &rg);
       r = koiv__submit(c);
@@ -15747,6 +16235,7 @@ static void koiv__destroy(koi_context *c) {
       free(p);
     }
     koiv__free_graphics(c);
+    if (v->qpool) v->f.vkDestroyQueryPool(v->dev, v->qpool, NULL);
     for (size_t i = 0; i < v->nallocs; ++i) {
       v->f.vkDestroyBuffer(v->dev, v->allocs[i].buf, NULL);
       v->f.vkFreeMemory(v->dev, v->allocs[i].mem, NULL);
@@ -15892,6 +16381,18 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0};
   VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &st, 0};
   KOIV__CHECK(v->f.vkCreateSemaphore(v->dev, &si, NULL, &v->sem), "vkCreateSemaphore");
+  {
+    uint32_t nq = 0;
+    v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, NULL);
+    VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
+    if (qp) {
+      v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, qp);
+      if (v->qf < nq) v->ts_bits = qp[v->qf].timestampValidBits;
+      free(qp);
+    }
+    if (v->props.limits.timestampPeriod <= 0) v->ts_bits = 0;
+  }
+  v->prof = &c->prof;
   koiv__cache_create(v);
   if (v->koi_device && koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
     v->vkCmdPushDescriptorSetKHR =
@@ -16566,6 +17067,7 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
   if (r == KOI_SUCCESS && to_texture)
     for (uint32_t i = 0; i < h; ++i) memcpy(s.map + i * row, (const unsigned char *)host + i * pitch, row);
   if (r == KOI_SUCCESS && (r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    koiv__prof_open(v, cb, to_texture ? "texture write" : "texture read", KOI_PROFILE_COPY);
     VkImageAspectFlags a = t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : t->aspect;
     VkBufferImageCopy rg = {0, 0, 0, {a, level, layer, 1}, {(int32_t)x, (int32_t)y, 0}, {w, h, 1}};
     if (to_texture) v->f.vkCmdCopyBufferToImage(cb, s.buf, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
@@ -16607,6 +17109,7 @@ koi_result koiv_texture_clear(const koiv_texture *texture, const VkClearValue *v
   pthread_mutex_lock(&c->lock);
   VkCommandBuffer cb;
   if ((r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
+    koiv__prof_open(v, cb, "clear", KOI_PROFILE_CLEAR);
     VkImageSubresourceRange rg = {t->aspect, 0, t->levels, 0, t->layers};
     if (t->aspect & VK_IMAGE_ASPECT_COLOR_BIT)
       v->f.vkCmdClearColorImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &value->color, 1, &rg);
@@ -17375,9 +17878,12 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
         ri.pStencilAttachment = &sa;
       }
     }
+    char dname[96];
+    koi__draw_name(dname, sizeof dname);
     if (!koiv__prog(v) && v->pass.pls == key.pls && koiv__same_pass(v, &ri)) { /* the open rendering's next draw */
       cb = v->cb;
       v->ncmds++;
+      koiv__prof_open(v, cb, dname, KOI_PROFILE_DRAW); /* (inside the rendering: after the draws before) */
       if (v->pass.private_writes) { /* earlier draws' writes, read by this one's fragments at the same pixels */
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT,
                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
@@ -17394,6 +17900,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       }
     } else {
       if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r; /* (ends the open rendering) */
+      koiv__prof_open(v, cb, dname, KOI_PROFILE_DRAW); /* (the loads count to the first draw) */
       v->f.vkCmdBeginRendering(cb, &ri);
       if (!koiv__prog(v)) { /* left open for the next draw to these targets */
         v->pass.open = 1;
@@ -17527,7 +18034,19 @@ struct koim__ctx {
     uint64_t gen; /* alloc_gen when renc last declared the allocations */
     int hazard;   /* a draw in it may write memory: the next can't join it */
     NSUInteger pls; /* its imageblock's bytes per sample (pixel-local storage), or 0 */
+    int prec;       /* its profiling record (stage boundaries), or -1 */
   } pass;
+  /* Profiling (koi_profile_begin): koi_limits.timestamps (1: sampled at
+   * encoder and pass boundaries, Apple GPUs; 2: at dispatches, draws and
+   * blits, Intel and AMD GPUs), the samples (sn of scap taken), and a CPU
+   * and GPU time taken together at the start. */
+  int ts;
+  struct koi__prof *prof;
+  id<MTLCounterSet> tset;
+  id<MTLCounterSampleBuffer> sbuf;
+  uint32_t scap, sn;
+  uint32_t blit_q; /* the open blit's end sample (ts 2), or ~0u */
+  MTLTimestamp cpu0, gpu0;
 };
 /* Apple GPUs' tile memory: 64 bytes per sample for the color targets and
  * imageblock together (the draw checks the total). */
@@ -17605,12 +18124,39 @@ static id<MTLCommandBuffer> koim__cb(struct koim__ctx *m) {
   return m->cb;
 }
 
-/* The compute encoder to record a dispatch into. */
-static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) {
+/* Profiling: a record with two samples, or -1 (not recording, the
+ * program's command buffer, or full: a sample buffer holds 4096). */
+static int koim__prof_add(struct koim__ctx *m, const char *name, unsigned kind) {
+  struct koi__prof *p = m->prof;
+  if (!p || !p->on || !m->sbuf || koim__prog(m)) return -1;
+  if (m->sn + 2 > m->scap) {
+    p->dropped++;
+    return -1;
+  }
+  int i = koi__prof_add(p, name, kind);
+  if (i < 0) return -1;
+  p->rec[i].qb = m->sn++;
+  p->rec[i].qe = m->sn++;
+  return i;
+}
+
+/* The compute encoder to record a dispatch into; with record x (sampled at
+ * its start and end), a new one of its own. */
+static id<MTLComputeCommandEncoder> koim__enc_timed(struct koim__ctx *m, const koi__prec *x) {
   id<MTLCommandBuffer> cb = koim__cb(m);
-  if (m->renc || (m->enc && m->enc_cb != cb)) koim__end_encoder(m);
+  if (m->renc || (m->enc && m->enc_cb != cb) || (x && m->enc)) koim__end_encoder(m);
   if (m->enc) return m->enc;
-  m->enc = [[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial] retain];
+  if (x)
+    @autoreleasepool {
+      MTLComputePassDescriptor *d = [MTLComputePassDescriptor computePassDescriptor];
+      d.dispatchType = MTLDispatchTypeSerial;
+      d.sampleBufferAttachments[0].sampleBuffer = m->sbuf;
+      d.sampleBufferAttachments[0].startOfEncoderSampleIndex = x->qb;
+      d.sampleBufferAttachments[0].endOfEncoderSampleIndex = x->qe;
+      m->enc = [[cb computeCommandEncoderWithDescriptor:d] retain];
+    }
+  else
+    m->enc = [[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial] retain];
   m->enc_cb = cb;
   if (m->nallocs || m->print.buf) {
     id<MTLResource> *rs = malloc((m->nallocs + 1) * sizeof *rs);
@@ -17624,10 +18170,33 @@ static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) {
   }
   return m->enc;
 }
+static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) { return koim__enc_timed(m, NULL); }
 
-static id<MTLBlitCommandEncoder> koim__blit(struct koim__ctx *m) {
+/* A blit encoder, timed as `name` while profiling (NULL: not timed); ended
+ * by koim__blit_end. */
+static id<MTLBlitCommandEncoder> koim__blit(struct koim__ctx *m, const char *name, unsigned kind) {
   koim__end_encoder(m);
-  return [koim__cb(m) blitCommandEncoder];
+  id<MTLCommandBuffer> cb = koim__cb(m);
+  m->blit_q = ~0u;
+  int i = name ? koim__prof_add(m, name, kind) : -1;
+  if (i < 0) return [cb blitCommandEncoder];
+  const koi__prec *x = &m->prof->rec[i];
+  if (m->ts == 2) {
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b sampleCountersInBuffer:m->sbuf atSampleIndex:x->qb withBarrier:YES];
+    m->blit_q = x->qe;
+    return b;
+  }
+  MTLBlitPassDescriptor *d = [MTLBlitPassDescriptor blitPassDescriptor];
+  d.sampleBufferAttachments[0].sampleBuffer = m->sbuf;
+  d.sampleBufferAttachments[0].startOfEncoderSampleIndex = x->qb;
+  d.sampleBufferAttachments[0].endOfEncoderSampleIndex = x->qe;
+  return [cb blitCommandEncoderWithDescriptor:d];
+}
+static void koim__blit_end(struct koim__ctx *m, id<MTLBlitCommandEncoder> b) {
+  if (m->blit_q != ~0u) [b sampleCountersInBuffer:m->sbuf atSampleIndex:m->blit_q withBarrier:YES];
+  m->blit_q = ~0u;
+  [b endEncoding];
 }
 
 static koi_result koim__submit(koi_context *c) {
@@ -17760,9 +18329,9 @@ static koi_result koim__write(koi_context *c, koim__buf *a, size_t off, const vo
   }
   id<MTLBuffer> s = [m->dev newBufferWithBytes:src length:n options:MTLResourceStorageModeShared];
   if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a %zu-byte upload", n);
-  id<MTLBlitCommandEncoder> b = koim__blit(m);
+  id<MTLBlitCommandEncoder> b = koim__blit(m, "upload", KOI_PROFILE_COPY);
   [b copyFromBuffer:s sourceOffset:0 toBuffer:a->buf destinationOffset:off size:n];
-  [b endEncoding];
+  koim__blit_end(m, b);
   /* (the command buffer doesn't retain s: release it once it completes) */
   [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
     (void)cb;
@@ -17792,9 +18361,9 @@ static koi_result koim__memcpy(koi_context *c, void *dst, const void *src, size_
     koi_result pr = koim__print_drain(c);
     if (r == KOI_SUCCESS) r = pr;
   } else if (n) {
-    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    id<MTLBlitCommandEncoder> b = koim__blit(m, "copy", KOI_PROFILE_COPY);
     [b copyFromBuffer:sa->buf sourceOffset:soff toBuffer:da->buf destinationOffset:doff size:n];
-    [b endEncoding];
+    koim__blit_end(m, b);
     m->ncmds++;
   }
   pthread_mutex_unlock(&c->lock);
@@ -17818,9 +18387,9 @@ static koi_result koim__memset(koi_context *c, void *dptr, int value, size_t n) 
   } else if (koim__quiet(c)) {
     memset(a->map + off, value, n);
   } else if (n) {
-    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    id<MTLBlitCommandEncoder> b = koim__blit(m, "fill", KOI_PROFILE_FILL);
     [b fillBuffer:a->buf range:NSMakeRange(off, n) value:(uint8_t)value];
-    [b endEncoding];
+    koim__blit_end(m, b);
     m->ncmds++;
   }
   pthread_mutex_unlock(&c->lock);
@@ -17886,9 +18455,9 @@ static koi_result koim__arena_reset(koi_context *c, const void *state) {
   else if (koim__quiet(c)) {
     memcpy(s->map + off, s->map + off + 8, 4);
   } else {
-    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    id<MTLBlitCommandEncoder> b = koim__blit(m, NULL, 0);
     [b copyFromBuffer:s->buf sourceOffset:off + 8 toBuffer:s->buf destinationOffset:off size:4];
-    [b endEncoding];
+    koim__blit_end(m, b);
     m->ncmds++;
   }
   pthread_mutex_unlock(&c->lock);
@@ -18345,7 +18914,10 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
     c->print_dirty = 1;
   }
   if (p && r == KOI_SUCCESS && g.x && g.y && g.z) {
-    id<MTLComputeCommandEncoder> e = koim__enc(m);
+    int pi = koim__prof_add(m, k->name, KOI_PROFILE_LAUNCH);
+    const koi__prec *px = pi >= 0 ? &m->prof->rec[pi] : NULL;
+    id<MTLComputeCommandEncoder> e = koim__enc_timed(m, px && m->ts == 1 ? px : NULL);
+    if (px && m->ts == 2) [e sampleCountersInBuffer:m->sbuf atSampleIndex:px->qb withBarrier:YES];
     [e setComputePipelineState:p->pso];
     if (n <= 4096) [e setBytes:pc length:n atIndex:0];
     else {
@@ -18366,6 +18938,8 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
                             threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
       else
         [e dispatchThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
+      if (px && m->ts == 2) [e sampleCountersInBuffer:m->sbuf atSampleIndex:px->qe withBarrier:YES];
+      if (px && m->ts == 1) koim__end_encoder(m); /* (its end is the record's) */
       m->ncmds++;
       if (koim__prog(m)) koim__end_encoder(m);
       else if (c->submit_commands && m->ncmds >= c->submit_commands) r = koim__submit(c);
@@ -18384,6 +18958,95 @@ static koi_result koim__synchronize(koi_context *c) {
   if (r == KOI_SUCCESS) r = pr;
   pthread_mutex_unlock(&c->lock);
   return r;
+}
+
+/* ---- profiling (with c->lock held) */
+
+static koi_result koim__profile_begin(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  if (koim__prog(m))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_profile_begin: the program's command buffer is current "
+                     "(koim_set_command_buffer)");
+  uint32_t need = c->prof.cap < 2048 ? 2 * c->prof.cap : 4096; /* (a sample buffer's most: 32 KiB) */
+  if (m->scap < need) {
+    koi_result r = koim__idle(c); /* (the old buffer may be in use) */
+    if (r != KOI_SUCCESS) return r;
+    if (m->sbuf) [m->sbuf release];
+    m->sbuf = nil;
+    m->scap = 0;
+    NSError *err = nil;
+    MTLCounterSampleBufferDescriptor *d = [[MTLCounterSampleBufferDescriptor alloc] init];
+    d.counterSet = m->tset;
+    d.storageMode = MTLStorageModeShared;
+    d.sampleCount = need;
+    m->sbuf = [m->dev newCounterSampleBufferWithDescriptor:d error:&err];
+    [d release];
+    if (!m->sbuf) return koim__nserror(err, "newCounterSampleBufferWithDescriptor");
+    m->scap = need;
+  }
+  koim__end_encoder(m); /* (draws joining a pass begun before would go untimed) */
+  m->sn = 0;
+  return KOI_SUCCESS;
+}
+
+/* An empty blit encoder's start (stage boundaries) or a sample in one. */
+static koi_result koim__profile_mark(koi_context *c, int i) {
+  struct koim__ctx *m = c->mt;
+  koi__prec *x = &c->prof.rec[i];
+  if (koim__prog(m) || m->sn + 2 > m->scap) {
+    if (!koim__prog(m)) c->prof.dropped++;
+    c->prof.n--; /* (the last record: this one) */
+    return KOI_SUCCESS;
+  }
+  koim__end_encoder(m);
+  id<MTLCommandBuffer> cb = koim__cb(m);
+  x->qb = x->qe = m->sn;
+  m->sn += 2;
+  id<MTLBlitCommandEncoder> b;
+  if (m->ts == 2) {
+    b = [cb blitCommandEncoder];
+    [b sampleCountersInBuffer:m->sbuf atSampleIndex:x->qb withBarrier:YES];
+  } else {
+    MTLBlitPassDescriptor *d = [MTLBlitPassDescriptor blitPassDescriptor];
+    d.sampleBufferAttachments[0].sampleBuffer = m->sbuf;
+    d.sampleBufferAttachments[0].startOfEncoderSampleIndex = x->qb;
+    d.sampleBufferAttachments[0].endOfEncoderSampleIndex = x->qb + 1;
+    b = [cb blitCommandEncoderWithDescriptor:d];
+  }
+  [b endEncoding];
+  return KOI_SUCCESS;
+}
+
+/* Waits for the work and converts the samples to nanoseconds: GPU time
+ * mapped to CPU time by the samples of both taken at the start and now. */
+static koi_result koim__profile_end(koi_context *c) {
+  struct koim__ctx *m = c->mt;
+  struct koi__prof *p = &c->prof;
+  koi_result r = koim__idle(c);
+  if (r != KOI_SUCCESS || !m->sn) return r;
+  MTLTimestamp cpu1 = 0, gpu1 = 0;
+  [m->dev sampleTimestamps:&cpu1 gpuTimestamp:&gpu1];
+  double ratio = gpu1 > m->gpu0 && cpu1 > m->cpu0 ? (double)(cpu1 - m->cpu0) / (double)(gpu1 - m->gpu0) : 1.0;
+  @autoreleasepool {
+    NSData *d = [m->sbuf resolveCounterRange:NSMakeRange(0, m->sn)];
+    if (!d || [d length] < m->sn * sizeof(MTLCounterResultTimestamp))
+      return koi__fail(KOI_ERROR_INTERNAL, "Metal: resolveCounterRange failed");
+    const MTLCounterResultTimestamp *ts = [d bytes];
+    uint64_t last = 0;
+    for (uint32_t i = 0; i < p->n; ++i) {
+      uint64_t b = ts[p->rec[i].qb].timestamp, e = ts[p->rec[i].qe].timestamp;
+      int okb = b != MTLCounterErrorValue && b, oke = e != MTLCounterErrorValue && e;
+      double fb = okb ? (double)m->cpu0 + ((double)b - (double)m->gpu0) * ratio : 0;
+      double fe = oke ? (double)m->cpu0 + ((double)e - (double)m->gpu0) * ratio : 0;
+      /* (a sample the GPU didn't take: the record's other one, or the end of the one before) */
+      uint64_t tb = okb && fb > 0 ? (uint64_t)fb : oke && fe > 0 ? (uint64_t)fe : last;
+      uint64_t te = oke && fe > 0 ? (uint64_t)fe : tb;
+      p->rec[i].tb = tb;
+      p->rec[i].te = te;
+      last = te;
+    }
+  }
+  return KOI_SUCCESS;
 }
 
 static koi_result koim__submit_locked(koi_context *c) {
@@ -19105,6 +19768,18 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
       }
       if (mode == 3) rp.tileWidth = twg[0], rp.tileHeight = twg[1], rp.threadgroupMemoryLength = p->tgmem;
       if (pls) rp.imageblockSampleLength = pls;
+      /* profiling at stage boundaries: the pass, from its vertex stage's
+       * start to its fragment stage's end (named after its draws) */
+      int pi = mode != 3 && m->ts == 1 ? koim__prof_add(m, "", KOI_PROFILE_PASS) : -1;
+      if (pi >= 0) {
+        MTLRenderPassSampleBufferAttachmentDescriptor *sa = rp.sampleBufferAttachments[0];
+        sa.sampleBuffer = m->sbuf;
+        sa.startOfVertexSampleIndex = m->prof->rec[pi].qb;
+        sa.endOfVertexSampleIndex = MTLCounterDontSample;
+        sa.startOfFragmentSampleIndex = MTLCounterDontSample;
+        sa.endOfFragmentSampleIndex = m->prof->rec[pi].qe;
+      }
+      m->pass.prec = pi;
       e = [[koim__cb(m) renderCommandEncoderWithDescriptor:rp] retain];
     }
     if (!e) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_draw: Metal could not begin a render pass on these targets");
@@ -19150,6 +19825,18 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
   if (r == KOI_SUCCESS && os) r = koim__stage_args(c, os, p->flags, e, 2);
   for (unsigned i = 1; r == KOI_SUCCESS && i < 31; ++i)
     if (vbuf[i]) [e setVertexBuffer:vbuf[i] offset:voff[i] atIndex:i];
+  /* profiling: the pass's record named after its draws, or (ts 2) the draw's own */
+  char dname[96];
+  int dpi = -1;
+  if (r == KOI_SUCCESS && own && mode != 3 && m->prof && m->prof->on) {
+    koi__draw_name(dname, sizeof dname);
+    if (m->ts == 1 && e == m->renc && m->pass.prec >= 0) {
+      char *nm = m->prof->rec[m->pass.prec].name;
+      size_t l = strlen(nm);
+      if (l + 1 < sizeof m->prof->rec[0].name) snprintf(nm + l, sizeof m->prof->rec[0].name - l, "%s%s", l ? "; " : "", dname);
+    } else if (m->ts == 2 && (dpi = koim__prof_add(m, dname, KOI_PROFILE_DRAW)) >= 0)
+      [e sampleCountersInBuffer:m->sbuf atSampleIndex:m->prof->rec[dpi].qb withBarrier:YES];
+  }
   if (r == KOI_SUCCESS) {
     MTLPrimitiveType pt = cfg->primitive_type == KOIM_PRIMITIVE_POINT ? MTLPrimitiveTypePoint
                           : cfg->primitive_type ? (MTLPrimitiveType)cfg->primitive_type : MTLPrimitiveTypeTriangle;
@@ -19182,6 +19869,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
       [e drawPrimitives:pt vertexStart:cfg->first_vertex vertexCount:cfg->vertex_count instanceCount:inst
            baseInstance:cfg->first_instance];
   }
+  if (dpi >= 0) [e sampleCountersInBuffer:m->sbuf atSampleIndex:m->prof->rec[dpi].qe withBarrier:YES];
   if (own) {
     if (e == m->renc) m->pass.hazard |= writes; /* (Koi's own command buffer: left open) */
     else {
@@ -19346,14 +20034,14 @@ static koi_result koim__texture_write(const koim_texture *t, uint32_t level, uin
   if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture upload");
   else {
     for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)[s contents] + i * row, (const unsigned char *)src + i * pitch, row);
-    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    id<MTLBlitCommandEncoder> b = koim__blit(m, "texture write", KOI_PROFILE_COPY);
     MTLPixelFormat f = (MTLPixelFormat)t->format;
     [b copyFromBuffer:s sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * h sourceSize:MTLSizeMake(w, h, 1)
             toTexture:(id<MTLTexture>)t->texture destinationSlice:layer destinationLevel:level
         destinationOrigin:MTLOriginMake(x, y, 0)
                   options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
                                                                     : MTLBlitOptionNone];
-    [b endEncoding];
+    koim__blit_end(m, b);
     [koim__cb(m) addCompletedHandler:^(id<MTLCommandBuffer> cb) {
       (void)cb;
       [s release];
@@ -19388,14 +20076,14 @@ static koi_result koim__texture_read(const koim_texture *t, uint32_t level, uint
   id<MTLBuffer> s = [m->dev newBufferWithLength:row * h options:MTLResourceStorageModeShared];
   if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture read");
   else {
-    id<MTLBlitCommandEncoder> b = koim__blit(m);
+    id<MTLBlitCommandEncoder> b = koim__blit(m, "texture read", KOI_PROFILE_COPY);
     MTLPixelFormat f = (MTLPixelFormat)t->format;
     [b copyFromTexture:(id<MTLTexture>)t->texture sourceSlice:layer sourceLevel:level sourceOrigin:MTLOriginMake(x, y, 0)
             sourceSize:MTLSizeMake(w, h, 1) toBuffer:s destinationOffset:0 destinationBytesPerRow:row
         destinationBytesPerImage:row * h
                   options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
                                                                     : MTLBlitOptionNone];
-    [b endEncoding];
+    koim__blit_end(m, b);
     m->ncmds++;
     if ((r = koim__idle(c)) == KOI_SUCCESS)
       for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)dst + i * pitch, (unsigned char *)[s contents] + i * row, row);
@@ -19501,6 +20189,8 @@ static void koim__destroy(koi_context *c) {
     [m->allocs[i].buf release];
   }
   koim__free_print(m);
+  if (m->sbuf) [m->sbuf release];
+  if (m->tset) [m->tset release];
   [m->queue release];
   [m->dev release];
   free(m->allocs);
@@ -19541,6 +20231,19 @@ static koi_result koim__new(id<MTLDevice> dev, id<MTLCommandQueue> queue, koi_co
   for (int i = 0; i < 3 && !m->apple_family; ++i)
     if ([dev supportsFamily:fam[i]]) m->apple_family = 9 - i;
   if (@available(macOS 15.0, *)) m->msl32 = 1;
+  /* GPU timestamps: the timestamp counter set, sampled at stage boundaries
+   * (Apple GPUs) or at dispatch, draw and blit boundaries (others) */
+  for (id<MTLCounterSet> cs in [dev counterSets])
+    if ([[cs name] isEqualToString:MTLCommonCounterSetTimestamp]) m->tset = [cs retain];
+  if (m->tset && [dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) m->ts = 1;
+  else if (m->tset && [dev supportsCounterSampling:MTLCounterSamplingPointAtDispatchBoundary] &&
+           [dev supportsCounterSampling:MTLCounterSamplingPointAtDrawBoundary] &&
+           [dev supportsCounterSampling:MTLCounterSamplingPointAtBlitBoundary])
+    m->ts = 2;
+  if (m->ts) [dev sampleTimestamps:&m->cpu0 gpuTimestamp:&m->gpu0];
+  m->prof = &c->prof;
+  m->blit_q = ~0u;
+  m->pass.prec = -1;
   c->f16 = !getenv("KOI_NO_F16");
   c->subgroups = !getenv("KOI_NO_SUBGROUPS");
   c->memory = KOI__MEM_MAP;
@@ -22968,6 +23671,7 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     out->max_workgroup_invocations = l->maxComputeInvocationsPerWorkgroup;
     out->max_workgroup_memory = l->maxComputeWorkgroupStorageSize;
     out->max_buffer_size = l->maxBufferSize;
+    out->timestamps = ctx->timestamps ? 1 : 0;
     if (ctx->subgroups) {
       WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
 #ifdef KOI__WGPU_NATIVE /* no wgpuDeviceGetAdapterInfo there */
@@ -23011,6 +23715,7 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
       if (v->mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) out->transient_textures = 1;
     out->pixel_local = koiv__pls_ok(v);
     out->max_pixel_local_bytes = out->pixel_local ? 16 * (KOIV_MAX_COLOR_ATTACHMENTS - 1) : 0;
+    out->timestamps = v->ts_bits ? 2 : 0;
     break;
   }
 #endif
@@ -23033,6 +23738,7 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     out->transient_textures = m->apple_family > 0;
     out->pixel_local = m->apple_family > 0;
     out->max_pixel_local_bytes = out->pixel_local ? KOIM__PLS_MAX(m) : 0;
+    out->timestamps = (uint32_t)m->ts;
     break;
   }
 #endif
