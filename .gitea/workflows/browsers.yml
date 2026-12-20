@@ -1,10 +1,12 @@
 # Runtime tests in headless Chrome and Firefox (current stable) on the
 # runner's GPU, for pull requests labeled gfx. Labeling a pull request runs
-# it; later pushes to a labeled pull request run it again.
+# it; later pushes to a labeled pull request run it again. (Not on opened: a
+# pull request opened with the label gets a labeled event too, and both would
+# run it.)
 name: browsers
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [synchronize, reopened, labeled]
 
 jobs:
   browsers:
