@@ -930,6 +930,57 @@ launch where launches would have shared one. Dawn's rounding of
 timestamps is turned off; browsers keep theirs. WebGPU and Metal
 hold at most 2048 records per profile.
 
+### Debug labels and captures
+
+Koi names what it makes so that GPU tools (Xcode's Metal debugger and
+Instruments, RenderDoc, the validation layers, browser devtools) show your
+kernels and shaders rather than anonymous objects:
+
+- Pipelines and shader modules are always named after their kernel
+  (`"flatten"`) or shaders (`"strip_vs/strip_fs"`). On Metal the entry
+  point is the kernel's name too, unless that name can't be an MSL
+  function's (a keyword, or a name used elsewhere in the generated MSL),
+  when it stays `koi_main`.
+- With `KOI_DEBUG_LABELS=1` every command is a debug group of its own, so
+  each launch, draw and copy is visible by name in a capture's timeline,
+  even launches that share an encoder. Launches carry their kernel's name,
+  draws their shaders' (`"vs+fs"`), and copies say what they do
+  (`"upload"`, `"download"`, `"copy"`, `"fill"`, `"texture write"`,
+  `"texture read"`, `"clear"`). It is off by default because it costs a
+  little per command.
+
+```c
+koi_set_label(positions, "particle positions");   /* a device allocation */
+koi_texture_create(koi_texture_desc(.width = 512, .height = 512, .label = "albedo"), &tex);
+koi_texture_set_label(tex, "albedo (mip 0)");
+
+koi_push_debug_group("simulate");                  /* groups nest, up to 64 */
+koi_launch(integrate, grid, positions, velocities, dt);
+koi_launch(collide, grid, positions);
+koi_pop_debug_group();
+```
+
+The program's debug groups cover everything recorded while they are open,
+across submits and waits: each new command buffer or encoder starts
+inside the groups that are open, and ends them before it is submitted.
+
+`koi_capture_begin(path)` and `koi_capture_end()` capture the GPU work
+between them:
+
+| | capture |
+|---|---|
+| Metal | `MTLCaptureManager`: with a path, a `.gputrace` document (set `MTL_CAPTURE_ENABLED=1` when not running under Xcode); with `NULL`, into Xcode's GPU tools |
+| Vulkan, OpenGL ES 2.0, WebGPU on Dawn's Vulkan | RenderDoc's in-application API, when the program runs under RenderDoc (`path` is its capture file template) |
+| otherwise | `KOI_ERROR_UNSUPPORTED` |
+
+Labels reach every backend Koi drives: Vulkan through `VK_EXT_debug_utils`
+on instances Koi creates (not on the program's own, `koiv_context_create`),
+OpenGL ES 2.0 through `GL_KHR_debug` where the driver has it, Metal and
+WebGPU always. On wgpu-native a buffer or texture can't be renamed once
+made: there `koi_set_label` does nothing, and `koi_texture_set_label` only
+changes what `koi_texture_get_desc` returns (a `koi_texture_desc` label
+still names the texture).
+
 ### OpenGL ES 2.0
 
 An OpenGL ES 2.0 context (`koigles20_init`, or `KOI_BACKEND=gles20`) is the
@@ -1036,6 +1087,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_DUMP_MSL=<dir>` | Write each kernel's assembled MSL (Metal) to `<dir>` (`.metal`) |
 | `KOI_DUMP_GLSL=<dir>` | Set when `koicc` links or runs `--koi-emit`: write each kernel's and shader's assembled GLSL (Vulkan) to `<dir>` (`.comp`, `.vert`, `.frag`, `.tesc`, `.tese`, `.geom`, `.task`, `.mesh`) |
 | `KOI_NO_PIPELINE_CACHE=1` | Don't read or write the Vulkan pipeline cache |
+| `KOI_DEBUG_LABELS=1` | Make each launch, draw and copy a debug group named after it, for GPU tools (see "Debug labels and captures") |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init` and `koiv_init` make |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
 | `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |

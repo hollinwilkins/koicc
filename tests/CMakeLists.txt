@@ -406,6 +406,23 @@ koi_unity_test(run.host-access-validate native runtime "run;gpu" --env KOI_VALID
 # A device without subgroups: kernels that use them are reported unsupported.
 koi_unity_test(run.no-subgroups native runtime "run;gpu" --env KOI_NO_SUBGROUPS=1 --args "--filter test_subgroups")
 
+# KOI_DEBUG_LABELS=1: every command labelled, on each backend (tests/run/debug.c,
+# and the draws and textures).
+set(DEBUG_FILTER --env KOI_DEBUG_LABELS=1 --args "--filter test_debug,test_gdraw,test_saxpy")
+foreach(adapter ${RUN_ADAPTERS})
+  koi_adapter_arg(aarg ${adapter})
+  koi_unity_test(run.debug-labels.${adapter} native runtime "run;${adapter}" ${aarg} ${DEBUG_FILTER})
+endforeach()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  koi_unity_test(run.debug-labels.vulkan-cpu native runtime "run;vulkan" --adapter cpu --env KOI_BACKEND=vulkan
+                ${DEBUG_FILTER})
+  koi_unity_test(run.debug-labels.gles20-cpu native runtime "run;gles20" --adapter cpu --env KOI_BACKEND=gles20
+                ${DEBUG_FILTER})
+endif()
+if(APPLE)
+  koi_unity_test(run.debug-labels.metal native runtime "run;metal" --env KOI_BACKEND=metal ${DEBUG_FILTER})
+endif()
+
 # wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
 # on the default adapter; wasm-cpu: JSPI on lavapipe; wasm-asyncify:
 # Asyncify on lavapipe. No threads on wasm.

@@ -3174,6 +3174,49 @@ koi_result koi_profile_end(koi_profile_record *records, uint32_t *count);
  * before it, among the other records. Only while recording. */
 koi_result koi_timestamp_mark(const char *label);
 
+/* ------------------------------------------------------------- debug */
+/* Names for GPU tools: Xcode's Metal debugger and Instruments, RenderDoc,
+ * and browsers' devtools.
+ *   - Pipelines are named after their kernel or shaders ("vs/fs"), always.
+ *     On Metal a kernel's or shader's entry point is also its C name
+ *     (koi_main where that can't be an MSL function's name, or doesn't
+ *     compile as one), so shader profiles show it.
+ *   - With KOI_DEBUG_LABELS=1 in the environment, each launch, draw, copy,
+ *     fill and texture copy is a debug group named like profiling's records
+ *     (the kernel's name, "vs+fs", "upload", "fill", "texture write" and so
+ *     on), so a dispatch in a shared encoder still shows its kernel. Off by
+ *     default: it costs a little CPU per command.
+ *   - The program names allocations (koi_set_label) and textures
+ *     (koi_texture_desc's label, koi_texture_set_label), and brackets its
+ *     own stages in debug groups (koi_push_debug_group).
+ * Metal and WebGPU take all of them; Vulkan through VK_EXT_debug_utils, in
+ * contexts whose instance Koi made, where the loader has it; OpenGL ES 2.0
+ * through KHR_debug where the driver has it. Elsewhere they do nothing
+ * (and succeed). wgpu-native can't rename a buffer or texture once made:
+ * there koi_set_label does nothing, and koi_texture_set_label changes only
+ * koi_texture_get_desc's label. */
+/* Names the allocation holding ptr (any address inside it). */
+koi_result koi_set_label(koi_dptr(const void) ptr, const char *label);
+/* Opens a debug group: the GPU work after it, until the matching
+ * koi_pop_debug_group, shows under name. Groups nest (up to 64) and belong
+ * to the current context. With the program's own command encoder or buffer
+ * current, they go into it. */
+koi_result koi_push_debug_group(const char *name);
+/* Closes the innermost open group (KOI_ERROR_INVALID_VALUE if none is). */
+koi_result koi_pop_debug_group(void);
+/* Captures the current context's GPU work between the two calls, for a GPU
+ * debugger, in programs without a window:
+ *   - Metal: through MTLCaptureManager. path is the .gputrace document to
+ *     write (needs MTL_CAPTURE_ENABLED=1 in the environment); NULL hands the
+ *     capture to an attached Xcode.
+ *   - Vulkan, OpenGL ES 2.0, and WebGPU on Linux: through RenderDoc's
+ *     in-application API, when the program runs under RenderDoc; path, if
+ *     not NULL, is the template for the capture files' names.
+ * KOI_ERROR_UNSUPPORTED elsewhere (and without the tool). koi_capture_end
+ * waits for the captured work. */
+koi_result koi_capture_begin(const char *path);
+koi_result koi_capture_end(void);
+
 /* Events mark a point in the context's single queue of GPU work. WebGPU has
  * one queue per device, so there are no streams: an event completes when all
  * work submitted before it has finished. */
@@ -4487,7 +4530,8 @@ typedef struct koi_texture_desc {
   koi_format format;
   uint32_t width, height, depth_or_layers;
   uint32_t mip_levels, sample_count;
-  unsigned usage; /* koi_texture_usage bits */
+  unsigned usage;    /* koi_texture_usage bits */
+  const char *label; /* for GPU tools (see "debug"), or NULL */
 } koi_texture_desc;
 #define koi_texture_desc(...) (&(const koi_texture_desc){__VA_ARGS__})
 
@@ -4502,6 +4546,8 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out);
 void koi_texture_destroy(koi_texture *texture);
 /* The texture's description, with the defaults filled in. */
 koi_texture_desc koi_texture_get_desc(const koi_texture *texture);
+/* Names the texture for GPU tools (see "debug"). */
+koi_result koi_texture_set_label(koi_texture *texture, const char *label);
 /* Copies a whole mip level of one layer (or cube face) from or to host
  * memory; rows are bytes_per_row apart (0: tightly packed). Reads block,
  * like koi_memcpy. */
@@ -6005,6 +6051,7 @@ KOI__F koi_float16x4 koi_float16x4_pack(koi_f32_4 v) {
 #include <emscripten/heap.h>
 #else
 #ifdef __ELF__
+#include <dlfcn.h>
 #include <link.h>
 #  if defined(__GLIBC__) && !defined(__USE_GNU)
 /* glibc declares these only with _GNU_SOURCE. The layout is glibc's ABI;
@@ -6194,6 +6241,9 @@ struct koi_context {
   WGPUQuerySet qset;  /* ... and profiling's queries: qn of qcap written */
   WGPUBuffer qbuf;    /* (QueryResolve) */
   uint32_t qcap, qn;
+  char **dbg;          /* koi_push_debug_group's open groups, outermost first (the debug section) */
+  unsigned ndbg, cap_dbg;
+  int capturing;       /* between koi_capture_begin and koi_capture_end */
 };
 
 /* A new record, or -1 when not recording or full (counted as dropped). */
@@ -6210,6 +6260,36 @@ static int koi__prof_add(struct koi__prof *p, const char *name, unsigned kind) {
   r->tb = r->te = 0;
   return (int)p->n++;
 }
+
+/* KOI_DEBUG_LABELS=1: each command is a debug group named after it (the
+ * debug section). */
+static inline int koi__labels(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("KOI_DEBUG_LABELS");
+    on = e && *e && strcmp(e, "0") != 0;
+  }
+  return on;
+}
+#ifdef KOI_VULKAN
+static koi_result koiv__set_label(koi_context *c, const void *p, const char *label);
+static void koiv__group(koi_context *c, const char *name);
+static void *koiv__rdoc_device(koi_context *c);
+static void koiv__name(koi_context *c, VkObjectType type, uint64_t handle, const char *label);
+#endif
+#ifdef KOI_METAL
+static koi_result koim__set_label(koi_context *c, const void *p, const char *label);
+static void koim__group(koi_context *c, const char *name);
+static koi_result koim__capture(koi_context *c, const char *path, int begin);
+static void koim__name(void *object, const char *label);
+#endif
+#ifdef KOI_GLES20
+static void koigles20__group(koi_context *c, const char *name);
+static void koigles20__label(koi_context *c, unsigned type, unsigned name, const char *label);
+#endif
+#ifdef KOI_WEBGPU
+static koi_result koi__wgroup(koi_context *c, const char *name);
+#endif
 
 #ifdef KOI_VULKAN
 /* The Vulkan backend (the vulkan section at the end). */
@@ -6497,6 +6577,7 @@ typedef struct koi__cmd_state {
   struct koi__clear *clears;     /* pending clears (WebGPU) */
   unsigned nclears, cap_clears;
   uint64_t commands;            /* recorded since the last submit */
+  unsigned groups;              /* debug groups open in enc (koi_push_debug_group) */
   struct koi__cmd_state *next;   /* in ctx->cmd_states while enc is set */
 } koi__cmd_state;
 /* This thread's state is on the heap, found through a thread-local
@@ -7357,6 +7438,10 @@ void koi_context_destroy(koi_context *c) {
   c->prof.on = 0;
   free(c->prof.rec);
   c->prof.rec = NULL;
+  for (unsigned i = 0; i < c->ndbg; ++i) free(c->dbg[i]);
+  free(c->dbg);
+  c->dbg = NULL;
+  c->ndbg = c->cap_dbg = 0;
   koi__unmade(c);
   koi__gobj_forget(c);
 #ifdef KOI_VULKAN
@@ -7727,6 +7812,7 @@ void koi__cmd_submit(koi_context *c) {
     return;
   }
   koi__cmd_end_compute();
+  for (; koi__cmd.groups; koi__cmd.groups--) wgpuCommandEncoderPopDebugGroup(koi__cmd.enc);
   koi__push_scope(c);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(koi__cmd.enc, NULL);
   koi__queue_submit(c, cb);
@@ -7778,8 +7864,36 @@ WGPUCommandEncoder koi__cmd_raw_encoder(koi_context *c) {
     koi__cmd.ctx = c;
     koi__cmd.next = c->cmd_states;
     c->cmd_states = &koi__cmd;
+    for (unsigned i = 0; i < c->ndbg; ++i) wgpuCommandEncoderPushDebugGroup(koi__cmd.enc, KOI__SV(c->dbg[i]));
+    koi__cmd.groups = c->ndbg; /* (the program's groups, open in each encoder) */
   }
   return koi__cmd.enc;
+}
+
+/* koi_push_debug_group (name) and koi_pop_debug_group (NULL): into the
+ * thread's encoder, if it has one for c (the next one opens them). */
+static koi_result koi__wgroup(koi_context *c, const char *name) {
+  if (koi__cmd.ctx != c || !koi__cmd.enc) return KOI_SUCCESS;
+  if (koi__cmd_program_pass())
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the program's render pass is current",
+                     name ? "koi_push_debug_group" : "koi_pop_debug_group");
+  WGPUCommandEncoder e = koi__cmd_encoder(c); /* (outside passes) */
+  if (name) {
+    wgpuCommandEncoderPushDebugGroup(e, KOI__SV(name));
+    koi__cmd.groups++;
+  } else if (koi__cmd.groups) {
+    wgpuCommandEncoderPopDebugGroup(e);
+    koi__cmd.groups--;
+  }
+  return KOI_SUCCESS;
+}
+
+/* KOI_DEBUG_LABELS: a command, in a debug group of its own. */
+static void koi__wlab(WGPUCommandEncoder e, const char *name) {
+  if (koi__labels()) wgpuCommandEncoderPushDebugGroup(e, KOI__SV(name));
+}
+static void koi__wunlab(WGPUCommandEncoder e) {
+  if (koi__labels()) wgpuCommandEncoderPopDebugGroup(e);
 }
 #endif
 
@@ -8714,6 +8828,163 @@ koi_result koi_get_size(const void *dptr, size_t *size) {
   return KOI_SUCCESS;
 }
 
+/* ------------------------------------------------------------- debug */
+/* Labels and debug groups for GPU tools (koi_set_label and the rest). */
+koi_result koi_set_label(const void *ptr, const char *label) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!label) label = "";
+  pthread_mutex_lock(&c->lock);
+  size_t off = 0, size = 0;
+  if (!koi__alloc_info(c, ptr, &off, &size))
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_set_label: %p is not a device pointer", ptr);
+  else switch (koi__context_backend(c)) {
+#ifdef KOI_VULKAN
+    case KOI__BK_VULKAN: r = koiv__set_label(c, ptr, label); break;
+#endif
+#ifdef KOI_METAL
+    case KOI__BK_METAL: r = koim__set_label(c, ptr, label); break;
+#endif
+#ifdef KOI_WEBGPU
+    case KOI__BK_WEBGPU: {
+      koi__alloc *a = koi__lookup(c, ptr, &off);
+#ifndef KOI__WGPU_NATIVE /* (it breaks later texture creation there) */
+      if (a && a->buf) wgpuBufferSetLabel(a->buf, KOI__SV(label));
+#endif
+      (void)a;
+      break;
+    }
+#endif
+    default: break; /* (host memory: the CPU runtime's, OpenGL ES 2.0's) */
+    }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* The backend's half of a push (name) or pop (NULL); the lock is held. */
+static koi_result koi__group(koi_context *c, const char *name) {
+  koi_result r = KOI_SUCCESS;
+  switch (koi__context_backend(c)) {
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: koiv__group(c, name); break;
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: koim__group(c, name); break;
+#endif
+#ifdef KOI_WEBGPU
+  case KOI__BK_WEBGPU: r = koi__wgroup(c, name); break;
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20: koigles20__group(c, name); break;
+#endif
+  default: (void)name; break;
+  }
+  return r;
+}
+
+koi_result koi_push_debug_group(const char *name) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!name) name = "";
+  pthread_mutex_lock(&c->lock);
+  char *s = NULL;
+  if (c->ndbg == 64) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_push_debug_group: 64 groups are open");
+  else if (c->ndbg == c->cap_dbg) {
+    unsigned n = c->cap_dbg ? 2 * c->cap_dbg : 8;
+    char **d = realloc(c->dbg, n * sizeof *d);
+    if (!d) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else c->dbg = d, c->cap_dbg = n;
+  }
+  if (r == KOI_SUCCESS && !(s = koi__strdup(name))) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  if (r == KOI_SUCCESS) {
+    c->dbg[c->ndbg++] = s;
+    if ((r = koi__group(c, name)) != KOI_SUCCESS) free(c->dbg[--c->ndbg]);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koi_pop_debug_group(void) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  if (!c->ndbg) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_pop_debug_group: no debug group is open");
+  else if ((r = koi__group(c, NULL)) == KOI_SUCCESS) free(c->dbg[--c->ndbg]);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* RenderDoc's in-application API, when the program runs under RenderDoc
+ * (its library is loaded): Vulkan, OpenGL ES 2.0, and WebGPU on Dawn's
+ * Vulkan. Slots of RENDERDOC_API_1_1_2 (renderdoc_app.h). */
+enum { KOI__RDOC_SET_PATH = 11, KOI__RDOC_START = 19, KOI__RDOC_END = 21, KOI__RDOC_SLOTS = 23 };
+static void **koi__rdoc(void) {
+#if defined(__ELF__) && !defined(__EMSCRIPTEN__)
+  static void **api;
+  if (!api) {
+    void *self = dlopen(NULL, RTLD_NOW); /* (RenderDoc's library is preloaded: global) */
+    int (*get)(int, void **) = self ? (int (*)(int, void **))dlsym(self, "RENDERDOC_GetAPI") : NULL;
+    void *a = NULL;
+    if (get && get(10102, &a) == 1) api = a;
+  }
+  return api;
+#else
+  return NULL;
+#endif
+}
+
+static koi_result koi__capture(koi_context *c, const char *path, int begin) {
+  unsigned bk = koi__context_backend(c);
+#ifdef KOI_METAL
+  if (bk == KOI__BK_METAL) return koim__capture(c, path, begin);
+#endif
+  void **api = bk == KOI__BK_CPU ? NULL : koi__rdoc();
+  if (!api)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_capture_begin: %s", bk == KOI__BK_CPU ? "the CPU runtime has no GPU work"
+                                                                      : "not running under RenderDoc");
+  void *dev = NULL; /* (any device) */
+#ifdef KOI_VULKAN
+  if (bk == KOI__BK_VULKAN) dev = koiv__rdoc_device(c);
+#endif
+  if (begin) {
+    if (path) ((void (*)(const char *))api[KOI__RDOC_SET_PATH])(path);
+    ((void (*)(void *, void *))api[KOI__RDOC_START])(dev, NULL);
+  } else if (!((uint32_t (*)(void *, void *))api[KOI__RDOC_END])(dev, NULL))
+    return koi__fail(KOI_ERROR_INTERNAL, "koi_capture_end: RenderDoc did not save the capture");
+  return KOI_SUCCESS;
+}
+
+koi_result koi_capture_begin(const char *path) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  koi_submit(); /* (the work before stays out) */
+  pthread_mutex_lock(&c->lock);
+  if (c->capturing) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_capture_begin: already capturing");
+  else if ((r = koi__capture(c, path, 1)) == KOI_SUCCESS) c->capturing = 1;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koi_capture_end(void) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  int on = c->capturing;
+  pthread_mutex_unlock(&c->lock);
+  if (!on) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_capture_end: not capturing (koi_capture_begin first)");
+  r = koi_device_synchronize(); /* the work in the capture, submitted and finished */
+  pthread_mutex_lock(&c->lock);
+  koi_result e = koi__capture(c, NULL, 0);
+  c->capturing = 0;
+  pthread_mutex_unlock(&c->lock);
+  return r == KOI_SUCCESS ? e : r;
+}
+
 /* ------------------------------------------------------------- copies */
 #ifdef KOI_WEBGPU
 static void koi__on_map(WGPUMapAsyncStatus s, WGPUStringView m, void *u1, void *u2) {
@@ -8780,7 +9051,9 @@ WGPUFuture koi__start_read(koi_context *c, WGPUBuffer src, uint64_t off, size_t 
   uint64_t lo = off & ~(uint64_t)3, hi = KOI__ROUND_UP(off + n, 4);
   WGPUBuffer st = koi__get_staging(c, hi - lo);
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+  koi__wlab(e, "download");
   wgpuCommandEncoderCopyBufferToBuffer(e, src, lo, st, 0, hi - lo);
+  koi__wunlab(e);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
   koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
@@ -8850,7 +9123,10 @@ static void koi__record_write(koi_context *c, WGPUBuffer dst, uint64_t off, cons
   koi__push_scope(c);
   if (koi__cmd.program && koi__cmd.ctx == c) {
     WGPUBuffer up = koi__upload_buffer(c, src, n);
-    wgpuCommandEncoderCopyBufferToBuffer(koi__cmd_encoder(c), up, 0, dst, off, n);
+    WGPUCommandEncoder e = koi__cmd_encoder(c);
+    koi__wlab(e, "upload");
+    wgpuCommandEncoderCopyBufferToBuffer(e, up, 0, dst, off, n);
+    koi__wunlab(e);
     wgpuBufferRelease(up);
   } else {
     koi__cmd_submit(c);
@@ -8951,7 +9227,9 @@ koi_result koi_memcpy(void *dst, const void *src, size_t n) {
   } else if (doff % 4 == 0 && soff % 4 == 0 && n % 4 == 0) {
     koi__push_scope(c);
     WGPUCommandEncoder e = koi__cmd_encoder(c);
+    koi__wlab(e, "copy");
     wgpuCommandEncoderCopyBufferToBuffer(e, sa->buf, soff, da->buf, doff, n);
+    koi__wunlab(e);
     koi__pop_scope_async(c);
     koi__cmd_done(c);
   } else { /* unaligned device to device: through the host, after a submit */
@@ -9000,7 +9278,9 @@ koi_result koi_memset(void *dptr, int value, size_t n) {
     } else if ((value & 0xff) == 0 && off % 4 == 0 && n % 4 == 0) {
       koi__push_scope(c);
       WGPUCommandEncoder e = koi__cmd_encoder(c);
+      koi__wlab(e, "fill");
       wgpuCommandEncoderClearBuffer(e, a->buf, off, n);
+      koi__wunlab(e);
       koi__pop_scope_async(c);
       koi__cmd_done(c);
     } else {
@@ -9742,6 +10022,7 @@ koi__compiled *koi__get_module(koi_context *c, koi__bound_stage *s, koi_result *
     pld.bindGroupLayoutCount = m->ngroups;
     pld.bindGroupLayouts = bgl;
     if (s->imm) pld.immediateSize = k->args_size;
+    pld.label = KOI__SV(k->name);
     WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(c->device, &pld);
     WGPUComputePipelineDescriptor pd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pd.label = KOI__SV(k->name);
@@ -9937,12 +10218,14 @@ static koi_result koi__launch_kernel(koi_context *c, const koi__kernel *k, void 
       pass = wgpuCommandEncoderBeginComputePass(koi__cmd_encoder(c), cd.timestampWrites ? &cd : NULL);
       if (keep) koi__cmd.cpass = pass;
     }
+    if (koi__labels()) wgpuComputePassEncoderPushDebugGroup(pass, KOI__SV(k->name));
     wgpuComputePassEncoderSetPipeline(pass, m->pipe);
     for (unsigned g = 0; g < m->ngroups; ++g)
       wgpuComputePassEncoderSetBindGroup(pass, g, bg[g] ? bg[g] : c->empty_bg, 0, NULL);
     if (s->imm) wgpuComputePassEncoderSetImmediates(pass, 0, args, k->args_size);
     if (ia) wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, ia->buf, ioff);
     else wgpuComputePassEncoderDispatchWorkgroups(pass, g.x, g.y, g.z);
+    if (koi__labels()) wgpuComputePassEncoderPopDebugGroup(pass);
     if (!keep) {
       wgpuComputePassEncoderEnd(pass);
       wgpuComputePassEncoderRelease(pass);
@@ -10845,7 +11128,9 @@ static koi_result koi__copy_to(koi_context *c, const WGPUTexelCopyTextureInfo *t
       bi.layout.offset = off;
       koi__push_scope(c);
       WGPUCommandEncoder e = koi__cmd_encoder(c);
+      koi__wlab(e, "texture write");
       wgpuCommandEncoderCopyBufferToTexture(e, &bi, &cp.tex, &cp.size);
+      koi__wunlab(e);
       koi__pop_scope_async(c);
       koi__cmd_done(c);
     }
@@ -10871,7 +11156,9 @@ static koi_result koi__copy_to(koi_context *c, const WGPUTexelCopyTextureInfo *t
       bi.layout.bytesPerRow = pbpr;
       bi.layout.rowsPerImage = cp.rows;
       WGPUCommandEncoder e = koi__cmd_encoder(c);
+      koi__wlab(e, "texture write");
       wgpuCommandEncoderCopyBufferToTexture(e, &bi, &cp.tex, &cp.size);
+      koi__wunlab(e);
       wgpuBufferRelease(up);
       koi__pop_scope_async(c);
       free(tmp);
@@ -10919,7 +11206,9 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
       bi.layout.rowsPerImage = (uint32_t)rpi;
       koi__push_scope(c);
       WGPUCommandEncoder e = koi__cmd_encoder(c);
+      koi__wlab(e, "texture read");
       wgpuCommandEncoderCopyTextureToBuffer(e, &cp.tex, &bi, &cp.size);
+      koi__wunlab(e);
       koi__pop_scope_async(c);
       koi__cmd_done(c);
     }
@@ -10939,7 +11228,9 @@ static koi_result koi__copy_from(koi_context *c, void *dst, const WGPUTexelCopyT
   bi.layout.rowsPerImage = cp.rows;
   koi__push_scope(c);
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(c->device, NULL);
+  koi__wlab(e, "texture read");
   wgpuCommandEncoderCopyTextureToBuffer(e, &cp.tex, &bi, &cp.size);
+  koi__wunlab(e);
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
   koi__queue_submit(c, cb);
   wgpuCommandBufferRelease(cb);
@@ -11213,9 +11504,11 @@ void koi__cmd_flush_clears(koi_context *c) {
       rd.colorAttachments = &ca;
     }
     koi__push_scope(c);
+    koi__wlab(e, "clear");
     WGPURenderPassEncoder pe = wgpuCommandEncoderBeginRenderPass(e, &rd);
     wgpuRenderPassEncoderEnd(pe);
     wgpuRenderPassEncoderRelease(pe);
+    koi__wunlab(e);
     koi__pop_scope_async(c);
     wgpuTextureViewRelease(x->key);
     wgpuTextureViewRelease(x->att);
@@ -11677,10 +11970,11 @@ static WGPURenderPipeline koi__get_render_pipeline(koi_context *c, koi__rpass *p
   WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
   pld.bindGroupLayoutCount = ngroups;
   pld.bindGroupLayouts = bgl;
-  WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(c->device, &pld);
-  WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
   char label[256];
   snprintf(label, sizeof label, "%s/%s", vk->name, fk ? fk->name : "-");
+  pld.label = KOI__SV(label);
+  WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(c->device, &pld);
+  WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
   pd.label = KOI__SV(label);
   pd.layout = pl;
   pd.vertex.module = vm->mod;
@@ -11911,7 +12205,13 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
       koi__draw_name(dn, sizeof dn);
       char *nm = c->prof.rec[koi__cmd.rp->prec].name;
       size_t l = strlen(nm);
-      if (l + 1 < sizeof c->prof.rec[0].name) snprintf(nm + l, sizeof c->prof.rec[0].name - l, "%s%s", l ? "; " : "", dn);
+      if (l + 1 < sizeof c->prof.rec[0].name && snprintf(nm + l, sizeof c->prof.rec[0].name - l, "%s%s", l ? "; " : "", dn) < 0)
+        nm[l] = 0;
+    }
+    if (koi__labels()) {
+      char dn[96];
+      koi__draw_name(dn, sizeof dn);
+      wgpuRenderPassEncoderPushDebugGroup(pe, KOI__SV(dn));
     }
     const koiw_viewport *v = &cfg->viewport;
     if (v->width > 0) {
@@ -11941,6 +12241,7 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
     } else {
       wgpuRenderPassEncoderDraw(pe, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
     }
+    if (koi__labels()) wgpuRenderPassEncoderPopDebugGroup(pe);
     for (int s = 0; ca && s < 2; ++s) /* memory writes: a later draw reading what they wrote needs another pass */
       for (unsigned i = 0; (s ? fk : vk) && i < (s ? fk : vk)->nparams; ++i) {
         const koi__param *q = &(s ? fk : vk)->params[i];
@@ -14917,6 +15218,14 @@ typedef struct koiv__pipe {
 
 struct koiv__ctx {
   koiv__fns f;
+  koi_context *ctx;
+  /* VK_EXT_debug_utils (the debug section), where Koi enabled it */
+  int debug_utils;
+  PFN_vkSetDebugUtilsObjectNameEXT set_name;
+  PFN_vkCmdBeginDebugUtilsLabelEXT label_begin;
+  PFN_vkCmdEndDebugUtilsLabelEXT label_end;
+  int label_open;  /* KOI_DEBUG_LABELS: the command's label is open in cb */
+  unsigned groups; /* the program's debug groups open in cb */
   VkInstance inst;
   VkPhysicalDevice pd;
   VkDevice dev;
@@ -15060,6 +15369,7 @@ static _Thread_local struct {
   VkCommandBuffer cb;
   int rendering;
   koiv_render_targets rt;
+  unsigned groups; /* koi_push_debug_group's, open in cb */
 } koiv__tls_prog;
 static VkCommandBuffer koiv__prog(const struct koiv__ctx *v) {
   return koiv__tls_prog.v == v ? koiv__tls_prog.cb : VK_NULL_HANDLE;
@@ -15069,9 +15379,27 @@ static koi_result koiv__prog_fail(const char *what) {
                    "(koiv_set_command_buffer)", what, "finished work or a staging buffer");
 }
 
+/* KOI_DEBUG_LABELS: closes the label of the command before (a draw's
+ * inside its rendering, before the rendering ends). */
+static void koiv__label_close(struct koiv__ctx *v) {
+  if (!v->label_open || !v->cb) return;
+  v->label_end(v->cb);
+  v->label_open = 0;
+}
+/* ... and opens one for the command about to be recorded into cb (not the
+ * program's). */
+static void koiv__label_open(struct koiv__ctx *v, VkCommandBuffer cb, const char *name) {
+  if (!v->label_begin || !koi__labels() || !cb || cb != v->cb) return;
+  koiv__label_close(v);
+  VkDebugUtilsLabelEXT l = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, NULL, name, {0, 0, 0, 0}};
+  v->label_begin(cb, &l);
+  v->label_open = 1;
+}
+
 /* Ends the rendering a draw left open. */
 static void koiv__end_pass(struct koiv__ctx *v) {
   if (!v->pass.open) return;
+  koiv__label_close(v);
   v->f.vkCmdEndRendering(v->cb);
   v->pass.open = 0;
 }
@@ -15100,6 +15428,7 @@ static void koiv__prof_close(struct koiv__ctx *v) {
 /* Starts a record for the command about to be recorded into cb (none for
  * the program's command buffer). */
 static void koiv__prof_open(struct koiv__ctx *v, VkCommandBuffer cb, const char *name, unsigned kind) {
+  if (kind != KOI_PROFILE_DRAW) koiv__label_open(v, cb, name); /* (a draw's, inside its rendering) */
   struct koi__prof *p = v->prof;
   if (!p || !p->on || !cb || cb != v->cb) return;
   koiv__prof_close(v);
@@ -15146,7 +15475,14 @@ static koi_result koiv__cmd(struct koiv__ctx *v, VkCommandBuffer *out) {
     }
     v->cb = cb;
     v->ncmds = 0;
+    koi_context *c = v->ctx;
+    for (unsigned i = 0; v->label_begin && i < c->ndbg; ++i) { /* the program's open groups */
+      VkDebugUtilsLabelEXT l = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, NULL, c->dbg[i], {0, 0, 0, 0}};
+      v->label_begin(cb, &l);
+    }
+    v->groups = v->label_begin ? c->ndbg : 0;
   } else {
+    koiv__label_close(v);
     koiv__prof_close(v);
     koiv__barrier(v, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
   }
@@ -15162,8 +15498,10 @@ static pthread_mutex_t koiv__queue_lock = PTHREAD_MUTEX_INITIALIZER;
 static koi_result koiv__submit(koi_context *c) {
   struct koiv__ctx *v = c->vk;
   if (!v->cb) return KOI_SUCCESS;
+  koiv__label_close(v);
   koiv__prof_close(v);
   koiv__barrier(v, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
+  for (; v->groups; v->groups--) v->label_end(v->cb);
   VkCommandBuffer cb = v->cb;
   v->cb = NULL;
   VkResult vr = v->f.vkEndCommandBuffer(cb);
@@ -15747,6 +16085,7 @@ static VkShaderModule koiv__module(koi_context *c, const koi__kernel *k, unsigne
                                  l->spirv};
   VkResult vr = v->f.vkCreateShaderModule(v->dev, &mi, NULL, &mod);
   if (vr != VK_SUCCESS) *r = koiv__error(vr, "vkCreateShaderModule");
+  else koiv__name(c, VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)mod, k->name);
   return mod;
 }
 
@@ -15834,6 +16173,7 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     ci.layout = p->layout;
     vr = v->f.vkCreateComputePipelines(v->dev, v->cache, 1, &ci, NULL, &p->pipe);
     if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a compute pipeline");
+    else koiv__name(c, VK_OBJECT_TYPE_PIPELINE, (uint64_t)p->pipe, k->name);
   }
   v->f.vkDestroyShaderModule(v->dev, mod, NULL);
   if (*r != KOI_SUCCESS) {
@@ -16393,6 +16733,13 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
     if (v->props.limits.timestampPeriod <= 0) v->ts_bits = 0;
   }
   v->prof = &c->prof;
+  v->ctx = c;
+  if (v->debug_utils) {
+    v->set_name = (PFN_vkSetDebugUtilsObjectNameEXT)koiv__gipa(v->inst, "vkSetDebugUtilsObjectNameEXT");
+    v->label_begin = (PFN_vkCmdBeginDebugUtilsLabelEXT)koiv__gipa(v->inst, "vkCmdBeginDebugUtilsLabelEXT");
+    v->label_end = (PFN_vkCmdEndDebugUtilsLabelEXT)koiv__gipa(v->inst, "vkCmdEndDebugUtilsLabelEXT");
+    if (!v->label_begin || !v->label_end) v->label_begin = NULL, v->label_end = NULL;
+  }
   koiv__cache_create(v);
   if (v->koi_device && koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
     v->vkCmdPushDescriptorSetKHR =
@@ -16450,6 +16797,7 @@ static struct koiv__shared {
   VkDevice dev;
   uint32_t qf;
   int local_read, raster_order; /* the extensions enabled */
+  int debug_utils;              /* (the instance's) */
 } koiv__shared[8];
 static int koiv__nshared;
 static pthread_mutex_t koiv__shared_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -16487,6 +16835,7 @@ static koi_result koiv__init_locked(koi_context **out) {
       v->qf = koiv__shared[i].qf;
       v->local_read = koiv__shared[i].local_read;
       v->raster_order = koiv__shared[i].raster_order;
+      v->debug_utils = koiv__shared[i].debug_utils;
       v->koi_device = 1;
       koiv__load_fns(v);
       if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
@@ -16508,6 +16857,22 @@ static koi_result koiv__init_locked(koi_context **out) {
   if (getenv("KOI_VULKAN_VALIDATION")) {
     ii.enabledLayerCount = 1;
     ii.ppEnabledLayerNames = &layer;
+  }
+  /* VK_EXT_debug_utils, for GPU tools' names and labels, where the loader has it */
+  PFN_vkEnumerateInstanceExtensionProperties iexts =
+      (PFN_vkEnumerateInstanceExtensionProperties)koiv__gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+  uint32_t nie = 0;
+  if (iexts && iexts(NULL, &nie, NULL) == VK_SUCCESS && nie) {
+    VkExtensionProperties *ie = malloc(nie * sizeof *ie);
+    if (ie && iexts(NULL, &nie, ie) == VK_SUCCESS)
+      for (uint32_t i = 0; i < nie && !v->debug_utils; ++i)
+        v->debug_utils = !strcmp(ie[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    free(ie);
+  }
+  const char *iext = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+  if (v->debug_utils) {
+    ii.enabledExtensionCount = 1;
+    ii.ppEnabledExtensionNames = &iext;
   }
   VkResult vr = create(&ii, NULL, &v->inst);
   if (vr != VK_SUCCESS) {
@@ -16683,7 +17048,8 @@ static koi_result koiv__init_locked(koi_context **out) {
     return koiv__error(vr, "vkCreateDevice");
   }
   if (koiv__nshared < (int)(sizeof koiv__shared / sizeof *koiv__shared)) {
-    koiv__shared[koiv__nshared++] = (struct koiv__shared){key, v->inst, v->pd, v->dev, v->qf, local_read, raster_order};
+    koiv__shared[koiv__nshared++] =
+        (struct koiv__shared){key, v->inst, v->pd, v->dev, v->qf, local_read, raster_order, v->debug_utils};
     v->owns = 0;
   }
   if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
@@ -17451,6 +17817,12 @@ static koiv__gpipe *koiv__gpipeline(koi_context *c, const koiv__gkey *key, koi_r
     if (*r == KOI_SUCCESS) {
       VkResult vr = v->f.vkCreateGraphicsPipelines(v->dev, v->cache, 1, &gi, NULL, &p->pipe);
       if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a graphics pipeline");
+      else if (v->set_name) {
+        char nm[256];
+        snprintf(nm, sizeof nm, "%s/%s", key->vs ? key->vs->name : key->ms ? key->ms->name : "-",
+                 key->fs ? key->fs->name : "-");
+        koiv__name(c, VK_OBJECT_TYPE_PIPELINE, (uint64_t)p->pipe, nm);
+      }
     }
   }
   for (int s = 0; s < KOIV__NSTAGES; ++s)
@@ -17479,6 +17851,7 @@ koi_result koiv_set_command_buffer(VkCommandBuffer command_buffer) {
     koiv__tls_prog.v = command_buffer ? v : NULL;
     koiv__tls_prog.cb = command_buffer;
     koiv__tls_prog.rendering = 0;
+    koiv__tls_prog.groups = 0;
   }
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -17501,6 +17874,44 @@ koi_result koiv_set_rendering(const koiv_render_targets *targets) {
   koiv__tls_prog.rendering = 1;
   return KOI_SUCCESS;
 }
+
+/* ---- debug (VK_EXT_debug_utils) */
+static void koiv__name(koi_context *c, VkObjectType type, uint64_t handle, const char *label) {
+  struct koiv__ctx *v = c ? c->vk : NULL;
+  if (!v || !v->set_name || !handle) return;
+  VkDebugUtilsObjectNameInfoEXT n = {VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT, NULL, type, handle, label};
+  v->set_name(v->dev, &n);
+}
+
+static koi_result koiv__set_label(koi_context *c, const void *p, const char *label) {
+  size_t off;
+  koiv__buf *a = koiv__lookup(c->vk, p, &off);
+  if (a) koiv__name(c, VK_OBJECT_TYPE_BUFFER, (uint64_t)a->buf, label);
+  return KOI_SUCCESS;
+}
+
+/* koi_push_debug_group (name) and koi_pop_debug_group (NULL): into the
+ * program's command buffer if it is current, else into Koi's (outside
+ * rendering), if it is recording; the next one opens the groups. */
+static void koiv__group(koi_context *c, const char *name) {
+  struct koiv__ctx *v = c->vk;
+  if (!v->label_begin) return;
+  VkDebugUtilsLabelEXT l = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, NULL, name, {0, 0, 0, 0}};
+  VkCommandBuffer prog = koiv__prog(v);
+  if (prog) {
+    if (name) v->label_begin(prog, &l), koiv__tls_prog.groups++;
+    else if (koiv__tls_prog.groups) v->label_end(prog), koiv__tls_prog.groups--;
+    return;
+  }
+  if (!v->cb) return;
+  koiv__label_close(v);
+  koiv__end_pass(v);
+  if (name) v->label_begin(v->cb, &l), v->groups++;
+  else if (v->groups) v->label_end(v->cb), v->groups--;
+}
+
+/* RenderDoc's device pointer for the instance (RENDERDOC_DEVICEPOINTER_FROM_VKINSTANCE). */
+static void *koiv__rdoc_device(koi_context *c) { return c->vk->inst ? *(void **)c->vk->inst : NULL; }
 
 /* The Koi texture whose view is `view`, if any. */
 static struct koiv__tex *koiv__tex_by_view(struct koiv__ctx *v, VkImageView view) {
@@ -17884,6 +18295,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       cb = v->cb;
       v->ncmds++;
       koiv__prof_open(v, cb, dname, KOI_PROFILE_DRAW); /* (inside the rendering: after the draws before) */
+      koiv__label_open(v, cb, dname);
       if (v->pass.private_writes) { /* earlier draws' writes, read by this one's fragments at the same pixels */
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT,
                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
@@ -17902,6 +18314,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       if ((r = koiv__cmd(v, &cb)) != KOI_SUCCESS) return r; /* (ends the open rendering) */
       koiv__prof_open(v, cb, dname, KOI_PROFILE_DRAW); /* (the loads count to the first draw) */
       v->f.vkCmdBeginRendering(cb, &ri);
+      koiv__label_open(v, cb, dname);
       if (!koiv__prog(v)) { /* left open for the next draw to these targets */
         v->pass.open = 1;
         v->pass.hazard = 0;
@@ -18047,6 +18460,8 @@ struct koim__ctx {
   uint32_t scap, sn;
   uint32_t blit_q; /* the open blit's end sample (ts 2), or ~0u */
   MTLTimestamp cpu0, gpu0;
+  koi_context *ctx;
+  unsigned groups; /* the program's debug groups (koi_push_debug_group) open in cb */
 };
 /* Apple GPUs' tile memory: 64 bytes per sample for the color targets and
  * imageblock together (the draw checks the total). */
@@ -18110,16 +18525,40 @@ static _Thread_local struct {
   id<MTLRenderCommandEncoder> renc;
   koim_render_targets rt;
   uint64_t gen; /* m->alloc_gen when renc last declared the allocations */
+  unsigned groups; /* debug groups the program pushed into cb */
 } koim__tls_prog;
 static int koim__prog(struct koim__ctx *m) { return koim__tls_prog.cb && koim__tls_prog.m == m; }
 /* The GPU has no work of Koi's that host access must wait for. */
 static int koim__quiet(koi_context *c) { return !c->mt->cb && !c->busy && !koim__prog(c->mt); }
+
+/* Debug labels and groups (on a command buffer or an encoder: any object
+ * with pushDebugGroup or label). */
+static NSString *koim__str(const char *s) {
+  NSString *r = [[NSString alloc] initWithUTF8String:s ? s : "?"];
+  return r ? r : [[NSString alloc] initWithUTF8String:"?"];
+}
+static void koim__push(id o, const char *name) {
+  NSString *n = koim__str(name);
+  [o pushDebugGroup:n];
+  [n release];
+}
+static void koim__name(void *object, const char *label) {
+  if (!object) return;
+  NSString *n = label ? koim__str(label) : nil;
+  [(id)object setLabel:n];
+  [n release];
+}
 
 static id<MTLCommandBuffer> koim__cb(struct koim__ctx *m) {
   if (koim__prog(m)) return koim__tls_prog.cb;
   if (!m->cb) {
     m->cb = [[m->queue commandBufferWithUnretainedReferences] retain];
     m->ncmds = 0;
+    m->groups = 0;
+    koi_context *c = m->ctx;
+    if (c)
+      for (unsigned i = 0; i < c->ndbg; ++i) koim__push(m->cb, c->dbg[i]);
+    m->groups = c ? c->ndbg : 0;
   }
   return m->cb;
 }
@@ -18179,19 +18618,23 @@ static id<MTLBlitCommandEncoder> koim__blit(struct koim__ctx *m, const char *nam
   id<MTLCommandBuffer> cb = koim__cb(m);
   m->blit_q = ~0u;
   int i = name ? koim__prof_add(m, name, kind) : -1;
-  if (i < 0) return [cb blitCommandEncoder];
-  const koi__prec *x = &m->prof->rec[i];
-  if (m->ts == 2) {
-    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+  id<MTLBlitCommandEncoder> b;
+  if (i < 0) b = [cb blitCommandEncoder];
+  else if (m->ts == 2) {
+    const koi__prec *x = &m->prof->rec[i];
+    b = [cb blitCommandEncoder];
     [b sampleCountersInBuffer:m->sbuf atSampleIndex:x->qb withBarrier:YES];
     m->blit_q = x->qe;
-    return b;
+  } else {
+    const koi__prec *x = &m->prof->rec[i];
+    MTLBlitPassDescriptor *d = [MTLBlitPassDescriptor blitPassDescriptor];
+    d.sampleBufferAttachments[0].sampleBuffer = m->sbuf;
+    d.sampleBufferAttachments[0].startOfEncoderSampleIndex = x->qb;
+    d.sampleBufferAttachments[0].endOfEncoderSampleIndex = x->qe;
+    b = [cb blitCommandEncoderWithDescriptor:d];
   }
-  MTLBlitPassDescriptor *d = [MTLBlitPassDescriptor blitPassDescriptor];
-  d.sampleBufferAttachments[0].sampleBuffer = m->sbuf;
-  d.sampleBufferAttachments[0].startOfEncoderSampleIndex = x->qb;
-  d.sampleBufferAttachments[0].endOfEncoderSampleIndex = x->qe;
-  return [cb blitCommandEncoderWithDescriptor:d];
+  if (koi__labels()) koim__name(b, name ? name : "koi blit");
+  return b;
 }
 static void koim__blit_end(struct koim__ctx *m, id<MTLBlitCommandEncoder> b) {
   if (m->blit_q != ~0u) [b sampleCountersInBuffer:m->sbuf atSampleIndex:m->blit_q withBarrier:YES];
@@ -18203,6 +18646,7 @@ static koi_result koim__submit(koi_context *c) {
   struct koim__ctx *m = c->mt;
   koim__end_encoder(m);
   if (!m->cb) return KOI_SUCCESS;
+  for (; m->groups; --m->groups) [m->cb popDebugGroup];
   [m->cb commit];
   if (m->last) [m->last release];
   m->last = m->cb;
@@ -18749,6 +19193,60 @@ static void koim__dump(const koi__kernel *k, const char *src) {
 }
 
 /* The MSL of kernel k: the prelude, its items and its code. NULL with *r set. */
+/* The entry point is named after the kernel (for GPU tools), unless that
+ * name can't be an MSL function's: not an identifier, reserved (__), a
+ * keyword or builtin type, or a word already in the source. */
+static int koim__word(const char *s, const char *w) {
+  size_t n = strlen(w);
+  for (const char *p = s; (p = strstr(p, w)); p += n) {
+    int before = p > s && (isalnum((unsigned char)p[-1]) || p[-1] == '_');
+    int after = isalnum((unsigned char)p[n]) || p[n] == '_';
+    if (!before && !after) return 1;
+  }
+  return 0;
+}
+static int koim__entry_ok(const char *name, const char *src) {
+  static const char *const kw[] = {
+    "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch",
+    "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept", "const", "consteval", "constexpr",
+    "constinit", "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete",
+    "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float", "for",
+    "friend", "goto", "if", "inline", "int", "long", "main", "mutable", "namespace", "new", "noexcept", "not",
+    "not_eq", "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register",
+    "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static", "static_assert",
+    "static_cast", "struct", "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef",
+    "typeid", "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while",
+    "xor", "xor_eq", "kernel", "vertex", "fragment", "device", "constant", "thread", "threadgroup",
+    "threadgroup_imageblock", "ray_data", "object_data", "visible", "stitchable", "mesh", "object", "tile",
+    "metal", "half", "bfloat", "uchar", "ushort", "uint", "ulong", "size_t", "ptrdiff_t", "sampler", "vec",
+    "array", "matrix", "imageblock", "intersector", "patch", "intersection_function_table",
+    "visible_function_table", "raytracing", "simd", "atomic", "assert"};
+  static const char *const pre[] = {"bool", "char", "uchar", "short", "ushort", "int", "uint", "long", "ulong",
+                                    "half", "float", "double", "bfloat", "packed_", "simd_", "atomic_",
+                                    "texture", "depth", "koi", "Koi", "KOI", "__", "_"};
+  if (!name || !*name || strlen(name) > 120 || strstr(name, "__") || isdigit((unsigned char)*name)) return 0;
+  for (const char *p = name; *p; ++p)
+    if (!isalnum((unsigned char)*p) && *p != '_') return 0;
+  for (size_t i = 0; i < sizeof kw / sizeof *kw; ++i)
+    if (!strcmp(name, kw[i])) return 0;
+  for (size_t i = 0; i < sizeof pre / sizeof *pre; ++i)
+    if (!strncmp(name, pre[i], strlen(pre[i]))) return 0;
+  return !koim__word(src, name);
+}
+/* src with its entry point koi_main named name (malloc'd), or NULL. */
+static char *koim__rename_entry(const char *src, const char *name) {
+  const char *p = strstr(src, " koi_main(");
+  if (!p) return NULL;
+  size_t n = strlen(name), len = strlen(src);
+  char *s = malloc(len + n);
+  if (!s) return NULL;
+  size_t a = (size_t)(p + 1 - src);
+  memcpy(s, src, a);
+  memcpy(s + a, name, n);
+  memcpy(s + a + n, p + 9, len - a - 9 + 1);
+  return s;
+}
+
 static char *koim__source(koi_context *c, const koi__kernel *k, unsigned *flags, koi_result *r) {
   koi__itemset set = {0};
   *flags = 0;
@@ -18807,20 +19305,37 @@ static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_resu
 #pragma clang diagnostic pop
     }
     NSError *err = nil;
-    id<MTLLibrary> lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:src] options:o error:&err];
+    /* the entry point named after the kernel, else (if that doesn't compile) koi_main */
+    id<MTLLibrary> lib = nil;
+    const char *entry = "koi_main";
+    char *named = koim__entry_ok(k->name, src) ? koim__rename_entry(src, k->name) : NULL;
+    if (named) {
+      lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:named] options:o error:&err];
+      free(named);
+      if (lib) entry = k->name;
+      else err = nil;
+    }
+    if (!lib) lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:src] options:o error:&err];
     [o release];
-    id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"koi_main"] : nil;
+    id<MTLFunction> fn = lib ? [lib newFunctionWithName:[NSString stringWithUTF8String:entry]] : nil;
+    if (fn) fn.label = [NSString stringWithUTF8String:k->name];
     id<MTLComputePipelineState> pso = nil;
     int shader = k->stage != KOI__STAGE_COMPUTE;
     if (!lib)
       *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s: MSL compile failed (a Koi bug; KOI_DUMP_MSL=dir saves it):\n%s",
                      koi__what(k), k->name, err ? [[err localizedDescription] UTF8String] : "?");
     else if (!fn)
-      *r = koi__fail(KOI_ERROR_INTERNAL, "kernel %s: the MSL library has no koi_main", k->name);
+      *r = koi__fail(KOI_ERROR_INTERNAL, "kernel %s: the MSL library has no %s", k->name, entry);
     else if (shader) {
-    } else if (!(pso = [m->dev newComputePipelineStateWithFunction:fn error:&err]))
-      *r = koim__nserror(err, "newComputePipelineStateWithFunction");
-    else if ((NSUInteger)k->wg[0] * k->wg[1] * k->wg[2] > [pso maxTotalThreadsPerThreadgroup]) {
+    } else {
+      MTLComputePipelineDescriptor *cd = [[MTLComputePipelineDescriptor alloc] init];
+      cd.computeFunction = fn;
+      cd.label = [NSString stringWithUTF8String:k->name];
+      pso = [m->dev newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionNone reflection:nil error:&err];
+      [cd release];
+      if (!pso) *r = koim__nserror(err, "newComputePipelineStateWithDescriptor");
+    }
+    if (pso && (NSUInteger)k->wg[0] * k->wg[1] * k->wg[2] > [pso maxTotalThreadsPerThreadgroup]) {
       *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: its workgroup has %u invocations; on this device it can "
                      "have at most %lu (Metal)", k->name, k->wg[0] * k->wg[1] * k->wg[2],
                      (unsigned long)[pso maxTotalThreadsPerThreadgroup]);
@@ -18918,6 +19433,8 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
     const koi__prec *px = pi >= 0 ? &m->prof->rec[pi] : NULL;
     id<MTLComputeCommandEncoder> e = koim__enc_timed(m, px && m->ts == 1 ? px : NULL);
     if (px && m->ts == 2) [e sampleCountersInBuffer:m->sbuf atSampleIndex:px->qb withBarrier:YES];
+    int lab = koi__labels();
+    if (lab) koim__push(e, k->name);
     [e setComputePipelineState:p->pso];
     if (n <= 4096) [e setBytes:pc length:n atIndex:0];
     else {
@@ -18938,6 +19455,9 @@ static koi_result koim__launch(koi_context *c, const koi__kernel *k, void *const
                             threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
       else
         [e dispatchThreadgroups:MTLSizeMake(g.x, g.y, g.z) threadsPerThreadgroup:MTLSizeMake(k->wg[0], k->wg[1], k->wg[2])];
+    }
+    if (lab) [e popDebugGroup];
+    if (r == KOI_SUCCESS) {
       if (px && m->ts == 2) [e sampleCountersInBuffer:m->sbuf atSampleIndex:px->qe withBarrier:YES];
       if (px && m->ts == 1) koim__end_encoder(m); /* (its end is the record's) */
       m->ncmds++;
@@ -19302,6 +19822,7 @@ static koim__rpipe *koim__render_pipeline(koi_context *c, const koim__rkey *key,
     @autoreleasepool {
       MTLTileRenderPipelineDescriptor *td = [[MTLTileRenderPipelineDescriptor alloc] init];
       td.tileFunction = vp->fn;
+      td.label = [NSString stringWithUTF8String:key->vs->name];
       td.rasterSampleCount = key->samples;
       td.threadgroupSizeMatchesTileSize = NO;
       for (unsigned i = 0; i < key->ncolor; ++i) td.colorAttachments[i].pixelFormat = (MTLPixelFormat)key->color[i];
@@ -19336,6 +19857,10 @@ static koim__rpipe *koim__render_pipeline(koi_context *c, const koim__rkey *key,
     MTLRenderPipelineDescriptor *d = mesh ? nil : [[MTLRenderPipelineDescriptor alloc] init];
     MTLMeshRenderPipelineDescriptor *md = mesh ? [[MTLMeshRenderPipelineDescriptor alloc] init] : nil;
     MTLRenderPipelineColorAttachmentDescriptorArray *cas = mesh ? md.colorAttachments : d.colorAttachments;
+    char plabel[256];
+    snprintf(plabel, sizeof plabel, "%s/%s", key->vs->name, key->fs ? key->fs->name : "-");
+    if (mesh) md.label = [NSString stringWithUTF8String:plabel];
+    else d.label = [NSString stringWithUTF8String:plabel];
     if (mesh) {
       md.objectFunction = op ? op->fn : nil;
       md.meshFunction = vp->fn;
@@ -19837,6 +20362,11 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     } else if (m->ts == 2 && (dpi = koim__prof_add(m, dname, KOI_PROFILE_DRAW)) >= 0)
       [e sampleCountersInBuffer:m->sbuf atSampleIndex:m->prof->rec[dpi].qb withBarrier:YES];
   }
+  int lab = r == KOI_SUCCESS && koi__labels();
+  if (lab) {
+    if (!(own && mode != 3 && m->prof && m->prof->on)) koi__draw_name(dname, sizeof dname);
+    koim__push(e, dname);
+  }
   if (r == KOI_SUCCESS) {
     MTLPrimitiveType pt = cfg->primitive_type == KOIM_PRIMITIVE_POINT ? MTLPrimitiveTypePoint
                           : cfg->primitive_type ? (MTLPrimitiveType)cfg->primitive_type : MTLPrimitiveTypeTriangle;
@@ -19869,6 +20399,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
       [e drawPrimitives:pt vertexStart:cfg->first_vertex vertexCount:cfg->vertex_count instanceCount:inst
            baseInstance:cfg->first_instance];
   }
+  if (lab) [e popDebugGroup];
   if (dpi >= 0) [e sampleCountersInBuffer:m->sbuf atSampleIndex:m->prof->rec[dpi].qe withBarrier:YES];
   if (own) {
     if (e == m->renc) m->pass.hazard |= writes; /* (Koi's own command buffer: left open) */
@@ -19894,6 +20425,8 @@ koi_result koim_set_command_buffer(void *command_buffer) {
   pthread_mutex_lock(&c->lock);
   koim__end_encoder(m);
   if (command_buffer && !koim__prog(m)) r = koim__submit(c); /* Koi's work first */
+  /* (debug groups Koi pushed into the program's command buffer end in it) */
+  for (; koim__tls_prog.groups; --koim__tls_prog.groups) [koim__tls_prog.cb popDebugGroup];
   if (koim__tls_prog.cb) [koim__tls_prog.cb release];
   koim__tls_prog.cb = nil;
   koim__tls_prog.m = NULL;
@@ -19923,6 +20456,63 @@ koi_result koim_set_render_encoder(void *encoder, const koim_render_targets *tar
     koim__tls_prog.gen = ~(uint64_t)0;
   }
   return KOI_SUCCESS;
+}
+
+/* ---- debug labels and capture (with c->lock held) */
+
+static koi_result koim__set_label(koi_context *c, const void *p, const char *label) {
+  koim__buf *b = koim__lookup(c->mt, p, NULL);
+  if (b) koim__name(b->buf, label);
+  return KOI_SUCCESS;
+}
+
+/* A push (name) or pop (NULL) of a program's debug group, in the command
+ * buffer being recorded (outside encoders); Koi's next one replays the open
+ * groups when it's made (koim__cb). */
+static void koim__group(koi_context *c, const char *name) {
+  struct koim__ctx *m = c->mt;
+  id<MTLCommandBuffer> cb = koim__prog(m) ? koim__tls_prog.cb : m->cb;
+  unsigned *n = koim__prog(m) ? &koim__tls_prog.groups : &m->groups;
+  /* (not while the program's render encoder is open in its command buffer) */
+  if (!cb || (koim__prog(m) && koim__tls_prog.renc && koim__tls_prog.rm == m)) return;
+  koim__end_encoder(m);
+  if (name) {
+    koim__push(cb, name);
+    ++*n;
+  } else if (*n) {
+    [cb popDebugGroup];
+    --*n;
+  }
+}
+
+/* Metal's capture of the context's queue: to a .gputrace document (path;
+ * MTL_CAPTURE_ENABLED=1 outside Xcode) or Xcode's GPU tools (NULL). */
+static koi_result koim__capture(koi_context *c, const char *path, int begin) {
+  struct koim__ctx *m = c->mt;
+  koi_result r = KOI_SUCCESS;
+  @autoreleasepool {
+    MTLCaptureManager *cm = [MTLCaptureManager sharedCaptureManager];
+    if (!begin) {
+      if ([cm isCapturing]) [cm stopCapture];
+    } else {
+      MTLCaptureDestination dst = path ? MTLCaptureDestinationGPUTraceDocument : MTLCaptureDestinationDeveloperTools;
+      if (![cm supportsDestination:dst])
+        r = koi__fail(KOI_ERROR_UNSUPPORTED, "koi_capture_begin: %s", path
+                      ? "Metal can't write a .gputrace here: set MTL_CAPTURE_ENABLED=1 in the environment"
+                      : "not running under Xcode's GPU tools (or give a path for a .gputrace, with "
+                        "MTL_CAPTURE_ENABLED=1)");
+      else {
+        MTLCaptureDescriptor *d = [[MTLCaptureDescriptor alloc] init];
+        d.captureObject = m->queue;
+        d.destination = dst;
+        if (path) d.outputURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        NSError *err = nil;
+        if (![cm startCaptureWithDescriptor:d error:&err]) r = koim__nserror(err, "starting a capture");
+        [d release];
+      }
+    }
+  }
+  return r;
 }
 
 /* ---- koim_texture and samplers */
@@ -20242,6 +20832,7 @@ static koi_result koim__new(id<MTLDevice> dev, id<MTLCommandQueue> queue, koi_co
     m->ts = 2;
   if (m->ts) [dev sampleTimestamps:&m->cpu0 gpuTimestamp:&m->gpu0];
   m->prof = &c->prof;
+  m->ctx = c;
   m->blit_q = ~0u;
   m->pass.prec = -1;
   c->f16 = !getenv("KOI_NO_F16");
@@ -20490,6 +21081,11 @@ struct koigles20__fns {
   void (*glVertexAttribDivisor)(unsigned, unsigned);
   void (*glDrawArraysInstanced)(unsigned, int, int, int);
   void (*glDrawElementsInstanced)(unsigned, int, unsigned, const void *, int);
+  /* KHR_debug (the debug section) */
+  void (*glObjectLabelKHR)(unsigned, unsigned, int, const char *);
+  void (*glGetObjectLabelKHR)(unsigned, unsigned, int, int *, char *);
+  void (*glPushDebugGroupKHR)(unsigned, unsigned, int, const char *);
+  void (*glPopDebugGroupKHR)(void);
 };
 static struct koigles20__fns koigles20__gl;
 static void *koigles20__libegl, *koigles20__libgl;
@@ -20659,6 +21255,7 @@ struct koigles20__ctx {
   char exts[4096];    /* GL_EXTENSIONS */
   int max_tex, max_attribs, max_vunits, max_units;
   int has_float, has_draw_buffers, has_uint, has_depth24, debug;
+  int khr_debug; /* KHR_debug: labels and debug groups */
   unsigned float_internal; /* RGBA float textures' internal format */
   koigles20__prog *progs;
   koigles20__tinfo *tinfo;
@@ -20818,6 +21415,13 @@ koi_result koigles20_init(koi_context **out) {
   gl->debug = getenv("KOI_DEBUG") != NULL;
   struct koigles20__fns *gm = &koigles20__gl;
   *(void **)&gm->glDrawBuffersEXT = g->eglGetProcAddress("glDrawBuffersEXT");
+  if (koigles20__ext(gl, "GL_KHR_debug")) {
+    *(void **)&gm->glObjectLabelKHR = g->eglGetProcAddress("glObjectLabelKHR");
+    *(void **)&gm->glGetObjectLabelKHR = g->eglGetProcAddress("glGetObjectLabelKHR");
+    *(void **)&gm->glPushDebugGroupKHR = g->eglGetProcAddress("glPushDebugGroupKHR");
+    *(void **)&gm->glPopDebugGroupKHR = g->eglGetProcAddress("glPopDebugGroupKHR");
+    gl->khr_debug = gm->glObjectLabelKHR && gm->glPushDebugGroupKHR && gm->glPopDebugGroupKHR;
+  }
   const char *inst = koigles20__ext(gl, "GL_ANGLE_instanced_arrays") ? "ANGLE"
                      : koigles20__ext(gl, "GL_EXT_instanced_arrays") ? "EXT" : es3 ? "" : NULL;
   if (inst) {
@@ -21035,6 +21639,11 @@ static koigles20__prog *koigles20__program(koi_context *c, const koi__kernel *vk
     g->glDeleteProgram(p->prog);
     free(p);
     return NULL;
+  }
+  if (gl->khr_debug) {
+    char nm[256];
+    snprintf(nm, sizeof nm, "%s/%s", vk->name, fk ? fk->name : "-");
+    g->glObjectLabelKHR(0x82E2 /* GL_PROGRAM_KHR */, p->prog, -1, nm);
   }
   p->vid_loc = g->glGetAttribLocation(p->prog, "koi_avid");
   p->iid_loc = g->glGetAttribLocation(p->prog, "koi_aiid");
@@ -21629,6 +22238,12 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
     if (g->glVertexAttribDivisor) g->glVertexAttribDivisor(loc, 1);
   }
   /* the draw */
+  int labelled = r == KOI_SUCCESS && gl->khr_debug && koi__labels();
+  if (labelled) {
+    char dn[96];
+    koi__draw_name(dn, sizeof dn);
+    g->glPushDebugGroupKHR(0x824A /* GL_DEBUG_SOURCE_APPLICATION */, 0, -1, dn);
+  }
   if (r == KOI_SUCCESS) {
     unsigned prim = cfg->primitive == KOIGLES20_POINTS ? KOIGLES20__POINTS : cfg->primitive ? cfg->primitive
                                                                                             : KOIGLES20__TRIANGLES;
@@ -21649,6 +22264,7 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
         g->glDrawArrays(prim, (int)first, (int)count);
     }
   }
+  if (labelled) g->glPopDebugGroupKHR();
   for (unsigned i = 0; i < nen; ++i) {
     if (g->glVertexAttribDivisor) g->glVertexAttribDivisor(enabled[i], 0);
     g->glDisableVertexAttribArray(enabled[i]);
@@ -21774,6 +22390,19 @@ koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles2
   pthread_mutex_unlock(&c->lock);
   return r;
 }
+/* ---- debug (KHR_debug) */
+static void koigles20__label(koi_context *c, unsigned type, unsigned name, const char *label) {
+  if (!c || !c->gl || !c->gl->khr_debug || koigles20__current(c) != KOI_SUCCESS) return;
+  koigles20__gl.glObjectLabelKHR(type, name, -1, label);
+}
+/* koi_push_debug_group (name) and koi_pop_debug_group (NULL): GL's commands
+ * run in order, so straight into the context. */
+static void koigles20__group(koi_context *c, const char *name) {
+  if (!c->gl->khr_debug || koigles20__current(c) != KOI_SUCCESS) return;
+  if (name) koigles20__gl.glPushDebugGroupKHR(0x824A /* GL_DEBUG_SOURCE_APPLICATION */, 0, -1, name);
+  else koigles20__gl.glPopDebugGroupKHR();
+}
+
 void koigles20_texture_destroy(koigles20_texture *t) {
   koi_result r = KOI_SUCCESS;
   if (!t || (!t->texture && !t->renderbuffer)) return;
@@ -22024,6 +22653,7 @@ struct koi_texture {
    * drawn), else it holds zeros or gl_clear (gl_cleared). */
   int host_only, stale, gl_written, gl_cleared;
   koi_clear_value gl_clear;
+  char *label; /* desc.label's copy (koi_texture_set_label) */
 #ifdef KOI_WEBGPU
   koiw_texture w;
   koiw_texture *sub; /* WebGPU: views of each level and layer, for clears (made when needed) */
@@ -22313,6 +22943,7 @@ koi_result koi_format_supported(koi_format f) {
   return c ? koi__format_check(c, f, "koi_format_supported") : r;
 }
 
+static koi_result koi__gtex_label(koi_texture *t, const char *label);
 static koi_texture *koi__gtex_new(koi_context *c, const koi_texture_desc *d) {
   koi_texture *t = calloc(1, sizeof *t);
   if (!t) return NULL;
@@ -22615,6 +23246,12 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
     free(t);
     return r;
   }
+  t->desc.label = NULL;
+  if (d.label && (r = koi__gtex_label(t, d.label)) != KOI_SUCCESS) {
+    koi_texture *x = t;
+    if (koi__gtex_register(t, &x) == KOI_SUCCESS) koi_texture_destroy(x);
+    return r;
+  }
   return koi__gtex_register(t, out);
 }
 
@@ -22682,6 +23319,7 @@ void koi_texture_destroy(koi_texture *texture) {
   }
 #endif
   free(t->x.data);
+  free(t->label);
   if (t->h.owned && !t->host_only) switch (t->h.bk) {
 #ifdef KOI_WEBGPU
     case KOI__BK_WEBGPU: koiw_texture_destroy(t->w); break;
@@ -22704,6 +23342,51 @@ koi_texture_desc koi_texture_get_desc(const koi_texture *texture) {
   koi__gobj *o = koi__gobj_get(texture, KOI__GOBJ_TEXTURE);
   koi_texture_desc d = {0};
   return o ? ((const koi_texture *)o)->desc : d;
+}
+
+/* Names t's native texture, and keeps a copy for koi_texture_get_desc. */
+static koi_result koi__gtex_label(koi_texture *t, const char *label) {
+  char *s = label ? koi__strdup(label) : NULL; /* (NULL: no label) */
+  if (label && !s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  free(t->label);
+  t->desc.label = t->label = s;
+  const char *n = s ? s : "";
+  (void)n;
+  if (t->host_only) return KOI_SUCCESS;
+  switch (t->h.bk) {
+#ifdef KOI_WEBGPU
+  case KOI__BK_WEBGPU:
+#ifndef KOI__WGPU_NATIVE /* (unimplemented there: the label is the descriptor's) */
+    wgpuTextureSetLabel(t->w.texture, KOI__SV(n));
+#endif
+    break;
+#endif
+#ifdef KOI_VULKAN
+  case KOI__BK_VULKAN: koiv__name(t->h.ctx, VK_OBJECT_TYPE_IMAGE, (uint64_t)t->v.image, n); break;
+#endif
+#ifdef KOI_METAL
+  case KOI__BK_METAL: koim__name(t->m.texture, s); break;
+#endif
+#ifdef KOI_GLES20
+  case KOI__BK_GLES20:
+    if (t->g.texture) koigles20__label(t->h.ctx, 0x1702 /* GL_TEXTURE */, t->g.texture, n);
+    else if (t->g.renderbuffer) koigles20__label(t->h.ctx, 0x8D41 /* GL_RENDERBUFFER */, t->g.renderbuffer, n);
+    break;
+#endif
+  default: break;
+  }
+  return KOI_SUCCESS;
+}
+
+koi_result koi_texture_set_label(koi_texture *texture, const char *label) {
+  koi_result r = KOI_SUCCESS;
+  koi_texture *t = koi__gtex(texture, "koi_texture_set_label", &r);
+  if (!t) return r;
+  koi_context *c = t->h.ctx;
+  pthread_mutex_lock(&c->lock);
+  r = koi__gtex_label(t, label);
+  pthread_mutex_unlock(&c->lock);
+  return r;
 }
 
 /* Rows of n bytes from bytes_per_row apart to tightly packed (or back). */
@@ -23190,7 +23873,7 @@ koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_text
   unsigned fmt = texture->format ? texture->format : KOI__GL_RGBA;
   unsigned type = texture->renderbuffer ? 0 : texture->type ? texture->type : KOI__GL_UBYTE;
   koi_texture_desc d = {texture->cube ? KOI_TEXTURE_CUBE : KOI_TEXTURE_2D, koi__gfmt_from(3, fmt, type), texture->width,
-                        texture->height, texture->cube ? 6u : 1u, texture->mip_levels ? texture->mip_levels : 1, 1, 0};
+                        texture->height, texture->cube ? 6u : 1u, texture->mip_levels ? texture->mip_levels : 1, 1, 0, NULL};
   if (fmt == KOI__GL_D24S8) d.format = KOI_FORMAT_DEPTH24_PLUS_STENCIL8;
   koi_texture *t = koi__gtex_new(c, &d);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
