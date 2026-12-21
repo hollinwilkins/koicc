@@ -19238,12 +19238,12 @@ static char *koim__rename_entry(const char *src, const char *name) {
   const char *p = strstr(src, " koi_main(");
   if (!p) return NULL;
   size_t n = strlen(name), len = strlen(src);
-  char *s = malloc(len + n);
+  size_t a = (size_t)(p + 1 - src), rest = len - a - 8 + 1; /* after koi_main, with the NUL */
+  char *s = malloc(a + n + rest);
   if (!s) return NULL;
-  size_t a = (size_t)(p + 1 - src);
   memcpy(s, src, a);
   memcpy(s + a, name, n);
-  memcpy(s + a + n, p + 9, len - a - 9 + 1);
+  memcpy(s + a + n, p + 9, rest);
   return s;
 }
 
@@ -19309,13 +19309,15 @@ static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     id<MTLLibrary> lib = nil;
     const char *entry = "koi_main";
     char *named = koim__entry_ok(k->name, src) ? koim__rename_entry(src, k->name) : NULL;
-    if (named) {
-      lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:named] options:o error:&err];
-      free(named);
+    NSString *ns = named ? [NSString stringWithUTF8String:named] : nil;
+    free(named);
+    if (ns) {
+      lib = [m->dev newLibraryWithSource:ns options:o error:&err];
       if (lib) entry = k->name;
       else err = nil;
     }
-    if (!lib) lib = [m->dev newLibraryWithSource:[NSString stringWithUTF8String:src] options:o error:&err];
+    NSString *ss = lib ? nil : [NSString stringWithUTF8String:src];
+    if (!lib && ss) lib = [m->dev newLibraryWithSource:ss options:o error:&err];
     [o release];
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:[NSString stringWithUTF8String:entry]] : nil;
     if (fn) fn.label = [NSString stringWithUTF8String:k->name];
