@@ -1062,6 +1062,9 @@ tests/          compile-error, runtime and driver tests (ctest)
 examples/       basics/ (the generic API), one directory per backend API
                 (webgpu/, vulkan/, metal/, gles/, cpu/), multifile/
 tools/          dependency fetching, generators for regions of koi.h
+dependencies/hw the hw submodule (github.com/hollinwilkins/hw): each merge to
+                main copies koi.h to its top level and runtime/koi.c, koi.m
+                to its koi/ (tools/sync-hw.sh); the build doesn't use it
 docs/           research notes and the project plan
 ```
 

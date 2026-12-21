@@ -1,0 +1,3 @@
+[submodule "dependencies/hw"]
+	path = dependencies/hw
+	url = git@github.com:hollinwilkins/hw.git
