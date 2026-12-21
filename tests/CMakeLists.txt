@@ -420,7 +420,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 ${DEBUG_FILTER})
 endif()
 if(APPLE)
-  koi_unity_test(run.debug-labels.metal native runtime "run;metal" --env KOI_BACKEND=metal ${DEBUG_FILTER})
+  # (MallocScribble: allocations start as garbage, so the renamed MSL's
+  # end shows if it isn't terminated)
+  koi_unity_test(run.debug-labels.metal native runtime "run;metal" --env KOI_BACKEND=metal --env MallocScribble=1
+                ${DEBUG_FILTER})
 endif()
 
 # wasm: the runtime tests in node with Dawn's `webgpu` package. wasm: JSPI
