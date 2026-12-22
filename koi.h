@@ -14299,14 +14299,53 @@ static koi__hvariant *koi__hvariant_seen; /* kernels used with hook points (koi_
 #ifdef KOI_HOOKS
 /* The code of hook h (NULL: the default) for use ui of kernel k, in
  * language lang: its helpers, children and function. */
-static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, koi_result *r);
+static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, const char *fn, koi_result *r);
+
+/* src with each marked hook slot of a hook in hs (a comment "koi-hook
+ * <point> <function>{" before the default function, and "}koi-hook" after
+ * it) replaced by its code in language lang. */
+static char *koi__hook_splice(char lang, const koi__kernel *k, koi_hook *const *hs, const char *src, koi_result *r) {
+  koi__hstr o = {0};
+  const char *p = src;
+  for (;;) {
+    const char *m = strstr(p, "/*koi-hook ");
+    if (!m) break;
+    const char *e = strstr(m, "/*}koi-hook*/");
+    char point[128], fn[160];
+    if (!e || sscanf(m, "/*koi-hook %127s %159[^{]", point, fn) != 2) {
+      *r = koi__fail(KOI_ERROR_INTERNAL, "%s %s: a bad hook slot", koi__what(k), k->name);
+      free(o.p);
+      return NULL;
+    }
+    unsigned u = 0;
+    while (u < k->nhooks && strcmp(k->hooks[u].point->name, point)) ++u;
+    koi__hput(&o, "%.*s", (int)(m - p), p);
+    if (u < k->nhooks && hs[u]) {
+      char *t = koi__hook_text(lang, k, u, hs[u], fn, r);
+      if (!t) {
+        free(o.p);
+        return NULL;
+      }
+      koi__hput(&o, "%s", t);
+      free(t);
+    } else koi__hput(&o, "%.*s", (int)(e - m), m);
+    p = e + strlen("/*}koi-hook*/");
+  }
+  koi__hput(&o, "%s", p);
+  if (o.oom) {
+    free(o.p);
+    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  return o.p;
+}
 #endif
 
 /* The variant of k for the hooks hs (per use; some NULL). Caller holds
  * koi__hook_lock. */
-static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *const *hs, koi_result *r) {
+static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *const *hs, unsigned bk, koi_result *r) {
   char key[256];
-  size_t n = 0;
+  size_t n = (size_t)snprintf(key, sizeof key, "%u:", bk);
   for (unsigned i = 0; i < k->nhooks && n < sizeof key - 64; ++i) {
     koi_hook *h = hs[i];
     n += (size_t)snprintf(key + n, sizeof key - n, "%u.%u", h ? h->id : 0u, h ? h->gen : 0u);
@@ -14322,11 +14361,13 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
   return NULL;
 #else
   const koi__linked *l = koi__linked_of(k);
-  if (!l) {
+  if (!l && bk != KOI__BK_GLES20) {
     *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s reaches hook points but no link step linked it", koi__what(k),
                    k->name);
     return NULL;
   }
+  static const koi__linked none;
+  if (!l) l = &none;
   koi__hvariant *v = calloc(1, sizeof *v);
   if (!v) {
     *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -14343,6 +14384,7 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
   /* WGSL and MSL: the hook functions' items replaced */
   for (int b = 0; b < 2 && *r == KOI_SUCCESS; ++b) {
     char lang = b ? 'm' : 'w';
+    if (bk != (b ? KOI__BK_METAL : KOI__BK_WEBGPU)) continue;
     const koi__item *const *it = b ? l->msl : l->wgsl;
     unsigned ni = b ? l->nmsl : l->nwgsl;
     if (!ni || (b ? l->msl_error : l->wgsl_error)) continue;
@@ -14360,7 +14402,7 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
       for (unsigned i = 0; i < ni; ++i) {
         if (strcmp(items[i]->name, fn)) continue;
         koi__item *x = calloc(1, sizeof *x);
-        char *text = x ? koi__hook_text(lang, k, u, hs[u], r) : NULL;
+        char *text = x ? koi__hook_text(lang, k, u, hs[u], NULL, r) : NULL;
         if (!text) {
           free(x);
           if (*r == KOI_SUCCESS) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -14376,6 +14418,17 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
     }
     if (b) v->linked.msl = items;
     else v->linked.wgsl = items;
+  }
+  /* OpenGL ES 2.0: the shader's slots */
+  if (*r == KOI_SUCCESS && bk == KOI__BK_GLES20 && k->gles && !(k->gles->flags & KOI__BROKEN) &&
+      k->stage != KOI__STAGE_COMPUTE) {
+    char *src = koi__hook_splice('e', k, hs, k->gles->body, r);
+    if (src) {
+      v->gles = *k->gles;
+      v->gles.body = src;
+      v->k.gles = &v->gles;
+      v->mem[v->nmem++] = src;
+    }
   }
   if (*r != KOI_SUCCESS) {
     for (unsigned i = 0; i < v->nmem; ++i) free(v->mem[i]);
@@ -14523,7 +14576,7 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, const v
     }
   }
   if (hc->any && variant) {
-    const koi__kernel *v = koi__hook_variant(k, hc->h, &r);
+    const koi__kernel *v = koi__hook_variant(k, hc->h, koi__context_backend(c), &r);
     if (v) hc->k = v;
   }
 #ifdef KOI_HOOKS
@@ -14595,7 +14648,7 @@ int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *re
 }
 
 #ifdef KOI_HOOKS
-static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, koi_result *r) {
+static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, const char *fnname, koi_result *r) {
   const koi__hookuse *use = &k->hooks[ui];
   const koi__hookpoint *p = use->point;
   unsigned ns = h->nslots, coff[8];
@@ -14613,6 +14666,15 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       else snprintf(samp[s], sizeof samp[s], "textureSampleLevel(koi_h%u, koi_h%u, $0, 0.0)", t, t + 1);
       snprintf(sampl[s], sizeof sampl[s], "textureSampleLevel(koi_h%u, koi_h%u, $0, $1)", t, t + 1);
       sp[s] = samp[s], spl[s] = sampl[s];
+    }
+  } else if (lang == 'e') {
+    const char *pfx = k->stage == KOI__STAGE_VERTEX ? "kv_" : "kf_";
+    snprintf(fn, sizeof fn, "%s", fnname ? fnname : "");
+    if (p->uniform_bytes) snprintf(ubase, sizeof ubase, "%shu%u", pfx, ui);
+    for (unsigned s = 0; s < ns; ++s) {
+      snprintf(samp[s], sizeof samp[s], "texture2D(%sht%u_%u, $0)", pfx, ui, s);
+      snprintf(sampl[s], sizeof sampl[s], "texture2DLod(%sht%u_%u, $0, $1)", pfx, ui, s);
+      sp[s] = samp[s], spl[s] = k->stage == KOI__STAGE_VERTEX ? sampl[s] : NULL;
     }
   } else {
     *r = koi__fail(KOI_ERROR_UNSUPPORTED, "hooks are not available on this backend yet");
