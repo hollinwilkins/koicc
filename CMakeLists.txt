@@ -105,19 +105,23 @@ else()
   message(STATUS "WebGPU: off (KOI_WEBGPU=OFF)")
 endif()
 
-# Vulkan (Linux): the headers, and glslang, which koicc's link step uses to
-# compile kernels' GLSL to SPIR-V. The Vulkan loader is loaded at run time.
+# Vulkan: on Linux the headers, and on Linux and macOS glslang, which
+# koicc's link step uses to compile kernels' GLSL to SPIR-V (on macOS for
+# generated files, --koi-emit, which hold every backend). The Vulkan loader
+# is loaded at run time.
+set(KOI_GLSLANG_DIR "${KOI_DEPS_DIR}/glslang-16.7.0" CACHE PATH "glslang release")
+if(NOT EXISTS "${KOI_GLSLANG_DIR}/lib/libglslang.a")
+  message(FATAL_ERROR "glslang missing: run tools/fetch-deps.sh vulkan")
+endif()
 if(NOT APPLE)
   set(KOI_VULKAN_HEADERS_DIR "${KOI_DEPS_DIR}/vulkan-headers-1.4.341" CACHE PATH "Vulkan headers")
-  set(KOI_GLSLANG_DIR "${KOI_DEPS_DIR}/glslang-16.7.0" CACHE PATH "glslang release")
-  if(NOT EXISTS "${KOI_VULKAN_HEADERS_DIR}/include/vulkan/vulkan_core.h" OR
-     NOT EXISTS "${KOI_GLSLANG_DIR}/lib/libglslang.a")
-    message(FATAL_ERROR "Vulkan headers or glslang missing: run tools/fetch-deps.sh vulkan")
+  if(NOT EXISTS "${KOI_VULKAN_HEADERS_DIR}/include/vulkan/vulkan_core.h")
+    message(FATAL_ERROR "Vulkan headers missing: run tools/fetch-deps.sh vulkan")
   endif()
-  set(KOI_GLSLANG_LIBS "${KOI_GLSLANG_DIR}/lib/libglslang.a"
-      "${KOI_GLSLANG_DIR}/lib/libglslang-default-resource-limits.a")
-  set(KOI_SPIRV_TOOLS_LIBS "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools-opt.a" "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools.a")
 endif()
+set(KOI_GLSLANG_LIBS "${KOI_GLSLANG_DIR}/lib/libglslang.a"
+    "${KOI_GLSLANG_DIR}/lib/libglslang-default-resource-limits.a")
+set(KOI_SPIRV_TOOLS_LIBS "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools-opt.a" "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools.a")
 
 # koi.h is the whole C side: API, definitions and (with KOI_IMPLEMENTATION)
 # the runtime, which koicc compiles itself. The build tree's include/ holds
