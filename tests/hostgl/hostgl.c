@@ -1,0 +1,264 @@
+/* M30's host-context test: a program makes its own desktop OpenGL 3.3 core
+ * context (Mesa's EGL, surfaceless, EGL_OPENGL_API), sets GL state and
+ * draws with its own program, and Koi wraps the context through the
+ * program's loader (koigles30_init(get_proc)) and draws into the program's
+ * framebuffer between the program's own draws.
+ *   - restore_state: every piece of state koigles20_draw_config lists is
+ *     as the program left it, and Koi's triangle is in the framebuffer;
+ *   - without it: the framebuffer binding is as it was, and vertex array
+ *     0 and no buffers are bound;
+ *   - the program's own draws work after Koi's, without GL errors.
+ * Prints "hostgl: ok" and exits 0. */
+#include <koi.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ------------------------------------------------------------- Koi's shaders */
+typedef struct {
+  koi_f32_4 pos __position__;
+  koi_f32_2 uv;
+} HgOut;
+__vertex__ HgOut hg_vs(void) {
+  unsigned i = koi_vertex_index;
+  float x = (float)((i << 1) & 2u), y = (float)(i & 2u);
+  HgOut o;
+  o.pos = koi_f32_4_make(x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f);
+  o.uv = koi_f32_2_make(x, y);
+  return o;
+}
+__fragment__ koi_f32_4 hg_fs(HgOut in, koi_texture2d t, koi_sampler s) { return koi_texture2d_sample(t, s, in.uv); }
+
+/* ------------------------------------------------------------- EGL and GL */
+#define EGL_NONE 0x3038
+#define EGL_RENDERABLE_TYPE 0x3040
+#define EGL_OPENGL_BIT 0x0008
+#define EGL_OPENGL_API 0x30A2
+#define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
+#define EGL_CONTEXT_MAJOR_VERSION 0x3098
+#define EGL_CONTEXT_MINOR_VERSION 0x30FB
+#define EGL_CONTEXT_OPENGL_PROFILE_MASK 0x30FD
+#define EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT 0x1
+
+static void *(*egl_proc)(const char *);
+static void *hg_get_proc(const char *name) { return egl_proc(name); }
+
+#define GLFNS(X)                                                                                                       \
+  X(void, glGenTextures, (int, unsigned *))                                                                            \
+  X(void, glBindTexture, (unsigned, unsigned))                                                                         \
+  X(void, glTexImage2D, (unsigned, int, int, int, int, int, unsigned, unsigned, const void *))                         \
+  X(void, glTexParameteri, (unsigned, unsigned, int))                                                                  \
+  X(void, glGenFramebuffers, (int, unsigned *))                                                                        \
+  X(void, glBindFramebuffer, (unsigned, unsigned))                                                                     \
+  X(void, glFramebufferTexture2D, (unsigned, unsigned, unsigned, unsigned, int))                                      \
+  X(unsigned, glCheckFramebufferStatus, (unsigned))                                                                    \
+  X(void, glGenVertexArrays, (int, unsigned *))                                                                        \
+  X(void, glBindVertexArray, (unsigned))                                                                               \
+  X(void, glGenBuffers, (int, unsigned *))                                                                             \
+  X(void, glBindBuffer, (unsigned, unsigned))                                                                          \
+  X(unsigned, glCreateShader, (unsigned))                                                                              \
+  X(void, glShaderSource, (unsigned, int, const char *const *, const int *))                                           \
+  X(void, glCompileShader, (unsigned))                                                                                 \
+  X(unsigned, glCreateProgram, (void))                                                                                 \
+  X(void, glAttachShader, (unsigned, unsigned))                                                                        \
+  X(void, glLinkProgram, (unsigned))                                                                                   \
+  X(void, glGetProgramiv, (unsigned, unsigned, int *))                                                                 \
+  X(void, glUseProgram, (unsigned))                                                                                    \
+  X(void, glEnable, (unsigned))                                                                                        \
+  X(void, glDisable, (unsigned))                                                                                       \
+  X(void, glBlendFuncSeparate, (unsigned, unsigned, unsigned, unsigned))                                               \
+  X(void, glBlendEquationSeparate, (unsigned, unsigned))                                                               \
+  X(void, glViewport, (int, int, int, int))                                                                            \
+  X(void, glScissor, (int, int, int, int))                                                                             \
+  X(void, glClearColor, (float, float, float, float))                                                                  \
+  X(void, glClear, (unsigned))                                                                                         \
+  X(void, glDepthFunc, (unsigned))                                                                                     \
+  X(void, glCullFace, (unsigned))                                                                                      \
+  X(void, glFrontFace, (unsigned))                                                                                     \
+  X(void, glColorMask, (unsigned char, unsigned char, unsigned char, unsigned char))                                  \
+  X(void, glActiveTexture, (unsigned))                                                                                 \
+  X(void, glStencilFuncSeparate, (unsigned, unsigned, int, unsigned))                                                  \
+  X(void, glPixelStorei, (unsigned, int))                                                                              \
+  X(void, glGetIntegerv, (unsigned, int *))                                                                            \
+  X(void, glGetFloatv, (unsigned, float *))                                                                            \
+  X(unsigned char, glIsEnabled, (unsigned))                                                                            \
+  X(void, glReadPixels, (int, int, int, int, unsigned, unsigned, void *))                                              \
+  X(void, glDrawArrays, (unsigned, int, int))                                                                          \
+  X(unsigned, glGetError, (void))
+#define DECL(rt, n, a) static rt(*n) a;
+GLFNS(DECL)
+#undef DECL
+
+#define FAIL(...) (fprintf(stderr, "hostgl: " __VA_ARGS__), fputc('\n', stderr), exit(1))
+#define KOI_OK(x)                                                                                                      \
+  do {                                                                                                                 \
+    koi_result r_ = (x);                                                                                               \
+    if (r_ != KOI_SUCCESS) FAIL("%s: %s", #x, koi_get_error_string());                                                 \
+  } while (0)
+
+/* The state restore_state puts back, as the program sees it. */
+static const unsigned qi[] = {
+    0x8B8D, 0x8CA6, 0x8CAA, 0x85B5, 0x8894, 0x84E0, 0x0CF5, 0x0BA2, 0x0C10, 0x80C9, 0x80C8, 0x80CB, 0x80CA, 0x8009,
+    0x883D, 0x0C23, 0x0B74, 0x0B72, 0x0B46, 0x0B45, 0x0B91, 0x0B92, 0x0B97, 0x0B93, 0x0B94, 0x0B95, 0x0B96, 0x0B98,
+    0x8800, 0x8CA3, 0x8CA4, 0x8801, 0x8802, 0x8803, 0x8CA5, 0x8069, 0x8919, 0x8895};
+static const unsigned qf[] = {0x0B70, 0x8005, 0x0C22, 0x0B73};
+static const unsigned qe[] = {0x0BE2, 0x0B44, 0x0B71, 0x0B90, 0x0C11};
+typedef struct {
+  int i[sizeof qi / sizeof *qi][4];
+  float f[sizeof qf / sizeof *qf][4];
+  int e[sizeof qe / sizeof *qe];
+} State;
+static void snapshot(State *s) {
+  memset(s, 0, sizeof *s);
+  for (unsigned k = 0; k < sizeof qi / sizeof *qi; ++k) glGetIntegerv(qi[k], s->i[k]);
+  for (unsigned k = 0; k < sizeof qf / sizeof *qf; ++k) glGetFloatv(qf[k], s->f[k]);
+  for (unsigned k = 0; k < sizeof qe / sizeof *qe; ++k) s->e[k] = glIsEnabled(qe[k]);
+}
+static void same(const State *a, const State *b) {
+  for (unsigned k = 0; k < sizeof qi / sizeof *qi; ++k)
+    if (memcmp(a->i[k], b->i[k], sizeof a->i[k]))
+      FAIL("state 0x%x changed: %d %d %d %d, was %d %d %d %d", qi[k], b->i[k][0], b->i[k][1], b->i[k][2], b->i[k][3],
+           a->i[k][0], a->i[k][1], a->i[k][2], a->i[k][3]);
+  for (unsigned k = 0; k < sizeof qf / sizeof *qf; ++k)
+    if (memcmp(a->f[k], b->f[k], sizeof a->f[k])) FAIL("state 0x%x changed", qf[k]);
+  for (unsigned k = 0; k < sizeof qe / sizeof *qe; ++k)
+    if (a->e[k] != b->e[k]) FAIL("enable 0x%x changed", qe[k]);
+}
+
+static unsigned shader(unsigned type, const char *src) {
+  unsigned s = glCreateShader(type);
+  glShaderSource(s, 1, &src, NULL);
+  glCompileShader(s);
+  return s;
+}
+
+int main(void) {
+  /* the program's context: desktop OpenGL 3.3 core */
+  void *lib = dlopen("libEGL.so.1", RTLD_NOW);
+  if (!lib) FAIL("no libEGL.so.1");
+  *(void **)&egl_proc = dlsym(lib, "eglGetProcAddress");
+  void *(*get_display)(unsigned, void *, const intptr_t *);
+  unsigned (*initialize)(void *, int *, int *), (*bind_api)(unsigned);
+  unsigned (*choose)(void *, const int *, void **, int, int *);
+  void *(*create)(void *, void *, void *, const int *);
+  unsigned (*make_current)(void *, void *, void *, void *);
+  *(void **)&get_display = egl_proc("eglGetPlatformDisplay");
+  *(void **)&initialize = egl_proc("eglInitialize");
+  *(void **)&bind_api = egl_proc("eglBindAPI");
+  *(void **)&choose = egl_proc("eglChooseConfig");
+  *(void **)&create = egl_proc("eglCreateContext");
+  *(void **)&make_current = egl_proc("eglMakeCurrent");
+  if (!get_display || !initialize || !bind_api || !choose || !create || !make_current) FAIL("EGL 1.5 is missing");
+  void *dpy = get_display(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
+  int maj, min, n = 0;
+  if (!dpy || !initialize(dpy, &maj, &min)) FAIL("no surfaceless EGL display (Mesa)");
+  if (!bind_api(EGL_OPENGL_API)) FAIL("no desktop OpenGL");
+  const int cattr[] = {0x3033 /* EGL_SURFACE_TYPE */, 0x1 /* PBUFFER */, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE};
+  void *cfg = NULL;
+  if (!choose(dpy, cattr, &cfg, 1, &n) || n < 1) FAIL("no OpenGL config");
+  const int xattr[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK,
+                       EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
+  void *ctx = create(dpy, cfg, NULL, xattr);
+  if (!ctx || !make_current(dpy, NULL, NULL, ctx)) FAIL("no OpenGL 3.3 core context");
+#define LOAD(rt, n, a)                                                                                                 \
+  if (!(*(void **)&n = egl_proc(#n))) FAIL("no " #n);
+  GLFNS(LOAD)
+#undef LOAD
+
+  /* the program's objects and state */
+  enum { W = 32 };
+  unsigned tex, fb, vao, buf, other;
+  glGenTextures(1, &tex);
+  glBindTexture(0x0DE1, tex);
+  glTexImage2D(0x0DE1, 0, 0x8058 /* RGBA8 */, W, W, 0, 0x1908, 0x1401, NULL);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(0x8D40, fb);
+  glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
+  if (glCheckFramebufferStatus(0x8D40) != 0x8CD5) FAIL("the program's framebuffer is incomplete");
+  glClearColor(0, 0, 1, 1);
+  glClear(0x4000);
+  glGenTextures(1, &other);
+  glActiveTexture(0x84C0); /* unit 0: a texture of the program's, which Koi's draw uses too */
+  glBindTexture(0x0DE1, other);
+  glGenVertexArrays(1, &vao);
+  glBindVertexArray(vao);
+  glGenBuffers(1, &buf);
+  glBindBuffer(0x8892, buf);
+  unsigned prog = glCreateProgram();
+  glAttachShader(prog, shader(0x8B31, "#version 330 core\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n"));
+  glAttachShader(prog, shader(0x8B30, "#version 330 core\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n"));
+  glLinkProgram(prog);
+  int linked = 0;
+  glGetProgramiv(prog, 0x8B82, &linked);
+  if (!linked) FAIL("the program's shaders don't link");
+  glUseProgram(prog);
+  glEnable(0x0BE2);
+  glBlendFuncSeparate(0x0302, 0x0303, 1, 0x0303);
+  glBlendEquationSeparate(0x800A, 0x8006);
+  glViewport(1, 2, 20, 21);
+  glEnable(0x0C11);
+  glScissor(3, 4, 5, 6);
+  glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+  glDepthFunc(0x0206);
+  glEnable(0x0B44);
+  glCullFace(0x0404);
+  glFrontFace(0x0900);
+  glColorMask(1, 0, 1, 1);
+  glStencilFuncSeparate(0x0404, 0x0203, 7, 0x3f);
+  glPixelStorei(0x0CF5, 2);
+  glActiveTexture(0x84C3);
+
+  /* Koi on the program's context */
+  koi_context *kc = NULL;
+  KOI_OK(koigles30_init(hg_get_proc, &kc));
+  koi_set_context(kc);
+  if (koi_context_get_backend(kc) != KOI_BACKEND_GLES30) FAIL("not an OpenGL ES 3.0 context");
+  koi_texture *green;
+  KOI_OK(koi_texture_create(koi_texture_desc(.width = 1, .height = 1), &green));
+  const unsigned char g[4] = {0, 255, 0, 255};
+  KOI_OK(koi_texture_write(green, 0, 0, g, 0));
+  koi_sampler smp;
+  KOI_OK(koi_sampler_create(NULL, &smp));
+
+  State before, after;
+  glActiveTexture(0x84C3);
+  snapshot(&before);
+  KOI_OK(koigles30_draw(hg_vs, hg_fs,
+                        koigles30_draw_config(.framebuffer = fb, .viewport = {0, 0, W, W, 0, 0}, .vertex_count = 3,
+                                              .restore_state = 1),
+                        (), (green, smp)));
+  snapshot(&after);
+  same(&before, &after);
+  unsigned char px[4];
+  glReadPixels(W / 2, W / 2, 1, 1, 0x1908, 0x1401, px);
+  if (px[0] != 0 || px[1] != 255 || px[2] != 0) FAIL("Koi's pixel is %u %u %u, expected green", px[0], px[1], px[2]);
+
+  /* without restore_state: the framebuffer binding stays; vertex array 0,
+   * no buffers */
+  glBindFramebuffer(0x8D40, 0);
+  KOI_OK(koigles30_draw(hg_vs, hg_fs,
+                        koigles30_draw_config(.framebuffer = fb, .viewport = {0, 0, W, W, 0, 0}, .vertex_count = 3),
+                        (), (green, smp)));
+  int v[4];
+  glGetIntegerv(0x8CA6, v);
+  if (v[0] != 0) FAIL("the framebuffer binding is %d, expected 0", v[0]);
+  glGetIntegerv(0x85B5, v);
+  if (v[0] != 0) FAIL("vertex array %d is bound, expected 0", v[0]);
+  glGetIntegerv(0x8894, v);
+  if (v[0] != 0) FAIL("array buffer %d is bound, expected 0", v[0]);
+
+  /* the program draws on after Koi */
+  glBindFramebuffer(0x8D40, fb);
+  glBindVertexArray(vao);
+  glUseProgram(prog);
+  glDrawArrays(0, 0, 1);
+  unsigned e = glGetError();
+  if (e) FAIL("GL error 0x%x after Koi's draws", e);
+
+  koi_sampler_destroy(smp);
+  koi_texture_destroy(green);
+  koi_context_destroy(kc);
+  printf("hostgl: ok (%s)\n", koi_backend_name(KOI_BACKEND_GLES30));
+  return 0;
+}

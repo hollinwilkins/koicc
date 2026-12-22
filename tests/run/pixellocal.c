@@ -120,7 +120,7 @@ void test_pixellocal_limits(void) {
   koi_backend b = koi_context_get_backend(NULL);
   koi_limits l;
   OK(koi_context_get_limits(NULL, &l));
-  if (b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU) {
+  if (b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30 || b == KOI_BACKEND_CPU) {
     CHECK(!l.pixel_local);
     CHECK(!l.max_pixel_local_bytes);
   }

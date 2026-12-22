@@ -164,9 +164,16 @@ __fragment__ koi_f32_4 ggfs_ifdef(GgVaryings in, unsigned m) {
   return koi_f32_4_make(r, 0.0f, 0.0f, 1.0f);
 }
 
-/* __koigles20_ shaders, with the OpenGL ES 2.0 API's own texture type. */
+/* __koigles20_ shaders, with the OpenGL ES 2.0 API's own texture type
+ * (and __koigles30_ ones for OpenGL ES 3.0 contexts, which run only code
+ * compiled for them). */
 #ifdef KOI_GLES20
 __koigles20_fragment__ koi_f32_4 ggfs_raw(GgVaryings in, koigles20_texture2d t, koi_sampler s) {
+  return koi_texture2d_sample(t, s, in.uv);
+}
+#endif
+#ifdef KOI_GLES30
+__koigles30_fragment__ koi_f32_4 ggfs_raw3(GgVaryings in, koigles30_texture2d t, koi_sampler s) {
   return koi_texture2d_sample(t, s, in.uv);
 }
 #endif
@@ -184,11 +191,59 @@ __fragment__ koi_f32_4 ggfs_while(GgVaryings in, int n) {
   return koi_f32_4_make(a, 0.0f, 0.0f, 1.0f);
 }
 
+/* OpenGL ES 3.0's own: integer attributes, flat integer varyings, data
+ * textures of integers read at vertex-dependent indices, unsigned
+ * arithmetic and bit operations, integer targets beside a float one, and a
+ * 2D array texture loaded at a layer. */
+typedef struct {
+  koi_f32_2 pos;
+  koi_vertex_field(uint32) id;
+  koi_vertex_field(sint16x2) s;
+} Gg3Vertex;
+typedef struct {
+  koi_f32_4 pos __position__;
+  __flat__ unsigned id;
+  __flat__ int s;
+} Gg3Out;
+typedef struct {
+  unsigned a, b;
+  int c;
+  float d;
+} Gg3Item;
+__vertex__ Gg3Out gg3_vs(__vertex__ const Gg3Vertex *v, const Gg3Item *items, unsigned n) {
+  Gg3Out o;
+  unsigned id = koi_vertex_unpack(v->id);
+  Gg3Item it = items[id % n];
+  koi_i32_2 s = koi_vertex_unpack(v->s);
+  o.pos = koi_f32_4_make(v->pos.x, v->pos.y, it.d, 1.0f);
+  o.id = (it.a << 4) | (it.b & 15u);
+  o.s = s.x * it.c + s.y;
+  return o;
+}
+typedef struct {
+  unsigned u;
+  int i;
+  koi_f32_4 c;
+} Gg3Targets;
+__fragment__ Gg3Targets gg3_fs(Gg3Out in, koi_utexture2d_array lut) {
+  Gg3Targets o;
+  koi_u32_4 l = koi_utexture2d_array_load(lut, koi_i32_2_make(1, 0), 1, 0);
+  unsigned k = 0;
+  switch (in.id >> 4) {
+  case 2: k = 1; break;
+  default: k = 9;
+  }
+  o.u = in.id + l.x * 1000u + k * 100000u;
+  o.i = in.s;
+  o.c = koi_f32_4_make(0.0f, 1.0f, 0.0f, 1.0f);
+  return o;
+}
+
 /* ------------------------------------------------------------- helpers */
 #ifdef KOI_GLES20
 #define GG_ONLY()                                                                \
   do {                                                                           \
-    if (!koitest_gles20()) TEST_IGNORE_MESSAGE("koigles20_draw needs OpenGL ES 2.0"); \
+    if (!koitest_gles20()) TEST_IGNORE_MESSAGE("koigles20_draw needs OpenGL ES"); \
   } while (0)
 
 static int gnear(int a, int b) { return a - b <= 3 && b - a <= 3; }
@@ -418,8 +473,14 @@ void test_glesgraphics_textures(void) {
   gread(&rt, img);
   GPX(img, 0, 0, 255, 0, 0, 255);  /* (clamped at the edges) */
   GPX(img, 7, 0, 143, 112, 0, 255); /* between red and green */
-  OK(koigles20_draw(ggvs_full, ggfs_raw, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                    (koigles20_texture_name(koi_texture_get_koigles20(src).texture), nearest)));
+  if (koitest_gles30()) {
+#ifdef KOI_GLES30
+    OK(koigles30_draw(ggvs_full, ggfs_raw3, koigles30_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
+                      (koigles30_texture_name(koi_texture_get_koigles30(src).texture), nearest)));
+#endif
+  } else
+    OK(koigles20_draw(ggvs_full, ggfs_raw, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
+                      (koigles20_texture_name(koi_texture_get_koigles20(src).texture), nearest)));
   gread(&rt, img);
   GPX(img, 15, 15, 255, 255, 255, 255);
   /* a cube texture: face i is (i * 40, 255 - i * 40, 0) */
@@ -456,7 +517,8 @@ void test_glesgraphics_textures(void) {
   GPX(img, 3, 3, 0, 255, 0, 255);
   /* formats GL lacks are kept in host memory, for kernels (gtextures.c), unless their texels have no size */
   OK(koi_format_supported(KOI_FORMAT_RG8_UNORM));
-  CHECK(koi_format_supported(KOI_FORMAT_DEPTH32_FLOAT_STENCIL8) == KOI_ERROR_UNSUPPORTED);
+  CHECK(koi_format_supported(KOI_FORMAT_DEPTH32_FLOAT_STENCIL8) ==
+        (koitest_gles30() ? KOI_SUCCESS : KOI_ERROR_UNSUPPORTED)); /* (OpenGL ES 3.0 has it) */
   koi_texture_destroy(grt); /* the wrappers only */
   koi_texture_destroy(gmid);
   koigles20_texture_destroy(&mid);
@@ -588,7 +650,8 @@ void test_glesgraphics_stencil(void) {
 void test_glesgraphics_targets(void) {
 #ifdef KOI_GLES20
   GG_ONLY();
-  if (!koigles20_has_extension("GL_EXT_draw_buffers") && !koigles20_has_extension("GL_WEBGL_draw_buffers"))
+  if (!koitest_gles30() && !koigles20_has_extension("GL_EXT_draw_buffers") &&
+      !koigles20_has_extension("GL_WEBGL_draw_buffers"))
     TEST_IGNORE_MESSAGE("needs EXT_draw_buffers");
   koigles20_texture a = gtarget(), b = gtarget();
   unsigned char img[W * H * 4];
@@ -658,26 +721,99 @@ void test_glesgraphics_control(void) {
 #endif
 }
 
-/* Shaders OpenGL ES 2.0 can't run fail the draw with the reason; the rest
- * still draw. */
+/* Shaders OpenGL ES 2.0 can't run fail the draw with the reason (OpenGL ES
+ * 3.0 runs them); the rest still draw. */
 void test_glesgraphics_unsupported(void) {
 #ifdef KOI_GLES20
   GG_ONLY();
   koigles20_texture rt = gtarget();
-  EXPECT(KOI_ERROR_UNSUPPORTED,
-         koigles20_draw(ggvs_full, ggfs_bits, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                        (1u)));
-  CHECK(strstr(koi_get_error_string(), "ggfs_bits") != NULL);
-  EXPECT(KOI_ERROR_UNSUPPORTED,
-         koigles20_draw(ggvs_full, ggfs_while, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
-                        (1)));
-  CHECK(strstr(koi_get_error_string(), "while") != NULL);
+  if (koitest_gles30()) { /* (OpenGL ES 3.0 runs them) */
+    unsigned char img[W * H * 4];
+    OK(koigles20_draw(ggvs_full, ggfs_bits, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
+                      (1u)));
+    gread(&rt, img);
+    GPX(img, 3, 3, 255, 0, 0, 255);
+    OK(koigles20_draw(ggvs_full, ggfs_while, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
+                      (2)));
+    gread(&rt, img);
+    GPX(img, 3, 3, 51, 0, 0, 255);
+  } else {
+    EXPECT(KOI_ERROR_UNSUPPORTED,
+           koigles20_draw(ggvs_full, ggfs_bits, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
+                          (1u)));
+    CHECK(strstr(koi_get_error_string(), "ggfs_bits") != NULL);
+    EXPECT(KOI_ERROR_UNSUPPORTED,
+           koigles20_draw(ggvs_full, ggfs_while, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
+                          (1)));
+    CHECK(strstr(koi_get_error_string(), "while") != NULL);
+  }
   EXPECT(KOI_ERROR_INVALID_VALUE,
          koigles20_draw(ggvs_full, ggfs_color, koigles20_draw_config(.color = {{.texture = 12345}}, .vertex_count = 3),
                         (0.5f), (koi_f32_4_make(1, 1, 1, 1))));
   OK(koigles20_draw(ggvs_full, ggfs_color, koigles20_draw_config(.color = {GCOLOR(rt)}, .vertex_count = 3), (0.5f),
                     (koi_f32_4_make(1, 1, 1, 1))));
   koigles20_texture_destroy(&rt);
+#endif
+}
+
+/* OpenGL ES 3.0: integers throughout (gg3_vs, gg3_fs). */
+void test_glesgraphics_es3(void) {
+#ifdef KOI_GLES20
+  GG_ONLY();
+  if (!koitest_gles30()) TEST_IGNORE_MESSAGE("needs OpenGL ES 3.0");
+  enum { GL_R32UI = 0x8236, GL_R32I = 0x8235 };
+  koigles20_texture tu, ti, tc = gtarget(), lut;
+  OK(koigles20_texture_create(koigles20_texture_desc(.format = GL_R32UI, .width = W, .height = H), &tu));
+  OK(koigles20_texture_create(koigles20_texture_desc(.format = GL_R32I, .width = W, .height = H), &ti));
+  OK(koigles20_texture_create(koigles20_texture_desc(.format = GL_R32UI, .width = 2, .height = 1, .layers = 2), &lut));
+  CHECK(lut.layers == 2);
+  uint32_t layer1[2] = {3, 7};
+  OK(koigles20_texture_write(&lut, 0, 1, layer1));
+  koi_texture *glut; /* (generic shaders take koi_textures: the raw one wrapped) */
+  OK(koi_texture_from_koigles20(&lut, &glut));
+  koi_texture_desc gd = koi_texture_get_desc(glut);
+  TEST_ASSERT_EQUAL_INT(KOI_FORMAT_R32_UINT, gd.format);
+  TEST_ASSERT_EQUAL_UINT(2, gd.depth_or_layers);
+  /* a quad over the top half (ids 1, 1, 1, 1: items[1]) */
+  Gg3Vertex hv[4] = {{{-1, 1}, {1}, {{3, -4}}}, {{1, 1}, {1}, {{3, -4}}}, {{-1, 0}, {1}, {{3, -4}}}, {{1, 0}, {1}, {{3, -4}}}};
+  Gg3Item hit[2] = {{1, 1, 1, 0.9f}, {2, 0x35, -2, 0.25f}};
+  uint32_t hx[6] = {0, 1, 2, 2, 1, 3};
+  koi_dptr(Gg3Vertex) dv;
+  koi_dptr(Gg3Item) dit;
+  koi_dptr(uint32_t) dx;
+  OK(koi_malloc(&dv, sizeof hv));
+  OK(koi_malloc(&dit, sizeof hit));
+  OK(koi_malloc(&dx, sizeof hx));
+  OK(koi_memcpy(dv, hv, sizeof hv));
+  OK(koi_memcpy(dit, hit, sizeof hit));
+  OK(koi_memcpy(dx, hx, sizeof hx));
+  OK(koigles20_draw(gg3_vs, gg3_fs,
+                    koigles20_draw_config(.color = {GCOLOR(tu, .clear = 1, .clear_color = {5, 0, 0, 0}),
+                                                    GCOLOR(ti, .clear = 1, .clear_color = {-6, 0, 0, 0}),
+                                                    GCOLOR(tc, .clear = 1)},
+                                          .indices = dx, .index_count = 6, .index_type = GL_UNSIGNED_INT),
+                    (dv, dit, 2u), (glut)));
+  uint32_t u[W * H];
+  int32_t i[W * H];
+  unsigned char img[W * H * 4];
+  OK(koigles20_texture_read(&tu, 0, u));
+  OK(koigles20_texture_read(&ti, 0, i));
+  gread(&tc, img);
+  /* id (2 << 4) | 5 = 37, + 7 * 1000 + 1 * 100000; s 3 * -2 + -4 */
+  TEST_ASSERT_EQUAL_UINT32(107037u, u[2 * W + 3]);
+  TEST_ASSERT_EQUAL_INT32(-10, i[2 * W + 3]);
+  GPX(img, 3, 2, 0, 255, 0, 255);
+  TEST_ASSERT_EQUAL_UINT32(5u, u[12 * W + 3]); /* the bottom half: cleared */
+  TEST_ASSERT_EQUAL_INT32(-6, i[12 * W + 3]);
+  GPX(img, 3, 12, 0, 0, 0, 0);
+  OK(koi_free(dv));
+  OK(koi_free(dit));
+  OK(koi_free(dx));
+  koigles20_texture_destroy(&tu);
+  koigles20_texture_destroy(&ti);
+  koigles20_texture_destroy(&tc);
+  koi_texture_destroy(glut);
+  koigles20_texture_destroy(&lut);
 #endif
 }
 

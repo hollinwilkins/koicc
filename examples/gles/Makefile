@@ -5,6 +5,8 @@
 #   from KOI_ANGLE_DIR)
 CC ?= koicc
 CFLAGS ?= -O2 -Wall
+# OpenGL ES 2.0 is opt-in: koicc emits GLSL ES 1.00 for programs that name it.
+KOIFLAGS = --koi-backends=gles20,cpu
 ifeq ($(shell uname -s),Linux)
 PROGRAMS = offscreen window
 else
@@ -14,10 +16,10 @@ endif
 all: $(PROGRAMS)
 
 offscreen: offscreen.c
-	$(CC) $(CFLAGS) -o $@ offscreen.c -lm
+	$(CC) $(KOIFLAGS) $(CFLAGS) -o $@ offscreen.c -lm
 
 window: window.c
-	$(CC) $(CFLAGS) -o $@ window.c -ldl -lm
+	$(CC) $(KOIFLAGS) $(CFLAGS) -o $@ window.c -ldl -lm
 
 run: $(PROGRAMS)
 	./offscreen

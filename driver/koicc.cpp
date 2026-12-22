@@ -26,8 +26,13 @@
 // Options of its own:
 //   -Xkoi <arg>    pass <arg> to the device pass only
 //   --koi-backends=<list>  the backends to compile device code for, from
-//                  webgpu, vulkan (Linux), metal (macOS), gles20 (native) and cpu (default: every backend
-//                  the target supports). Device code is compiled once per
+//                  webgpu, vulkan (Linux), metal (macOS), gles30, gles20 and cpu (default: every backend
+//                  the target supports but gles20, which is opt-in: GLSL ES
+//                  1.00 is emitted only when it is named; "default" in the
+//                  list is the defaults, as in default,gles20). A backend
+//                  named is strict: generic code it can't run is an error;
+//                  "name?" (gles20?) leaves that code out instead, as the
+//                  defaults vulkan, metal and gles30 do. Device code is compiled once per
 //                  backend with __KOI_BACKEND_<NAME>__ defined; host code
 //                  sees __KOI_BACKEND_CPU__ (koi.h's) when cpu is selected.
 //                  koi.h is built with KOI_NO_<NAME> for each backend left
@@ -604,27 +609,37 @@ std::string webgpuIncludeFor(const Config &cfg, const Invocation &inv) {
 
 // The backends to compile for: --koi-backends, checked, or the target's.
 // Natively, WebGPU is one when there is a webgpu.h (webgpuIncludeFor).
+bool hasBackend(const Args &b, const char *name);
 Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) {
 #ifdef __APPLE__
-  Args all = {"webgpu", "metal", "gles20", "cpu"};
+  Args all = {"webgpu", "metal", "gles30", "gles20", "cpu"};
 #else
-  Args all = {"webgpu", "vulkan", "gles20", "cpu"};
+  Args all = {"webgpu", "vulkan", "gles30", "gles20", "cpu"};
 #endif
-  if (tc.emcc) all = {"webgpu", "gles20", "cpu"};
+  if (tc.emcc) all = {"webgpu", "gles30", "gles20", "cpu"};
   // Generated files hold every backend, on Linux and macOS alike: Metal's
   // MSL is source, and Vulkan's SPIR-V comes from the glslang koicc links.
-  if (!inv.emit.empty() && !tc.emcc) all = {"webgpu", "vulkan", "metal", "gles20", "cpu"};
+  if (!inv.emit.empty() && !tc.emcc) all = {"webgpu", "vulkan", "metal", "gles30", "gles20", "cpu"};
   if (!tc.emcc && webgpuIncludeFor(cfg, inv).empty()) {
     all.erase(all.begin());
     if (inv.backends == "webgpu" || startsWith(inv.backends, "webgpu,") || inv.backends.find(",webgpu") != std::string::npos)
       die("--koi-backends: this Koi was built without WebGPU (-DKOI_WEBGPU=OFF); give --koi-webgpu-include "
           "for another WebGPU library");
   }
-  if (inv.backends.empty()) return all;
+  Args def; // the defaults: all but gles20 (OpenGL ES 2.0 is opt-in)
+  for (auto &a : all)
+    if (a != "gles20") def.push_back(a);
+  if (inv.backends.empty()) return def;
   Args got;
   std::stringstream ss(inv.backends);
   for (std::string b; std::getline(ss, b, ',');) {
     if (b.empty()) continue;
+    if (!b.empty() && b.back() == '?') b.pop_back(); // (lenient: lenientBackend)
+    if (b == "default") { // (default,gles20: the defaults and OpenGL ES 2.0)
+      for (auto &d : def)
+        if (!hasBackend(got, d.c_str())) got.push_back(d);
+      continue;
+    }
     bool ok = false;
     for (auto &a : all) ok |= a == b;
     if (!ok) {
@@ -646,6 +661,21 @@ bool hasBackend(const Args &b, const char *name) {
   return false;
 }
 
+// A default backend that can't run some generic code just leaves those
+// kernels out (the device pass's "name?"): Vulkan, Metal and OpenGL ES 3.0,
+// when the list is the defaults (none, or "default" and b not named).
+// A backend listed as "name?" is lenient too (default,gles20?).
+bool lenientBackend(const Invocation &inv, const std::string &b) {
+  bool def = false, named = false;
+  std::stringstream ss(inv.backends);
+  for (std::string x; std::getline(ss, x, ',');) {
+    if (x == b + "?") return b != "cpu" && b != "webgpu";
+    def |= x == "default", named |= x == b;
+  }
+  if (b != "vulkan" && b != "metal" && b != "gles30") return false;
+  return inv.backends.empty() || (def && !named);
+}
+
 // Headers for koi.h's backends: WebGPU's (webgpuIncludeFor natively, before
 // the program's own include paths only when given; emdawnwebgpu's under
 // Emscripten) when it is selected, Vulkan's and glslang's natively;
@@ -663,7 +693,7 @@ void addBackendFlags(Args &cmd, const Config &cfg, const Toolchain &tc, const In
     else if (webgpu) cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
     for (auto &d : cfg.extraInclude) cmd.insert(cmd.end(), {"-idirafter", d});
   }
-  for (const char *b : {"webgpu", "vulkan", "metal", "gles20", "cpu"})
+  for (const char *b : {"webgpu", "vulkan", "metal", "gles30", "gles20", "cpu"})
     if (!hasBackend(backends, b)) {
       std::string m = "-DKOI_NO_";
       for (const char *ch = b; *ch; ++ch) m += (char)toupper((unsigned char)*ch);
@@ -760,7 +790,7 @@ std::string compileOne(const Config &cfg, const Toolchain &tc, const Invocation 
   // so neither is their namespaced code (__koiv_compute__, ...).
   std::string blist, first;
   for (auto &b : backends) {
-    blist += (blist.empty() ? "" : ",") + b + (inv.backends.empty() && (b == "vulkan" || b == "metal" || b == "gles20") ? "?" : "");
+    blist += (blist.empty() ? "" : ",") + b + (lenientBackend(inv, b) ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
   std::string pfx = tmp + "/" + std::to_string(index) + "-" + stripExt(baseName(src));
@@ -937,7 +967,8 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Invocati
   if (chosen) {
     unsigned mask = 0; // koi_backend's bits
     for (auto &b : backends)
-      mask |= b == "webgpu" ? 1u : b == "vulkan" ? 2u : b == "cpu" ? 4u : b == "metal" ? 8u : b == "gles20" ? 16u : 0u;
+      mask |= b == "webgpu" ? 1u : b == "vulkan" ? 2u : b == "cpu" ? 4u : b == "metal" ? 8u : b == "gles20" ? 16u
+             : b == "gles30" ? 32u : 0u;
     cmd.push_back("-DKOI__PROGRAM_BACKENDS=" + std::to_string(mask));
   }
   addBackendFlags(cmd, cfg, tc, inv, backends);
@@ -1244,12 +1275,14 @@ int main(int argc, char **argv) {
         } else ++it;
       link.push_back("-sJSPI_EXPORTS=" + exports);
     }
-    // OpenGL ES 2.0 contexts are WebGL 1 (-lGL: Emscripten's WebGL library).
+    // OpenGL ES 2.0 contexts are WebGL 1, OpenGL ES 3.0 ones WebGL 2 (-lGL:
+    // Emscripten's WebGL library).
     // The runtime first: archives the program links after it (its own
     // WebGPU library) resolve its references; an object is linked whole.
     link.insert(link.begin() + 1, runtimeObject(cfg, tc, inv, link, tmp.path, backends, chosen));
     if (webgpu) link.push_back("--use-port=emdawnwebgpu");
-    if (hasBackend(backends, "gles20")) link.push_back("-lGL");
+    if (hasBackend(backends, "gles20") || hasBackend(backends, "gles30")) link.push_back("-lGL");
+    if (hasBackend(backends, "gles30")) link.push_back("-sMAX_WEBGL_VERSION=2");
   }
   else {
     link.insert(link.begin() + 1, runtimeObject(cfg, tc, inv, link, tmp.path, backends, chosen));
@@ -1258,7 +1291,8 @@ int main(int argc, char **argv) {
     // either way.
     link.insert(link.end(), {"-framework", "Foundation", "-lobjc"});
     if (hasBackend(backends, "metal")) link.insert(link.end(), {"-framework", "Metal"});
-    if (hasBackend(backends, "gles20") && !cfg.angleDir.empty()) link.push_back("-Wl,-rpath," + cfg.angleDir);
+    if ((hasBackend(backends, "gles20") || hasBackend(backends, "gles30")) && !cfg.angleDir.empty())
+      link.push_back("-Wl,-rpath," + cfg.angleDir);
 #endif
     link.push_back("-L" + cfg.libdir);
     if (dawn) link.insert(link.end(), cfg.webgpuLibs.begin(), cfg.webgpuLibs.end());

@@ -62,7 +62,7 @@ void test_transient_limits(void) {
   koi_limits l;
   OK(koi_context_get_limits(NULL, &l));
   koi_backend b = koi_context_get_backend(NULL);
-  if (b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU) CHECK(!l.transient_textures);
+  if (b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30 || b == KOI_BACKEND_CPU) CHECK(!l.transient_textures);
   if (b == KOI_BACKEND_METAL) CHECK(l.transient_textures == l.color_attachment_read);
 }
 

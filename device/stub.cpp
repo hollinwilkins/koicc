@@ -272,6 +272,14 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(G.Decls) << ",\n"
          << "  " << G.Flags << "u, 0, 0, 0, 0};\n#endif\n";
     }
+    if (K.HasGles3) {
+      auto &G = K.Gles3;
+      OS << "#ifdef KOI_GLES30\nstatic const koi__kcode koi__l3_" << K.Name << " = {\n"
+         << "  \"\",\n"
+         << "  " << cstr(G.Body) << ",\n"
+         << "  " << cstr(G.Decls) << ",\n"
+         << "  " << G.Flags << "u, 0, 0, 0, 0};\n#endif\n";
+    }
     if (!K.Hooks.empty()) {
       OS << "static const koi__hookuse koi__hu_" << K.Name << "[] = {";
       for (auto &U : K.Hooks) OS << "{&__koi_hpt_" << U.Point << ", " << U.UOff << ", " << U.Handle << "}, ";
@@ -286,6 +294,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     bk(K.HasGlsl && !(K.Glsl.Flags & FlagBroken), "KOI__IF_VULKAN", BkVulkan);
     bk(K.HasMsl && !(K.Msl.Flags & FlagBroken), "KOI__IF_METAL", BkMetal);
     bk(K.HasGles && !(K.Gles.Flags & FlagBroken), "KOI__IF_GLES20", BkGles20);
+    bk(K.HasGles3 && !(K.Gles3.Flags & FlagBroken), "KOI__IF_GLES30", BkGles30);
     bk(Host, "KOI__IF_CPU", BkCpu);
     if (Bk.empty()) Bk = "0";
     auto wgsl = [&](const std::string &S) { return S.empty() ? std::string("\"\"") : "KOI__IF_WGSL(" + cstr(S) + ")"; };
@@ -303,6 +312,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << (K.HasGlsl ? "KOI__IF_VULKAN(&koi__g_" + K.Name + ")" : "0") << ", "
        << (K.HasMsl ? "KOI__IF_METAL(&koi__m_" + K.Name + ")" : "0") << ", "
        << (K.HasGles ? "KOI__IF_GLES20(&koi__l_" + K.Name + ")" : "0") << ", "
+       << (K.HasGles3 ? "KOI__IF_GLES30(&koi__l3_" + K.Name + ")" : "0") << ", "
        << (K.Hooks.empty() ? "0" : "koi__hu_" + K.Name) << ", " << K.Hooks.size() << "};\n";
     // For koi_kernel_supported (koi.h), which names the kernel from any file.
     OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";

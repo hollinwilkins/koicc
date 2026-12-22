@@ -63,7 +63,7 @@ void test_attachread_limits(void) {
   int yes = ar_supported();
   koi_limits l;
   OK(koi_context_get_limits(NULL, &l));
-  if (b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU) CHECK(!yes);
+  if (b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30 || b == KOI_BACKEND_CPU) CHECK(!yes);
   if (b == KOI_BACKEND_WEBGPU) CHECK(!l.color_attachment_read_ordered);
   if (l.color_attachment_read_ordered) CHECK(yes);
   if (yes) return;

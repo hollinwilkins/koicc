@@ -452,6 +452,58 @@ def cmd_example(a):
     print("PASS")
 
 
+def cmd_hostgl(a):
+    """M30: Koi in a program's own desktop OpenGL 3.3 core context
+    (tests/hostgl/hostgl.c), on Mesa's EGL and llvmpipe."""
+    work = fresh(a.work)
+    exe = os.path.join(work, "hostgl")
+    sh([os.path.join(a.bin, "koicc"), "--koi-backends=gles30,cpu", "-O1", "-Wall", "-Werror", a.src[0], "-ldl",
+        "-o", exe])
+    env = dict(os.environ)
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    if os.path.exists(mesa):
+        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = mesa  # (glvnd: Mesa's EGL, not a GPU vendor's)
+    r = sh([exe], env=env, capture=True)
+    if "hostgl: ok" not in r.stdout:
+        sys.exit("expected 'hostgl: ok'")
+    print("PASS")
+
+
+def cmd_words(a):
+    """M30's done check: examples/basics/words.c (unsigned integers, bitwise
+    operators, switch and a pointer of 32-bit words indexed per pixel),
+    built with koicc's defaults, draws the same image on Vulkan, WebGPU and
+    OpenGL ES 3.0, and the host's copy of the shader's function agrees with
+    every pixel; built with gles20 named too, OpenGL ES 2.0 reports that it
+    can't run it."""
+    work = fresh(a.work)
+    koicc = os.path.join(a.bin, "koicc")
+    exe = os.path.join(work, "words")
+    sh([koicc, "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
+    hashes = {}
+    for backend, name in [("vulkan", "Vulkan"), ("webgpu", "WebGPU"), ("gles30", "OpenGL ES 3.0")]:
+        env = adapter_env(dict(os.environ), a.adapter)
+        env["KOI_BACKEND"] = backend
+        r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        m = re.search(r"words: ok \((.*)\), hash ([0-9a-f]+)", r.stdout)
+        print("KOI_BACKEND=%s: %s" % (backend, m.group(0) if m else r.stdout.strip()))
+        if r.returncode != 0 or not m or m.group(1) != name:
+            sys.exit("expected 'words: ok (%s)':\n%s" % (name, r.stdout))
+        hashes[backend] = m.group(2)
+    if len(set(hashes.values())) != 1:
+        sys.exit("the backends' images differ: %s" % hashes)
+    exe2 = os.path.join(work, "words-gles20")
+    sh([koicc, "--koi-backends=default,gles20?", "-O2", "-Wall", a.src[0], "-o", exe2])  # (lenient: built, reported at run time)
+    env = adapter_env(dict(os.environ), a.adapter)
+    env["KOI_BACKEND"] = "gles20"
+    r = subprocess.run([exe2], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print("KOI_BACKEND=gles20: %s" % r.stdout.strip().splitlines()[-1])
+    if r.returncode != 0 or "words: skipped on OpenGL ES 2.0" not in r.stdout:
+        sys.exit("expected OpenGL ES 2.0 to skip it:\n" + r.stdout)
+    print("PASS")
+
+
 def cmd_backends(a):
     """M26's done check: one program, built with koicc's defaults, runs on
     each backend by KOI_BACKEND alone (and on the native one without it); on
@@ -460,7 +512,7 @@ def cmd_backends(a):
     exe = os.path.join(work, "triangle")
     sh([os.path.join(a.bin, "koicc"), "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
     native = ("metal", "Metal") if platform.system() == "Darwin" else ("vulkan", "Vulkan")
-    for backend, name in [("webgpu", "WebGPU"), native, ("gles20", "OpenGL ES 2.0"), ("", native[1]), ("cpu", None)]:
+    for backend, name in [("webgpu", "WebGPU"), native, ("gles30", "OpenGL ES 3.0"), ("", native[1]), ("cpu", None)]:
         env = adapter_env(dict(os.environ), a.adapter)
         if backend:
             env["KOI_BACKEND"] = backend
@@ -596,16 +648,17 @@ __fragment__ koi_f32_4 eb_fs(EbV in, koi_f32_4 c) { return c; }
 def cmd_emit_backends(a):
     """koicc --koi-emit writes every backend's code, on Linux and macOS
     alike: Vulkan's SPIR-V (glslang, which koicc links on both), Metal's
-    MSL, WebGPU's WGSL and OpenGL ES 2.0's GLSL ES, each under its guard; and
-    the files compile with the platform's C compiler. The files' hashes are
-    printed, to compare one platform's with another's."""
+    MSL, WebGPU's WGSL and OpenGL ES 3.0's GLSL ES 3.00, each under its
+    guard (and no GLSL ES 1.00: OpenGL ES 2.0 is opt-in, M30); and the files
+    compile with the platform's C compiler. The files' hashes are printed, to
+    compare one platform's with another's."""
     work = fresh(a.work)
     with open(os.path.join(work, "eb.c"), "w") as f:
         f.write(EMIT_BACKENDS_SRC)
     sh([os.path.join(a.bin, "koicc"), "--koi-emit=gen", "eb.c"], cwd=work)
     want = {
-        "eb.koi.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_GLES20", "#ifdef __KOI_BACKEND_CPU__",
-                     "@vertex", "#version 100", "kernel void koi_main"],
+        "eb.koi.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_GLES30", "#ifdef __KOI_BACKEND_CPU__",
+                     "@vertex", "#version 300 es", "kernel void koi_main"],
         "koi-link.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_WEBGPU", "0x07230203"],
     }
     for name, marks in want.items():
@@ -614,6 +667,8 @@ def cmd_emit_backends(a):
         missing = [m for m in marks if m not in text]
         if missing:
             sys.exit("%s lacks %s" % (name, ", ".join(missing)))
+        if "#version 100" in text or "#ifdef KOI_GLES20" in text:
+            sys.exit("%s has GLSL ES 1.00, which only programs naming gles20 get" % name)
         print("%s: sha256 %s" % (name, hashlib.sha256(text.encode()).hexdigest()))
     # SPIR-V for each of the three entry points, in Vulkan's section.
     link = open(os.path.join(work, "gen", "koi-link.c")).read()
@@ -630,7 +685,7 @@ def cmd_emit_backends(a):
 def cmd_emit(a):
     """M28: koicc --koi-emit writes a library's generated files, which gcc
     and Clang build without koicc (the sources, the files and the runtime's
-    koi.c) into a program that runs on Vulkan, OpenGL ES 2.0 and the CPU; and
+    koi.c) into a program that runs on Vulkan, OpenGL ES 3.0 and the CPU; and
     koicc links them too (with WebGPU). A generated file whose source changed
     is stale (koicc warns when it builds one), a set missing a device function
     is an error, and a file whose device code fixed 8-byte pointers doesn't
@@ -656,7 +711,7 @@ def cmd_emit(a):
         exe = os.path.join(work, "app-" + os.path.basename(cc))
         sh([cc, "-std=c11", "-O2", "-Wall", "-Werror", "-DKOI_NO_WEBGPU"] + inc + p("main.c", "scale.c", "offset.c",
            "items.c") + files + [rt, "-lpthread", "-ldl", "-lm", "-o", exe])
-        for backend, name in [("vulkan", "Vulkan"), ("gles20", "OpenGL ES 2.0"), ("cpu", "CPU")]:
+        for backend, name in [("vulkan", "Vulkan"), ("gles30", "OpenGL ES 3.0"), ("cpu", "CPU")]:
             env = adapter_env(dict(os.environ), a.adapter)
             env["KOI_BACKEND"] = backend
             r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -799,7 +854,7 @@ def cmd_libs(a):
         return exe
 
     exe = build("ok", a.include)
-    for backend in ("vulkan", "gles20", "cpu"):
+    for backend in ("vulkan", "gles30", "cpu"):
         for mode in ("own", "shared"):
             env = adapter_env(dict(os.environ), a.adapter)
             env["KOI_BACKEND"] = backend
@@ -912,7 +967,7 @@ def cmd_ship(a):
     koi_generate, which writes the generated files into the source tree and
     regenerates them when a source's header changes. A consumer builds that
     tree with gcc and the system's Clang, without koicc, Koi's LLVM or
-    glslang, and it runs on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU."""
+    glslang, and it runs on WebGPU, Vulkan, OpenGL ES 3.0 and the CPU."""
     work = fresh(a.work)
     proj = os.path.join(work, "proj")
     for name, text in SHIP_PROJECT.items():
@@ -923,7 +978,7 @@ def cmd_ship(a):
     webgpu = bool(a.webgpu_include)
     cflags = "-idirafter %s" % a.vulkan_include + (" -idirafter %s" % a.webgpu_include if webgpu else " -DKOI_NO_WEBGPU")
     libs = ";".join(a.link + ["pthread", "dl", "m"])
-    backends = (["webgpu"] if webgpu else []) + ["vulkan", "gles20", "cpu"]
+    backends = (["webgpu"] if webgpu else []) + ["vulkan", "gles30", "cpu"]
 
     def configure(src, build, cc, koicc):
         sh(["cmake", "-S", src, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=" + cc,
@@ -1091,7 +1146,8 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header", "emit", "emit-backends", "libs", "ship"])
+                                     "header", "emit", "emit-backends", "libs", "ship", "hostgl",
+                                     "words"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -1142,6 +1198,10 @@ def main():
         cmd_ship(a)
     elif a.mode == "backends":
         cmd_backends(a)
+    elif a.mode == "hostgl":
+        cmd_hostgl(a)
+    elif a.mode == "words":
+        cmd_words(a)
     elif a.mode == "nowebgpu":
         cmd_nowebgpu(a)
     elif a.mode == "webgpulib":

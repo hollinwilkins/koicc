@@ -1611,3 +1611,33 @@ A project written with Koi builds with a vanilla C compiler (User: "I want a use
 - `device/hooks.cpp`, `device/hookc.c`: hook points, their checks and hidden parameters. `device/emitter.cpp`, `glsl.cpp`, `msl.cpp`, `gles.cpp`, `stub.cpp`: each backend's hidden parameters and the hook points' descriptions; `driver/devlink.cpp`, `driver/koicc.cpp`.
 - `examples/basics/hooks.c`; README: "Runtime shader hooks".
 - Tests (`tests/run/hooks.c`): hook points in a kernel (through a device function) and a fragment shader, run with their defaults; hooks with uniforms, a loop, a helper, bound on the context and per launch; a child hook; much of the language against the same code compiled on the host; hooks whose source is the default body; compile errors with their places; a fragment shader's hook with uniforms and a texture slot, per draw and bound. `test_errors_hooks_without_koi_hooks` (a program without `KOI_HOOKS`) and `errors.hooks` (hook points koicc rejects). They pass on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU on Linux, and on Metal on the Mac. The full suite passes (161 tests).
+
+## M30: OpenGL ES 3.0 and WebGL 2 backend
+
+### Decisions
+
+- **The GLSL ES 1.00 emitter has a GLSL ES 3.00 mode** (Claude, as proposed): one `GlesEmitter` with `Es3`, so the parameter mapping, records and checks are shared, and GLSL ES 1.00's limits are lifted in the mode (`uint`, `%`, bitwise operators and shifts, `while`, `do`, `switch`, general `for`, dynamic indexing). Messages name the backend and language of the pass that reports them.
+- **koicc's defaults leave out `gles20`** (User), and `--koi-backends` takes `default` (the platform's list) and a `name?` suffix that makes a backend lenient (code it can't take is left out, and its draws report why). A program built without `--koi-backends` (by another compiler, from generated files) tries every backend but OpenGL ES 2.0 (`KOI__PROGRAM_BACKENDS` 0x2f).
+- **One GL runtime for both** (Claude): the OpenGL ES 2.0 runtime gained an ES 3.0 mode per context (`c->gl3`, `gl->es3`), and `koigles30_` is `koigles20_` under another name (aliases), with `koigles30_init(get_proc, out)`.
+- **Namespaces stay strict** (Claude, from the user's decision that an OpenGL ES 3.0 context runs only `gles30` code): `__koigles20_` code is compiled for `gles20` only and `__koigles30_` for `gles30` only; the two APIs' handle types are the same, so either is taken in either's code.
+- **Word data textures** (User): RGBA32UI, read with `texelFetch` and converted with `uintBitsToFloat`, `int()` and `!= 0u`; no `OES_texture_float` needed.
+- **Depth and stencil formats stay renderbuffers** (Claude): OpenGL ES 3.0 can't read depth back and Koi's GL shaders have no comparison sampling, so `depth24plus`, `depth32float` and `depth32float-stencil8` join M25's as renderbuffers.
+- **Textures** (Claude): the generic formats but the bgra ones map to sized formats; 2D textures with more than one layer are 2D arrays, and 3D textures are 3D. `GL_TEXTURE_MAX_LEVEL` is set to the texture's last level, without which levels past 0 aren't complete framebuffer attachments. Reads go through `glReadPixels` in RGBA of the format's class (bytes, floats, 32-bit integers) and are repacked into the format's own texels.
+- **Hooks in GLSL ES 3.00** use GLSL 4.50's expressions (`'3'` in the hook text generator) with OpenGL ES's resource names, and `textureLod` in fragment shaders too.
+- **Host contexts** (Claude → User): the loader replaces EGL (stub EGL functions; desktop GL's `glClearDepth` and `glDepthRange` stand in for the float forms), desktop OpenGL 3.3 core shaders get `#version 330 core`, and a draw can target the program's framebuffer (`.framebuffer`). `restore_state` reads the listed state before the draw's program is made (linking binds it) and puts it back after; without it a draw leaves vertex array 0 and no buffers bound.
+- **WebGL 2 is tested in Chrome only** (Claude): headless Firefox on Linux has no WebGL, as for WebGL 1 (I25.1).
+
+### Built
+
+- `device/gles.cpp` (the GLSL ES 3.00 mode), `attrs.cpp`, `emitter.cpp`, `stub.cpp`, `koi_device.h`: the `gles30` backend and its kernel code slot; `driver/koicc.cpp`: the defaults, `default` and `name?`, `KOI_NO_GLES30`, `-sMAX_WEBGL_VERSION=2`.
+- `koi.h`: `KOI_GLES30`, `KOI_BACKEND_GLES30`, `koigles30_init` and the `koigles30_` names; the GL runtime's ES 3.0 mode (functions, VAO, integer attributes, sized formats, arrays and 3D textures, integer clears and targets, layered attachments, word data textures, reads); the generic textures' OpenGL ES 3.0 formats; the loader, `.framebuffer` and `restore_state`; hooks in GLSL ES 3.00.
+- A fix outside M30: scalar `koi_vertex_field(uint32)`, `(sint32)` and `(float32)` members had WGSL type names in Vulkan's GLSL, MSL and GLSL ES; they are `uint`, `int` and `float`.
+- Tests: `errors.gles30`; the runtime shards and threads test on `gles30` (GPU and llvmpipe), on ANGLE (Mac), with debug labels, and on WebGL 2 in Chrome; `test_glesgraphics_es3` (integer attributes, flat varyings, integer data textures, integer targets, a 2D array); `driver.hostgl` (a desktop OpenGL 3.3 core context of the program's own on Mesa's surfaceless EGL); `example.words` (the done check); the driver and example checks run on `gles30` in place of `gles20`.
+- `examples/basics/words.c`; README: "OpenGL ES 3.0 shaders", and the backends' lists.
+
+### Investigations
+
+- **I30.1** (Finding): every runtime test that the OpenGL ES 2.0 suite ran passes on `gles30` on llvmpipe and the RTX 2080, and more of the generic texture tests run there (mip levels, arrays, float clears, read-backs). Still unavailable: writes through pointers (`test_pixel_private`), storage textures, comparison samplers, pointers passed to device functions and indexed there, and pixel-local storage.
+- **I30.2**: not measured in M30.
+- **I30.3**: not measured in M30.
+- **I30.4** (Finding, Linux part): the same GLSL ES 3.00 bodies as `#version 330 core` run on Mesa's llvmpipe (4.6 core profile) and NVIDIA's OpenGL 3.3 core (`driver.hostgl`, also run by hand on NVIDIA). On the Mac, the runtime shards, the examples and the driver checks pass on ANGLE's OpenGL ES 3.0 and on Metal (27 tests, also covering the MSL vertex-field fix). macOS's own OpenGL 4.1 core was not run: `driver.hostgl` uses Mesa's surfaceless EGL, which macOS doesn't have.

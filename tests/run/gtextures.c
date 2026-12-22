@@ -152,7 +152,7 @@ void test_gtextures_formats(void) {
 
 /* Host writes and reads, with mip levels and padded rows. */
 void test_gtextures_roundtrip(void) {
-  int gles = koitest_gles20();
+  int gles = koitest_gles20() && !koitest_gles30(); /* (OpenGL ES 3.0 has these) */
   koi_texture *t;
   OK(koi_texture_create(koi_texture_desc(.width = W, .height = H, .mip_levels = gles ? 1 : 2), &t));
   koi_texture_desc d = koi_texture_get_desc(t);
@@ -189,7 +189,7 @@ void test_gtextures_roundtrip(void) {
 
 /* Part of a level: koi_texture_write_extent and koi_texture_read_extent. */
 void test_gtextures_extent(void) {
-  int gles = koitest_gles20();
+  int gles = koitest_gles20() && !koitest_gles30(); /* (OpenGL ES 3.0 has these) */
   koi_texture *t;
   OK(koi_texture_create(koi_texture_desc(.width = W, .height = H, .mip_levels = gles ? 1 : 2), &t));
   unsigned char img[W * H * 4], back[W * H * 4];
@@ -334,7 +334,7 @@ void test_gtextures_array_params(void) {
 }
 
 void test_gtextures_clear(void) {
-  int gles = koitest_gles20();
+  int gles = koitest_gles20() && !koitest_gles30(); /* (OpenGL ES 3.0 has these) */
   koi_texture *t;
   OK(koi_texture_create(koi_texture_desc(.width = W, .height = H), &t));
   OK(koi_texture_clear(t, &(koi_clear_value){{0.0, 1.0, 0.0, 1.0}, 0, 0}));
@@ -376,7 +376,7 @@ void test_gtextures_depth(void) {
   koi_texture *d;
   OK(koi_texture_create(koi_texture_desc(.format = f, .width = W, .height = H), &d));
   OK(koi_texture_clear(d, &(koi_clear_value){{0}, 0.5, 0}));
-  if (f == KOI_FORMAT_DEPTH32_FLOAT) {
+  if (f == KOI_FORMAT_DEPTH32_FLOAT && !koitest_gles20()) { /* (GL's depth formats are renderbuffers) */
     float z[W * H];
     OK(koi_texture_read(d, 0, 0, z, 0));
     TEST_ASSERT_EQUAL_FLOAT(0.5f, z[17]);
@@ -433,7 +433,7 @@ void test_gtextures_native(void) {
   CHECK((koi_texture_get_koiv(t).view != VK_NULL_HANDLE) == (b == KOI_BACKEND_VULKAN));
 #endif
 #ifdef KOI_GLES20
-  CHECK((koi_texture_get_koigles20(t).texture != 0) == (b == KOI_BACKEND_GLES20));
+  CHECK((koi_texture_get_koigles20(t).texture != 0) == (b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30 || b == KOI_BACKEND_GLES30));
 #endif
   if (b == KOI_BACKEND_WEBGPU) {
     koi_texture *again;
@@ -650,7 +650,8 @@ void test_gtextures_kernel_draw(void) {
     OK(koi_texture_write(g, 0, 0, v, 0));
     koi_dptr(float) d;
     OK(koi_malloc(&d, 4 * sizeof(float)));
-    if (koi_texture_get_koigles20(f).texture) /* (without OES_texture_float it is in host memory) */
+    if (koi_texture_get_koigles20(f).texture && !koitest_gles30()) /* (without OES_texture_float it is in host
+                                                                       memory; OpenGL ES 3.0 reads it back) */
       EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(gt_load, koi_dim3_make(1, 1, 1), f, 1, 2, d));
     OK(koi_launch(gt_load, koi_dim3_make(1, 1, 1), g, 1, 2, d));
     OK(koi_memcpy(px, d, sizeof px));
@@ -665,7 +666,8 @@ void test_gtextures_kernel_draw(void) {
     OK(koi_free(d));
     koi_texture_destroy(f);
     koi_texture_destroy(g);
-    /* textures GL lacks are for kernels only */
+    /* textures GL lacks are for kernels only (OpenGL ES 3.0 has rgba32uint) */
+    if (koitest_gles30()) return;
     koi_texture *u;
     OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_RGBA32_UINT, .width = W, .height = H), &u));
     OK(koi_sampler_create(NULL, &s));
@@ -693,7 +695,7 @@ void test_gtextures_limits(void) {
   TEST_ASSERT_TRUE(l.max_workgroup_memory >= 16384);
   TEST_ASSERT_TRUE(l.min_subgroup_size <= l.max_subgroup_size);
   TEST_ASSERT_TRUE(l.max_buffer_size >= (128u << 20));
-  if (b == KOI_BACKEND_CPU || b == KOI_BACKEND_GLES20) TEST_ASSERT_EQUAL_UINT(1, l.max_subgroup_size);
+  if (b == KOI_BACKEND_CPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30) TEST_ASSERT_EQUAL_UINT(1, l.max_subgroup_size);
   TEST_ASSERT_TRUE(l.max_texture_2d >= 2048);
   koi_texture *t;
   OK(koi_texture_create(koi_texture_desc(.width = l.max_texture_2d, .height = 1, .usage = KOI_TEXTURE_USAGE_SAMPLED), &t));

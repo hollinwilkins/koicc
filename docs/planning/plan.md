@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-22
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (an OpenGL ES 3.0 and WebGL 2 backend) is built (with its Metal and ANGLE runs on the Mac); M31 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -42,7 +42,8 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M27: Optional WebGPU](#m27-optional-webgpu)
   - [M28: Builds without koicc](#m28-builds-without-koicc)
   - [M29: Runtime shader hooks](#m29-runtime-shader-hooks)
-  - [M30: Release packaging and public documentation](#m30-release-packaging-and-public-documentation)
+  - [M30: OpenGL ES 3.0 and WebGL 2 backend](#m30-opengl-es-30-and-webgl-2-backend)
+  - [M31: Release packaging and public documentation](#m31-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -182,9 +183,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M30 in order](diagrams/phases.svg)
+![Milestones M1 to M31 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M30 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). M29 lets a program's users plug their own shader code into its kernels and shaders at run time (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M31 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). M29 lets a program's users plug their own shader code into its kernels and shaders at run time (User: before the release). M30 adds OpenGL ES 3.0 and WebGL 2 beside OpenGL ES 2.0 (Claude → User: before the release, from koivg's request). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -1105,7 +1106,66 @@ Results (Claude, measured on the Linux machine and the Mac):
 
 **Done when** (Claude, tentative): a program with hook points in a compute kernel and a fragment shader runs hooks given as source at run time (with uniforms, a child hook and a whitelisted texture) on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU in Linux CI, and on Metal in the Mac cleanup; a hook whose source is its default body gives the same results as the default code; a program that doesn't define `KOI_HOOKS` is unchanged; invalid hook source fails with the line and the message.
 
-### M30: Release packaging and public documentation
+### M30: OpenGL ES 3.0 and WebGL 2 backend
+
+**Goal:** a backend that works like OpenGL ES 2.0's ([M25](#m25-opengl-es-20-backend)) on OpenGL ES 3.0 and WebGL 2, whose shader language, GLSL ES 3.00, takes device code that GLSL ES 1.00 can't (User: "This backend should function similarly to the GLES2.0 backend, but support WebGL and GLES3.0").
+
+**Background** (Claude): the request comes from koivg, the vector graphics library built with koicc. koivg is adding a renderer in the style of vello_hybrid: the CPU processes and bins paths, and a vertex and fragment pass rasterizes them into a texture and composites. It wants that renderer written once in Koi C, sharing code between host and device, and running on WebGL 2 and inside GL programs such as Raylib. GLSL ES 1.00 can't take koivg's shared code: it has no unsigned integers, no bitwise operators, no `while` or `switch`, and indexing only by loop counters. M25's data textures are also float textures, exact only to 2^24, and koivg's data is bit-packed 32-bit words. GLSL ES 3.00 has all of these, and OpenGL ES 3.0 adds integer textures read with `texelFetch`, instancing, several render targets and `in`/`out` variables. It still has no compute shaders or storage buffers, so kernels still run on the CPU.
+
+![The OpenGL ES 3.0 backend: koicc emits GLSL ES 3.00 next to GLSL ES 1.00, and the runtime draws with it on EGL, WebGL 2, ANGLE or a host's GL context](diagrams/gles30.svg)
+
+Decided (User, from the design questions; Claude's suggestions marked):
+- **Like the OpenGL ES 2.0 backend**: a context is the CPU runtime for kernels plus OpenGL ES 3.0 for draws, device memory is host memory uploaded to GL buffers and textures when a draw uses it, and the program makes its context (or canvas) current for Koi to wrap.
+- **OpenGL ES 3.0 and WebGL 2.**
+- **The OpenGL ES 2.0 and WebGL 1 backend stays**, but **emitting it becomes opt-in** (User: "make emitting gles 2.0 opt-in instead of by default. The default should emit code compatible with GLES 3.0"). koicc's default backends include `gles30` and leave out `gles20`; a program that wants OpenGL ES 2.0 or WebGL 1 names `gles20` in `--koi-backends`. This changes M26's rule that the defaults are all of the target's backends.
+- **The name `gles30`** (Claude → User): `--koi-backends=...,gles30`, `__KOI_BACKEND_GLES30__`, `KOI_NO_GLES30`, `KOI_BACKEND_GLES30`, and the API prefix `koigles30_` with raw and high-level layers as `koigles20_`'s. Shaders are `__koigles30_vertex__` and `__koigles30_fragment__`, or generic ones.
+- **Data textures of 32-bit words for every type** (Claude → User): a pointer the shader indexes becomes an `RGBA32UI` texture of the allocation's words, read with `texelFetch` and bit-cast (`uintBitsToFloat`). Floats, integers and packed data are then bit-exact, structs keep the host's layout, and `OES_texture_float` isn't needed. Pointers read as one element and by-value parameters stay uniforms, as on M25.
+- **Desktop OpenGL 3.3 core in this milestone** (Claude → User), for programs such as Raylib on the desktop, which uses it through GLFW (and CGL on macOS), not EGL. It is a kind of `gles30` context, not another backend: the runtime puts `#version 330 core` in place of `#version 300 es`, and loads GL through a loader.
+- **Drawing into a host's GL context** (Claude → User): `koigles30_init` takes an optional function loader (`glfwGetProcAddress`), and Koi draws into the current context, OpenGL ES 3.0, WebGL 2 or OpenGL 3.3 core, with no EGL. Draws can target a framebuffer the host names (`GLuint`) as well as Koi's textures.
+- **The GL state a draw changes is documented, and restoring it is opt-in** (Claude → User), since restoring by default would read state back at every draw. Hosts that cache GL state (Raylib's `rlgl`) reset their cache after Koi's draws, or turn restoring on.
+- **An OpenGL ES 3.0 context runs `gles30` code only** (Claude → User), not code compiled only for `gles20`. Programs that also want WebGL 1 compile for both.
+- **Its own milestone, M30, before the release** (Claude → User); the release becomes M31.
+
+Decided while building (Claude):
+- **Namespaces stay strict.** `__koigles20_` code is compiled for `gles20` only and `__koigles30_` code for `gles30` only, as the decision above has it; the two APIs' types (`koigles20_texture2d`, `koigles30_texture2d`, ...) are the same ones, so either is taken in either's code.
+- **Depth and stencil formats stay renderbuffers** on OpenGL ES 3.0, as on 2.0 (OpenGL ES 3.0 can't read depth back, and Koi's GL shaders have no comparison sampling): `depth24plus`, `depth32float` and `depth32float-stencil8` join them.
+- **Textures on OpenGL ES 3.0** take every generic format but the bgra ones, as sized formats, with 2D arrays (a 2D texture with more than one layer) and 3D textures; reads and kernels' read-backs take the unorm8, float and integer formats at any level, in their texels' own layout.
+- **A fix outside M30**: a scalar `koi_vertex_field(uint32)`, `(sint32)` or `(float32)` had a WGSL type name (`u32`) in Vulkan's GLSL and in MSL; they are `uint`, `int` and `float` now.
+
+**Also proposed** (Claude, tentative):
+- **The emitter is the GLSL ES 1.00 emitter with a GLSL ES 3.00 mode**: the same parameter mapping, with GLSL ES 1.00's limits lifted (`uint`, bitwise operators, `while`, `do`, `switch`, dynamic indexing of local arrays), `in` and `out`, `texture`, and fragment outputs with locations. A generic shader is compiled for each of `gles20` and `gles30` that are selected, each with its own limits.
+- **Vertex input**: instancing without an extension, and integer attributes (`glVertexAttribIPointer`).
+- **Targets**: the current framebuffer, a host's framebuffer, or textures through framebuffer objects, with up to the context's draw buffers (at least 4). Float targets (`rgba16float`, `rgba32float`) need `EXT_color_buffer_float` on OpenGL ES 3.0 and WebGL 2 (core in OpenGL 3.3); a query reports them. Integer formats are renderable.
+- **Textures**: the generic API's formats that OpenGL ES 3.0 has (integer, sRGB and depth formats included), 2D textures and arrays, and sampler objects for sampler state.
+- **Platforms**, as M25's: Linux through the system's EGL and GLES (Mesa, NVIDIA); the web through Emscripten with a WebGL 2 context (`majorVersion = 2`); macOS through the ANGLE that M25 ships, whose OpenGL ES 3.0 runs on Metal; and hosts' OpenGL 3.3 core contexts on Linux and macOS.
+- **The default backend order** puts OpenGL ES 3.0 before 2.0: Vulkan, WebGPU, OpenGL ES 3.0, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 3.0, OpenGL ES 2.0, CPU on macOS; WebGPU, WebGL 2, WebGL 1, CPU on the web. (OpenGL ES 2.0 is tried only when the program was compiled for it.)
+- **Hook points** ([M29](#m29-runtime-shader-hooks)) work in its shaders: hooks become GLSL ES 3.00 text, and kernels on its contexts run hooks in the interpreter.
+- **Not available**: compute shaders (kernels run on the CPU), storage buffers and textures, writes through pointers in shaders, and transform feedback.
+
+**Open questions:** none.
+
+**Scope** (Claude, tentative), in five pull requests:
+
+1. **The emitter.** The GLSL ES 3.00 mode, its parameters and word data textures, `__KOI_BACKEND_GLES30__`, koicc's `gles30` backend in the defaults and `gles20` out of them; the device error tests for what it can't take.
+2. **The runtime on Linux.** The `koigles30_` API and the generic context on EGL with OpenGL ES 3.0: memory and word data textures, draws, targets, textures and samplers; the generic graphics tests on llvmpipe.
+3. **The web.** WebGL 2 through Emscripten, and the browser tests in Chrome and Firefox.
+4. **Hosts' contexts.** The loader, OpenGL 3.3 core contexts, host framebuffers, the list of the state a draw changes and the opt-in to restore it. A test makes a desktop OpenGL 3.3 core context itself (EGL with `EGL_OPENGL_API` on Mesa), draws its own content around Koi's draws, and checks the state Koi leaves (Claude → User: Mesa, no Raylib in CI).
+5. **Hooks and the done check.** Hook points in `gles30` shaders, README, an example, and the done check.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I30.1 | Which of the generic graphics tests GLSL ES 3.00 takes, and what it still can't |
+| I30.2 | The cost of word data textures (`texelFetch` per word, bit casts) against M25's float textures, on llvmpipe and in browsers |
+| I30.3 | The cost of reading and restoring GL state per draw, on Mesa, ANGLE and WebGL 2 |
+| I30.4 | The same GLSL ES 3.00 body as `#version 330 core` on Mesa and on macOS's OpenGL 4.1 core, and ANGLE's OpenGL ES 3.0 on the Mac |
+
+**Done when** (Claude, tentative): the generic graphics tests that GLSL ES 3.00 takes pass on llvmpipe (EGL), in Chrome and Firefox under WebGL 2, and on the Mac through ANGLE in the Mac cleanup; a shader using unsigned integers, bitwise operators, `switch` and indexed word data draws the same on `gles30`, Vulkan and WebGPU; programs compiled with the default backends emit no GLSL ES 1.00, and the OpenGL ES 2.0 suites pass as before with `gles20` named; and the host-context test passes on Mesa's OpenGL 3.3 core.
+
+**Depends on:** M25, M26, M29.
+
+### M31: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 

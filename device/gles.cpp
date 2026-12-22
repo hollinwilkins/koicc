@@ -64,16 +64,25 @@ public:
   TuOutput &Out;
   SourceManager &SM;
   bool Strict;
+  // GLSL ES 3.00 for OpenGL ES 3.0 and WebGL 2 (gles30), else GLSL ES 1.00
+  // for OpenGL ES 2.0 (gles20).
+  bool Es3;
+  unsigned Bk;
 
-  GlesEmitter(ASTContext &C, DiagnosticsEngine &D, TuOutput &O, bool Strict)
-      : Ctx(C), Diags(D), Out(O), SM(C.getSourceManager()), Strict(Strict) {}
+  GlesEmitter(ASTContext &C, DiagnosticsEngine &D, TuOutput &O, bool Strict, bool Es3)
+      : Ctx(C), Diags(D), Out(O), SM(C.getSourceManager()), Strict(Strict), Es3(Es3), Bk(Es3 ? BkGles30 : BkGles20) {}
 
   std::set<std::pair<unsigned, std::string>> Reported;
   std::string CurErr;
   bool Probing = false; // the first pass over a shader's body: finds how its pointers are used
   void err(SourceLocation L, const std::string &M) {
     if (Probing) return;
-    std::string Msg = M + " (OpenGL ES 2.0)";
+    // (named once: messages that name the API don't get it again)
+    std::string Msg = M.find("OpenGL ES 2.0") != std::string::npos ? M : M + " (OpenGL ES 2.0)";
+    if (Es3) // (the messages name OpenGL ES 2.0 and GLSL ES 1.00)
+      for (auto [From, To] : {std::pair<const char *, const char *>{"OpenGL ES 2.0", "OpenGL ES 3.0"},
+                              {"GLSL ES 1.00", "GLSL ES 3.00"}})
+        for (size_t P = 0; (P = Msg.find(From, P)) != std::string::npos; P += strlen(To)) Msg.replace(P, strlen(From), To);
     if (!Strict) {
       if (CurErr.empty()) CurErr = locStr(L) + ": " + Msg;
       return;
@@ -159,7 +168,9 @@ public:
         {"koi_u32_4", "ivec4"},    {"koi_f32_2x2", "mat2"},   {"koi_f32_3x3", "mat3"},   {"koi_f32_4x4", "mat4"},
     };
     auto It = M.find(RD->getName().str());
-    return It == M.end() ? "" : It->second;
+    if (It == M.end()) return "";
+    if (Es3 && RD->getName().starts_with("koi_u32_")) return "u" + It->second.substr(1);
+    return It->second;
   }
   bool isVec(QualType T) {
     auto *RT = T.getCanonicalType()->getAs<RecordType>();
@@ -171,12 +182,13 @@ public:
     QualType T = QT.getCanonicalType().getUnqualifiedType();
     if (auto *BT = T->getAs<BuiltinType>()) {
       switch (BT->getKind()) {
-      case BuiltinType::Int: case BuiltinType::UInt: return "int";
+      case BuiltinType::Int: return "int";
+      case BuiltinType::UInt: return Es3 ? "uint" : "int";
       case BuiltinType::Float: return "float";
       case BuiltinType::Bool: return "bool";
       case BuiltinType::Void: return "void";
       case BuiltinType::Long: case BuiltinType::ULong:
-        if (Ctx.getTypeSize(T) == 32) return "int";
+        if (Ctx.getTypeSize(T) == 32) return Es3 && BT->getKind() == BuiltinType::ULong ? "uint" : "int";
         err(L, "64-bit integers are not supported");
         return "int";
       case BuiltinType::LongLong: case BuiltinType::ULongLong: err(L, "64-bit integers are not supported"); return "int";
@@ -200,10 +212,12 @@ public:
       }
       if (RN.starts_with("koi_vertex_")) {
         std::string R = vertexFormatRead(RN.substr(11).str());
-        if (R.find("f32") == std::string::npos) {
+        if (R.find("f32") == std::string::npos && !Es3) {
           err(L, "integer vertex attributes are not supported (OpenGL ES 2.0's attributes are floats)");
           return "vec4";
         }
+        if (R == "u32" || R == "i32" || R == "f32") // (scalars: the template has vectors' names)
+          return R == "u32" ? "uint" : R == "i32" ? "int" : "float";
         if (!R.empty()) return translateTemplate("", R);
       }
       if (RN.starts_with("koiv_") || RN.starts_with("koim_")) {
@@ -292,6 +306,8 @@ public:
   // ---- literals
   std::string intLit(const llvm::APSInt &V, QualType T) {
     if (T->isBooleanType()) return V.getBoolValue() ? "true" : "false";
+    if (Es3 && T->isUnsignedIntegerOrEnumerationType() && !T->isEnumeralType()) // uint: modulo 2^32, as C's
+      return std::to_string((uint32_t)V.getZExtValue()) + "u";
     if (V.isSigned() ? (V.getSExtValue() > INT32_MAX || V.getSExtValue() < INT32_MIN) : V.getZExtValue() > INT32_MAX) {
       llvm::SmallString<32> S;
       V.toString(S, 10);
@@ -321,9 +337,11 @@ public:
     std::string TY = type(T, L);
     if (TY == "bool") return "false";
     if (TY == "int") return "0";
+    if (TY == "uint") return "0u";
     if (TY == "float") return "0.0";
     if (TY.compare(0, 3, "vec") == 0 || TY.compare(0, 3, "mat") == 0) return TY + "(0.0)";
     if (TY.compare(0, 4, "ivec") == 0) return TY + "(0)";
+    if (TY.compare(0, 4, "uvec") == 0) return TY + "(0u)";
     if (auto *RT = T->getAs<RecordType>()) {
       std::string R = TY + "(";
       unsigned i = 0;
@@ -354,6 +372,7 @@ public:
   }
   // A constant-index expression: constants and loop indices.
   bool constIndex(const Expr *E) {
+    if (Es3) return true; // (GLSL ES 3.00 indexes arrays with any integer)
     E = E->IgnoreParenImpCasts();
     if (!E->isValueDependent() && E->isEvaluatable(Ctx)) return true;
     if (auto *DR = dyn_cast<DeclRefExpr>(E)) {
@@ -423,8 +442,8 @@ public:
   }
 
   std::string builtin(const std::string &N, SourceLocation L) {
-    if (N == "__koi_builtin_vertex_index") return CurFlags |= GVert | GVid, "koi_vid";
-    if (N == "__koi_builtin_instance_index") return CurFlags |= GVert | GIid, "koi_iid";
+    if (N == "__koi_builtin_vertex_index") return CurFlags |= GVert | GVid, Es3 ? "uint(koi_vid)" : "koi_vid";
+    if (N == "__koi_builtin_instance_index") return CurFlags |= GVert | GIid, Es3 ? "uint(koi_iid)" : "koi_iid";
     if (N == "__koi_builtin_frag_coord") return CurFlags |= GFrag | GFragCoord, dep("h:koi_fragcoord"), "koi_fragcoord()";
     if (N == "__koi_builtin_front_facing") return CurFlags |= GFrag, "gl_FrontFacing";
     if (N.compare(0, 14, "__koi_builtin_") == 0) {
@@ -459,7 +478,8 @@ public:
       else U.Max = std::max(U.Max, C);
       return "koi_probe";
     }
-    if (I.K == PkData) return I.Name + "(" + (Idx ? expr(Idx) : std::string("0")) + ")";
+    if (I.K == PkData)
+      return I.Name + "(" + (!Idx ? std::string("0") : Es3 && isUint(Idx->getType()) ? "int(" + expr(Idx) + ")" : expr(Idx)) + ")";
     if (I.K == PkUniformArr) {
       if (!Const) err(L, "this pointer is read at constant indices only");
       return I.Name + "[" + std::to_string(C) + "]";
@@ -524,6 +544,7 @@ public:
     }
     return B + "." + ident("m_" + F->getName().str());
   }
+  bool isUint(QualType T) { return type(T, SourceLocation()) == "uint"; }
   bool isCompare(BinaryOperatorKind Op) { return BinaryOperator::isComparisonOp(Op); }
   // E as a GLSL bool.
   std::string cond(const Expr *E) {
@@ -546,7 +567,7 @@ public:
       err(E->getExprLoc(), "pointers can't be tested (GLSL ES 1.00 has no pointers)");
       return "false";
     }
-    return "(" + expr(E) + " != 0)";
+    return "(" + expr(E) + " != " + (type(T, E->getExprLoc()) == "uint" ? "0u" : "0") + ")";
   }
   std::string compare(const BinaryOperator *BO) {
     if (BO->getLHS()->getType()->isPointerType()) {
@@ -727,7 +748,10 @@ public:
     switch (UO->getOpcode()) {
     case UO_Minus: return "(-" + expr(S) + ")";
     case UO_Plus: return expr(S);
-    case UO_Not: err(L, "bitwise operators are not available in GLSL ES 1.00"); return "0";
+    case UO_Not:
+      if (Es3) return "(~" + expr(S) + ")";
+      err(L, "bitwise operators are not available in GLSL ES 1.00");
+      return "0";
     case UO_LNot: return UO->getType()->isBooleanType() ? "(!" + cond(S) + ")" : "int(!" + cond(S) + ")";
     case UO_Deref: {
       const ValueDecl *P = ptrDecl(S);
@@ -769,11 +793,11 @@ public:
       written(A);
       return "(" + expr(A) + " = " + expr(B) + ")";
     }
-    if (Op == BO_Rem) {
+    if (Op == BO_Rem && !(Es3 && isUint(BO->getType()))) { // (GLSL's % of negative ints is undefined)
       dep("h:koi_imod");
       return "koi_imod(" + expr(A) + ", " + expr(B) + ")";
     }
-    if (Op == BO_And || Op == BO_Or || Op == BO_Xor || Op == BO_Shl || Op == BO_Shr) {
+    if ((Op == BO_And || Op == BO_Or || Op == BO_Xor || Op == BO_Shl || Op == BO_Shr) && !Es3) {
       err(L, "bitwise operators and shifts are not available in GLSL ES 1.00");
       return "0";
     }
@@ -787,20 +811,22 @@ public:
       err(L, "pointer arithmetic is not available (GLSL ES 1.00 has no pointers)");
       return "0";
     }
-    if (Op == BO_AndAssign || Op == BO_OrAssign || Op == BO_XorAssign || Op == BO_ShlAssign || Op == BO_ShrAssign) {
+    if ((Op == BO_AndAssign || Op == BO_OrAssign || Op == BO_XorAssign || Op == BO_ShlAssign || Op == BO_ShrAssign) &&
+        !Es3) {
       err(L, "bitwise operators and shifts are not available in GLSL ES 1.00");
       return "0";
     }
     written(A);
     std::string LT = type(A->getType(), L), CT = type(CAO->getComputationLHSType(), L);
     std::string OpS = BinaryOperator::getOpcodeStr(BinaryOperator::getOpForCompoundAssignment(Op)).str();
-    if (Op == BO_RemAssign || LT != CT) {
+    bool Imod = Op == BO_RemAssign && !(Es3 && isUint(CAO->getComputationLHSType()));
+    if (Imod || LT != CT) {
       if (A->HasSideEffects(Ctx)) {
         err(L, "this compound assignment's left side has side effects");
         return "0";
       }
       std::string LV = expr(A), V;
-      if (Op == BO_RemAssign) {
+      if (Imod) {
         dep("h:koi_imod");
         V = "koi_imod(" + LV + ", " + expr(B) + ")";
       } else
@@ -832,7 +858,7 @@ public:
       if (auto *IL = dyn_cast<IntegerLiteral>(skipParens(S)))
         return floatLit(llvm::APFloat((double)IL->getValue().getSExtValue()), L);
       return "float(" + expr(S) + ")";
-    case CK_FloatingToIntegral: return "int(" + expr(S) + ")";
+    case CK_FloatingToIntegral: return type(To, L) + "(" + expr(S) + ")";
     case CK_IntegralToBoolean: case CK_FloatingToBoolean: return cond(S);
     case CK_BooleanToSignedIntegral: return "(-int(" + expr(S) + "))";
     case CK_NullToPointer: case CK_BitCast: case CK_IntegralToPointer: case CK_PointerToIntegral:
@@ -855,10 +881,32 @@ public:
     }
     if (H->Kind == PSampler) return "-";
     const std::string &W = H->Wgsl;
+    if (Es3) {
+      // (depth textures are read as floats: comparison isn't available)
+      static const std::map<std::string, std::string> M = {
+          {"texture_2d<f32>", "sampler2D"},           {"texture_2d<i32>", "isampler2D"},
+          {"texture_2d<u32>", "usampler2D"},          {"texture_cube<f32>", "samplerCube"},
+          {"texture_cube<i32>", "isamplerCube"},      {"texture_cube<u32>", "usamplerCube"},
+          {"texture_2d_array<f32>", "sampler2DArray"}, {"texture_2d_array<i32>", "isampler2DArray"},
+          {"texture_2d_array<u32>", "usampler2DArray"}, {"texture_3d<f32>", "sampler3D"},
+          {"texture_3d<i32>", "isampler3D"},          {"texture_3d<u32>", "usampler3D"},
+          {"texture_depth_2d", "sampler2D"},          {"texture_depth_cube", "samplerCube"},
+          {"texture_depth_2d_array", "sampler2DArray"}};
+      auto It = H->Kind == PTexture ? M.find(W) : M.end();
+      if (It != M.end()) return It->second;
+      err(P->getLocation(), "OpenGL ES 3.0 has 2D, cube, 2D array and 3D textures (sampled; no storage, "
+                            "multisampled, 1D or cube array textures in shaders)");
+      return "";
+    }
     if (H->Kind == PTexture && W == "texture_2d<f32>") return "sampler2D";
     if (H->Kind == PTexture && W == "texture_cube<f32>") return "samplerCube";
     err(P->getLocation(), "OpenGL ES 2.0 has float 2D and cube textures (sampled) only");
     return "";
+  }
+  // A texture record's kind (Decls): 2 (2D), c (cube), a (2D array), 3 (3D).
+  static std::string texKind(const std::string &ST) {
+    return ST.find("Cube") != std::string::npos ? "c" : ST.find("Array") != std::string::npos ? "a"
+           : ST.find("3D") != std::string::npos ? "3" : "2";
   }
   std::string handleName(const Expr *E) {
     E = E->IgnoreParenImpCasts();
@@ -870,6 +918,7 @@ public:
   bool textureCall(const std::string &N, const CallExpr *C, std::string &R) {
     SourceLocation L = C->getExprLoc();
     if (N.compare(0, 4, "koi_") != 0) return false;
+    if (Es3) return textureCall3(N, C, R);
     std::string Rest = N.substr(4), Fn;
     bool Cube = false;
     if (Rest.compare(0, 10, "texture2d_") == 0) Rest = Rest.substr(10), Fn = "texture2D";
@@ -895,15 +944,100 @@ public:
     return true;
   }
 
+  // GLSL ES 3.00's texture functions (one sampler per texture, as on 2.0).
+  bool textureCall3(const std::string &N, const CallExpr *C, std::string &R) {
+    SourceLocation L = C->getExprLoc();
+    struct TInfo { const char *Name; unsigned Coords; bool Arrayed; };
+    static const TInfo Types[] = {{"texture2d_array", 2, true}, {"texture_cube_array", 3, true},
+                                  {"texture_cube", 3, false},   {"texture2d_ms", 2, false},
+                                  {"texture1d", 1, false},      {"texture2d", 2, false},
+                                  {"texture3d", 3, false}};
+    std::string Rest = N.substr(4);
+    bool Depth = false;
+    if (Rest.compare(0, 6, "depth_") == 0) Depth = true, Rest = Rest.substr(6);
+    else if (Rest.find("storage_") != std::string::npos && Rest.find("storage_") < 2) {
+      err(L, "'" + N + "' is not available (OpenGL ES 3.0 has no storage textures)");
+      R = "vec4(0.0)";
+      return true;
+    } else if (Rest.compare(0, 8, "itexture") == 0 || Rest.compare(0, 8, "utexture") == 0)
+      Rest = Rest.substr(1);
+    const TInfo *T = nullptr;
+    for (auto &X : Types)
+      if (Rest.compare(0, strlen(X.Name), X.Name) == 0 && Rest.size() > strlen(X.Name) && Rest[strlen(X.Name)] == '_') {
+        T = &X;
+        break;
+      }
+    if (!T) return false;
+    std::string Op = Rest.substr(strlen(T->Name) + 1), Tn = std::string(T->Name);
+    if (Tn == "texture_cube_array" || Tn == "texture2d_ms" || Tn == "texture1d") {
+      err(L, "'" + N + "' is not available (OpenGL ES 3.0 has 2D, cube, 2D array and 3D textures)");
+      R = "vec4(0.0)";
+      return true;
+    }
+    auto a = [&](unsigned i) { return i < C->getNumArgs() ? expr(C->getArg(i)) : std::string("0"); };
+    std::string Tx = C->getNumArgs() ? handleName(C->getArg(0)) : "v_bad";
+    // (coordinates for sampling, and for loads: evaluated as the operation needs them)
+    auto co = [&] { return T->Arrayed ? "vec3(" + a(2) + ", float(" + a(3) + "))" : a(2); };
+    unsigned K = T->Arrayed ? 4 : 3;
+    auto ic = [&] {
+      return T->Arrayed ? "ivec3(" + a(1) + ", " + a(2) + ")" : "ivec" + std::to_string(T->Coords) + "(" + a(1) + ")";
+    };
+    unsigned KL = T->Arrayed ? 3 : 2;
+    std::string Sfx = Depth ? ".x" : "";
+    auto size = [&](const std::string &Q) {
+      if (Tn == "texture3d") return "uvec3(" + Q + ")";
+      if (T->Arrayed) return "uvec2((" + Q + ").xy)";
+      return "uvec2(" + Q + ")";
+    };
+    if (Op == "sample") R = "texture(" + Tx + ", " + co() + ")" + Sfx;
+    else if (Op == "sample_bias") R = "texture(" + Tx + ", " + co() + ", " + a(K) + ")", CurFlags |= GFrag;
+    else if (Op == "sample_level") R = "textureLod(" + Tx + ", " + co() + ", float(" + a(K) + "))" + Sfx;
+    else if (Op == "sample_grad") R = "textureGrad(" + Tx + ", " + co() + ", " + a(K) + ", " + a(K + 1) + ")";
+    else if (Op == "load" && Tn != "texture_cube") R = "texelFetch(" + Tx + ", " + ic() + ", int(" + a(KL) + "))" + Sfx;
+    else if (Op == "dimensions") R = size("textureSize(" + Tx + ", 0)");
+    else if (Op == "dimensions_level") R = size("textureSize(" + Tx + ", int(" + a(1) + "))");
+    else if (Op == "num_layers" && T->Arrayed) R = "uint(textureSize(" + Tx + ", 0).z)";
+    else {
+      err(L, "'" + N + "' is not available on OpenGL ES 3.0" +
+                 std::string(Depth ? " (depth textures are read as floats there: no comparison)" : ""));
+      R = "vec4(0.0)";
+    }
+    return true;
+  }
+
   // ---- calls
   // Koi's intrinsics are WGSL templates: most have GLSL equivalents.
   std::string translateTemplate(const std::string &FnName, std::string T) {
     static const std::map<std::string, std::string> Over = {
         {"koi_f32_2x2_identity", "mat2(1.0)"}, {"koi_f32_3x3_identity", "mat3(1.0)"}, {"koi_f32_4x4_identity", "mat4(1.0)"},
     };
+    static const std::map<std::string, std::string> Over3 = {
+        {"koi_f32_as_u32", "floatBitsToUint($0)"}, {"koi_f32_as_i32", "floatBitsToInt($0)"},
+        {"koi_u32_as_f32", "uintBitsToFloat($0)"}, {"koi_i32_as_f32", "intBitsToFloat($0)"},
+    };
     auto It = Over.find(FnName);
     if (It != Over.end()) return It->second;
+    if (Es3 && (It = Over3.find(FnName)) != Over3.end()) return It->second;
     struct R { const char *From, *To; };
+    static const R Reps3[] = { // GLSL ES 3.00's own
+        {"vec2<u32>", "uvec2"}, {"vec3<u32>", "uvec3"}, {"vec4<u32>", "uvec4"}, {"u32(", "uint("},
+        {"round(", "roundEven("}, {"trunc(", "trunc("}, {"transpose(", "transpose("},
+        {"pack2x16unorm(", "packUnorm2x16("}, {"pack2x16snorm(", "packSnorm2x16("},
+        {"unpack2x16unorm(", "unpackUnorm2x16("}, {"unpack2x16snorm(", "unpackSnorm2x16("},
+        {"pack2x16float(", "packHalf2x16("}, {"unpack2x16float(", "unpackHalf2x16("},
+    };
+    if (Es3)
+      for (auto &Rp : Reps3) {
+        size_t P = 0;
+        while ((P = T.find(Rp.From, P)) != std::string::npos) {
+          if (P > 0 && (isalnum((unsigned char)T[P - 1]) || T[P - 1] == '_' || T[P - 1] == '<')) {
+            P += strlen(Rp.From);
+            continue;
+          }
+          T.replace(P, strlen(Rp.From), Rp.To);
+          P += strlen(Rp.To);
+        }
+      }
     static const R Reps[] = {
         {"vec2<f32>", "vec2"},  {"vec3<f32>", "vec3"},  {"vec4<f32>", "vec4"},  {"vec2<i32>", "ivec2"},
         {"vec3<i32>", "ivec3"}, {"vec4<i32>", "ivec4"}, {"vec2<u32>", "ivec2"}, {"vec3<u32>", "ivec3"},
@@ -932,7 +1066,8 @@ public:
   }
   // Built-ins GLSL ES 1.00 has for floats only: helpers for ints.
   void intHelpers(std::string &T) {
-    for (const char *F : {"min(", "max(", "clamp(", "abs(", "sign(", "dot("}) {
+    static const std::vector<const char *> All = {"min(", "max(", "clamp(", "abs(", "sign(", "dot("}, Dot = {"dot("};
+    for (const char *F : Es3 ? Dot : All) {
       size_t P = 0;
       std::string S = F;
       while ((P = T.find(S, P)) != std::string::npos) {
@@ -959,7 +1094,7 @@ public:
       err(L, "kernels and shaders cannot be called from device code");
       return "0";
     }
-    if (std::string X = crossBackendCall(FD, BkGles20); !X.empty()) {
+    if (std::string X = crossBackendCall(FD, Bk); !X.empty()) {
       err(L, X);
       return "0";
     }
@@ -1013,10 +1148,15 @@ public:
         T = swizzleTemplate(N, T, C, Ctx, 'e', SwErr);
         if (!SwErr.empty()) err(L, SwErr);
       }
+      std::string Chk = T; // (GLSL ES 3.00's own functions and shifts aren't bad)
+      if (Es3)
+        for (const char *Ok : {"floatBitsTo", "intBitsTo", "uintBitsTo", "packUnorm2x16", "packSnorm2x16",
+                               "packHalf2x16", "unpackUnorm2x16", "unpackSnorm2x16", "unpackHalf2x16", "<<"})
+          for (size_t P = 0; (P = Chk.find(Ok, P)) != std::string::npos;) Chk.erase(P, strlen(Ok));
       for (const char *Bad : {"texture", "bitcast", "pack", "Bits", "subgroup", "f16", "frexp", "ldexp", "koi_set_",
                               "Emit", "EndPrimitive", "atomic", "countOneBits", "firstLeading", "firstTrailing",
                               "workgroupBarrier", "storageBarrier", "<"})
-        if (T.find(Bad) != std::string::npos) {
+        if (Chk.find(Bad) != std::string::npos) {
           err(L, "'" + N + "' is not available on OpenGL ES 2.0");
           return "0";
         }
@@ -1170,6 +1310,23 @@ public:
   // A for loop of Appendix A: for (int i = c; i <op> c; i++ / i-- / i += c / i -= c).
   bool forLoop(const ForStmt *F, int D, Lines &O) {
     SourceLocation L = F->getForLoc();
+    if (Es3) { // any for loop: { init; for (; cond; inc) body }
+      bool Scope = F->getInit() && isa<DeclStmt>(F->getInit());
+      int D2 = D;
+      if (Scope) line(O, D, "{"), ++D2;
+      if (F->getInit()) stmt(F->getInit(), D2, O);
+      std::string C = F->getCond() ? pure(F->getCond(), true) : "";
+      std::string Inc;
+      if (F->getInc()) {
+        const Expr *I = skipParens(F->getInc());
+        if (auto *CE = dyn_cast<CastExpr>(I); CE && CE->getCastKind() == CK_ToVoid) I = CE->getSubExpr();
+        Inc = pure(I);
+      }
+      line(O, D2, "for (; " + C + "; " + Inc + ")");
+      block(F->getBody(), D2, O);
+      if (Scope) line(O, D, "}");
+      return true;
+    }
     const char *Need = "for loops in GLSL ES 1.00 have one int or float index, declared in the loop with a constant "
                        "start, compared with a constant (i < 10) and stepped by a constant (i++, i += 2), and not "
                        "changed in the body; for a bound that isn't constant, loop to a constant maximum and break";
@@ -1276,6 +1433,18 @@ public:
       }
       return;
     }
+    if (auto *W = dyn_cast<WhileStmt>(S); W && Es3) {
+      if (W->getConditionVariable()) err(S->getBeginLoc(), "declarations in a while condition are not supported");
+      line(O, D, "while (" + pure(W->getCond(), true) + ")");
+      block(W->getBody(), D, O);
+      return;
+    }
+    if (auto *Do = dyn_cast<DoStmt>(S); Do && Es3) {
+      line(O, D, "do");
+      block(Do->getBody(), D, O);
+      line(O, D, "while (" + pure(Do->getCond(), true) + ");");
+      return;
+    }
     if (isa<WhileStmt>(S) || isa<DoStmt>(S)) {
       err(S->getBeginLoc(), "while and do loops are not available in GLSL ES 1.00 (use a for loop with a constant "
                             "bound, and break)");
@@ -1295,6 +1464,41 @@ public:
     if (isa<BreakStmt>(S)) return line(O, D, "break;");
     if (isa<ContinueStmt>(S)) return line(O, D, "continue;");
     if (isa<NullStmt>(S)) return;
+    if (auto *Sw = dyn_cast<SwitchStmt>(S); Sw && Es3) {
+      if (Sw->getConditionVariable() || Sw->getInit())
+        err(S->getBeginLoc(), "declarations in a switch condition are not supported");
+      std::string C = expr(Sw->getCond());
+      flushPre(O, D);
+      QualType CT = Sw->getCond()->getType();
+      line(O, D, "switch (" + C + ")");
+      line(O, D, "{");
+      bool Label = false; // the last line is a label (GLSL ES 3.00 wants a statement after it)
+      std::function<void(const Stmt *)> Item = [&](const Stmt *X) {
+        if (auto *Cs = dyn_cast<CaseStmt>(X)) {
+          Expr::EvalResult ER;
+          if (Cs->getRHS()) err(Cs->getBeginLoc(), "case ranges are not supported in device code");
+          else if (Cs->getLHS()->EvaluateAsInt(ER, Ctx)) line(O, D + 1, "case " + intLit(ER.Val.getInt(), CT) + ":");
+          Label = true;
+          return Item(Cs->getSubStmt());
+        }
+        if (auto *Df = dyn_cast<DefaultStmt>(X)) {
+          line(O, D + 1, "default:");
+          Label = true;
+          return Item(Df->getSubStmt());
+        }
+        if (isa<NullStmt>(X)) return;
+        size_t N = O.size();
+        stmt(X, D + 2, O);
+        if (O.size() > N) Label = false;
+      };
+      if (auto *CS = dyn_cast<CompoundStmt>(Sw->getBody()))
+        for (auto *X : CS->body()) Item(X);
+      else
+        Item(Sw->getBody());
+      if (Label) line(O, D + 2, "break;");
+      line(O, D, "}");
+      return;
+    }
     if (isa<SwitchStmt>(S)) {
       err(S->getBeginLoc(), "switch is not available in GLSL ES 1.00 (use if and else)");
       return;
@@ -1400,7 +1604,7 @@ public:
       QualType T = P->getType();
       std::string PN = name(P), PD;
       if (isHandleType(T)) {
-        if (std::string X = foreignHandle(P, BkGles20); !X.empty()) err(P->getLocation(), X);
+        if (std::string X = foreignHandle(P, Bk); !X.empty()) err(P->getLocation(), X);
         std::string ST = samplerType(P);
         if (ST == "-" || ST.empty()) continue; // samplers: their state is on the texture
         PD = ST + " " + PN;
@@ -1508,10 +1712,12 @@ public:
              "m[3][1], m[0][2], m[1][2], m[2][2], m[3][2], m[0][3], m[1][3], m[2][3], m[3][3]); }\n";
     if (N == "koi_select") {
       std::string R;
-      for (const char *T : {"float", "vec2", "vec3", "vec4", "int", "ivec2", "ivec3", "ivec4", "bool"})
-        R += std::string(T) + " koi_select(" + T + " f, " + T + " t, bool c) { return c ? t : f; }\n";
+      std::vector<std::string> Ts = {"float", "vec2", "vec3", "vec4", "int", "ivec2", "ivec3", "ivec4", "bool"},
+                               Ps = {"vec", "ivec"};
+      if (Es3) Ts.insert(Ts.end(), {"uint", "uvec2", "uvec3", "uvec4"}), Ps.push_back("uvec");
+      for (auto &T : Ts) R += T + " koi_select(" + T + " f, " + T + " t, bool c) { return c ? t : f; }\n";
       for (int n = 2; n <= 4; ++n)
-        for (const char *P : {"vec", "ivec"}) {
+        for (auto &P : Ps) {
           std::string T = P + std::to_string(n), B = "bvec" + std::to_string(n), E;
           for (int i = 0; i < n; ++i) E += std::string(i ? ", " : "") + "c." + "xyzw"[i] + " ? t." + "xyzw"[i] + " : f." + "xyzw"[i];
           R += T + " koi_select(" + T + " f, " + T + " t, " + B + " c) { return " + T + "(" + E + "); }\n";
@@ -1521,6 +1727,9 @@ public:
     if (N == "koi_fragcoord")
       return "uniform vec2 koi_fcy;\nvec4 koi_fragcoord() { return vec4(gl_FragCoord.x, koi_fcy.x * gl_FragCoord.y + "
              "koi_fcy.y, gl_FragCoord.z, gl_FragCoord.w); }\n";
+    if (N == "koi_dt" && Es3) // texel i (of 32-bit words) of a data texture sz.x wide
+      return "uvec4 koi_dt(highp usampler2D t, vec2 sz, int i) {\n  int w = int(sz.x), y = i / w;\n"
+             "  return texelFetch(t, ivec2(i - y * w, y), 0);\n}\n";
     if (N == "koi_dt") // texel i of a data texture of size sz
       return std::string("vec4 koi_dt(sampler2D t, vec2 sz, float i) {\n  float y = floor((i + 0.5) / sz.x);\n"
                          "  return ") +
@@ -1543,7 +1752,8 @@ public:
     if (auto *BT = T->getAs<BuiltinType>()) {
       std::string K = BT->isFloatingPoint() && Ctx.getTypeSize(T) == 32 ? "f"
                       : BT->getKind() == BuiltinType::Bool ? "b"
-                      : BT->isInteger() && Ctx.getTypeSize(T) == 32 ? "i" : "";
+                      : BT->isInteger() && Ctx.getTypeSize(T) == 32 ? (Es3 && BT->isUnsignedInteger() ? "u" : "i")
+                                                                    : "";
       if (K.empty()) {
         type(T, Loc);
         return false;
@@ -1560,7 +1770,7 @@ public:
           X.ColStride = (unsigned)sizeOf(Col);
           X.Type = "m" + V.substr(3);
         } else
-          X.Type = (V[0] == 'i' ? "i" : "v") + V.substr(V.size() - 1);
+          X.Type = (V[0] == 'i' ? "i" : V[0] == 'u' ? "u" : "v") + V.substr(V.size() - 1);
         L.push_back(X);
         return true;
       }
@@ -1602,13 +1812,13 @@ public:
   void attach(const FunctionDecl *FD, const KernelCode &KC, KernelInfo *Desc) {
     for (auto &E : Out.Kernels)
       if (E.Name == FD->getName()) {
-        E.Gles = KC;
-        E.HasGles = true;
+        (Es3 ? E.Gles3 : E.Gles) = KC;
+        (Es3 ? E.HasGles3 : E.HasGles) = true;
         return;
       }
     if (!Desc) return;
-    Desc->Gles = KC;
-    Desc->HasGles = true;
+    (Es3 ? Desc->Gles3 : Desc->Gles) = KC;
+    (Es3 ? Desc->HasGles3 : Desc->HasGles) = true;
     Out.Kernels.push_back(*Desc);
   }
 
@@ -1619,6 +1829,7 @@ public:
     std::string Type;
     int Loc = -1;         // -1: a built-in
     std::string Builtin;  // position, depth
+    std::string Qual;     // GLSL ES 3.00: "flat ", "centroid "
   };
   std::vector<IoVar> ioVars(QualType T, bool FragOut, SourceLocation L) {
     std::vector<IoVar> R;
@@ -1649,12 +1860,23 @@ public:
         V.Builtin = "position";
       } else {
         V.Loc = Loc++;
-        if (V.Type != "float" && V.Type.compare(0, 3, "vec") != 0 && V.Type.compare(0, 3, "mat") != 0)
-          err(F->getLocation(), "varyings are floats, float vectors and matrices on OpenGL ES 2.0");
-        if (hasOwnAnnotation(F, NFlat) || hasOwnAnnotation(F, NLinear) || hasOwnAnnotation(F, NCentroid) ||
-            hasOwnAnnotation(F, NSample))
-          err(F->getLocation(), "interpolation qualifiers are not available on OpenGL ES 2.0 (varyings are "
-                                "perspective-correct)");
+        bool Fl = V.Type == "float" || V.Type.compare(0, 3, "vec") == 0 || V.Type.compare(0, 3, "mat") == 0;
+        if (Es3) {
+          bool In = V.Type == "int" || V.Type == "uint" || V.Type.compare(0, 4, "ivec") == 0 ||
+                    V.Type.compare(0, 4, "uvec") == 0;
+          if (!Fl && !In) err(F->getLocation(), "varyings are numbers, vectors and float matrices on OpenGL ES 3.0");
+          if (hasOwnAnnotation(F, NFlat)) V.Qual = "flat ";
+          else if (In) err(F->getLocation(), "integer varyings are __flat__");
+          else if (hasOwnAnnotation(F, NCentroid)) V.Qual = "centroid ";
+          if (hasOwnAnnotation(F, NLinear) || hasOwnAnnotation(F, NSample))
+            err(F->getLocation(), "linear and per-sample interpolation are not available on OpenGL ES 3.0");
+        } else {
+          if (!Fl) err(F->getLocation(), "varyings are floats, float vectors and matrices on OpenGL ES 2.0");
+          if (hasOwnAnnotation(F, NFlat) || hasOwnAnnotation(F, NLinear) || hasOwnAnnotation(F, NCentroid) ||
+              hasOwnAnnotation(F, NSample))
+            err(F->getLocation(), "interpolation qualifiers are not available on OpenGL ES 2.0 (varyings are "
+                                  "perspective-correct)");
+        }
       }
       R.push_back(V);
     }
@@ -1732,7 +1954,7 @@ public:
           continue;
         }
         std::string N = "koi_v" + std::to_string(X.Loc);
-        Globals += "varying " + X.Type + " " + N + ";\n";
+        Globals += (Es3 ? X.Qual + "in " : std::string("varying ")) + X.Type + " " + N + ";\n";
         MainPre += "  " + Dst + " = " + N + ";\n";
       }
     }
@@ -1765,7 +1987,7 @@ public:
         Ptrs[P] = {PkAttr, V, true};
         auto In = [&](const std::string &Ty) {
           std::string N = "ka_" + std::to_string(NLoc++);
-          Globals += "attribute " + Ty + " " + N + ";\n";
+          Globals += (Es3 ? "in " : "attribute ") + Ty + " " + N + ";\n";
           return N;
         };
         auto addField = [&](QualType FT, const FieldDecl *F, uint64_t Off) {
@@ -1774,6 +1996,11 @@ public:
           std::string GT = type(FT, FL);
           if (F && hasOwnAnnotation(F, NVertexFormat, &Fmt)) {
             std::string RT = vertexFormatRead(Fmt);
+            if (Es3 && !RT.empty() && Fmt.find("bgra") == std::string::npos) {
+              PI.Attrs.push_back({Fmt, (unsigned)Off, NLoc});
+              MainPre += "  " + Dst + " = " + In(RT == "u32" ? "uint" : RT == "i32" ? "int" : RT == "f32" ? "float" : translateTemplate("", RT)) + ";\n";
+              return;
+            }
             if (RT.empty() || RT.find("f32") == std::string::npos || Fmt.find("float16") != std::string::npos ||
                 Fmt.find("10_10_10") != std::string::npos || Fmt.find("bgra") != std::string::npos) {
               err(FL, "vertex format '" + Fmt + "' is not available on OpenGL ES 2.0 (it has float32, unorm8, "
@@ -1781,11 +2008,19 @@ public:
               return;
             }
             PI.Attrs.push_back({Fmt, (unsigned)Off, NLoc});
-            MainPre += "  " + Dst + " = " + In(translateTemplate("", RT)) + ";\n";
+            MainPre += "  " + Dst + " = " + In(RT == "u32" ? "uint" : RT == "i32" ? "int" : RT == "f32" ? "float" : translateTemplate("", RT)) + ";\n";
             return;
           }
           static const std::map<std::string, std::string> Plain = {
-              {"float", "float32"}, {"vec2", "float32x2"}, {"vec3", "float32x3"}, {"vec4", "float32x4"}};
+              {"float", "float32"}, {"vec2", "float32x2"}, {"vec3", "float32x3"}, {"vec4", "float32x4"}},
+                                                          Plain3 = {
+              {"int", "sint32"},    {"ivec2", "sint32x2"}, {"ivec3", "sint32x3"}, {"ivec4", "sint32x4"},
+              {"uint", "uint32"},   {"uvec2", "uint32x2"}, {"uvec3", "uint32x3"}, {"uvec4", "uint32x4"}};
+          if (auto It = Plain3.find(GT); Es3 && It != Plain3.end()) {
+            PI.Attrs.push_back({It->second, (unsigned)Off, NLoc});
+            MainPre += "  " + Dst + " = " + In(GT) + ";\n";
+            return;
+          }
           if (auto It = Plain.find(GT); It != Plain.end()) {
             PI.Attrs.push_back({It->second, (unsigned)Off, NLoc});
             MainPre += "  " + Dst + " = " + In(GT) + ";\n";
@@ -1818,12 +2053,12 @@ public:
         continue;
       }
       if (isHandleType(T)) {
-        if (std::string X = foreignHandle(P, BkGles20); !X.empty()) err(PL, X);
+        if (std::string X = foreignHandle(P, Bk); !X.empty()) err(PL, X);
         const HandleInfo *H = declHandle(P);
         std::string ST = samplerType(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Api == BkGles20 ? "void *"
+        PI.CType = H->Api & (BkGles20 | BkGles30) ? "void *"
                                        : H->Kind == PSampler ? RawSamplerC : RawTextureC;
         PI.Offset = NHandle++;
         PI.Dim = H->Dim;
@@ -1837,7 +2072,7 @@ public:
           auto Pr = Pairs.find(i);
           int S = -1;
           if (Pr != Pairs.end() && Pr->second >= 0) S = Pr->second - (int)First; // (parameter index -> K.Params index)
-          Recs += "T " + Idx + " " + std::to_string(S) + " " + (ST == "samplerCube" ? "c" : "2") + " " + N + "\n";
+          Recs += "T " + Idx + " " + std::to_string(S) + " " + texKind(ST) + " " + N + "\n";
         }
         K.Params.push_back(PI);
         continue;
@@ -1897,6 +2132,29 @@ public:
         std::string Body;
         std::set<uint64_t> Texels;
         for (auto &X : Ls) {
+          if (Es3) { // 32-bit words: bit casts
+            auto w = [&](uint64_t O) {
+              Texels.insert(O / 16);
+              return "t" + std::to_string(O / 16) + "." + "xyzw"[(O % 16) / 4];
+            };
+            char C = X.Type[0];
+            unsigned NC = X.Type.size() == 1 ? 1 : X.Type[1] - '0';
+            auto one = [&](uint64_t O) {
+              return C == 'f' || C == 'v' || C == 'm' ? "uintBitsToFloat(" + w(O) + ")"
+                     : C == 'i' ? "int(" + w(O) + ")" : C == 'b' ? "(" + w(O) + " != 0u)" : w(O);
+            };
+            std::string V;
+            if (C == 'm') {
+              for (unsigned c = 0; c < NC; ++c)
+                for (unsigned r = 0; r < NC; ++r) V += std::string(c || r ? ", " : "") + one(X.Off + c * X.ColStride + 4 * r);
+              V = "mat" + std::to_string(NC) + "(" + V + ")";
+            } else {
+              for (unsigned c = 0; c < NC; ++c) V += (c ? ", " : "") + one(X.Off + 4 * c);
+              if (NC > 1) V = std::string(C == 'i' ? "ivec" : C == 'u' ? "uvec" : "vec") + std::to_string(NC) + "(" + V + ")";
+            }
+            Body += "  " + X.Path + " = " + V + ";\n";
+            continue;
+          }
           if (X.Type == "i" || X.Type[0] == 'i' || X.Type == "b") {
             err(PL, "'" + PI.Name + "' is indexed, so it is read from a float texture: its elements must be floats, "
                     "float vectors and matrices (OpenGL ES 2.0)");
@@ -1921,11 +2179,13 @@ public:
         }
         std::string TL;
         for (uint64_t t : Texels)
-          TL += "  vec4 t" + std::to_string(t) + " = koi_dt(" + N + ", " + N + "_size, b + " + std::to_string(t) + ".0);\n";
+          TL += Es3 ? "  uvec4 t" + std::to_string(t) + " = koi_dt(" + N + ", " + N + "_size, b + " + std::to_string(t) + ");\n"
+                    : "  vec4 t" + std::to_string(t) + " = koi_dt(" + N + ", " + N + "_size, b + " + std::to_string(t) + ".0);\n";
         dep("h:koi_dt");
-        Globals += "uniform sampler2D " + N + ";\nuniform vec2 " + N + "_size;\n";
-        Fetch += type(EU, PL) + " " + FN + "(int i) {\n  float b = float(i) * " + std::to_string(KT) + ".0;\n" + TL +
-                 "  " + decl(EU, "r", PL) + ";\n" + Body + "  return r;\n}\n";
+        Globals += std::string(Es3 ? "uniform highp usampler2D " : "uniform sampler2D ") + N + ";\nuniform vec2 " + N + "_size;\n";
+        Fetch += type(EU, PL) + " " + FN + "(int i) {\n" +
+                 (Es3 ? "  int b = i * " + std::to_string(KT) + ";\n" : "  float b = float(i) * " + std::to_string(KT) + ".0;\n") +
+                 TL + "  " + decl(EU, "r", PL) + ";\n" + Body + "  return r;\n}\n";
         Recs += "D " + Idx + " " + std::to_string(S) + " " + std::to_string(KT) + " " + N + "\n";
         Ptrs[P] = {PkData, FN, true};
         continue;
@@ -2012,7 +2272,7 @@ public:
           continue;
         }
         std::string N = "koi_v" + std::to_string(X.Loc);
-        Globals += "varying " + X.Type + " " + N + ";\n";
+        Globals += (Es3 ? X.Qual + "out " : std::string("varying ")) + X.Type + " " + N + ";\n";
         Writes += "  " + N + " = " + Src + ";\n";
       }
       if (!Pos && RT != "void") err(FD->getLocation(), "a vertex shader's output is koi_f32_4 or a struct with a "
@@ -2026,17 +2286,29 @@ public:
         std::string Src = X.F ? member("koi_r", RQ, X.F) : "koi_r";
         if (X.Builtin == "depth") {
           FragDepth = true;
-          Writes += "  gl_FragDepthEXT = " + Src + ";\n";
+          Writes += std::string(Es3 ? "  gl_FragDepth = " : "  gl_FragDepthEXT = ") + Src + ";\n";
           continue;
         }
         if (X.Builtin.empty() && X.Loc >= 0) {
-          std::string V = X.Type == "vec4" ? Src : X.Type == "vec3" ? "vec4(" + Src + ", 1.0)"
-                          : X.Type == "vec2" ? "vec4(" + Src + ", 0.0, 1.0)"
-                          : X.Type == "float" ? "vec4(" + Src + ", 0.0, 0.0, 1.0)" : "";
+          // (the 4 components of a color target, as on the other backends)
+          std::string Pf = Es3 && (X.Type[0] == 'i' || X.Type[0] == 'u') ? X.Type.substr(0, 1) : "";
+          std::string Z = Pf == "u" ? "0u" : Pf == "i" ? "0" : "0.0", One = Pf == "u" ? "1u" : Pf == "i" ? "1" : "1.0";
+          std::string B4 = Pf + "vec", Sc = Pf == "u" ? "uint" : Pf == "i" ? "int" : "float";
+          std::string V = X.Type == B4 + "4" ? Src : X.Type == B4 + "3" ? B4 + "4(" + Src + ", " + One + ")"
+                          : X.Type == B4 + "2" ? B4 + "4(" + Src + ", " + Z + ", " + One + ")"
+                          : X.Type == Sc ? B4 + "4(" + Src + ", " + Z + ", " + Z + ", " + One + ")" : "";
+          if (Es3 && !V.empty()) {
+            std::string O = "koi_o" + std::to_string(X.Loc);
+            Globals += "layout(location = " + std::to_string(X.Loc) + ") out " + B4 + "4 " + O + ";\n";
+            Writes += "  " + O + " = " + V + ";\n";
+            ++NC;
+            continue;
+          }
           if (V.empty()) {
-            err(X.F ? X.F->getLocation() : FD->getLocation(), "fragment outputs are floats and float vectors on "
-                                                              "OpenGL ES 2.0 (its color targets are normalized or "
-                                                              "float)");
+            err(X.F ? X.F->getLocation() : FD->getLocation(),
+                Es3 ? "fragment outputs are numbers and vectors on OpenGL ES 3.0"
+                    : "fragment outputs are floats and float vectors on OpenGL ES 2.0 (its color targets are "
+                      "normalized or float)");
             continue;
           }
           Colors.push_back({X.Loc, V});
@@ -2092,17 +2364,34 @@ public:
     Err = CurErr;
     CurErr = SavedErr;
     Derivs = Flags & GDeriv;
-    if (Vert && (Flags & GVid)) Globals += "attribute float koi_avid;\nint koi_vid;\n", MainPre += "  koi_vid = int(koi_avid);\n", Recs += "I vid\n";
-    if (Vert && (Flags & GIid)) Globals += "attribute float koi_aiid;\nint koi_iid;\n", MainPre += "  koi_iid = int(koi_aiid);\n", Recs += "I iid\n", Recs += "N\n";
+    if (Es3) { // (GLSL ES 3.00 has both; I is for OpenGL ES 2.0's attributes)
+      if (Vert && (Flags & GVid)) Globals += "int koi_vid;\n", MainPre += "  koi_vid = gl_VertexID;\n";
+      if (Vert && (Flags & GIid)) Globals += "int koi_iid;\n", MainPre += "  koi_iid = gl_InstanceID;\n", Recs += "N\n";
+    } else {
+      if (Vert && (Flags & GVid)) Globals += "attribute float koi_avid;\nint koi_vid;\n", MainPre += "  koi_vid = int(koi_avid);\n", Recs += "I vid\n";
+      if (Vert && (Flags & GIid)) Globals += "attribute float koi_aiid;\nint koi_iid;\n", MainPre += "  koi_iid = int(koi_aiid);\n", Recs += "I iid\n", Recs += "N\n";
+    }
     if (!Vert && (Flags & GFragCoord)) Recs += "F\n";
     // the source
-    std::string Src = "#version 100\n";
-    if (Derivs) Src += "#extension GL_OES_standard_derivatives : enable\n";
-    if (DrawBuffers) Src += "#extension GL_EXT_draw_buffers : require\n", Recs += "B\n";
-    if (FragDepth) Src += "#extension GL_EXT_frag_depth : require\n";
-    Src += Vert ? "precision highp float;\nprecision highp int;\n"
-                : "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\nprecision highp int;\n#else\n"
-                  "precision mediump float;\nprecision mediump int;\n#endif\n";
+    std::string Src;
+    if (Es3) {
+      // (the runtime swaps the first line for "#version 330 core" on desktop
+      // OpenGL; there precision statements are accepted and ignored)
+      Src = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+            "precision highp samplerCube;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\n"
+            "precision highp isampler2D;\nprecision highp isamplerCube;\nprecision highp isampler3D;\n"
+            "precision highp isampler2DArray;\nprecision highp usampler2D;\nprecision highp usamplerCube;\n"
+            "precision highp usampler3D;\nprecision highp usampler2DArray;\n";
+      if (DrawBuffers) Recs += "B\n";
+    } else {
+      Src = "#version 100\n";
+      if (Derivs) Src += "#extension GL_OES_standard_derivatives : enable\n";
+      if (DrawBuffers) Src += "#extension GL_EXT_draw_buffers : require\n", Recs += "B\n";
+      if (FragDepth) Src += "#extension GL_EXT_frag_depth : require\n";
+      Src += Vert ? "precision highp float;\nprecision highp int;\n"
+                  : "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\nprecision highp int;\n#else\n"
+                    "precision mediump float;\nprecision mediump int;\n#endif\n";
+    }
     Src += Structs + Helpers + Consts + Globals + Fetch + Protos + "\n" + Fns + EntryText + "void main() {\n" + ConstInit +
            MainPre;
     if (RT == "void") Src += "  koi_entry();\n";
@@ -2200,17 +2489,18 @@ public:
 
 } // namespace
 
-// Runs the GLSL ES 1.00 emitter over a translation unit (Consumer,
-// emitter.cpp). Generic: generic shaders are compiled for OpenGL ES 2.0,
-// not just __koigles20_ ones. Kernels have no GLSL ES form: on an OpenGL
-// ES 2.0 context they run on the CPU.
-void emitGles20(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic) {
-  GlesEmitter Em(Ctx, Diags, T, Strict);
+// Runs the GLSL ES emitter over a translation unit (Consumer, emitter.cpp):
+// GLSL ES 3.00 for OpenGL ES 3.0 and WebGL 2 (Es3), else GLSL ES 1.00 for
+// OpenGL ES 2.0. Generic: generic shaders are compiled too, not just
+// namespaced ones. Kernels have no GLSL ES form: on an OpenGL ES context
+// they run on the CPU.
+static void emitGles(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic, bool Es3) {
+  GlesEmitter Em(Ctx, Diags, T, Strict, Es3);
   for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
     auto *FD = dyn_cast<FunctionDecl>(D);
     if (!FD) continue;
     unsigned M = entryBackends(FD);
-    if (M ? !(M & BkGles20) : !Generic) continue;
+    if (M ? !(M & Em.Bk) : !Generic) continue;
     Em.Strict = Strict || M;
     Kind K = kindOf(FD);
     if (!FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile)) {
@@ -2230,7 +2520,13 @@ void emitGles20(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Str
     else if (K == KTile) Em.entry(FD, StageTile);
   }
   Em.Strict = Strict;
-  T.Backends |= BkGles20;
+  T.Backends |= Em.Bk;
+}
+void emitGles20(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic) {
+  emitGles(Ctx, Diags, T, Strict, Generic, false);
+}
+void emitGles30(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic) {
+  emitGles(Ctx, Diags, T, Strict, Generic, true);
 }
 
 } // namespace koi

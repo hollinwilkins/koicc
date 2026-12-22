@@ -131,17 +131,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${KOI_WGPU_NATIVE_DIR}/lib/lib
   set(WGPU_TOOLCHAINS wgpu)
 endif()
 set(WGPU_INCLUDE --koi-webgpu-include=${KOI_WGPU_NATIVE_DIR}/include)
+# The test binaries have koicc's default backends and OpenGL ES 2.0, which
+# is opt-in (M30), so its suites run too.
+set(TEST_BACKENDS --koi-backends=default,gles20?)
 
 # koi_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
 # koicc for <kind> (native or wasm) into obj/<kind>/<name>.o.
 function(koi_test_obj var kind name src)
   set(obj ${TOBJ}/${kind}/${name}.o)
   if(kind STREQUAL "wasm")
-    set(cc ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${WASM_FLAGS})
+    set(cc ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${TEST_BACKENDS} ${WASM_FLAGS})
   elseif(kind STREQUAL "wgpu")
-    set(cc ${KOICC} ${WGPU_INCLUDE})
+    set(cc ${KOICC} ${TEST_BACKENDS} ${WGPU_INCLUDE})
   else()
-    set(cc ${KOICC})
+    set(cc ${KOICC} ${TEST_BACKENDS})
   endif()
   add_custom_command(OUTPUT ${obj}
     COMMAND ${cc} -std=c11 -O2 ${UNITY_INCLUDES} ${ARGN} -MD -MF ${obj}.d -c ${src} -o ${obj}
@@ -197,18 +200,18 @@ function(koi_test_binary name)
   foreach(tc ${T_TOOLCHAINS})
     if(tc STREQUAL "native")
       set(out ${TBIN}/native/${name})
-      set(link ${KOICC} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
+      set(link ${KOICC} ${TEST_BACKENDS} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
       set(deps ${objs_native} ${KOI_HEADER})
     elseif(tc STREQUAL "wgpu")
       set(out ${TBIN}/wgpu/${name})
-      set(link ${KOICC} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} ${T_LINK}
+      set(link ${KOICC} ${TEST_BACKENDS} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} ${T_LINK}
                -lm -o ${out})
       set(deps ${objs_wgpu} ${KOI_HEADER})
     else()
       set(out ${TBIN}/${tc}/${name}.mjs)
       # node links at -O1: Binaryen's -O2 passes more than double the link
       # time. Browser builds keep them.
-      set(link ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${objs_wasm} ${WASM_FLAGS}
+      set(link ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${TEST_BACKENDS} ${objs_wasm} ${WASM_FLAGS}
                ${T_LINK} -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH)
       if(tc MATCHES "^web-")
         list(APPEND link -O2 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=ENV,FS)
@@ -359,6 +362,33 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endforeach()
 endif()
 
+# OpenGL ES 3.0 (Linux, headless EGL): the same, with KOI_BACKEND=gles30
+# (GLSL ES 3.00 shaders; the OpenGL ES 3.0 API's graphics are
+# tests/run/glesgraphics.c too).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(GLES30_ENV --env KOI_BACKEND=gles30
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
+  foreach(adapter ${RUN_ADAPTERS})
+    if(NOT adapter MATCHES "^(gpu|cpu)$")
+      continue()
+    endif()
+    koi_adapter_arg(aarg ${adapter})
+    foreach(i RANGE 1 ${SHARDS})
+      koi_unity_test(run.${i}of${SHARDS}.gles30-${adapter} native runtime "run;gles30" ${aarg} ${GLES30_ENV}
+                    --args "--shard ${i}/${SHARDS}")
+    endforeach()
+    koi_unity_test(run.threads.gles30-${adapter} native threads "run;gles30" ${aarg} --env KOI_BACKEND=gles30)
+  endforeach()
+endif()
+
+# Koi in a program's own desktop OpenGL 3.3 core context (M30): Mesa's EGL,
+# surfaceless, llvmpipe.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME driver.hostgl COMMAND ${RUNNER} hostgl --bin ${BIN} --work ${WORK}/hostgl
+           ${PROJECT_SOURCE_DIR}/tests/hostgl/hostgl.c)
+  set_tests_properties(driver.hostgl PROPERTIES LABELS "driver;gles30")
+endif()
+
 # Metal (macOS): the runtime binary's shards and the threads
 # tests with KOI_BACKEND=metal, without the koiw_ graphics and texture tests
 # and those for Vulkan's own features. Run by hand on a Mac (no Mac CI
@@ -382,6 +412,11 @@ if(APPLE AND EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
                   --args "--shard ${i}/${SHARDS}")
   endforeach()
   koi_unity_test(run.threads.gles20-angle native threads "run;gles20" --env KOI_BACKEND=gles20 ${ANGLE_ENV})
+  foreach(i RANGE 1 ${SHARDS}) # (OpenGL ES 3.0 on ANGLE too)
+    koi_unity_test(run.${i}of${SHARDS}.gles30-angle native runtime "run;gles30" ${ANGLE_ENV} --env KOI_BACKEND=gles30
+                  --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats
+                  --args "--shard ${i}/${SHARDS}")
+  endforeach()
 endif()
 
 # Argument blocks in a storage buffer, as on devices without immediates or
@@ -418,6 +453,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   koi_unity_test(run.debug-labels.vulkan-cpu native runtime "run;vulkan" --adapter cpu --env KOI_BACKEND=vulkan
                 ${DEBUG_FILTER})
   koi_unity_test(run.debug-labels.gles20-cpu native runtime "run;gles20" --adapter cpu --env KOI_BACKEND=gles20
+                ${DEBUG_FILTER})
+  koi_unity_test(run.debug-labels.gles30-cpu native runtime "run;gles30" --adapter cpu --env KOI_BACKEND=gles30
                 ${DEBUG_FILTER})
 endif()
 if(APPLE)
@@ -481,6 +518,10 @@ if(BROWSER_TOOLCHAINS)
   koi_unity_test(run.gles20.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles20"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles20
                 --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy")
+  # OpenGL ES 3.0 contexts are WebGL 2 (Chrome only, likewise).
+  koi_unity_test(run.gles30.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles30"
+                --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles30
+                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_hooks,test_example_words")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.
@@ -608,6 +649,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.${adapter} ${aarg}
               ${PROJECT_SOURCE_DIR}/examples/basics/triangle.c)
     set_tests_properties(example.backends.${adapter} PROPERTIES LABELS "example;${adapter}")
+    # M30's done check: words.c draws the same on Vulkan, WebGPU and OpenGL
+    # ES 3.0, and OpenGL ES 2.0 says why it can't.
+    add_test(NAME example.words.${adapter}
+      COMMAND ${RUNNER} words --bin ${BIN} --work ${WORK}/example.words.${adapter} ${aarg}
+              ${PROJECT_SOURCE_DIR}/examples/basics/words.c)
+    set_tests_properties(example.words.${adapter} PROPERTIES LABELS "example;${adapter};gles30")
   endforeach()
 endif()
 # Each backend's own API: examples/<backend>, built with its Makefile and
