@@ -404,6 +404,11 @@ if(APPLE AND EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
                   --args "--shard ${i}/${SHARDS}")
   endforeach()
   koi_unity_test(run.threads.gles20-angle native threads "run;gles20" --env KOI_BACKEND=gles20 ${ANGLE_ENV})
+  foreach(i RANGE 1 ${SHARDS}) # (OpenGL ES 3.0 on ANGLE too)
+    koi_unity_test(run.${i}of${SHARDS}.gles30-angle native runtime "run;gles30" ${ANGLE_ENV} --env KOI_BACKEND=gles30
+                  --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats
+                  --args "--shard ${i}/${SHARDS}")
+  endforeach()
 endif()
 
 # Argument blocks in a storage buffer, as on devices without immediates or
@@ -440,6 +445,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   koi_unity_test(run.debug-labels.vulkan-cpu native runtime "run;vulkan" --adapter cpu --env KOI_BACKEND=vulkan
                 ${DEBUG_FILTER})
   koi_unity_test(run.debug-labels.gles20-cpu native runtime "run;gles20" --adapter cpu --env KOI_BACKEND=gles20
+                ${DEBUG_FILTER})
+  koi_unity_test(run.debug-labels.gles30-cpu native runtime "run;gles30" --adapter cpu --env KOI_BACKEND=gles30
                 ${DEBUG_FILTER})
 endif()
 if(APPLE)
@@ -503,6 +510,10 @@ if(BROWSER_TOOLCHAINS)
   koi_unity_test(run.gles20.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles20"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles20
                 --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy")
+  # OpenGL ES 3.0 contexts are WebGL 2 (Chrome only, likewise).
+  koi_unity_test(run.gles30.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles30"
+                --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles30
+                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_hooks")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.
