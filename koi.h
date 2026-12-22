@@ -9008,6 +9008,762 @@ char *koi__hemit_text(const koi__hprog *g, const koi__hctx *x, koi__herr *err) {
   return o.p;
 }
 
+
+#ifdef KOI_IMPLEMENTATION
+/* ================================================================
+ * Bytecode: the CPU backend (and OpenGL ES 2.0's kernels, which run on
+ * the CPU) runs hooks in an interpreter. A hook and its children compile to
+ * one program of register instructions; each function's registers are its
+ * locals (parameters first) and then its temporaries. A register holds any
+ * value: 16 words, a vector's components from word 0 and a matrix's column
+ * c at word 4c (as the uniforms are laid out). Expressions have no side
+ * effects, so && || and ?: evaluate both sides. Integer division by zero
+ * gives the dividend and % by zero gives 0, as in WGSL.
+ * ================================================================ */
+typedef union koi__hv {
+  float f[16];
+  int32_t i[16];
+  uint32_t u[16];
+} koi__hv;
+
+enum {
+  KOI__I_MOV = 1, KOI__I_K, KOI__I_UNI, KOI__I_BIN, KOI__I_NEG, KOI__I_NOT, KOI__I_SEL, KOI__I_CAST, KOI__I_SPLAT,
+  KOI__I_GETC, KOI__I_SETC, KOI__I_GETCOL, KOI__I_SETCOL, KOI__I_VEC, KOI__I_SWZ, KOI__I_WITH, KOI__I_MATH,
+  KOI__I_JMP, KOI__I_JZ, KOI__I_CALL, KOI__I_RET, KOI__I_SAMPLE
+};
+/* An instruction: op, kind (KOI__HI/HU/HF/HB), component count n, x (the
+ * operator, function, component or slot), registers d a b c. */
+typedef struct koi__hins {
+  unsigned char op, k, n, x;
+  unsigned short d, a, b, c;
+} koi__hins;
+typedef struct koi__hbfn {
+  unsigned start, nregs, np, retw;
+} koi__hbfn;
+typedef struct koi__hbc {
+  koi__hins *code;
+  unsigned ncode, capcode;
+  koi__hv *k;
+  unsigned nk, capk;
+  koi__hbfn fn[64];
+  unsigned nfn, entry, maxregs;
+  unsigned nslots;
+  int failed;
+} koi__hbc;
+
+#define KOI__HNONE 0xffffu
+
+static unsigned koi__hwords(unsigned t) { return KOI__HM(t) ? 16u : KOI__HN(t); }
+
+/* ---- the compiler */
+typedef struct koi__hbs {
+  koi__hbc *b;
+  const koi__hprog *g;
+  unsigned fbase;  /* the program's first function in b */
+  unsigned uoff;   /* its uniforms' first word */
+  const unsigned *child_fn; /* the children's hook functions in b */
+  unsigned nreg;
+  unsigned brk[16], nbrk[16], cnt[16], ncnt[16]; /* per loop depth: jumps to patch */
+  unsigned brkat[16][32], cntat[16][32];
+  int depth;
+  koi__herr *err;
+} koi__hbs;
+
+static void koi__hbfail(koi__hbs *s, const char *m) {
+  if (!s->b->failed) snprintf(s->err->msg, sizeof s->err->msg, "%s", m);
+  s->b->failed = 1;
+}
+static unsigned koi__hbemit(koi__hbs *s, unsigned op, unsigned k, unsigned n, unsigned x, unsigned d, unsigned a,
+                            unsigned b, unsigned c) {
+  koi__hbc *p = s->b;
+  if (p->ncode == p->capcode) {
+    unsigned cap = p->capcode ? p->capcode * 2 : 256;
+    koi__hins *nc = cap <= 65535 ? (koi__hins *)realloc(p->code, cap * sizeof *nc) : NULL;
+    if (!nc) {
+      koi__hbfail(s, "the hook is too large");
+      return 0;
+    }
+    p->code = nc, p->capcode = cap;
+  }
+  koi__hins *i = &p->code[p->ncode];
+  i->op = (unsigned char)op, i->k = (unsigned char)k, i->n = (unsigned char)n, i->x = (unsigned char)x;
+  i->d = (unsigned short)d, i->a = (unsigned short)a, i->b = (unsigned short)b, i->c = (unsigned short)c;
+  return p->ncode++;
+}
+static unsigned koi__hbreg(koi__hbs *s) {
+  if (s->nreg >= 60000) {
+    koi__hbfail(s, "the hook is too large");
+    return 0;
+  }
+  return s->nreg++;
+}
+static unsigned koi__hbconst(koi__hbs *s, const koi__hv *v) {
+  koi__hbc *p = s->b;
+  if (p->nk == p->capk) {
+    unsigned cap = p->capk ? p->capk * 2 : 32;
+    koi__hv *nk = cap <= 65535 ? (koi__hv *)realloc(p->k, cap * sizeof *nk) : NULL;
+    if (!nk) {
+      koi__hbfail(s, "the hook is too large");
+      return 0;
+    }
+    p->k = nk, p->capk = cap;
+  }
+  p->k[p->nk] = *v;
+  return p->nk++;
+}
+/* A register holding a scalar constant. */
+static unsigned koi__hbk(koi__hbs *s, unsigned t, double v) {
+  koi__hv x;
+  memset(&x, 0, sizeof x);
+  unsigned k = KOI__HK(t);
+  if (k == KOI__HF) x.f[0] = (float)v;
+  else if (k == KOI__HU) x.u[0] = (uint32_t)(long long)v;
+  else x.i[0] = (int32_t)v;
+  unsigned r = koi__hbreg(s);
+  koi__hbemit(s, KOI__I_K, k, 1, 0, r, koi__hbconst(s, &x), 0, 0);
+  return r;
+}
+
+static unsigned koi__hbx(koi__hbs *s, int i);
+/* The arguments of a call, copied into consecutive registers. */
+static unsigned koi__hbargs(koi__hbs *s, int first, unsigned *n) {
+  unsigned regs[16], cnt = 0;
+  for (int a = first; a >= 0 && cnt < 16; a = s->g->n[a].nx) regs[cnt++] = koi__hbx(s, a);
+  unsigned base = s->nreg;
+  for (unsigned j = 0; j < cnt; ++j) {
+    unsigned r = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_MOV, 0, 16, 0, r, regs[j], 0, 0);
+  }
+  *n = cnt;
+  return base;
+}
+
+static unsigned koi__hbx(koi__hbs *s, int i) {
+  if (s->b->failed) return 0;
+  const koi__hprog *g = s->g;
+  const koi__hn *n = &g->n[i];
+  unsigned t = n->t, k = KOI__HK(t), N = KOI__HN(t), d;
+  switch (n->op) {
+  case KOI__E_NUM: return koi__hbk(s, t, n->v);
+  case KOI__E_LOCAL: return (unsigned)n->a;
+  case KOI__E_UNI: {
+    const koi__huni *u = &g->uni[n->a];
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_UNI, k, N, KOI__HM(t), d, s->uoff + u->off / 4, 0, 0);
+    return d;
+  }
+  case KOI__E_CALL:
+  case KOI__E_CHILD: {
+    unsigned na, base = koi__hbargs(s, n->a, &na);
+    unsigned fi = n->op == KOI__E_CALL ? s->fbase + (unsigned)n->b : s->child_fn[n->sub];
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_CALL, 0, 0, na, d, fi, base, 0);
+    return d;
+  }
+  case KOI__E_UN: {
+    unsigned a = koi__hbx(s, n->a);
+    d = koi__hbreg(s);
+    koi__hbemit(s, n->sub == KOI__O_NEG ? KOI__I_NEG : KOI__I_NOT, k, 1, 0, d, a, 0, 0);
+    return d;
+  }
+  case KOI__E_BIN: {
+    unsigned a = koi__hbx(s, n->a), b = koi__hbx(s, n->b);
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_BIN, KOI__HK(g->n[n->a].t), 1, (unsigned)n->sub, d, a, b, 0);
+    return d;
+  }
+  case KOI__E_COND: {
+    unsigned c = koi__hbx(s, n->a), a = koi__hbx(s, n->b), b = koi__hbx(s, n->c);
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_SEL, 0, (unsigned)koi__hwords(t), 0, d, c, a, b);
+    return d;
+  }
+  case KOI__E_CAST: {
+    unsigned a = koi__hbx(s, n->a);
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_CAST, k, 1, KOI__HK(g->n[n->a].t), d, a, 0, 0);
+    return d;
+  }
+  case KOI__E_SWZ: {
+    unsigned a = koi__hbx(s, n->a);
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_GETC, 0, 1, (unsigned)n->c, d, a, 0, 0);
+    return d;
+  }
+  case KOI__E_COL: {
+    unsigned a = koi__hbx(s, n->a), b = koi__hbx(s, n->b);
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_GETCOL, 0, KOI__HN(g->n[n->a].t), 0, d, a, b, 0);
+    return d;
+  }
+  case KOI__E_CTOR:
+  case KOI__E_BI:
+    if (n->op == KOI__E_CTOR || n->sub == KOI__B_MAKE || n->sub == KOI__B_MMAKE) {
+      koi__hv z;
+      memset(&z, 0, sizeof z);
+      d = koi__hbreg(s);
+      koi__hbemit(s, KOI__I_K, 0, 16, 0, d, koi__hbconst(s, &z), 0, 0);
+      unsigned j = 0;
+      for (int a = n->a; a >= 0 && (n->op != KOI__E_CTOR || n->d); a = g->n[a].nx, ++j) {
+        unsigned r = koi__hbx(s, a);
+        if (KOI__HM(t)) koi__hbemit(s, KOI__I_SETCOL, 0, N, j, d, r, KOI__HNONE, 0);
+        else koi__hbemit(s, KOI__I_SETC, 0, 1, j, d, r, 0, 0);
+      }
+      return d;
+    }
+    break;
+  case KOI__E_SLOT:
+  default: koi__hbfail(s, "internal error: an expression the interpreter doesn't know"); return 0;
+  }
+  /* built-ins */
+  int a0 = n->a, a1 = a0 >= 0 ? g->n[a0].nx : -1, a2 = a1 >= 0 ? g->n[a1].nx : -1;
+  unsigned at = a0 >= 0 ? g->n[a0].t : 0, ak = KOI__HK(at);
+  switch (n->sub) {
+  case KOI__B_SAMPLE:
+  case KOI__B_SAMPLE_LEVEL: {
+    unsigned uv = koi__hbx(s, n->b), lv = n->sub == KOI__B_SAMPLE_LEVEL ? koi__hbx(s, n->c) : KOI__HNONE;
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_SAMPLE, 0, 4, (unsigned)g->n[n->a].a, d, uv, lv, 0);
+    return d;
+  }
+  case KOI__B_SWZ:
+  case KOI__B_WITH: {
+    unsigned a = koi__hbx(s, n->a), b = n->sub == KOI__B_WITH ? koi__hbx(s, n->b) : 0;
+    d = koi__hbreg(s);
+    koi__hbemit(s, n->sub == KOI__B_WITH ? KOI__I_WITH : KOI__I_SWZ, 0, (unsigned)n->d, 0, d, a, b, (unsigned)n->c);
+    return d;
+  }
+  case KOI__B_IDENTITY: {
+    koi__hv z;
+    memset(&z, 0, sizeof z);
+    for (unsigned c = 0; c < N; ++c) z.f[c * 4 + c] = 1.0f;
+    d = koi__hbreg(s);
+    koi__hbemit(s, KOI__I_K, 0, 16, 0, d, koi__hbconst(s, &z), 0, 0);
+    return d;
+  }
+  default: break;
+  }
+  unsigned r0, r1, r2 = 0;
+  if (n->sub >= KOI__B_SIN && n->sub <= KOI__B_FMOD) { /* math.h: a and b */
+    r0 = koi__hbx(s, n->a);
+    r1 = n->b >= 0 ? koi__hbx(s, n->b) : 0;
+  } else {
+    r0 = a0 >= 0 ? koi__hbx(s, a0) : 0, r1 = a1 >= 0 ? koi__hbx(s, a1) : 0, r2 = a2 >= 0 ? koi__hbx(s, a2) : 0;
+  }
+  d = koi__hbreg(s);
+  /* VEC: an element-wise or vector operation, x the built-in, n the
+   * argument's components (matrices: N, with KOI__HM in x's high bit) */
+  unsigned an = KOI__HN(at);
+  koi__hbemit(s, n->sub >= KOI__B_SIN && n->sub <= KOI__B_FMOD ? KOI__I_MATH : KOI__I_VEC, ak, an, (unsigned)n->sub, d,
+              r0, r1, r2);
+  return d;
+}
+
+/* Writes register v to lvalue node lv. */
+static void koi__hbstore(koi__hbs *s, int lv, unsigned v) {
+  const koi__hn *n = &s->g->n[lv];
+  if (n->op == KOI__E_LOCAL) {
+    koi__hbemit(s, KOI__I_MOV, 0, 16, 0, (unsigned)n->a, v, 0, 0);
+    return;
+  }
+  unsigned inner = koi__hbx(s, n->a), t = koi__hbreg(s);
+  koi__hbemit(s, KOI__I_MOV, 0, 16, 0, t, inner, 0, 0);
+  if (n->op == KOI__E_SWZ) koi__hbemit(s, KOI__I_SETC, 0, 1, (unsigned)n->c, t, v, 0, 0);
+  else koi__hbemit(s, KOI__I_SETCOL, 0, KOI__HN(s->g->n[n->a].t), 0, t, v, koi__hbx(s, n->b), 0);
+  koi__hbstore(s, n->a, t);
+}
+
+static void koi__hbst(koi__hbs *s, int i) {
+  const koi__hprog *g = s->g;
+  for (; i >= 0 && !s->b->failed; i = g->n[i].nx) {
+    const koi__hn *n = &g->n[i];
+    switch (n->op) {
+    case KOI__S_BLOCK: koi__hbst(s, n->a); break;
+    case KOI__S_DECL: {
+      unsigned v;
+      if (n->b >= 0) v = koi__hbx(s, n->b);
+      else {
+        koi__hv z;
+        memset(&z, 0, sizeof z);
+        v = koi__hbreg(s);
+        koi__hbemit(s, KOI__I_K, 0, 16, 0, v, koi__hbconst(s, &z), 0, 0);
+      }
+      koi__hbemit(s, KOI__I_MOV, 0, 16, 0, (unsigned)n->a, v, 0, 0);
+      break;
+    }
+    case KOI__S_EXPR: koi__hbx(s, n->a); break;
+    case KOI__S_ASSIGN: {
+      unsigned v;
+      if (n->sub == KOI__O_SET) v = koi__hbx(s, n->b);
+      else {
+        unsigned rt = n->sub == KOI__O_INC || n->sub == KOI__O_DEC ? n->t : g->n[n->b].t;
+        unsigned x = koi__hbx(s, n->a);
+        unsigned y = n->sub == KOI__O_INC || n->sub == KOI__O_DEC ? koi__hbk(s, n->t, 1) : koi__hbx(s, n->b);
+        if (rt != n->t) {
+          unsigned c = koi__hbreg(s);
+          koi__hbemit(s, KOI__I_CAST, KOI__HK(rt), 1, KOI__HK(n->t), c, x, 0, 0);
+          x = c;
+        }
+        unsigned op = n->sub == KOI__O_INC ? KOI__O_ADD : n->sub == KOI__O_DEC ? KOI__O_SUB : (unsigned)n->sub;
+        v = koi__hbreg(s);
+        koi__hbemit(s, KOI__I_BIN, KOI__HK(rt), 1, op, v, x, y, 0);
+        if (rt != n->t) {
+          unsigned c = koi__hbreg(s);
+          koi__hbemit(s, KOI__I_CAST, KOI__HK(n->t), 1, KOI__HK(rt), c, v, 0, 0);
+          v = c;
+        }
+      }
+      koi__hbstore(s, n->a, v);
+      break;
+    }
+    case KOI__S_IF: {
+      unsigned c = koi__hbx(s, n->a);
+      unsigned jz = koi__hbemit(s, KOI__I_JZ, 0, 0, 0, 0, c, 0, 0);
+      koi__hbst(s, n->b);
+      if (n->c >= 0) {
+        unsigned j = koi__hbemit(s, KOI__I_JMP, 0, 0, 0, 0, 0, 0, 0);
+        s->b->code[jz].b = (unsigned short)s->b->ncode;
+        koi__hbst(s, n->c);
+        s->b->code[j].a = (unsigned short)s->b->ncode;
+      } else s->b->code[jz].b = (unsigned short)s->b->ncode;
+      break;
+    }
+    case KOI__S_FOR: {
+      if (s->depth == 16) {
+        koi__hbfail(s, "loops nest too deeply");
+        return;
+      }
+      unsigned v = (unsigned)n->a, end = koi__hbk(s, n->t, n->d), step = koi__hbk(s, n->t, n->v);
+      unsigned st = koi__hbk(s, n->t, n->c);
+      koi__hbemit(s, KOI__I_MOV, 0, 16, 0, v, st, 0, 0);
+      unsigned top = s->b->ncode, c = koi__hbreg(s);
+      koi__hbemit(s, KOI__I_BIN, KOI__HK(n->t), 1, (unsigned)n->sub, c, v, end, 0);
+      unsigned jz = koi__hbemit(s, KOI__I_JZ, 0, 0, 0, 0, c, 0, 0);
+      int dp = s->depth++;
+      s->nbrk[dp] = s->ncnt[dp] = 0;
+      koi__hbst(s, n->b);
+      unsigned cont = s->b->ncode;
+      koi__hbemit(s, KOI__I_BIN, KOI__HK(n->t), 1, KOI__O_ADD, v, v, step, 0);
+      koi__hbemit(s, KOI__I_JMP, 0, 0, 0, 0, top, 0, 0);
+      unsigned out = s->b->ncode;
+      s->b->code[jz].b = (unsigned short)out;
+      for (unsigned j = 0; j < s->nbrk[dp]; ++j) s->b->code[s->brkat[dp][j]].a = (unsigned short)out;
+      for (unsigned j = 0; j < s->ncnt[dp]; ++j) s->b->code[s->cntat[dp][j]].a = (unsigned short)cont;
+      s->depth = dp;
+      break;
+    }
+    case KOI__S_BREAK:
+    case KOI__S_CONT: {
+      int dp = s->depth - 1;
+      if (dp < 0) {
+        koi__hbfail(s, "break or continue outside a loop");
+        return;
+      }
+      unsigned j = koi__hbemit(s, KOI__I_JMP, 0, 0, 0, 0, 0, 0, 0);
+      if (n->op == KOI__S_BREAK && s->nbrk[dp] < 32) s->brkat[dp][s->nbrk[dp]++] = j;
+      else if (n->op == KOI__S_CONT && s->ncnt[dp] < 32) s->cntat[dp][s->ncnt[dp]++] = j;
+      else koi__hbfail(s, "too many breaks or continues in one loop");
+      break;
+    }
+    case KOI__S_RET: {
+      unsigned v = n->a >= 0 ? koi__hbx(s, n->a) : KOI__HNONE;
+      koi__hbemit(s, KOI__I_RET, 0, 0, 0, 0, v, 0, 0);
+      break;
+    }
+    default: koi__hbfail(s, "internal error: a statement the interpreter doesn't know"); return;
+    }
+  }
+}
+
+/* Adds program g's functions to b; its uniforms start at word uoff. */
+static void koi__hbprog(koi__hbc *b, const koi__hprog *g, unsigned uoff, const unsigned *child_fn, koi__herr *err) {
+  koi__hbs s;
+  memset(&s, 0, sizeof s);
+  s.b = b, s.g = g, s.fbase = b->nfn, s.uoff = uoff, s.child_fn = child_fn, s.err = err;
+  if (b->nfn + (unsigned)g->nfn > 64) {
+    koi__hbfail(&s, "the hook has too many functions");
+    return;
+  }
+  b->nfn += (unsigned)g->nfn;
+  for (int f = 0; f < g->nfn && !b->failed; ++f) {
+    const koi__hfn *fn = &g->fn[f];
+    koi__hbfn *bf = &b->fn[s.fbase + (unsigned)f];
+    bf->start = b->ncode;
+    bf->np = fn->np;
+    bf->retw = KOI__HK(fn->ret) == KOI__HV ? 0 : koi__hwords(fn->ret);
+    s.nreg = (unsigned)fn->nlocals;
+    s.depth = 0;
+    koi__hbst(&s, g->n[fn->body].a);
+    /* falling off the end: zero */
+    koi__hv z;
+    memset(&z, 0, sizeof z);
+    unsigned r = koi__hbreg(&s);
+    koi__hbemit(&s, KOI__I_K, 0, 16, 0, r, koi__hbconst(&s, &z), 0, 0);
+    koi__hbemit(&s, KOI__I_RET, 0, 0, 0, 0, r, 0, 0);
+    bf->nregs = s.nreg;
+  }
+}
+
+void koi__hbc_free(koi__hbc *b) {
+  if (!b) return;
+  free(b->code);
+  free(b->k);
+  free(b);
+}
+
+/* The program of hook g with its children (child j: program children[j],
+ * uniforms from byte coff[j]). */
+koi__hbc *koi__hbuild(const koi__hprog *g, const koi__hprog *const *children, const unsigned *coff, unsigned nchildren,
+                      koi__herr *err) {
+  koi__hbc *b = (koi__hbc *)calloc(1, sizeof *b);
+  memset(err, 0, sizeof *err);
+  if (!b) {
+    snprintf(err->msg, sizeof err->msg, "out of memory");
+    return NULL;
+  }
+  unsigned child_fn[8];
+  for (unsigned j = 0; j < nchildren && j < 8 && !b->failed; ++j) {
+    child_fn[j] = b->nfn + (unsigned)children[j]->hook;
+    koi__hbprog(b, children[j], coff[j] / 4, NULL, err);
+  }
+  b->entry = b->nfn + (unsigned)g->hook;
+  if (!b->failed) koi__hbprog(b, g, 0, child_fn, err);
+  b->nslots = (unsigned)g->nslot;
+  for (unsigned f = 0; f < b->nfn; ++f) b->maxregs += b->fn[f].nregs;
+  if (b->failed) {
+    koi__hbc_free(b);
+    return NULL;
+  }
+  return b;
+}
+
+/* ---- the interpreter */
+typedef struct koi__hrun {
+  const koi__hbc *b;
+  const float *u;              /* uniforms */
+  const void *const *tex;      /* per slot: a koi_texture, and its koi_sampler */
+  const void *const *smp;
+} koi__hrun;
+
+static float koi__hmath(unsigned f, float x, float y) {
+  switch (f) {
+  case KOI__B_SIN: return sinf(x);
+  case KOI__B_COS: return cosf(x);
+  case KOI__B_TAN: return tanf(x);
+  case KOI__B_ASIN: return asinf(x);
+  case KOI__B_ACOS: return acosf(x);
+  case KOI__B_ATAN: return atanf(x);
+  case KOI__B_ATAN2: return atan2f(x, y);
+  case KOI__B_SINH: return sinhf(x);
+  case KOI__B_COSH: return coshf(x);
+  case KOI__B_TANH: return tanhf(x);
+  case KOI__B_EXP: return expf(x);
+  case KOI__B_EXP2: return exp2f(x);
+  case KOI__B_LOG: return logf(x);
+  case KOI__B_LOG2: return log2f(x);
+  case KOI__B_POW: return powf(x, y);
+  case KOI__B_SQRT: return sqrtf(x);
+  case KOI__B_FABS: return fabsf(x);
+  case KOI__B_FLOOR: return floorf(x);
+  case KOI__B_CEIL: return ceilf(x);
+  case KOI__B_TRUNC: return truncf(x);
+  case KOI__B_FMIN: return fminf(x, y);
+  case KOI__B_FMAX: return fmaxf(x, y);
+  case KOI__B_FMOD: return fmodf(x, y);
+  default: return 0.0f;
+  }
+}
+static int32_t koi__hf2i(float f) { /* clamped, as WGSL converts */
+  if (!(f == f)) return 0;
+  if (f >= 2147483520.0f) return INT32_MAX;
+  if (f <= -2147483648.0f) return INT32_MIN;
+  return (int32_t)f;
+}
+static uint32_t koi__hf2u(float f) {
+  if (!(f > 0.0f)) return 0;
+  if (f >= 4294967040.0f) return UINT32_MAX;
+  return (uint32_t)f;
+}
+
+static void koi__hvec(const koi__hins *in, koi__hv *d, const koi__hv *a, const koi__hv *b, const koi__hv *c) {
+  unsigned n = in->n, k = in->k;
+  koi__hv r;
+  memset(&r, 0, sizeof r);
+  switch (in->x) {
+  case KOI__B_SPLAT:
+    for (unsigned i = 0; i < 4; ++i) r.u[i] = a->u[0];
+    break;
+  case KOI__B_ADD:
+  case KOI__B_SUB:
+  case KOI__B_MUL:
+  case KOI__B_DIV:
+  case KOI__B_SCALE:
+  case KOI__B_MIN:
+  case KOI__B_MAX:
+    for (unsigned i = 0; i < n; ++i) {
+      unsigned j = in->x == KOI__B_SCALE ? 0 : i;
+      if (k == KOI__HF) {
+        float x = a->f[i], y = b->f[j];
+        r.f[i] = in->x == KOI__B_ADD ? x + y : in->x == KOI__B_SUB ? x - y : in->x == KOI__B_MUL || in->x == KOI__B_SCALE ? x * y
+               : in->x == KOI__B_DIV ? x / y : in->x == KOI__B_MIN ? fminf(x, y) : fmaxf(x, y);
+      } else if (k == KOI__HI) {
+        int32_t x = a->i[i], y = b->i[j];
+        r.i[i] = in->x == KOI__B_ADD ? (int32_t)((uint32_t)x + (uint32_t)y)
+               : in->x == KOI__B_SUB ? (int32_t)((uint32_t)x - (uint32_t)y)
+               : in->x == KOI__B_MUL || in->x == KOI__B_SCALE ? (int32_t)((uint32_t)x * (uint32_t)y)
+               : in->x == KOI__B_DIV ? (y == 0 || (x == INT32_MIN && y == -1) ? x : x / y)
+               : in->x == KOI__B_MIN ? (x < y ? x : y) : (x > y ? x : y);
+      } else {
+        uint32_t x = a->u[i], y = b->u[j];
+        r.u[i] = in->x == KOI__B_ADD ? x + y : in->x == KOI__B_SUB ? x - y : in->x == KOI__B_MUL || in->x == KOI__B_SCALE ? x * y
+               : in->x == KOI__B_DIV ? (y ? x / y : x) : in->x == KOI__B_MIN ? (x < y ? x : y) : (x > y ? x : y);
+      }
+    }
+    break;
+  case KOI__B_NEG:
+  case KOI__B_ABS:
+    for (unsigned i = 0; i < n; ++i) {
+      if (k == KOI__HF) r.f[i] = in->x == KOI__B_NEG ? -a->f[i] : fabsf(a->f[i]);
+      else r.i[i] = in->x == KOI__B_NEG || a->i[i] < 0 ? (int32_t)(0u - (uint32_t)a->i[i]) : a->i[i];
+    }
+    break;
+  case KOI__B_CLAMP:
+    for (unsigned i = 0; i < n; ++i) {
+      if (k == KOI__HF) r.f[i] = fminf(fmaxf(a->f[i], b->f[i]), c->f[i]);
+      else if (k == KOI__HI) r.i[i] = a->i[i] < b->i[i] ? b->i[i] : a->i[i] > c->i[i] ? c->i[i] : a->i[i];
+      else r.u[i] = a->u[i] < b->u[i] ? b->u[i] : a->u[i] > c->u[i] ? c->u[i] : a->u[i];
+    }
+    break;
+  case KOI__B_DOT:
+  case KOI__B_LENGTH: {
+    const koi__hv *y = in->x == KOI__B_DOT ? b : a;
+    if (k == KOI__HF) {
+      float s = 0.0f;
+      for (unsigned i = 0; i < n; ++i) s += a->f[i] * y->f[i];
+      r.f[0] = in->x == KOI__B_DOT ? s : sqrtf(s);
+    } else {
+      uint32_t s = 0;
+      for (unsigned i = 0; i < n; ++i) s += a->u[i] * y->u[i];
+      r.u[0] = s;
+    }
+    break;
+  }
+  case KOI__B_NORMALIZE: {
+    float s = 0.0f;
+    for (unsigned i = 0; i < n; ++i) s += a->f[i] * a->f[i];
+    s = sqrtf(s);
+    for (unsigned i = 0; i < n; ++i) r.f[i] = a->f[i] / s;
+    break;
+  }
+  case KOI__B_LERP:
+    for (unsigned i = 0; i < n; ++i) r.f[i] = a->f[i] + (b->f[i] - a->f[i]) * c->f[0];
+    break;
+  case KOI__B_CROSS:
+    r.f[0] = a->f[1] * b->f[2] - a->f[2] * b->f[1];
+    r.f[1] = a->f[2] * b->f[0] - a->f[0] * b->f[2];
+    r.f[2] = a->f[0] * b->f[1] - a->f[1] * b->f[0];
+    break;
+  case KOI__B_MMUL: /* column c of a*b: a times b's column c */
+    for (unsigned cl = 0; cl < n; ++cl)
+      for (unsigned row = 0; row < n; ++row) {
+        float s = 0.0f;
+        for (unsigned j = 0; j < n; ++j) s += a->f[j * 4 + row] * b->f[cl * 4 + j];
+        r.f[cl * 4 + row] = s;
+      }
+    break;
+  case KOI__B_MVMUL:
+    for (unsigned row = 0; row < n; ++row) {
+      float s = 0.0f;
+      for (unsigned j = 0; j < n; ++j) s += a->f[j * 4 + row] * b->f[j];
+      r.f[row] = s;
+    }
+    break;
+  case KOI__B_TRANSPOSE:
+    for (unsigned cl = 0; cl < n; ++cl)
+      for (unsigned row = 0; row < n; ++row) r.f[cl * 4 + row] = a->f[row * 4 + cl];
+    break;
+  default: break;
+  }
+  *d = r;
+}
+
+static void koi__hbin(const koi__hins *in, koi__hv *d, const koi__hv *a, const koi__hv *b) {
+  unsigned k = in->k, op = in->x;
+  int32_t r = 0;
+  if (op == KOI__O_AND || op == KOI__O_OR) {
+    d->i[0] = op == KOI__O_AND ? (a->i[0] && b->i[0]) : (a->i[0] || b->i[0]);
+    return;
+  }
+  if (k == KOI__HF) {
+    float x = a->f[0], y = b->f[0];
+    switch (op) {
+    case KOI__O_ADD: d->f[0] = x + y; return;
+    case KOI__O_SUB: d->f[0] = x - y; return;
+    case KOI__O_MUL: d->f[0] = x * y; return;
+    case KOI__O_DIV: d->f[0] = x / y; return;
+    case KOI__O_MOD: d->f[0] = fmodf(x, y); return;
+    case KOI__O_LT: r = x < y; break;
+    case KOI__O_LE: r = x <= y; break;
+    case KOI__O_GT: r = x > y; break;
+    case KOI__O_GE: r = x >= y; break;
+    case KOI__O_EQ: r = x == y; break;
+    case KOI__O_NE: r = x != y; break;
+    }
+  } else if (k == KOI__HU) {
+    uint32_t x = a->u[0], y = b->u[0];
+    switch (op) {
+    case KOI__O_ADD: d->u[0] = x + y; return;
+    case KOI__O_SUB: d->u[0] = x - y; return;
+    case KOI__O_MUL: d->u[0] = x * y; return;
+    case KOI__O_DIV: d->u[0] = y ? x / y : x; return;
+    case KOI__O_MOD: d->u[0] = y ? x % y : 0; return;
+    case KOI__O_LT: r = x < y; break;
+    case KOI__O_LE: r = x <= y; break;
+    case KOI__O_GT: r = x > y; break;
+    case KOI__O_GE: r = x >= y; break;
+    case KOI__O_EQ: r = x == y; break;
+    case KOI__O_NE: r = x != y; break;
+    }
+  } else {
+    int32_t x = a->i[0], y = b->i[0];
+    switch (op) {
+    case KOI__O_ADD: d->i[0] = (int32_t)((uint32_t)x + (uint32_t)y); return;
+    case KOI__O_SUB: d->i[0] = (int32_t)((uint32_t)x - (uint32_t)y); return;
+    case KOI__O_MUL: d->i[0] = (int32_t)((uint32_t)x * (uint32_t)y); return;
+    case KOI__O_DIV: d->i[0] = y == 0 || (x == INT32_MIN && y == -1) ? x : x / y; return;
+    case KOI__O_MOD: d->i[0] = y == 0 || (x == INT32_MIN && y == -1) ? 0 : x % y; return;
+    case KOI__O_LT: r = x < y; break;
+    case KOI__O_LE: r = x <= y; break;
+    case KOI__O_GT: r = x > y; break;
+    case KOI__O_GE: r = x >= y; break;
+    case KOI__O_EQ: r = x == y; break;
+    case KOI__O_NE: r = x != y; break;
+    }
+  }
+  d->i[0] = r;
+}
+
+/* Runs function fi with its registers at regs (parameters filled in);
+ * its result into *ret. */
+static void koi__hexec(const koi__hrun *x, unsigned fi, koi__hv *regs, koi__hv *ret) {
+  const koi__hbc *b = x->b;
+  const koi__hins *code = b->code;
+  unsigned pc = b->fn[fi].start;
+  for (;;) {
+    const koi__hins *in = &code[pc++];
+    koi__hv *d = &regs[in->d];
+    switch (in->op) {
+    case KOI__I_MOV: regs[in->d] = regs[in->a]; break;
+    case KOI__I_K: *d = b->k[in->a]; break;
+    case KOI__I_UNI: {
+      koi__hv v;
+      memset(&v, 0, sizeof v);
+      unsigned cols = in->x ? in->n : 1;
+      for (unsigned c = 0; c < cols; ++c)
+        for (unsigned i = 0; i < in->n; ++i) {
+          float f = x->u ? x->u[in->a + c * 4 + i] : 0.0f;
+          if (in->k == KOI__HI) v.i[c * 4 + i] = koi__hf2i(f);
+          else if (in->k == KOI__HU) v.u[c * 4 + i] = koi__hf2u(f);
+          else v.f[c * 4 + i] = f;
+        }
+      *d = v;
+      break;
+    }
+    case KOI__I_BIN: koi__hbin(in, d, &regs[in->a], &regs[in->b]); break;
+    case KOI__I_NEG:
+      if (in->k == KOI__HF) d->f[0] = -regs[in->a].f[0];
+      else d->i[0] = (int32_t)(0u - regs[in->a].u[0]);
+      break;
+    case KOI__I_NOT: d->i[0] = !regs[in->a].i[0]; break;
+    case KOI__I_SEL: *d = regs[in->a].i[0] ? regs[in->b] : regs[in->c]; break;
+    case KOI__I_CAST: {
+      koi__hv a = regs[in->a];
+      unsigned from = in->x, to = in->k;
+      if (to == KOI__HB) d->i[0] = from == KOI__HF ? a.f[0] != 0.0f : a.u[0] != 0;
+      else if (to == KOI__HF) d->f[0] = from == KOI__HF ? a.f[0] : from == KOI__HU ? (float)a.u[0] : (float)a.i[0];
+      else if (to == KOI__HI) d->i[0] = from == KOI__HF ? koi__hf2i(a.f[0]) : a.i[0];
+      else d->u[0] = from == KOI__HF ? koi__hf2u(a.f[0]) : a.u[0];
+      break;
+    }
+    case KOI__I_GETC: d->u[0] = regs[in->a].u[in->x]; break;
+    case KOI__I_SETC: d->u[in->x] = regs[in->a].u[0]; break;
+    case KOI__I_GETCOL: {
+      int c = regs[in->b].i[0];
+      c = c < 0 ? 0 : c >= in->n ? in->n - 1 : c;
+      koi__hv v;
+      memset(&v, 0, sizeof v);
+      memcpy(v.u, &regs[in->a].u[c * 4], 4 * sizeof(uint32_t));
+      *d = v;
+      break;
+    }
+    case KOI__I_SETCOL: {
+      int c = in->b == KOI__HNONE ? in->x : regs[in->b].i[0];
+      c = c < 0 ? 0 : c >= in->n ? in->n - 1 : c;
+      memcpy(&d->u[c * 4], regs[in->a].u, in->n * sizeof(uint32_t));
+      break;
+    }
+    case KOI__I_SWZ: {
+      koi__hv v;
+      memset(&v, 0, sizeof v);
+      for (unsigned i = 0; i < in->n; ++i) v.u[i] = regs[in->a].u[(in->c >> (2 * i)) & 3u];
+      *d = v;
+      break;
+    }
+    case KOI__I_WITH: {
+      koi__hv v = regs[in->a];
+      for (unsigned i = 0; i < in->n; ++i) v.u[(in->c >> (2 * i)) & 3u] = regs[in->b].u[i];
+      *d = v;
+      break;
+    }
+    case KOI__I_VEC: koi__hvec(in, d, &regs[in->a], &regs[in->b], &regs[in->c]); break;
+    case KOI__I_MATH: d->f[0] = koi__hmath(in->x, regs[in->a].f[0], regs[in->b].f[0]); break;
+    case KOI__I_JMP: pc = in->a; break;
+    case KOI__I_JZ:
+      if (!regs[in->a].i[0]) pc = in->b;
+      break;
+    case KOI__I_CALL: {
+      const koi__hbfn *f = &b->fn[in->a];
+      koi__hv *callee = regs + b->fn[fi].nregs;
+      for (unsigned i = 0; i < f->np; ++i) callee[i] = regs[in->b + i];
+      koi__hexec(x, in->a, callee, d);
+      break;
+    }
+    case KOI__I_RET:
+      if (in->a != KOI__HNONE) *ret = regs[in->a];
+      return;
+    case KOI__I_SAMPLE: {
+      const void *t = x->tex ? x->tex[in->x] : NULL, *sm = x->smp ? x->smp[in->x] : NULL;
+      const koi__htex *ht = koi__htex_of(t);
+      koi_f32_4 v = {0.0f, 0.0f, 0.0f, 0.0f};
+      if (ht) v = koi__hsample(ht, koi__hsamp_of(sm), regs[in->a].f[0], regs[in->a].f[1], 0, 0,
+                               in->b == KOI__HNONE ? 0.0f : regs[in->b].f[0], 0, 0);
+      memset(d, 0, sizeof *d);
+      d->f[0] = v.x, d->f[1] = v.y, d->f[2] = v.z, d->f[3] = v.w;
+      break;
+    }
+    default: return;
+    }
+  }
+}
+
+/* Runs the hook: args are its parameters (one register each), into *ret.
+ * The registers are the calling thread's. */
+static _Thread_local koi__hv *koi__hregs;
+static _Thread_local unsigned koi__hnregs;
+int koi__hcall(const koi__hrun *x, const koi__hv *args, koi__hv *ret) {
+  const koi__hbc *b = x->b;
+  if (koi__hnregs < b->maxregs) {
+    koi__hv *r = (koi__hv *)realloc(koi__hregs, b->maxregs * sizeof *r);
+    if (!r) return -1;
+    koi__hregs = r, koi__hnregs = b->maxregs;
+  }
+  for (unsigned i = 0; i < b->fn[b->entry].np; ++i) koi__hregs[i] = args[i];
+  memset(ret, 0, sizeof *ret);
+  koi__hexec(x, b->entry, koi__hregs, ret);
+  return 0;
+}
+#endif /* KOI_IMPLEMENTATION */
+
 #endif /* KOI__HOOKC_DONE */
 #endif
 
@@ -9201,6 +9957,7 @@ struct koi_context {
   unsigned nhooks;
   koi_texture *hook_texture;
   koi_sampler hook_sampler;
+  const struct koi__hookrun *hook_run; /* CPU: the running launch's hooks (under lock) */
 
   /* Command encoders (the koi section): the threads' states holding an
    * encoder for this context, and the automatic submit limit (0: none). */
@@ -12411,6 +13168,7 @@ koi_result koiw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset
 
 static _Thread_local koi_dim3 koi__tls_groups;
 static _Thread_local koi_hook *const *koi__tls_hooks; /* the launch's or draw's own (NULL-terminated) */
+static _Thread_local const struct koi__hookrun *koi__tls_hookrun; /* CPU: the running launch's hooks */
 static _Thread_local koi_result koi__tls_launch_result;
 
 static _Thread_local unsigned koi__tls_launch_bk; /* koiw_launch, koiv_launch: the backend asked for */
@@ -13263,8 +14021,24 @@ struct koi_hook {
   koi__hprog *prog;
   koi__hcsig sig, csig[8];
   const koi__hcsig *csigp[8];
+  koi__hbc *bc;      /* CPU: its tree's bytecode, for bc_key */
+  char bc_key[160];
+  koi__hbc *bc_old[16]; /* replaced ones, freed with it (a launch may still run one) */
+  unsigned nbc_old;
 #endif
 };
+
+#ifdef KOI_HOOKS
+/* A CPU launch's hooks, for koi__hook_cpu on its threads. */
+typedef struct koi__hookrun {
+  unsigned n;
+  const koi__hookpoint *point[KOI__HOOK_MAX_USES];
+  koi__hrun run[KOI__HOOK_MAX_USES];
+  const void *tex[KOI__HOOK_MAX_USES][8], *smp[KOI__HOOK_MAX_USES][8];
+} koi__hookrun;
+#else
+typedef struct koi__hookrun { unsigned n; } koi__hookrun;
+#endif
 
 static _Thread_local unsigned koi__tls_loop_cap;
 static pthread_mutex_t koi__hook_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -13379,6 +14153,8 @@ void koi_hook_destroy(koi_hook *h) {
   if (!h) return;
 #ifdef KOI_HOOKS
   koi__hprog_free(h->prog);
+  koi__hbc_free(h->bc);
+  for (unsigned i = 0; i < h->nbc_old; ++i) koi__hbc_free(h->bc_old[i]);
 #endif
   free(h);
 }
@@ -13612,6 +14388,50 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
 #endif
 }
 
+#ifdef KOI_HOOKS
+/* The bytecode of h with its children, as they are now. Caller holds
+ * koi__hook_lock. */
+static const koi__hbc *koi__hook_bc(koi_hook *h, koi_result *r) {
+  char key[160];
+  size_t n = (size_t)snprintf(key, sizeof key, "%u", h->gen);
+  for (unsigned j = 0; j < h->nchildren && n < sizeof key - 24; ++j)
+    n += (size_t)snprintf(key + n, sizeof key - n, "/%u.%u", h->child[j] ? h->child[j]->id : 0u,
+                          h->child[j] ? h->child[j]->gen : 0u);
+  if (h->bc && !strcmp(h->bc_key, key)) return h->bc;
+  const koi__hprog *kids[8];
+  koi__hprog *own[8] = {0};
+  unsigned coff[8];
+  koi__hook_layout(h, coff);
+  koi__herr e;
+  for (unsigned j = 0; j < h->nchildren; ++j) {
+    kids[j] = h->child[j] ? h->child[j]->prog : NULL;
+    if (!kids[j]) kids[j] = own[j] = koi__hcompile(&h->csig[j], h->point->child_points[j]->source, &e);
+    if (!kids[j]) {
+      *r = koi__fail(KOI_ERROR_INTERNAL, "hook point %s's default body: %s", h->point->child_points[j]->name, e.msg);
+      for (unsigned i = 0; i < j; ++i) koi__hprog_free(own[i]);
+      return NULL;
+    }
+  }
+  koi__hbc *b = koi__hbuild(h->prog, kids, coff, h->nchildren, &e);
+  for (unsigned j = 0; j < h->nchildren; ++j) koi__hprog_free(own[j]);
+  if (!b) {
+    *r = koi__fail(KOI_ERROR_INVALID_VALUE, "hook for %s: %s", h->point->name, e.msg);
+    return NULL;
+  }
+  if (h->bc) {
+    if (h->nbc_old == sizeof h->bc_old / sizeof *h->bc_old) { /* the oldest can't still run */
+      koi__hbc_free(h->bc_old[0]);
+      memmove(h->bc_old, h->bc_old + 1, (h->nbc_old - 1) * sizeof *h->bc_old);
+      --h->nbc_old;
+    }
+    h->bc_old[h->nbc_old++] = h->bc;
+  }
+  h->bc = b;
+  snprintf(h->bc_key, sizeof h->bc_key, "%s", key);
+  return b;
+}
+#endif
+
 /* A launch's or draw's call of k with hooks: its variant, argument block
  * and handles. */
 typedef struct koi__hookcall {
@@ -13620,6 +14440,7 @@ typedef struct koi__hookcall {
   void *handles[KOI__MAX_HANDLES];
   koi_hook *h[KOI__HOOK_MAX_USES];
   int any;
+  struct koi__hookrun *run; /* CPU contexts: the interpreter's (malloc'd) */
 } koi__hookcall;
 
 /* The texture and sampler of empty texture slots, made once per context. */
@@ -13705,9 +14526,28 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, const v
     const koi__kernel *v = koi__hook_variant(k, hc->h, &r);
     if (v) hc->k = v;
   }
+#ifdef KOI_HOOKS
+  if (hc->any && !variant) { /* the interpreter's */
+    hc->run = calloc(1, sizeof *hc->run);
+    if (!hc->run) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    for (unsigned u = 0; u < k->nhooks && r == KOI_SUCCESS; ++u) {
+      koi_hook *h = hc->h[u];
+      if (!h) continue;
+      unsigned i = hc->run->n++;
+      hc->run->point[i] = k->hooks[u].point;
+      hc->run->run[i].b = koi__hook_bc(h, &r);
+      hc->run->run[i].u = k->hooks[u].point->uniform_bytes ? (const float *)(void *)(hc->args + k->hooks[u].uoff) : NULL;
+      for (unsigned sl = 0; sl < h->nslots; ++sl) hc->run->tex[i][sl] = h->tex[sl], hc->run->smp[i][sl] = h->smp[sl];
+      hc->run->run[i].tex = hc->run->tex[i];
+      hc->run->run[i].smp = hc->run->smp[i];
+    }
+  }
+#endif
   pthread_mutex_unlock(&koi__hook_lock);
   if (r != KOI_SUCCESS) {
+    free(hc->run);
     free(hc->args);
+    hc->run = NULL;
     hc->args = NULL;
   }
   return r;
@@ -13719,10 +14559,38 @@ koi_result koi_hook_prepare(koi_hook *h) {
   return KOI_SUCCESS;
 }
 
+/* A C value of hook type t to a register, and back: vectors are their
+ * components; matrices their columns (koi_f32_2x2's 8 bytes apart, the
+ * others' 16, as in a register). */
+static void koi__hook_to_reg(unsigned t, const void *p, void *r) {
+  unsigned N = (t >> 4) & 15u;
+  memset(r, 0, 64);
+  if (!(t & 0x100u)) memcpy(r, p, N * 4);
+  else
+    for (unsigned c = 0; c < N; ++c) memcpy((char *)r + c * 16, (const char *)p + c * (N == 2 ? 8 : 16), N * 4);
+}
+static void koi__hook_from_reg(unsigned t, const void *r, void *p) {
+  unsigned N = (t >> 4) & 15u;
+  if (!(t & 0x100u)) memcpy(p, r, N * 4);
+  else
+    for (unsigned c = 0; c < N; ++c) memcpy((char *)p + c * (N == 2 ? 8 : 16), (const char *)r + c * 16, N * 4);
+}
+
 int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *ret) {
-  (void)point;
-  (void)args;
-  (void)ret;
+#ifdef KOI_HOOKS
+  const koi__hookrun *hr = koi__tls_hookrun;
+  if (!hr) return 0;
+  for (unsigned i = 0; i < hr->n; ++i) {
+    if (hr->point[i] != point) continue;
+    koi__hv a[16], r;
+    for (unsigned p = 0; p < point->nparams && p < 16; ++p) koi__hook_to_reg(point->params[p], args[p], &a[p]);
+    if (koi__hcall(&hr->run[i], a, &r)) return 0;
+    koi__hook_from_reg(point->ret, &r, ret);
+    return 1;
+  }
+#else
+  (void)point, (void)args, (void)ret;
+#endif
   return 0;
 }
 
@@ -13833,9 +14701,12 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
     c = NULL;
   if (c) {
     pthread_mutex_lock(&c->lock);
+    c->hook_run = hc.run;
     r = koi__launch_kernel(c, k, ptrs, args, nh, frame);
+    c->hook_run = NULL;
     pthread_mutex_unlock(&c->lock);
   }
+  free(hc.run);
   free(hc.args);
   koi__tls_hooks = NULL;
   koi__tls_indirect_on = 0;
@@ -16060,6 +16931,7 @@ typedef struct koi__job {
   const void *frame;
   unsigned g[3], total;
   unsigned next; /* next workgroup (atomic) */
+  const struct koi__hookrun *hooks; /* the hooks it runs (koi__hook_cpu) */
 } koi__job;
 
 /* ------------------------------------------------------------- fibers */
@@ -18180,6 +19052,7 @@ static void koi__wg_clear(void) {} /* other object formats: not cleared */
 
 static koi_result koi__run_group(const koi__job *j, unsigned gi) {
   const koi__kernel *k = j->k;
+  koi__tls_hookrun = j->hooks;
   koi__wg_clear();
   unsigned wid[3] = {gi % j->g[0], gi / j->g[0] % j->g[1], gi / (j->g[0] * j->g[1])};
   unsigned n = k->wg[0] * k->wg[1] * k->wg[2];
@@ -18320,7 +19193,7 @@ koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *fr
 
 static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g) {
   (void)c; /* not on the web */
-  koi__job j = {k, frame, {g.x, g.y, g.z}, 0, 0};
+  koi__job j = {k, frame, {g.x, g.y, g.z}, 0, 0, c->hook_run};
   uint64_t total = (uint64_t)g.x * g.y * g.z;
   if (!total) return KOI_SUCCESS;
   if (total > 0xffffffffu) return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: too many workgroups", k->name);
