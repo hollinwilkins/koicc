@@ -18609,7 +18609,6 @@ static id<MTLComputeCommandEncoder> koim__enc_timed(struct koim__ctx *m, const k
   }
   return m->enc;
 }
-static id<MTLComputeCommandEncoder> koim__enc(struct koim__ctx *m) { return koim__enc_timed(m, NULL); }
 
 /* A blit encoder, timed as `name` while profiling (NULL: not timed); ended
  * by koim__blit_end. */
@@ -23216,7 +23215,7 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
 #endif
 #ifdef KOI_METAL
   case KOI__BK_METAL: {
-    koim_texture_desc md = {m->m, d.width, d.height, d.depth_or_layers, d.mip_levels, d.sample_count, 0};
+    koim_texture_desc md = {m->m, d.width, d.height, d.depth_or_layers, d.mip_levels, d.sample_count, 0, 0};
     if (d.usage) {
       if (d.usage & KOI_TEXTURE_USAGE_SAMPLED) md.usage |= MTLTextureUsageShaderRead;
       if (d.usage & KOI_TEXTURE_USAGE_STORAGE) md.usage |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -23843,7 +23842,7 @@ koi_result koi_texture_from_koim(const koim_texture *texture, koi_texture **out)
   if (r != KOI_SUCCESS) return r;
   koi_texture_desc d = {KOI_TEXTURE_2D, koi__gfmt_from(2, texture->format, 0), texture->width, texture->height,
                         texture->layers ? texture->layers : 1, texture->mip_levels ? texture->mip_levels : 1,
-                        texture->samples ? texture->samples : 1, 0};
+                        texture->samples ? texture->samples : 1, 0, NULL};
   koi_texture *t = koi__gtex_new(c, &d);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   t->m = *texture;
