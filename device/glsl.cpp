@@ -2728,6 +2728,10 @@ public:
           std::string AT = A.ArrType, Base = ident("a_" + P->getName().str());
           size_t B = AT.find('[');
           Params += (Params.empty() ? "" : ", ") + ("inout " + AT.substr(0, B) + " " + Base + AT.substr(B)) + ", int " + PN;
+          // The local's element type, when a struct, is declared before
+          // this function (its parameter names it).
+          for (auto &SN : StructNames)
+            if (SN.second == AT.substr(0, B)) CurDeps.insert(SN.second);
           V.Base = Base;
           V.Off = PN;
           V.ArrType = AT;
