@@ -15088,7 +15088,13 @@ typedef struct koi__hvariant {
   unsigned nmem;
 } koi__hvariant;
 static koi__hvariant *koi__hvariants;
-static koi__hvariant *koi__hvariant_seen; /* kernels used with hook points (koi_hook_prepare): base only */
+/* The kernels and shaders launched or drawn so far that reach hook points
+ * (for koi_hook_prepare). */
+typedef struct koi__hseen {
+  struct koi__hseen *next;
+  const koi__kernel *k;
+} koi__hseen;
+static koi__hseen *koi__hseen_list;
 
 #ifdef KOI_HOOKS
 /* The code of hook h (NULL: the default) for use ui of kernel k, in
@@ -15391,6 +15397,13 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, const v
   for (unsigned i = 0; i < nh && i < KOI__MAX_HANDLES; ++i) hc->handles[i] = handles[i];
   koi_result r = KOI_SUCCESS;
   pthread_mutex_lock(&koi__hook_lock);
+  koi__hseen *seen = koi__hseen_list;
+  while (seen && seen->k != k) seen = seen->next;
+  if (!seen && (seen = (koi__hseen *)malloc(sizeof *seen)) != NULL) {
+    seen->k = k;
+    seen->next = koi__hseen_list;
+    koi__hseen_list = seen;
+  }
   for (unsigned u = 0; u < k->nhooks; ++u) {
     const koi__hookuse *use = &k->hooks[u];
     const koi__hookpoint *p = use->point;
@@ -15445,10 +15458,52 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, const v
   return r;
 }
 
+#ifdef KOI_VULKAN
+static struct koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_result *r);
+#endif
+#ifdef KOI_METAL
+static struct koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_result *r);
+#endif
 koi_result koi_hook_prepare(koi_hook *h) {
   if (!h) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_prepare: hook is NULL");
-  (void)koi__hvariant_seen;
-  return KOI_SUCCESS;
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  unsigned bk = koi__context_backend(c);
+  const koi__kernel *built[64];
+  unsigned nb = 0;
+  pthread_mutex_lock(&koi__hook_lock);
+  for (koi__hseen *p = koi__hseen_list; p && r == KOI_SUCCESS; p = p->next) {
+    const koi__kernel *k = p->k;
+    koi_hook *hs[KOI__HOOK_MAX_USES];
+    int hit = 0;
+    for (unsigned u = 0; u < k->nhooks; ++u) {
+      hit |= k->hooks[u].point == h->point;
+      hs[u] = k->hooks[u].point == h->point ? h : koi__hook_for(c, k->hooks[u].point);
+    }
+    if (!hit) continue;
+    if (c->host && k->stage == KOI__STAGE_COMPUTE) { /* the interpreter's bytecode */
+#ifdef KOI_HOOKS
+      koi__hook_bc(h, &r);
+#endif
+      continue;
+    }
+    const koi__kernel *v = koi__hook_variant(k, hs, bk, &r);
+    if (v && k->stage == KOI__STAGE_COMPUTE && nb < 64) built[nb++] = v;
+  }
+  pthread_mutex_unlock(&koi__hook_lock);
+  /* compute pipelines, where the backend builds them apart from a launch
+   * (shaders' depend on the draw's state) */
+  for (unsigned i = 0; i < nb && r == KOI_SUCCESS; ++i) {
+#ifdef KOI_VULKAN
+    if (c->vk) koiv__pipeline(c, built[i], &r);
+#endif
+#ifdef KOI_METAL
+    if (c->mt) koim__pipeline(c, built[i], &r);
+#endif
+    (void)built;
+  }
+  return r;
 }
 
 /* A C value of hook type t to a register, and back: vectors are their

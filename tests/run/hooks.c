@@ -171,8 +171,11 @@ void test_hooks_kernel(void) {
   OK(koi_hook_create(hk_map, src, &h, &e));
   OK(koi_hook_set_f32(h, "scale", 3.0f));
   OK(koi_hook_set_f32_2(h, "offset", koi_f32_2_make(10.0f, 100.0f)));
-  OK(koi_hook_bind(hk_map, h));
+  OK(koi_hook_prepare(h)); /* (before any launch reaching the point, nothing to build) */
   float out[64];
+  hk_run(out, 64, NULL);
+  OK(koi_hook_prepare(h)); /* hk_kernel's code with the hook, now */
+  OK(koi_hook_bind(hk_map, h));
   hk_run(out, 64, NULL);
   for (int i = 0; i < 64; ++i) {
     float m = i % 2 ? 2.0f * i * 3.0f + 100.0f : i * 3.0f + 3.0f + 10.0f;
@@ -294,6 +297,7 @@ void test_hooks_draw(void) {
   koi_hook *h;
   OK(koi_hook_create(hk_surface, src, &h, NULL));
   OK(koi_hook_set_f32_4(h, "tint", koi_f32_4_make(0.5f, 1.0f, 1.0f, 1.0f)));
+  OK(koi_hook_prepare(h));
   koi_hook *const hooks[] = {h, NULL};
   hk_draw(rt, hooks, red); /* an empty slot: zero */
   OK(koi_texture_read(rt, 0, 0, img, 0));
