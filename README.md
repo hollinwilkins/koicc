@@ -1065,7 +1065,10 @@ blending (one state for every target), several targets (`EXT_draw_buffers`),
 viewports, scissors and culling, in WebGPU's conventions: rows and
 viewports from the top left, depth from 0 to 1, and front faces as on the
 screen, though render targets are drawn upside down so that their row 0 is
-the top. GL errors are only checked with `KOI_DEBUG`. There are no compute
+the top. GL errors are only checked with `KOI_DEBUG` (reads clear errors
+earlier calls left, so they report their own), and `KOI_GL_DEBUG=1` prints
+the driver's own messages (KHR_debug) at the call that causes them. There
+are no compute
 shaders, 3D, array, multisampled or storage textures. Indirect draws
 (`.indirect`, `.draw_count`) read their records on the host as the draw is
 issued.
@@ -1083,8 +1086,14 @@ more device code than GLSL ES 1.00:
   `do`, `switch` and general `for` loops; local arrays indexed by anything.
 - Pointers a shader indexes (`cmds[i]`) are `RGBA32UI` data textures of the
   allocation's 32-bit words, read with `texelFetch` and bit-cast: floats,
-  integers and packed data are exact, and structs keep the host's layout.
+  integers and packed data are exact, and structs keep the host's layout
+  (elements of one or two words share texels; larger ones start one each).
   By-value parameters and pointers read at constant indices are uniforms.
+  Device functions may index the pointers a shader passes them: each call
+  with them gets its own copy of the function, which reads them as the
+  shader does.
+- The packed formats (`koi_unorm8x4`, `koi_float16x4`, ...) are their words
+  (`uint`, `uvec2`), with their pack and unpack functions.
 - `__vertex__` records take every vertex format but `unorm8x4_bgra`,
   integer ones too (`glVertexAttribIPointer`); instancing is built in.
 - Varyings are `in` and `out`; integer ones must be `__flat__`
@@ -1093,12 +1102,15 @@ more device code than GLSL ES 1.00:
   context's draw buffers (4 or more).
 - Textures are 2D, cube, 2D array and 3D, float and integer (`koi_utexture2d`
   and so on), sampled, loaded (`texelFetch`) and sized; depth textures are
-  sampled as floats. `koi_vertex_index` and `koi_instance_index` are
-  `gl_VertexID` and `gl_InstanceID`.
+  sampled as floats. OpenGL ES binds 2D textures and 2D arrays to their own
+  shader types: a 2D texture given to a `koi_texture2d_array` parameter
+  (or an array to a 2D one) is copied, at each draw, into one of that kind
+  (layer 0); make it a `KOI_TEXTURE_2D_ARRAY`, a 2D array even with one
+  layer, to bind it as it is. `koi_vertex_index` and `koi_instance_index`
+  are `gl_VertexID` and `gl_InstanceID`.
 - Not available: compute shaders (kernels run on the CPU), writes through
-  pointers, storage, multisampled, 1D and cube array textures, comparison
-  samplers, and pointers passed to device functions and indexed there (the
-  shader indexes them, as in [`examples/basics/words.c`](examples/basics/words.c)).
+  pointers, storage, multisampled, 1D and cube array textures, and comparison
+  samplers.
 
 ```c
 __host__ __device__ static unsigned step(unsigned v, unsigned w, unsigned x, unsigned y) {
@@ -1257,6 +1269,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_ANGLE_DIR` | macOS: the directory with ANGLE's `libEGL.dylib` and `libGLESv2.dylib` for OpenGL ES contexts |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
 | `KOI_DEBUG=1` | Print the selected adapter and memory tier (and on OpenGL ES, check GL errors after each draw) |
+| `KOI_GL_DEBUG=1` | On OpenGL ES, print the driver's debug messages (KHR_debug, synchronous) as the calls that cause them are made |
 | `KOI_MEMORY` | Force a memory tier: `copy`, `map` or `wrap` (see "Memory tiers" in `koi.h`) |
 | `KOI_NO_SUBGROUPS=1` | Act as if the device lacks subgroups |
 | `KOI_NO_COOPMAT=1` | Don't enable cooperative matrices on Vulkan devices Koi creates |
