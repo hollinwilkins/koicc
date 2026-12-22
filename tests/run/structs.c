@@ -85,3 +85,48 @@ void test_structs(void) {
     CHECK(memcmp(&bs[i].h, &be[i].h, sizeof(koi_f16)) == 0);
   }
 }
+
+/* A struct local passed by pointer to device functions, and from one to
+ * another: the only use of the struct before the kernel's body is in their
+ * (lowered) parameters, so GLSL must declare it before them. */
+typedef struct {
+  float area[16];
+  float cover[4];
+  int winding;
+} StCell;
+__device__ static void st_cell_add(StCell *cell, float v, unsigned i) {
+  cell->area[i & 15u] += v;
+  cell->cover[i & 3u] += v;
+  cell->winding += 1;
+}
+__device__ static void st_cell_build(StCell *cell, const float *src, unsigned n) {
+  for (unsigned i = 0; i < 16; ++i) cell->area[i] = 0.0f;
+  for (unsigned i = 0; i < 4; ++i) cell->cover[i] = 0.0f;
+  cell->winding = 0;
+  for (unsigned i = 0; i < n; ++i) st_cell_add(cell, src[i], i);
+}
+__compute__ koi_workgroup_size(32, 1, 1)
+void k_struct_local_ptr(float *out, const float *src, unsigned n) {
+  unsigned g = koi_global_id.x;
+  if (g >= 32u) return;
+  StCell cell;
+  st_cell_build(&cell, src, n);
+  out[g] = cell.area[g & 15u] + cell.cover[g & 3u] + (float)cell.winding;
+}
+
+void test_structs_local_by_pointer(void) {
+  enum { N = 40 };
+  float src[N], out[32];
+  for (int i = 0; i < N; ++i) src[i] = (float)(i + 1);
+  float area[16] = {0}, cover[4] = {0};
+  for (int i = 0; i < N; ++i) area[i & 15] += src[i], cover[i & 3] += src[i];
+  koi_dptr(float) ds, dout;
+  OK(koi_malloc(&ds, sizeof src));
+  OK(koi_malloc(&dout, sizeof out));
+  OK(koi_memcpy(ds, src, sizeof src));
+  OK(koi_launch(k_struct_local_ptr, koi_dim3_make(1, 1, 1), dout, ds, (unsigned)N));
+  OK(koi_memcpy(out, dout, sizeof out));
+  for (int g = 0; g < 32; ++g) TEST_ASSERT_EQUAL_FLOAT(area[g & 15] + cover[g & 3] + (float)N, out[g]);
+  OK(koi_free(ds));
+  OK(koi_free(dout));
+}
