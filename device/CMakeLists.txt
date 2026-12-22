@@ -11,13 +11,13 @@ endif()
 set(KOI_CLANG_RESOURCE_DIR "${KOI_LLVM_DIR}/lib/clang/21" PARENT_SCOPE)
 
 # The device compiler core: attributes, checks, WGSL emitter, stub writer.
-set(KOI_DEVICE_SOURCES attrs.cpp emitter.cpp gles.cpp glsl.cpp msl.cpp stub.cpp)
+set(KOI_DEVICE_SOURCES attrs.cpp emitter.cpp gles.cpp glsl.cpp hookc.c hooks.cpp msl.cpp stub.cpp)
 
 function(koi_device_flags tgt)
   target_include_directories(${tgt} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
   target_compile_definitions(${tgt} PRIVATE ${LLVM_DEFINITIONS_LIST} KOI_ABI_VERSION=${KOI_ABI_VERSION})
   # LLVM release builds have no RTTI.
-  target_compile_options(${tgt} PRIVATE -fno-rtti -Wall -Wno-unused-parameter)
+  target_compile_options(${tgt} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> -Wall -Wno-unused-parameter)
 endfunction()
 
 # Standalone binary with Clang statically linked (release form).

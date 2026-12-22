@@ -32,7 +32,8 @@ extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[]
     NFragment[], NInstance[], NPosition[], NFlat[], NLinear[], NPerspective[], NCentroid[], NSample[], NInvariant[],
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
     NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
-    NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[], NPixelLocal[], NPixelPrivate[];
+    NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[], NPixelLocal[], NPixelPrivate[], NHook[], NHookTextures[],
+    NHookUniforms[], NHookChildren[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval, KTask,
             KMesh, KTile };
@@ -108,6 +109,23 @@ const char *backendPrefix(unsigned Bit);    // "koiv"
 std::string backendList(unsigned Mask);     // "Vulkan and Metal"
 std::string crossBackendCall(const clang::FunctionDecl *FD, unsigned Bit);
 
+// A hook point (__hook__, koi__hookpoint). Types are the hook compiler's
+// codes (KOI__HT in koi.h).
+struct HookPoint {
+  std::string Name;
+  unsigned Ret = 0;
+  std::vector<unsigned> Params;
+  std::vector<std::string> Slots, Children;
+  unsigned UBytes = 0;  // koi_hook_uniforms, rounded up to 16
+  std::string Source;   // the default body as hook source; "" if defined in another file
+};
+// A hook point an entry reaches, and where its hidden parameters are
+// (koi__hookuse).
+struct HookUse {
+  std::string Point;
+  unsigned UOff = 0, Handle = 0;
+};
+
 struct KernelInfo {
   std::string Name, Deps, Body, ArgsDecl, HandlesDecl, IoType;
   unsigned Wg[3] = {1, 1, 1};
@@ -125,6 +143,7 @@ struct KernelInfo {
   unsigned Only = 0;     // namespaced (__koiv_compute__, ...): its backends; no CPU version
   bool HasWgsl = false, HasGlsl = false, HasMsl = false, HasGles = false;
   KernelCode Glsl, Msl, Gles;
+  std::vector<HookUse> Hooks; // the hook points it reaches
 };
 
 // A named piece of module-scope WGSL (koi__item).
@@ -165,7 +184,21 @@ struct TuOutput {
   std::vector<Item> GlslItems;
   std::map<std::string, Item> MslStructs; // MSL
   std::vector<Item> MslItems;
+  std::map<std::string, HookPoint> Hooks; // hook points declared in the file
 };
+
+// Hook points (hooks.cpp). collectHooks records and checks the file's hook
+// points in T.Hooks; hooksReached lists those an entry point reaches
+// through calls in this file (by name); hookParams appends the hidden
+// parameters of each to Params, the uniforms at the argument block's end
+// End (which it advances) and the handles from NHandle on, recording the
+// uses in Uses. Handle parameters get WGSL types; scalar ones an array of
+// vec4<f32>.
+void collectHooks(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T);
+std::vector<std::string> hooksReached(const clang::FunctionDecl *Entry);
+void hookParams(const TuOutput &T, const clang::FunctionDecl *Entry, uint64_t &End, unsigned &NHandle,
+                std::vector<ParamInfo> &Params, std::vector<HookUse> &Uses);
+bool isHookPoint(const clang::FunctionDecl *FD);
 
 // Translates the translation unit to GLSL into T (glsl.cpp).
 void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);

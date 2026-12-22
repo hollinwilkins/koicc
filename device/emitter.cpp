@@ -4777,6 +4777,21 @@ public:
       }
       K.Params.push_back(PI);
     }
+    // Hidden parameters for the hook points it reaches (hooks.cpp).
+    if (!FromFile) {
+      std::vector<ParamInfo> HP;
+      hookParams(Out, FD, End, NHandle, HP, K.Hooks);
+      for (auto &P : HP) {
+        if (P.Kind == PScalar) {
+          Fields += "  s_" + P.Name + ": " + P.WgslType + ",\n";
+          MaxA = std::max<uint64_t>(MaxA, 16);
+          K.Flags |= FlagNoImmediates;
+        } else
+          K.HandlesDecl += "@group(" + std::to_string(HGroup) + ") @binding(" + std::to_string(P.Offset) + ") var koi_h" +
+                           std::to_string(P.Offset) + ": " + P.WgslType + ";\n";
+        K.Params.push_back(P);
+      }
+    }
     if (End) K.ArgsDecl = "struct CwArgs {\n" + Fields + "}\n";
     for (size_t I : BoundScalars) {
       ParamInfo &Q = K.Params[I];
@@ -5712,6 +5727,7 @@ public:
       if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)))
         AP.TraverseDecl(FD);
     Em.HandleBits = AP.result();
+    collectHooks(Ctx, CI.getDiagnostics(), T);
     std::vector<const FunctionDecl *> Deferred; // static device functions, emitted if called
     std::set<const FunctionDecl *> WgslDecls;
     for (auto &E : CI.getHeaderSearchOpts().UserEntries) Em.IncludeDirs.push_back(E.Path);
