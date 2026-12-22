@@ -97,7 +97,7 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m23", "M23", "Vulkan backend"), ("m24", "M24", "Metal backend"),
       ("m25", "M25", "OpenGL ES 2.0", "backend"), ("m26", "M26", "Unified API"),
       ("m27", "M27", "Optional WebGPU"), ("m28", "M28", "Builds without", "koicc"),
-      ("m29", "M29", "Release + docs")]
+      ("m29", "M29", "Runtime shader", "hooks"), ("m30", "M30", "Release + docs")]
 s = Svg(980, 30 + (len(ms) + 3) // 4 * 120)  # one 120-pixel row per four milestones
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
@@ -245,3 +245,26 @@ s.arrow("enc", "r", "pass", "l")
 s.arrow("end", "r", "pass", "b", via=[(345, 455), (345, 558), (890, 558)])
 s.save("draw.svg")
 print("ok")
+
+# ---------------------------------------------------------------- hook points (M29)
+s = Svg(1000, 470)
+s.group(10, 10, 300, 450, "build time (koicc)")
+s.box("src", 30, 50, 260, 70, ["__hook__ function", "with a default body"], kind="file")
+s.box("emit", 30, 170, 260, 90, ["koicc", "each backend's code with", "the default hook in a slot"], kind="tool")
+s.box("tmpl", 30, 310, 260, 110, ["generated file", "WGSL · MSL · GLSL ES slots", "SPIR-V template + table", "CPU: compiled C"], kind="file")
+s.group(340, 10, 650, 450, "run time (koi.h with KOI_HOOKS)")
+s.box("user", 500, 40, 330, 60, ["user's hook source", "koi_hook_set(point, source)"], kind="ext")
+s.box("comp", 500, 135, 330, 80, ["hook compiler", "parse · check the signature, limits", "and whitelisted textures"], kind="rt")
+s.box("text", 360, 260, 190, 70, ["WGSL · MSL · GLSL ES", "replace the slot's text"], kind="rt")
+s.box("spv", 570, 260, 190, 70, ["Vulkan", "swap the function"], kind="rt")
+s.box("bc", 780, 260, 190, 70, ["CPU", "bytecode, interpreted"], kind="rt")
+s.box("cache", 360, 370, 610, 60, ["pipeline variant cache", "keyed by hook point + hook tree; uniforms never recompile"], kind="rt")
+s.arrow("src", "b", "emit", "t")
+s.arrow("emit", "b", "tmpl", "t")
+s.arrow("user", "b", "comp", "t")
+s.arrow("tmpl", "r", "comp", "l", via=[(325, 365), (325, 175)], dashed=True)
+s.text(332, 245, "default code", size=11.5, color="#333")
+for k, x in (("text", 455), ("spv", 665), ("bc", 875)):
+    s.line([(665, 215), (665, 238), (x, 238), (x, 260)])
+    s.line([(x, 330), (x, 370)])
+s.save("hooks.svg")
