@@ -8931,6 +8931,7 @@ static void koi__hfunc(koi__hemit *e, int fi, const char *name) {
    * which the user's code decides */
   if (l == 'w' && e->x->stage == 2 && (g->used & KOI__HUSE_SAMPLE))
     koi__hput(e->o, "@diagnostic(off, derivative_uniformity)\n");
+  if (l == 'm') koi__hput(e->o, "template <class KoiC>\n"); /* (as koicc's: koi_c is the kernel's context) */
   if (l == 'w') koi__hput(e->o, "fn %s(", name);
   else koi__hput(e->o, "%s %s(", koi__hty(l, f->ret, b, sizeof b), name);
   if (e->x->extra) koi__hput(e->o, "%s%s", e->x->extra, f->np ? ", " : "");
@@ -14840,6 +14841,23 @@ static int koi__hook_find(const char *list, const char *name) {
   }
   return -1;
 }
+#ifdef KOI_HOOKS
+/* Name i of a comma-separated list. */
+static void koi__hook_slot_name(const char *list, unsigned i, char *out, size_t n) {
+  out[0] = 0;
+  for (unsigned j = 0; list && *list; ++j) {
+    while (*list == ' ') ++list;
+    size_t l = strcspn(list, ","), e = l;
+    while (e && list[e - 1] == ' ') --e;
+    if (j == i) {
+      snprintf(out, n, "%.*s", (int)e, list);
+      return;
+    }
+    list += l;
+    if (*list == ',') ++list;
+  }
+}
+#endif
 static unsigned koi__hook_count(const char *list) {
   unsigned n = 0;
   for (; list && *list; ++n) {
@@ -15497,6 +15515,20 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       snprintf(sampl[s], sizeof sampl[s], "texture2DLod(%sht%u_%u, $0, $1)", pfx, ui, s);
       sp[s] = samp[s], spl[s] = k->stage == KOI__STAGE_VERTEX ? sampl[s] : NULL;
     }
+  } else if (lang == 'm') {
+    snprintf(fn, sizeof fn, "f_%s", p->name);
+    for (char *q = fn; (q = strstr(q, "__")) != NULL;) q[1] = 'Z';
+    if (p->uniform_bytes) snprintf(ubase, sizeof ubase, "koi_c.koi_hu_%s", p->name);
+    for (unsigned s = 0; s < ns; ++s) {
+      char t[128];
+      koi__hook_slot_name(p->slots, s, t, sizeof t);
+      snprintf(samp[s], sizeof samp[s], k->stage == KOI__STAGE_FRAGMENT ? "koi_c.koi_ht_%s_%s.sample(koi_c.koi_hs_%s_%s, $0)"
+                                                                       : "koi_c.koi_ht_%s_%s.sample(koi_c.koi_hs_%s_%s, $0, level(0.0f))",
+               p->name, t, p->name, t);
+      snprintf(sampl[s], sizeof sampl[s], "koi_c.koi_ht_%s_%s.sample(koi_c.koi_hs_%s_%s, $0, level($1))", p->name, t,
+               p->name, t);
+      sp[s] = samp[s], spl[s] = sampl[s];
+    }
   } else {
     *r = koi__fail(KOI_ERROR_UNSUPPORTED, "hooks are not available on this backend yet");
     return NULL;
@@ -15518,7 +15550,8 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
         return NULL;
       }
     }
-    koi__hctx x = {lang, k->stage, cfn[j], cpre[j], ubase[0] ? ubase : NULL, coff[j] / 16, NULL, NULL, NULL, NULL, NULL};
+    koi__hctx x = {lang, k->stage, cfn[j], cpre[j], ubase[0] ? ubase : NULL, coff[j] / 16, NULL, NULL, NULL,
+                   lang == 'm' ? "thread KoiC &koi_c" : NULL, lang == 'm' ? "koi_c" : NULL};
     char *t = koi__hemit_text(g, &x, &e);
     koi__hprog_free(own);
     if (!t) {
@@ -15529,7 +15562,8 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
     koi__hput(&out, "%s", t);
     free(t);
   }
-  koi__hctx x = {lang, k->stage, fn, prefix, ubase[0] ? ubase : NULL, 0, sp, spl, cf, NULL, NULL};
+  koi__hctx x = {lang, k->stage, fn, prefix, ubase[0] ? ubase : NULL, 0, sp, spl, cf,
+                 lang == 'm' ? "thread KoiC &koi_c" : NULL, lang == 'm' ? "koi_c" : NULL};
   char *t = koi__hemit_text(h->prog, &x, &e);
   if (!t) {
     *r = koi__fail(KOI_ERROR_INVALID_VALUE, "hook for %s: %d:%d: %s", p->name, e.line, e.col, e.msg);
