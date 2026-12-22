@@ -5233,7 +5233,13 @@ typedef enum koi_texture_dimension {
   KOI_TEXTURE_2D = 0, /* with depth_or_layers > 1, a 2D array */
   KOI_TEXTURE_CUBE,   /* depth_or_layers faces (default 6), square */
   KOI_TEXTURE_3D,
-  KOI_TEXTURE_1D
+  KOI_TEXTURE_1D,
+  /* A 2D array even with one layer. Only OpenGL ES 3.0 tells them apart: it
+   * binds 2D textures and 2D arrays to their own shader types, and a 2D
+   * texture given to a 2D array parameter (or an array to a 2D one) is
+   * copied at each draw into one of that kind (layer 0). Elsewhere it is
+   * KOI_TEXTURE_2D. */
+  KOI_TEXTURE_2D_ARRAY
 } koi_texture_dimension;
 typedef enum koi_texture_usage {
   KOI_TEXTURE_USAGE_SAMPLED = 1,       /* texture parameters */
@@ -26519,7 +26525,9 @@ koi_result koim_get_buffer(const void *ptr, void **buffer, uint64_t *offset) {
  *       parameters) or in the memory it points to (pointers)
  *   D <param> <elem size> <texels per elem> <sampler>  a data texture: the
  *       memory from the pointer to the end of its allocation, as RGBA32F
- *       texels, each element starting a texel; <sampler>_size is its size
+ *       texels (RGBA32UI on OpenGL ES 3.0), each element starting a texel,
+ *       or with 0 texels per element (elements of 4 and 8 bytes on OpenGL
+ *       ES 3.0) packed back to back; <sampler>_size is its size
  *   T <param> <sampler param|-1> <2|c> <uniform>  a texture and the sampler
  *       whose state it gets
  *   I vid | I iid   the koi_avid and koi_aiid attributes: the vertex and
@@ -26701,14 +26709,28 @@ struct koigles20__fns {
   void (*glReadBuffer)(unsigned);
   const unsigned char *(*glGetStringi)(unsigned, unsigned);
   void (*glBindSampler)(unsigned, unsigned);
+  void (*glBlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned);
   /* KHR_debug (the debug section) */
   void (*glObjectLabelKHR)(unsigned, unsigned, int, const char *);
   void (*glGetObjectLabelKHR)(unsigned, unsigned, int, int *, char *);
   void (*glPushDebugGroupKHR)(unsigned, unsigned, int, const char *);
   void (*glPopDebugGroupKHR)(void);
+  void (*glDebugMessageCallbackKHR)(void (*)(unsigned, unsigned, unsigned, unsigned, int, const char *, const void *),
+                                    const void *);
 };
 static struct koigles20__fns koigles20__gl;
 static void *koigles20__libegl, *koigles20__libgl;
+/* KOI_GL_DEBUG: the driver's debug messages (KHR_debug). */
+static void koigles20__debug_message(unsigned source, unsigned type, unsigned id, unsigned severity, int length,
+                                     const char *message, const void *user) {
+  (void)source, (void)user;
+  const char *sev = severity == 0x9146 ? "high" : severity == 0x9147 ? "medium" : "low";
+  const char *ty = type == 0x824C ? "error" : type == 0x824D ? "deprecated" : type == 0x824E ? "undefined behavior"
+                   : type == 0x824F ? "portability" : type == 0x8250 ? "performance" : type == 0x8268 ? "marker"
+                   : type == 0x8269 || type == 0x826A ? "group" : "other";
+  if (type == 0x8269 || type == 0x826A || severity == 0x826B) return; /* (Koi's own debug groups; notifications) */
+  fprintf(stderr, "koi: GL %s (%s, id %u): %.*s\n", ty, sev, id, length >= 0 ? length : (int)strlen(message), message);
+}
 static pthread_mutex_t koigles20__load_lock = PTHREAD_MUTEX_INITIALIZER;
 static int koigles20__loaded;
 
@@ -27045,8 +27067,13 @@ static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
   int pbuffer = g->eglChooseConfig(dpy, pb, &cfg, 1, &n) && n > 0;
   if (!pbuffer && (!g->eglChooseConfig(dpy, any, &cfg, 1, &n) || n < 1))
     return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES %d.0: no EGL config for it", gl->es3 ? 3 : 2);
-  int32_t ca[] = {KOIGLES20__EGL_CONTEXT_CLIENT_VERSION, gl->es3 ? 3 : 2, KOIGLES20__EGL_NONE};
+  int32_t ca[] = {KOIGLES20__EGL_CONTEXT_CLIENT_VERSION, gl->es3 ? 3 : 2, KOIGLES20__EGL_NONE, 0, KOIGLES20__EGL_NONE};
+  if (getenv("KOI_GL_DEBUG")) ca[2] = 0x31B0 /* EGL_CONTEXT_OPENGL_DEBUG */, ca[3] = 1;
   gl->ctx = g->eglCreateContext(dpy, cfg, NULL, ca);
+  if (!gl->ctx && ca[2] != KOIGLES20__EGL_NONE) { /* (EGL before 1.5: no debug contexts) */
+    ca[2] = KOIGLES20__EGL_NONE;
+    gl->ctx = g->eglCreateContext(dpy, cfg, NULL, ca);
+  }
   if (!gl->ctx) return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: eglCreateContext failed (0x%x)", (unsigned)g->eglGetError());
   if (pbuffer) {
     int32_t sa[] = {KOIGLES20__EGL_WIDTH, 1, KOIGLES20__EGL_HEIGHT, 1, KOIGLES20__EGL_NONE};
@@ -27132,7 +27159,7 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
     gm->glTexSubImage3D = glTexSubImage3D, gm->glFramebufferTextureLayer = glFramebufferTextureLayer;
     gm->glClearBufferfv = glClearBufferfv, gm->glClearBufferiv = glClearBufferiv;
     gm->glClearBufferuiv = glClearBufferuiv, gm->glReadBuffer = glReadBuffer, gm->glGetStringi = glGetStringi;
-    gm->glBindSampler = glBindSampler;
+    gm->glBindSampler = glBindSampler, gm->glBlitFramebuffer = glBlitFramebuffer;
 #elif !defined(__EMSCRIPTEN__)
 #define KOIGLES20__P3(n) *(void **)&gm->n = g->eglGetProcAddress(#n)
     KOIGLES20__P3(glVertexAttribIPointer), KOIGLES20__P3(glUniform1uiv), KOIGLES20__P3(glUniform2uiv);
@@ -27140,7 +27167,7 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
     KOIGLES20__P3(glBindVertexArray), KOIGLES20__P3(glDeleteVertexArrays), KOIGLES20__P3(glTexImage3D);
     KOIGLES20__P3(glTexSubImage3D), KOIGLES20__P3(glFramebufferTextureLayer), KOIGLES20__P3(glClearBufferfv);
     KOIGLES20__P3(glClearBufferiv), KOIGLES20__P3(glClearBufferuiv), KOIGLES20__P3(glReadBuffer);
-    KOIGLES20__P3(glGetStringi), KOIGLES20__P3(glBindSampler);
+    KOIGLES20__P3(glGetStringi), KOIGLES20__P3(glBindSampler), KOIGLES20__P3(glBlitFramebuffer);
 #undef KOIGLES20__P3
 #endif
     if (!gm->glVertexAttribIPointer || !gm->glUniform4uiv || !gm->glGenVertexArrays || !gm->glTexImage3D ||
@@ -27193,7 +27220,18 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
     snprintf(n, sizeof n, "glPopDebugGroup%s", sfx);
     *(void **)&gm->glPopDebugGroupKHR = g->eglGetProcAddress(n);
     gl->khr_debug = gm->glObjectLabelKHR && gm->glPushDebugGroupKHR && gm->glPopDebugGroupKHR;
+    if (getenv("KOI_GL_DEBUG")) { /* the driver's messages, printed at the call that causes them */
+      snprintf(n, sizeof n, "glDebugMessageCallback%s", sfx);
+      *(void **)&gm->glDebugMessageCallbackKHR = g->eglGetProcAddress(n);
+      if (gm->glDebugMessageCallbackKHR) {
+        gm->glDebugMessageCallbackKHR(koigles20__debug_message, NULL);
+        g->glEnable(0x92E0 /* GL_DEBUG_OUTPUT */);
+        g->glEnable(0x8242 /* GL_DEBUG_OUTPUT_SYNCHRONOUS */);
+      }
+    }
   }
+  if (getenv("KOI_GL_DEBUG") && !gm->glDebugMessageCallbackKHR)
+    fprintf(stderr, "koi: KOI_GL_DEBUG: this OpenGL context has no KHR_debug\n");
   const char *inst = v3ctx ? "" : koigles20__ext(gl, "GL_ANGLE_instanced_arrays") ? "ANGLE"
                      : koigles20__ext(gl, "GL_EXT_instanced_arrays") ? "EXT" : NULL;
   if (inst) {
@@ -27587,7 +27625,7 @@ static koi_result koigles20__data_texture(koi_context *c, const koigles20__rec *
     b->dtex = d;
   }
   if (d->gen != a->gen) {
-    size_t ne = (a->size - off) / rc->size, texels = ne * rc->kt;
+    size_t ne = (a->size - off) / rc->size, texels = rc->kt ? ne * rc->kt : (ne * rc->size + 15) / 16;
     if (!texels) texels = 1;
     size_t w = texels < (size_t)gl->max_tex ? texels : (size_t)gl->max_tex, h = (texels + w - 1) / w;
     if (h > (size_t)gl->max_tex)
@@ -27595,7 +27633,7 @@ static koi_result koigles20__data_texture(koi_context *c, const koigles20__rec *
                        k->name, k->params[rc->param].name, ne, gl->max_tex, gl->max_tex);
     float *buf = calloc(w * h * 4, sizeof(float));
     if (!buf) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-    if (rc->size == rc->kt * 16) memcpy(buf, p, ne * rc->size);
+    if (rc->size == rc->kt * 16 || !rc->kt) memcpy(buf, p, ne * rc->size); /* (kt 0: packed back to back) */
     else
       for (size_t e = 0; e < ne; ++e) memcpy((char *)buf + e * rc->kt * 16, (const char *)p + e * rc->size, rc->size);
     g->glBindTexture(KOIGLES20__TEXTURE_2D, d->tex);
@@ -27891,6 +27929,13 @@ static void koigles20__restore(const struct koigles20__ctx *gl, const koigles20_
 
 /* A draw: the shaders' calls are in koi__tls_draw (caller holds the lock).
  * sv: the state to put back after (restore_state), or NULL. */
+/* Clears GL errors that earlier calls left (draws without KOI_DEBUG, or the
+ * program's own GL), so that what follows checks its own; with KOI_DEBUG
+ * they are printed. */
+static void koigles20__drain(const struct koigles20__ctx *gl, const char *what) {
+  for (unsigned e, n = 0; (e = koigles20__gl.glGetError()) && n < 16; ++n)
+    if (gl->debug) fprintf(stderr, "koi: GL error 0x%x before %s (left by an earlier call)\n", e, what);
+}
 static koi_result koigles20__draw1(koi_context *c, int mode, const koigles20_draw_config *cfg, koigles20__saved *sv) {
   struct koigles20__ctx *gl = c->gl;
   const struct koigles20__fns *g = &koigles20__gl;
@@ -27934,6 +27979,7 @@ static koi_result koigles20__draw1(koi_context *c, int mode, const koigles20_dra
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw: instancing needs ANGLE_instanced_arrays, "
                      "EXT_instanced_arrays or OpenGL ES 3");
   if (mode == 1) return KOI_SUCCESS;
+  if (gl->debug) koigles20__drain(gl, "koigles20_draw"); /* (so the checks below are the draw's) */
   /* the target */
   int prev = 0;
   g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &prev);
@@ -28088,9 +28134,10 @@ static koi_result koigles20__draw1(koi_context *c, int mode, const koigles20_dra
       } else if (rc->kind == 'D') {
         unsigned tex = 0;
         float size[2];
+        /* (its unit first: making or uploading the texture binds it to the active unit) */
+        g->glActiveTexture(KOIGLES20__TEXTURE0 + (unsigned)rc->unit);
         r = koigles20__data_texture(c, rc, k, s->ptrs[koigles20__ord(k, rc->param, 0)], &tex, size);
         if (r != KOI_SUCCESS) break;
-        g->glActiveTexture(KOIGLES20__TEXTURE0 + (unsigned)rc->unit);
         g->glBindTexture(KOIGLES20__TEXTURE_2D, tex);
         if (rc->loc_size >= 0) g->glUniform2fv(rc->loc_size, 1, size);
       } else {
@@ -28185,6 +28232,11 @@ static koi_result koigles20__draw1(koi_context *c, int mode, const koigles20_dra
     if (nen < 64) enabled[nen++] = loc;
     g->glVertexAttribPointer(loc, 1, KOIGLES20__FLOAT, 0, 0, 0);
     if (g->glVertexAttribDivisor) g->glVertexAttribDivisor(loc, 1);
+  }
+  if (r == KOI_SUCCESS && gl->debug) { /* (the bindings and uniforms: before the draw, to name them) */
+    unsigned e = g->glGetError();
+    if (e) r = koi__fail(KOI_ERROR_INTERNAL, "koigles20_draw: GL error 0x%x binding %s and %s's textures, buffers "
+                         "and uniforms", e, vk->name, fk ? fk->name : "-");
   }
   /* the draw */
   int labelled = r == KOI_SUCCESS && gl->khr_debug && koi__labels();
@@ -28554,6 +28606,47 @@ static unsigned koigles20__temp_fbo(const koigles20_texture *t, uint32_t level, 
   }
   return fbo;
 }
+/* Copies layer 0 of every level of src into dst (2D or 2D array textures of
+ * one format, size and number of levels): the copy of the other kind for
+ * parameters (koi__gtex_param_view). OpenGL ES 3.0. */
+static koi_result koigles20__copy_layer0(const koigles20_texture *src, const koigles20_texture *dst, const char *what) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koigles20__enter(what, &r);
+  if (!c) return r;
+  const struct koigles20__fns *g = &koigles20__gl;
+  if (!g->glBlitFramebuffer) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: a 2D texture given to a 2D array parameter (or the reverse) needs "
+                     "OpenGL ES 3.0", what);
+  }
+  int rd = 0, dr = 0, sc = g->glIsEnabled(0x0C11 /* GL_SCISSOR_TEST */);
+  g->glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &rd);
+  g->glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &dr);
+  if (sc) g->glDisable(0x0C11);
+  unsigned fb[2];
+  g->glGenFramebuffers(2, fb);
+  for (uint32_t l = 0; l < src->mip_levels; ++l) {
+    for (int i = 0; i < 2; ++i) {
+      const koigles20_texture *t = i ? dst : src;
+      unsigned tg = i ? 0x8CA9 /* GL_DRAW_FRAMEBUFFER */ : 0x8CA8 /* GL_READ_FRAMEBUFFER */;
+      g->glBindFramebuffer(tg, fb[i]);
+      if (t->layers) g->glFramebufferTextureLayer(tg, KOIGLES20__COLOR_ATTACHMENT0, t->texture, (int)l, 0);
+      else g->glFramebufferTexture2D(tg, KOIGLES20__COLOR_ATTACHMENT0, KOIGLES20__TEXTURE_2D, t->texture, (int)l);
+    }
+    int w = (int)(src->width >> l ? src->width >> l : 1), h = (int)(src->height >> l ? src->height >> l : 1);
+    g->glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, KOIGLES20__COLOR_BUFFER_BIT, KOIGLES20__NEAREST);
+  }
+  g->glBindFramebuffer(0x8CA8, (unsigned)rd);
+  g->glBindFramebuffer(0x8CA9, (unsigned)dr);
+  g->glDeleteFramebuffers(2, fb);
+  if (sc) g->glEnable(0x0C11);
+  if (c->gl->debug) {
+    unsigned e = g->glGetError();
+    if (e) r = koi__fail(KOI_ERROR_INTERNAL, "%s: GL error 0x%x copying a texture into one of the other kind", what, e);
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
 /* Whether level of t can be read back (else why not). */
 static const char *koigles20__unreadable(koi_context *c, const koigles20_texture *t, uint32_t level) {
   koigles20__sfmt hf = koigles20__host_fmt(t->format, t->type);
@@ -28581,6 +28674,7 @@ static koi_result koigles20__texture_read(const koigles20_texture *t, uint32_t l
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s", what, why);
   }
   const struct koigles20__fns *g = &koigles20__gl;
+  koigles20__drain(c->gl, what);
   int prev = 0;
   g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &prev);
   unsigned fbo = koigles20__temp_fbo(t, level, face);
@@ -28793,6 +28887,7 @@ struct koi_texture {
    * copy, gl_written says GL holds texels the host hasn't seen (written or
    * drawn), else it holds zeros or gl_clear (gl_cleared). */
   int host_only, stale, gl_written, gl_cleared;
+  int array; /* made as KOI_TEXTURE_2D_ARRAY (desc.dimension says KOI_TEXTURE_2D) */
   koi_clear_value gl_clear;
   char *label; /* desc.label's copy (koi_texture_set_label) */
 #ifdef KOI_WEBGPU
@@ -28809,6 +28904,7 @@ struct koi_texture {
 #endif
 #ifdef KOI__GL
   koigles20_texture g;
+  koigles20_texture g_other; /* OpenGL ES 3.0: a copy of the other kind, for parameters (koi__gtex_param_view) */
 #endif
 };
 struct koi__sampler {
@@ -28894,6 +28990,23 @@ static koi_result koi__gtex_param_view(koi_texture *t, const koi__param *p, void
   if (p->dim != 2 && p->dim != 3) return KOI_SUCCESS; /* (WGPUTextureViewDimension 2D, 2DArray) */
   int array = p->dim == 3;
   if (t->desc.dimension != KOI_TEXTURE_2D) return KOI_SUCCESS;
+#ifdef KOI__GL
+  if (KOI__BK_IS_GL(t->h.bk)) { /* (no views: a copy, made again at each use) */
+    if (!t->g.texture || (t->g.layers != 0) == array) return KOI_SUCCESS;
+    koi_result r = KOI_SUCCESS;
+    if (koigles20__is_depth(t->g.format))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "a 2D%s depth texture given to a 2D%s parameter (OpenGL ES 3.0 copies "
+                       "color textures only: make it a %s)", array ? "" : " array", array ? " array" : "",
+                       array ? "KOI_TEXTURE_2D_ARRAY" : "KOI_TEXTURE_2D of one layer");
+    if (!t->g_other.texture)
+      r = koigles20_texture_create(koigles20_texture_desc(.format = t->g.format, .type = t->g.type, .width = t->g.width,
+                                                          .height = t->g.height, .mip_levels = t->g.mip_levels,
+                                                          .layers = array ? 1u : 0u), &t->g_other);
+    if (r == KOI_SUCCESS) r = koigles20__copy_layer0(&t->g, &t->g_other, "koi_draw");
+    if (r == KOI_SUCCESS) *h = (void *)(uintptr_t)t->g_other.texture;
+    return r;
+  }
+#endif
   switch (t->h.bk) {
 #ifdef KOI_VULKAN
   case KOI__BK_VULKAN: return koiv__param_view(&t->v, array, h);
@@ -29290,6 +29403,8 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   koi_context *c = koi__gctx(what, &r);
   if (!c) return r;
   koi_texture_desc d = *desc;
+  int array = d.dimension == KOI_TEXTURE_2D_ARRAY;
+  if (array) d.dimension = KOI_TEXTURE_2D;
   if (!d.width) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: width is 0", what);
   if (!d.height || d.dimension == KOI_TEXTURE_1D) d.height = 1;
   if (!d.depth_or_layers) d.depth_or_layers = d.dimension == KOI_TEXTURE_CUBE ? 6 : 1;
@@ -29330,6 +29445,7 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   t->h.owned = 1;
   t->host_only = host_only;
+  t->array = array;
   switch (host_only ? KOI__BK_CPU : bk) {
   case KOI__BK_CPU:
     r = koi__htex_alloc(t, 0, what);
@@ -29398,7 +29514,7 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
                                  d.dimension == KOI_TEXTURE_CUBE, 0, 0};
     if (c->gl->es3) {
       gd.format = koi__gl3[d.format], gd.type = 0;
-      if (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1) gd.layers = d.depth_or_layers;
+      if (d.dimension == KOI_TEXTURE_2D && (d.depth_or_layers > 1 || array)) gd.layers = d.depth_or_layers;
       if (d.dimension == KOI_TEXTURE_3D) gd.depth = d.depth_or_layers;
     }
     r = koigles20_texture_create(&gd, &t->g);
@@ -29506,13 +29622,19 @@ void koi_texture_destroy(koi_texture *texture) {
 #endif
     default: break;
     }
+#ifdef KOI__GL
+  if (t->g_other.texture) koigles20_texture_destroy(&t->g_other);
+#endif
   free(t);
 }
 
 koi_texture_desc koi_texture_get_desc(const koi_texture *texture) {
   koi__gobj *o = koi__gobj_get(texture, KOI__GOBJ_TEXTURE);
   koi_texture_desc d = {0};
-  return o ? ((const koi_texture *)o)->desc : d;
+  if (!o) return d;
+  d = ((const koi_texture *)o)->desc;
+  if (((const koi_texture *)o)->array) d.dimension = KOI_TEXTURE_2D_ARRAY;
+  return d;
 }
 
 /* Names t's native texture, and keeps a copy for koi_texture_get_desc. */
@@ -30058,6 +30180,7 @@ koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_text
   koi_texture *t = koi__gtex_new(c, &d);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   t->g = *texture;
+  t->array = texture->layers == 1 && !texture->cube;
   t->h.native = (void *)(uintptr_t)texture->texture;
   return koi__gtex_register(t, out);
 }

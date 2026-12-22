@@ -57,3 +57,13 @@ __fragment__ koi_f32_4 bad_storage(koi_f32_4 pos, __texture_format__(rgba8unorm)
 }
 
 __koigles30_fragment__ koi_f32_4 own_fs(koi_f32_4 pos) { return pos; }
+
+// A device function writing through a shader's pointer (each call a copy for
+// it): still a write.
+__device__ static void g30_put(float *p, unsigned i, float v) { p[i] = v; } // expected-error {{OpenGL ES 3.0 shaders can't write memory (only their outputs)}}
+__fragment__ koi_f32_4 bad_write_fn(koi_f32_4 pos, float *out) { // expected-error {{OpenGL ES 3.0 shaders can't write memory (only their outputs): 'out' is written}}
+  g30_put(out, (unsigned)pos.x, pos.y);
+  return pos;
+}
+// 16-bit floats aren't GLSL ES 3.00's (the packed formats are, as words).
+__fragment__ koi_f32_4 bad_half(koi_f32_4 pos, koi_f16_4 h) { return pos; } // expected-error {{'koi_f16_4' is not supported (GLSL ES 3.00 has 32-bit float, int, uint and bool vectors, and the packed formats as words) (OpenGL ES 3.0)}}

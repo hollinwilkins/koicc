@@ -806,6 +806,15 @@ void test_glesgraphics_es3(void) {
   TEST_ASSERT_EQUAL_UINT32(5u, u[12 * W + 3]); /* the bottom half: cleared */
   TEST_ASSERT_EQUAL_INT32(-6, i[12 * W + 3]);
   GPX(img, 3, 12, 0, 0, 0, 0);
+  /* A GL error a draw leaves (here a 2D texture's raw name given to a 2D
+   * array parameter: Koi can't tell) isn't a later read's: without
+   * KOI_DEBUG the draw doesn't check, and the read clears it first. */
+  koi_result dr = koigles20_draw(gg3_vs, gg3_fs,
+                                 koigles20_draw_config(.color = {GCOLOR(tu), GCOLOR(ti), GCOLOR(tc)}, .indices = dx,
+                                                       .index_count = 6, .index_type = GL_UNSIGNED_INT),
+                                 (dv, dit, 2u), ((void *)(uintptr_t)tu.texture));
+  TEST_ASSERT_EQUAL_INT(getenv("KOI_DEBUG") ? KOI_ERROR_INTERNAL : KOI_SUCCESS, dr);
+  OK(koigles20_texture_read(&ti, 0, i));
   OK(koi_free(dv));
   OK(koi_free(dit));
   OK(koi_free(dx));

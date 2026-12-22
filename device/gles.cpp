@@ -142,6 +142,7 @@ public:
     PtrKind K = PkValue;
     std::string Name; // the GLSL variable (PkData: the fetch function)
     bool Const = true;
+    const ValueDecl *Root = nullptr; // PkProbe: the shader parameter it is (a device function's parameter)
   };
   std::map<const ValueDecl *, PtrInfo> Ptrs;
   struct PtrUse {
@@ -168,7 +169,12 @@ public:
         {"koi_u32_4", "ivec4"},    {"koi_f32_2x2", "mat2"},   {"koi_f32_3x3", "mat3"},   {"koi_f32_4x4", "mat4"},
     };
     auto It = M.find(RD->getName().str());
-    if (It == M.end()) return "";
+    if (It == M.end()) {
+      // GLSL ES 3.00: the packed formats are their words (uint, uvec2), read
+      // and written whole as .bits
+      if (Es3 && isPackedFormat(RD)) return RD->field_begin()->getType()->isArrayType() ? "uvec2" : "uint";
+      return "";
+    }
     if (Es3 && RD->getName().starts_with("koi_u32_")) return "u" + It->second.substr(1);
     return It->second;
   }
@@ -207,7 +213,10 @@ public:
       if (!V.empty()) return V;
       StringRef RN = RT->getDecl()->getName();
       if (vecInfo(RT->getDecl())) {
-        err(L, "'" + RN.str() + "' is not supported (GLSL ES 1.00 has float, int and bool vectors only)");
+        err(L, "'" + RN.str() + "' is not supported" +
+                   (Es3 ? std::string(" (GLSL ES 3.00 has 32-bit float, int, uint and bool vectors, and the packed "
+                                      "formats as words)")
+                        : std::string(" (GLSL ES 1.00 has float, int and bool vectors only)")));
         return "vec4";
       }
       if (RN.starts_with("koi_vertex_")) {
@@ -473,9 +482,10 @@ public:
       else Const = false;
     }
     if (I.K == PkProbe) {
-      PtrUse &U = Uses[P];
+      PtrUse &U = Uses[I.Root ? I.Root : P];
       if (!Const) U.Dynamic = true;
       else U.Max = std::max(U.Max, C);
+      if (Idx && !Const) expr(Idx); // (the pointers the index reads)
       return "koi_probe";
     }
     if (I.K == PkData)
@@ -506,7 +516,7 @@ public:
   void written(const Expr *LHS) {
     const ValueDecl *P = rootPtr(LHS);
     if (!P) return;
-    if (Ptrs[P].K == PkProbe) Uses[P].Write = true;
+    if (Ptrs[P].K == PkProbe) Uses[Ptrs[P].Root ? Ptrs[P].Root : P].Write = true;
     else if (Ptrs[P].Const && Ptrs[P].K != PkValue)
       err(LHS->getExprLoc(), "OpenGL ES 2.0 shaders can't write memory (only their outputs)");
   }
@@ -540,6 +550,7 @@ public:
     auto *RT = BT.getCanonicalType()->getAs<RecordType>();
     if (RT && vecInfo(RT->getDecl())) {
       if (isMatrix(BT)) return B; // .c: the matrix's columns
+      if (isPackedFormat(RT->getDecl())) return B; // .bits: the word(s)
       return B + "." + F->getName().str();
     }
     return B + "." + ident("m_" + F->getName().str());
@@ -676,7 +687,8 @@ public:
     SourceLocation L = IL->getExprLoc();
     const RecordDecl *RD = T.getCanonicalType()->getAs<RecordType>()->getDecl();
     std::string V = type(T, L);
-    if (isMatrix(T)) { // { { c0, c1, ... } }
+    if (isMatrix(T) || (isPackedFormat(RD) && RD->field_begin()->getType()->isArrayType())) {
+      // { { c0, c1, ... } }: a matrix's columns, or a two-word packed format's words
       std::string R = V + "(";
       const InitListExpr *In = IL->getNumInits() == 1 ? dyn_cast<InitListExpr>(skipParens(IL->getInit(0))) : nullptr;
       QualType Col = RD->field_begin()->getType()->getAsArrayTypeUnsafe()->getElementType();
@@ -1014,6 +1026,10 @@ public:
     static const std::map<std::string, std::string> Over3 = {
         {"koi_f32_as_u32", "floatBitsToUint($0)"}, {"koi_f32_as_i32", "floatBitsToInt($0)"},
         {"koi_u32_as_f32", "uintBitsToFloat($0)"}, {"koi_i32_as_f32", "intBitsToFloat($0)"},
+        // (GLSL ES 3.00 has the 2x16 packs, not the 4x8 ones: helpers)
+        {"koi_unorm8x4_unpack", "koi_unpack4x8unorm($0)"}, {"koi_unorm8x4_pack", "koi_pack4x8unorm($0)"},
+        {"koi_snorm8x4_unpack", "koi_unpack4x8snorm($0)"}, {"koi_snorm8x4_pack", "koi_pack4x8snorm($0)"},
+        {"koi_unorm10_10_10_2_unpack", "koi_unpack1010102($0)"}, {"koi_unorm10_10_10_2_pack", "koi_pack1010102($0)"},
     };
     auto It = Over.find(FnName);
     if (It != Over.end()) return It->second;
@@ -1150,7 +1166,9 @@ public:
       }
       std::string Chk = T; // (GLSL ES 3.00's own functions and shifts aren't bad)
       if (Es3)
-        for (const char *Ok : {"floatBitsTo", "intBitsTo", "uintBitsTo", "packUnorm2x16", "packSnorm2x16",
+        for (const char *Ok : {"koi_unpack4x8unorm", "koi_pack4x8unorm", "koi_unpack4x8snorm", "koi_pack4x8snorm",
+                               "koi_unpack1010102", "koi_pack1010102", "floatBitsTo", "intBitsTo", "uintBitsTo",
+                               "packUnorm2x16", "packSnorm2x16",
                                "packHalf2x16", "unpackUnorm2x16", "unpackSnorm2x16", "unpackHalf2x16", "<<"})
           for (size_t P = 0; (P = Chk.find(Ok, P)) != std::string::npos;) Chk.erase(P, strlen(Ok));
       for (const char *Bad : {"texture", "bitcast", "pack", "Bits", "subgroup", "f16", "frexp", "ldexp", "koi_set_",
@@ -1161,7 +1179,9 @@ public:
           return "0";
         }
       if (T.find("dFd") != std::string::npos || T.find("fwidth") != std::string::npos) CurFlags |= GDeriv | GFrag;
-      for (const char *H : {"koi_rint", "koi_trunc", "koi_transpose", "koi_select"})
+      for (const char *H : {"koi_rint", "koi_trunc", "koi_transpose", "koi_select", "koi_unpack4x8unorm",
+                            "koi_pack4x8unorm", "koi_unpack4x8snorm", "koi_pack4x8snorm", "koi_unpack1010102",
+                            "koi_pack1010102"})
         if (T.find(std::string(H) + "(") != std::string::npos) dep(std::string("h:") + H);
       // int and ivec arguments: the helpers for GLSL's float-only built-ins
       bool Int = false;
@@ -1179,11 +1199,36 @@ public:
       return R;
     }
     // A device function: textures by name (their samplers' state is on the
-    // texture), pointers as what they point to.
+    // texture), pointers as what they point to. Shader parameters read from
+    // data textures or uniform arrays are read by the function itself: it
+    // gets a copy for them (specialized), which reads them as the shader
+    // does (GLSL has no pointers). While probing, the function's body is
+    // probed with them.
+    const FunctionDecl *Def = FD->getDefinition();
+    Spec Sp;
+    if (Def && !isHookPoint(FD))
+      for (unsigned i = 0; i < C->getNumArgs() && i < FD->getNumParams(); ++i) {
+        QualType PT = FD->getParamDecl(i)->getType();
+        if (!PT->isPointerType() || isHandleType(PT) || isHandleType(C->getArg(i)->IgnoreParenImpCasts()->getType()))
+          continue; // (textures and samplers are passed by name)
+        const ValueDecl *PD = ptrDecl(C->getArg(i));
+        if (!PD) continue;
+        const PtrInfo I = Ptrs[PD];
+        if (I.K == PkProbe) Sp.push_back({i, {PkProbe, "", I.Const, I.Root ? I.Root : PD}});
+        else if (I.K == PkData || I.K == PkUniformArr) Sp.push_back({i, I});
+      }
+    if (Probing && !Sp.empty()) probeCall(Def, Sp);
+    auto specialized = [&](unsigned i) {
+      if (Probing) return false;
+      for (auto &X : Sp)
+        if (X.first == i) return true;
+      return false;
+    };
     std::string Args;
     for (unsigned i = 0; i < C->getNumArgs(); ++i) {
       const Expr *Arg = C->getArg(i);
       const ParmVarDecl *P = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
+      if (specialized(i)) continue;
       if (isHandleType(Arg->getType()) || isHandleType(Arg->IgnoreParenImpCasts()->getType()) ||
           (P && isHandleType(P->getType()))) {
         const HandleInfo *H = P ? declHandle(P) : nullptr;
@@ -1197,7 +1242,7 @@ public:
           const Expr *X = skipParens(Arg)->IgnoreParenImpCasts();
           if (auto *UO = dyn_cast<UnaryOperator>(X); UO && UO->getOpcode() == UO_AddrOf) written(UO->getSubExpr());
           else if (const ValueDecl *PD = ptrDecl(X)) {
-            if (Ptrs[PD].K == PkProbe) Uses[PD].Write = true;
+            if (Ptrs[PD].K == PkProbe) Uses[Ptrs[PD].Root ? Ptrs[PD].Root : PD].Write = true;
             else if (Ptrs[PD].K != PkValue || Ptrs[PD].Const)
               err(Arg->getExprLoc(), "OpenGL ES 2.0 shaders can't write memory (only their outputs)");
           }
@@ -1207,12 +1252,22 @@ public:
       }
       Args += (Args.empty() ? "" : ", ") + expr(Arg);
     }
-    return use(FD) + "(" + Args + ")";
+    if (Probing) return "koi_probe"; // (the function is queued by the pass after)
+    return use(FD, Sp) + "(" + Args + ")";
   }
-  std::set<const FunctionDecl *> Done;
-  std::vector<const FunctionDecl *> Queue;
+  // Specialized pointer parameters: (index, how the shader reads it).
+  using Spec = std::vector<std::pair<unsigned, PtrInfo>>;
+  struct Job {
+    const FunctionDecl *Def;
+    std::string Name;
+    Spec Sp;
+  };
+  std::set<std::string> Done;
+  std::vector<Job> Queue;
+  std::map<std::string, std::string> SpecNames;
+  std::set<const FunctionDecl *> ProbeStack;
   std::string fnName(const FunctionDecl *FD) { return ident("f_" + FD->getName().str()); }
-  std::string use(const FunctionDecl *FD) {
+  std::string use(const FunctionDecl *FD, const Spec &Sp = {}) {
     const FunctionDecl *Def = FD->getDefinition();
     std::string Name = fnName(FD);
     if (!Def) {
@@ -1220,9 +1275,30 @@ public:
                              "device functions defined in their own file");
       return Name;
     }
-    if (Done.insert(Def).second) Queue.push_back(Def);
+    if (!Sp.empty()) { // f_name_s<k>: one per set of shader parameters it is given
+      std::string Key = Name;
+      for (auto &[i, I] : Sp) Key += "|" + std::to_string(i) + ":" + std::to_string(I.K) + ":" + I.Name;
+      auto It = SpecNames.find(Key);
+      if (It == SpecNames.end()) It = SpecNames.emplace(Key, Name + "_s" + std::to_string(SpecNames.size())).first;
+      Name = It->second;
+    }
+    if (Done.insert(Name).second) Queue.push_back({Def, Name, Sp});
     dep("f:" + Name);
     return Name;
+  }
+  // Probes Def's body for how it uses the shader parameters it is given.
+  void probeCall(const FunctionDecl *Def, const Spec &Sp) {
+    if (!Def || !ProbeStack.insert(Def).second) return;
+    for (unsigned i = 0; i < Def->getNumParams(); ++i) {
+      const ParmVarDecl *P = Def->getParamDecl(i);
+      if (P->getType()->isPointerType() && !isHandleType(P->getType()))
+        Ptrs[P] = {PkValue, name(P), P->getType()->getPointeeType().isConstQualified()};
+    }
+    for (auto &[i, I] : Sp) Ptrs[Def->getParamDecl(i)] = I;
+    Lines Scratch;
+    if (auto *CS = dyn_cast_or_null<CompoundStmt>(Def->getBody()))
+      for (auto *S : CS->body()) stmt(S, 1, Scratch);
+    ProbeStack.erase(Def);
   }
 
   bool libm(const CallExpr *C, const FunctionDecl *FD, std::string &R) {
@@ -1596,13 +1672,19 @@ public:
   }
 
   // ---- device functions
-  void function(const FunctionDecl *FD) {
+  void function(const Job &J) {
+    const FunctionDecl *FD = J.Def;
     beginFn(FD);
     InFn = true;
-    std::string Name = fnName(FD), Params;
-    for (auto *P : FD->parameters()) {
+    std::string Name = J.Name, Params;
+    for (unsigned PI = 0; PI < FD->getNumParams(); ++PI) {
+      const ParmVarDecl *P = FD->getParamDecl(PI);
       QualType T = P->getType();
       std::string PN = name(P), PD;
+      bool Sp = false;
+      for (auto &[i, I] : J.Sp)
+        if (i == PI) Ptrs[P] = I, Sp = true;
+      if (Sp) continue; // (read as the shader reads it)
       if (isHandleType(T)) {
         if (std::string X = foreignHandle(P, Bk); !X.empty()) err(P->getLocation(), X);
         std::string ST = samplerType(P);
@@ -1646,9 +1728,9 @@ public:
   }
   void drain() {
     while (!Queue.empty()) {
-      const FunctionDecl *FD = Queue.front();
+      Job J = Queue.front();
       Queue.erase(Queue.begin());
-      function(FD);
+      function(J);
     }
   }
 
@@ -1727,6 +1809,22 @@ public:
     if (N == "koi_fragcoord")
       return "uniform vec2 koi_fcy;\nvec4 koi_fragcoord() { return vec4(gl_FragCoord.x, koi_fcy.x * gl_FragCoord.y + "
              "koi_fcy.y, gl_FragCoord.z, gl_FragCoord.w); }\n";
+    if (N == "koi_unpack4x8unorm") return "vec4 koi_unpack4x8unorm(uint p) { return vec4(uvec4(p, p >> 8, p >> 16, p >> 24) & 255u) / 255.0; }\n";
+    if (N == "koi_pack4x8unorm")
+      return "uint koi_pack4x8unorm(vec4 v) {\n  uvec4 u = uvec4(floor(0.5 + clamp(v, 0.0, 1.0) * 255.0));\n"
+             "  return u.x | (u.y << 8) | (u.z << 16) | (u.w << 24);\n}\n";
+    if (N == "koi_unpack4x8snorm")
+      return "vec4 koi_unpack4x8snorm(uint p) {\n  ivec4 i = ivec4(uvec4(p << 24, p << 16, p << 8, p)) >> 24;\n"
+             "  return max(vec4(i) / 127.0, -1.0);\n}\n";
+    if (N == "koi_pack4x8snorm")
+      return "uint koi_pack4x8snorm(vec4 v) {\n  uvec4 u = uvec4(ivec4(floor(0.5 + clamp(v, -1.0, 1.0) * 127.0))) & 255u;\n"
+             "  return u.x | (u.y << 8) | (u.z << 16) | (u.w << 24);\n}\n";
+    if (N == "koi_unpack1010102")
+      return "vec4 koi_unpack1010102(uint p) {\n  return vec4(uvec4(p & 1023u, (p >> 10) & 1023u, (p >> 20) & 1023u, "
+             "p >> 30)) / vec4(1023.0, 1023.0, 1023.0, 3.0);\n}\n";
+    if (N == "koi_pack1010102")
+      return "uint koi_pack1010102(vec4 v) {\n  uvec4 u = uvec4(roundEven(clamp(v, 0.0, 1.0) * vec4(1023.0, 1023.0, "
+             "1023.0, 3.0)));\n  return u.x | (u.y << 10) | (u.z << 20) | (u.w << 30);\n}\n";
     if (N == "koi_dt" && Es3) // texel i (of 32-bit words) of a data texture sz.x wide
       return "uvec4 koi_dt(highp usampler2D t, vec2 sz, int i) {\n  int w = int(sz.x), y = i / w;\n"
              "  return texelFetch(t, ivec2(i - y * w, y), 0);\n}\n";
@@ -1769,7 +1867,9 @@ public:
           QualType Col = RT->getDecl()->field_begin()->getType()->getAsArrayTypeUnsafe()->getElementType();
           X.ColStride = (unsigned)sizeOf(Col);
           X.Type = "m" + V.substr(3);
-        } else
+        } else if (V == "uint")
+          X.Type = "u"; // (a packed format: one word)
+        else
           X.Type = (V[0] == 'i' ? "i" : V[0] == 'u' ? "u" : "v") + V.substr(V.size() - 1);
         L.push_back(X);
         return true;
@@ -2129,12 +2229,16 @@ public:
         std::string N = Pfx + "d" + Idx, FN = "koi_fetch" + Idx;
         leaves(EU, "r", 0, Ls, PL);
         uint64_t S = sizeOf(EU), KT = (S + 15) / 16;
+        // GLSL ES 3.00: elements of one or two words share texels (KT 0 in
+        // the record: packed back to back), word c of the texel and on
+        bool Packed = Es3 && (S == 4 || S == 8);
         std::string Body;
         std::set<uint64_t> Texels;
         for (auto &X : Ls) {
           if (Es3) { // 32-bit words: bit casts
             auto w = [&](uint64_t O) {
               Texels.insert(O / 16);
+              if (Packed) return "t0[c + " + std::to_string(O / 4) + "]";
               return "t" + std::to_string(O / 16) + "." + "xyzw"[(O % 16) / 4];
             };
             char C = X.Type[0];
@@ -2183,10 +2287,13 @@ public:
                     : "  vec4 t" + std::to_string(t) + " = koi_dt(" + N + ", " + N + "_size, b + " + std::to_string(t) + ".0);\n";
         dep("h:koi_dt");
         Globals += std::string(Es3 ? "uniform highp usampler2D " : "uniform sampler2D ") + N + ";\nuniform vec2 " + N + "_size;\n";
-        Fetch += type(EU, PL) + " " + FN + "(int i) {\n" +
-                 (Es3 ? "  int b = i * " + std::to_string(KT) + ";\n" : "  float b = float(i) * " + std::to_string(KT) + ".0;\n") +
-                 TL + "  " + decl(EU, "r", PL) + ";\n" + Body + "  return r;\n}\n";
-        Recs += "D " + Idx + " " + std::to_string(S) + " " + std::to_string(KT) + " " + N + "\n";
+        std::string B0 = Packed ? "  int b = i / " + std::to_string(16 / S) + ", c = (i - b * " + std::to_string(16 / S) +
+                                      ") * " + std::to_string(S / 4) + ";\n"
+                         : Es3 ? "  int b = i * " + std::to_string(KT) + ";\n"
+                               : "  float b = float(i) * " + std::to_string(KT) + ".0;\n";
+        Fetch += type(EU, PL) + " " + FN + "(int i) {\n" + B0 + TL + "  " + decl(EU, "r", PL) + ";\n" + Body +
+                 "  return r;\n}\n";
+        Recs += "D " + Idx + " " + std::to_string(S) + " " + std::to_string(Packed ? 0 : KT) + " " + N + "\n";
         Ptrs[P] = {PkData, FN, true};
         continue;
       }

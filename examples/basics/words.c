@@ -19,8 +19,7 @@ static unsigned command(unsigned op, unsigned x0, unsigned y0, unsigned x1, unsi
 }
 
 /* One command applied to pixel (x, y)'s value v: shared by the shader and
- * the host. (Shaders index pointers themselves: on OpenGL ES a pointer
- * that device functions are passed can't be indexed.) */
+ * the host. */
 __host__ __device__ static unsigned step(unsigned v, unsigned w, unsigned x, unsigned y) {
   unsigned x0 = (w >> 4) & 63u, y0 = (w >> 10) & 63u, x1 = (w >> 16) & 63u, y1 = (w >> 22) & 63u;
   if (x < x0 || x > x1 || y < y0 || y > y1) return v;
