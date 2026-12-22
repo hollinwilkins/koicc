@@ -1568,3 +1568,20 @@ A project written with Koi builds with a vanilla C compiler (User: "I want a use
 - `driver/koicc.cpp`: `--koi-emit`'s dependency file (`writeEmitDeps`). `device/stub.cpp`, `driver/devlink.cpp`: the link file's reference.
 - README: "Shipping a Koi library".
 - Tests: `driver.ship` (Linux), the done check. A CMake project has a static library with a kernel (whose scale comes from a header) and a draw, generated with `koi_generate` into its source tree. The author's build runs `koicc`, runs on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU, doesn't regenerate when nothing changed, and does when the header changes. The tree as shipped then builds without `koicc` with gcc and the system's Clang, and runs on every backend. With `driver.emit` (a generated file failing to compile for wasm32 with its message) and `driver.libs` (two libraries sharing one runtime and context), every point of the done check is tested. The full suite passes (152 tests).
+
+## M29: Runtime shader hooks
+
+### Swizzle functions
+
+#### Decisions
+
+- **Every pattern by name, generated** (Claude): `koi_xx` to `koi_wwww` (336 patterns) read, and `koi_with_xy` to `koi_with_wzyx` (60 patterns, each component at most once) replace. Each is a macro over a `_Generic` that lists only the types with every component the pattern names, so `koi_xyz` of a `koi_f32_2` doesn't compile, in host code and device code alike. By index: `koi_swizzle2/3/4(v, i, ...)` and `koi_with2/3/4(v, u, i, ...)`; typed: `koi_<type>_swizzle<m>` and `koi_<type>_with<m>`, for the f32, i32, u32 and f16 vectors.
+- **Device code needs constant indices** (Claude), from 0 to the vector's last component, and `with` can't set a component twice. Each emitter checks them, with the message at the call.
+- **`with` is a select, so each argument is evaluated once** (Claude): WGSL's `select`, GLSL 4.50's `mix` with a `bvec`, MSL's `select`, and on OpenGL ES 2.0 the existing `koi_select` helper (GLSL ES 1.00 has no vector select).
+- **Host code copies to an array** (Claude) rather than indexing from `&v.x`, which compilers may flag as out of bounds once inlined.
+
+#### Built
+
+- `tools/gen-vec.py`: the functions and macros, in the vec region of `koi.h`, and the documentation there; README.
+- `device/emitter.cpp`: `swizzleTemplate`, used by the WGSL, GLSL, MSL and GLSL ES emitters.
+- Tests: `test_swizzles` (`tests/run/vectors.c`: host results against values worked out by hand, then a kernel against the host), `test_gdraw_swizzle` (a fragment shader, so OpenGL ES 2.0's path runs), half vectors in `test_half`, and `errors.swizzle`. They pass on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU on Linux, and on Metal on the Mac (Metal work: the MSL emitter changed). The full suite passes (160 tests).

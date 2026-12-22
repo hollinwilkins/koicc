@@ -1079,7 +1079,7 @@ Child hooks work like texture slots: the hook point declares `koi_hook_children(
 
 **Scope** (Claude, tentative), in six pull requests:
 
-1. **Swizzle functions.** `koi_xyz`, `koi_with_xy` and the rest, by index and typed, generated with the other vector functions; each device emitter writes its language's swizzle, and a select (`select`, `mix` with a `bvec`, or a helper on OpenGL ES 2.0) for `koi_with_*`.
+1. ~~**Swizzle functions.**~~ **Done** (decisions in the execution report: patterns a vector can't take don't compile; `with` is a select, so arguments are evaluated once). `koi_xyz`, `koi_with_xy` and the rest, by index and typed, generated with the other vector functions; each device emitter writes its language's swizzle, and a select (`select`, `mix` with a `bvec`, or a helper on OpenGL ES 2.0) for `koi_with_*`.
 2. **Hook points in koicc.** `__hook__` with its attributes, checked like other device functions; the default body in a marked slot in the WGSL, MSL and GLSL ES; the SPIR-V template and its table; each hook point's signature, slots and uniform size in the generated and link files; the runtime's registry of hook points, with `koi_hook_bind(point, NULL)` and the default code everywhere.
 3. **The hook compiler, for the text backends.** `KOI_HOOKS`; the tokenizer, parser and type checker for the hook language, its limits and errors; `koi_hook_create`, uniforms, `koi_hook_bind`, the per-draw and per-launch override, `koi_hook_prepare` and the variant cache; WGSL, MSL and GLSL ES output into the slots.
 4. **Vulkan.** SPIR-V output for the hook language and the template swap ([I29.1](#m29-investigations)).
