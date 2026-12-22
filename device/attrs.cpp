@@ -29,7 +29,9 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NTessEval[] = "koi_tess_eval", NGeometryOutput[] = "koiv_geometry_output",
            NTessLayout[] = "koiv_tess_layout", NTask[] = "koi_task", NMesh[] = "koi_mesh",
            NMeshOutput[] = "koiv_mesh_output", NPayload[] = "koiv_payload", NTile[] = "koi_tile",
-           NPixelLocal[] = "koi_pixel_local", NPixelPrivate[] = "koi_pixel_private";
+           NPixelLocal[] = "koi_pixel_local", NPixelPrivate[] = "koi_pixel_private", NHook[] = "koi_hook",
+           NHookTextures[] = "koi_hook_textures", NHookUniforms[] = "koi_hook_uniforms",
+           NHookChildren[] = "koi_hook_children";
 
 unsigned backendBit(llvm::StringRef Name) {
   return Name == "webgpu" ? BkWebgpu : Name == "vulkan" ? BkVulkan : Name == "metal" ? BkMetal
@@ -231,5 +233,11 @@ ParsedAttrInfoRegistry::Add<KoiAttr<NTile, TFn>> A36(NTile, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NPixelLocal, TParam>> A37(NPixelLocal, "");
 // A fragment shader's buffer whose writes only later draws' same-pixel fragments read.
 ParsedAttrInfoRegistry::Add<KoiAttr<NPixelPrivate, TParam>> A38(NPixelPrivate, "");
+// Hook points (__hook__) and their attributes, whose arguments koi.h passes
+// as one string ("albedo, detail", "256").
+ParsedAttrInfoRegistry::Add<KoiAttr<NHook, TFn>> A39(NHook, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NHookTextures, TFn, AString>> A40(NHookTextures, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NHookUniforms, TFn, AString>> A41(NHookUniforms, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NHookChildren, TFn, AString>> A42(NHookChildren, "");
 } // namespace
 } // namespace koi

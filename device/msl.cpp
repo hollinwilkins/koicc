@@ -1186,6 +1186,11 @@ public:
       }
       if (N == "koi_discard") return "discard_fragment()";
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
+      {
+        std::string SwErr;
+        T = swizzleTemplate(N, T, C, Ctx, 'm', SwErr);
+        if (!SwErr.empty()) err(L, SwErr);
+      }
       if (T.find("texture") != std::string::npos) {
         err(L, "'" + N + "' is not supported on Metal yet");
         return "0";
@@ -2270,6 +2275,30 @@ public:
       shaderParam(PN);
       K.Params.push_back(PI);
     }
+    // Hidden parameters for the hook points it reaches (hooks.cpp), which
+    // hook code reads through koi_c: its uniforms (an array of float4s in
+    // the arguments), its slots' textures and samplers.
+    std::vector<ParamInfo> HookP;
+    hookParams(Out, FD, ArgsEnd, NHandle, HookP, K.Hooks);
+    std::string HookMembers;
+    for (auto &P : HookP) {
+      if (P.Kind == PScalar) {
+        uint64_t O = roundUp(16, End);
+        Members += "  float4 " + P.Name + "[" + std::to_string(P.Size / 16) + "];\n";
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + P.Size;
+        MaxA = std::max<uint64_t>(MaxA, 16);
+        HookMembers += "  constant float4 *" + P.Name + ";\n";
+        Prologue += "  koi_c." + P.Name + " = koi_pc." + P.Name + ";\n";
+      } else {
+        bool S = P.Kind == PSampler;
+        Handles += ",\n    " + std::string(S ? "sampler " : "texture2d<float> ") + P.Name +
+                   (S ? " [[sampler(" + std::to_string(NSmp++) : " [[texture(" + std::to_string(NTex++)) + ")]]";
+        HookMembers += std::string(S ? "  sampler " : "  texture2d<float> ") + P.Name + ";\n";
+        Prologue += "  koi_c." + P.Name + " = " + P.Name + ";\n";
+      }
+      K.Params.push_back(P);
+    }
     uint64_t PrintOff = roundUp(8, End);
     Members += "  device uint *koi_print;\n";
     End = PrintOff + 8;
@@ -2285,7 +2314,7 @@ public:
                "#define KOI_WGVAR(T, N, D) threadgroup T (*N) D;\n"
                "struct KoiC {\n  uint3 gid, lid, wgid, nwg;\n  uint lidx, sgsize, sglane;\n  device uint *print;\n"
                "  uint vid, iid, sid, smask;\n  float4 fcoord;\n  bool front;\n"
-               "  threadgroup uint *mo;\n  thread mesh_grid_properties *mgp;\n  uint4 ca[8];\n"
+               "  threadgroup uint *mo;\n  thread mesh_grid_properties *mgp;\n  uint4 ca[8];\n" + HookMembers +
                "  KOI_WG_LIST\n};\n#undef KOI_WGVAR\n";
     // Color attachments read (fragment and tile shaders) and written (tile
     // shaders), from uses(): index -> 'f', 'u' or 'i'.

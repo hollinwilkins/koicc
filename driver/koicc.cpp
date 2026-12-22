@@ -941,6 +941,12 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Invocati
     cmd.push_back("-DKOI__PROGRAM_BACKENDS=" + std::to_string(mask));
   }
   addBackendFlags(cmd, cfg, tc, inv, backends);
+  // Hooks (see "hooks" in koi.h): -DKOI_HOOKS on the link command.
+  for (auto &a : inv.ordered)
+    if (a == "-DKOI_HOOKS") {
+      cmd.push_back(a);
+      break;
+    }
   if (!codegenFlags(cmd, link)) cmd.push_back("-O2");
   std::ifstream h(cfg.include + "/koi.h", std::ios::binary);
   if (!h) die("cannot read " + cfg.include + "/koi.h");

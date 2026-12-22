@@ -394,7 +394,10 @@ std::string compileSpirv(const std::string &Src, unsigned Stage, const std::stri
   In.code = Src.c_str();
   In.default_version = 460;
   In.default_profile = GLSLANG_NO_PROFILE;
-  In.messages = (glslang_messages_t)(GLSLANG_MSG_DEFAULT_BIT | GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT);
+  // Hook points' helpers (koi_hkh_*) stay though nothing calls them: the
+  // runtime's hook code calls them (koi.h, "hooks").
+  const int Keep = Src.find("koi_hkh_") != std::string::npos ? GLSLANG_MSG_KEEP_UNCALLED_BIT : 0;
+  In.messages = (glslang_messages_t)(GLSLANG_MSG_DEFAULT_BIT | GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT | Keep);
   In.resource = glslang_default_resource();
   std::string Err;
   glslang_shader_t *Sh = glslang_shader_create(&In);
@@ -404,7 +407,7 @@ std::string compileSpirv(const std::string &Src, unsigned Stage, const std::stri
   } else {
     P = glslang_program_create();
     glslang_program_add_shader(P, Sh);
-    if (!glslang_program_link(P, (glslang_messages_t)(GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT))) {
+    if (!glslang_program_link(P, (glslang_messages_t)(GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT | Keep))) {
       Err = std::string("GLSL link failed: ") + glslang_program_get_info_log(P);
     } else {
       glslang_program_SPIRV_generate(P, In.stage);

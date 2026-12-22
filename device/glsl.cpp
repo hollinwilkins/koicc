@@ -1898,6 +1898,11 @@ public:
         return "subpassLoad(koi_ca" + std::to_string(I->getExtValue()) + ")";
       }
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
+      {
+        std::string SwErr;
+        T = swizzleTemplate(N, T, C, Ctx, 'g', SwErr);
+        if (!SwErr.empty()) err(L, SwErr);
+      }
       if (T.compare(0, 8, "subgroup") == 0) CurFlags |= FlagSubgroups;
       if (T.find("texture") != std::string::npos) {
         err(L, "'" + N + "' is not supported on Vulkan yet");
@@ -3295,6 +3300,23 @@ public:
       else Prologue += "  " + decl(T, PN, PL) + " = koi_pc.a" + std::to_string(i) + ";\n";
       K.Params.push_back(PI);
     }
+    // Hidden parameters for the hook points it reaches (hooks.cpp): an
+    // array of vec4s of uniforms per hook, a texture and a sampler per slot.
+    std::vector<ParamInfo> HookP;
+    hookParams(Out, FD, ArgsEnd, NHandle, HookP, K.Hooks);
+    for (auto &P : HookP) {
+      if (P.Kind == PScalar) {
+        uint64_t O = roundUp(16, End);
+        Members += "  layout(offset = " + std::to_string(O) + ") vec4 " + P.Name + "[" + std::to_string(P.Size / 16) +
+                   "];\n";
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + P.Size;
+        MaxA = std::max<uint64_t>(MaxA, 16);
+      } else
+        Globals += "layout(set = 0, binding = " + std::to_string(BindBase + P.Offset) + ") uniform " +
+                   (P.Kind == PSampler ? "sampler " : "texture2D ") + P.Name + ";\n";
+      K.Params.push_back(P);
+    }
     // Arguments that don't fit the stage's push-constant range (with the
     // print buffer's address: bytes 0-127 for kernels and vertex shaders,
     // 128-255 for fragment shaders) go in an argument block in memory; the
@@ -3308,6 +3330,22 @@ public:
       End = PushBase + 8;
       for (size_t At = 0; (At = Prologue.find("koi_pc.a", At)) != std::string::npos; At += 17)
         Prologue.replace(At, 8, "koi_pc.koi_args.a");
+    }
+    // The hooks' helpers, which hook code (SPIR-V the runtime writes) calls:
+    // koi_hkh_u_<point>(i), uniform vector i; koi_hkh_l_<point>_<slot>(uv,
+    // level) and, in fragment shaders, koi_hkh_i_<point>_<slot>(uv): samples.
+    // (devlink keeps them though nothing calls them.)
+    for (auto &U : K.Hooks) {
+      const HookPoint &H = Out.Hooks.at(U.Point);
+      if (H.UBytes)
+        Globals += "vec4 koi_hkh_u_" + U.Point + "(int i) { return koi_pc." + (KC.ArgsBlock ? "koi_args." : "") +
+                   "koi_hu_" + U.Point + "[i]; }\n";
+      for (size_t j = 0; j < H.Slots.size(); ++j) {
+        std::string S = "sampler2D(koi_ht_" + U.Point + "_" + H.Slots[j] + ", koi_hs_" + U.Point + "_" + H.Slots[j] + ")",
+                    N = U.Point + "_" + std::to_string(j);
+        Globals += "vec4 koi_hkh_l_" + N + "(vec2 uv, float l) { return textureLod(" + S + ", uv, l); }\n";
+        if (Stage == StageFragment) Globals += "vec4 koi_hkh_i_" + N + "(vec2 uv) { return texture(" + S + ", uv); }\n";
+      }
     }
     // the print buffer's address, after the arguments
     uint64_t PrintOff = roundUp(8, End);

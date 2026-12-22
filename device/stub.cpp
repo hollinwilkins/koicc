@@ -139,6 +139,48 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     OS << "_Static_assert(" << A.first << ", " << cstr(T.Source + " was generated for a target where " + A.second +
                                                         "; generate it again for this one (koicc --koi-emit)")
        << ");\n";
+  // Hook points: their descriptors (the file that defines each), and on
+  // the CPU backend a dispatcher that replaces the weak default (__hook__):
+  // it runs the bound hook in the interpreter, or a copy of the default.
+  for (auto &[N, H] : T.Hooks) {
+    if (H.Source.empty()) {
+      OS << "extern const koi__hookpoint __koi_hpt_" << N << ";\n";
+      continue;
+    }
+    for (auto &C : H.Children) OS << "extern const koi__hookpoint __koi_hpt_" << C << ";\n";
+    OS << "static const unsigned koi__hpp_" << N << "[] = {";
+    for (unsigned P : H.Params) OS << P << "u, ";
+    OS << "0};\nstatic const koi__hookpoint *const koi__hpc_" << N << "[] = {";
+    std::string Slots, Children;
+    for (auto &C : H.Children) {
+      OS << "&__koi_hpt_" << C << ", ";
+      Children += (Children.empty() ? "" : ",") + C;
+    }
+    for (auto &S : H.Slots) Slots += (Slots.empty() ? "" : ",") + S;
+    OS << "0};\nconst koi__hookpoint __koi_hpt_" << N << " = {" << cstr(N) << ", " << H.Ret << "u, " << H.Params.size()
+       << ", koi__hpp_" << N << ", " << cstr(Slots) << ", " << cstr(Children) << ", koi__hpc_" << N << ", " << H.UBytes
+       << ", " << cstr(H.Source) << "};\n";
+    if (T.Backends & BkCpu) {
+      // The source's head is "<type> <name>(<params>) ".
+      size_t Open = H.Source.find(" " + N + "(");
+      size_t Close = H.Source.find(')', Open);
+      std::string Ret = H.Source.substr(0, Open), Params = H.Source.substr(Open + N.size() + 2, Close - Open - N.size() - 2);
+      std::string Args, Ptrs;
+      llvm::SmallVector<llvm::StringRef, 8> Ps;
+      llvm::StringRef(Params).split(Ps, ", ", -1, false);
+      for (llvm::StringRef P : Ps) {
+        std::string PN = P.rsplit(' ').second.str();
+        Args += (Args.empty() ? "" : ", ") + PN;
+        Ptrs += "&" + PN + ", ";
+      }
+      OS << "#ifdef __KOI_BACKEND_CPU__\nstatic " << Ret << " koi__hdef_" << N << H.Source.substr(Open + 1 + N.size())
+         << Ret << " " << N << "(" << (Params.empty() ? "void" : Params) << ") {\n"
+         << "  " << Ret << " koi__r;\n"
+         << "  const void *const koi__a[] = {" << Ptrs << "0};\n"
+         << "  if (koi__hook_cpu(&__koi_hpt_" << N << ", koi__a, &koi__r)) return koi__r;\n"
+         << "  return koi__hdef_" << N << "(" << Args << ");\n}\n#endif\n";
+    }
+  }
   static const char *const KindName[] = {"0", "KOI__PARAM_BUFFER", "KOI__PARAM_SCALAR", "KOI__PARAM_TEXTURE",
                                          "KOI__PARAM_STORAGE_TEXTURE", "KOI__PARAM_SAMPLER", "KOI__PARAM_VERTEX",
                                          "KOI__PARAM_INSTANCE"};
@@ -230,6 +272,11 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(G.Decls) << ",\n"
          << "  " << G.Flags << "u, 0, 0, 0, 0};\n#endif\n";
     }
+    if (!K.Hooks.empty()) {
+      OS << "static const koi__hookuse koi__hu_" << K.Name << "[] = {";
+      for (auto &U : K.Hooks) OS << "{&__koi_hpt_" << U.Point << ", " << U.UOff << ", " << U.Handle << "}, ";
+      OS << "};\n";
+    }
     // The backends it was compiled for, of those the build has.
     std::string Bk;
     auto bk = [&](bool On, const char *If, unsigned Bit) {
@@ -255,7 +302,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << (Host ? "KOI__IF_CPU(koi__h_" + K.Name + ")" : "0") << ", " << Bk << ", "
        << (K.HasGlsl ? "KOI__IF_VULKAN(&koi__g_" + K.Name + ")" : "0") << ", "
        << (K.HasMsl ? "KOI__IF_METAL(&koi__m_" + K.Name + ")" : "0") << ", "
-       << (K.HasGles ? "KOI__IF_GLES20(&koi__l_" + K.Name + ")" : "0") << "};\n";
+       << (K.HasGles ? "KOI__IF_GLES20(&koi__l_" + K.Name + ")" : "0") << ", "
+       << (K.Hooks.empty() ? "0" : "koi__hu_" + K.Name) << ", " << K.Hooks.size() << "};\n";
     // For koi_kernel_supported (koi.h), which names the kernel from any file.
     OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";
 
@@ -268,7 +316,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     for (auto &Q : K.Params) {
       if (!Q.NoSig) Sig += (Sig.empty() ? "" : ", ") + Q.CType + (Q.CType.back() == '*' ? "" : " ") + Q.Name;
       if (Q.isPtr()) Ptrs += (NPtr++ ? ", " : "") + (Q.PtrExpr.empty() ? Q.Name : "(void *)" + Q.PtrExpr);
-      if (Q.isHandle()) Handles += (NHandle++ ? ", (void *)(uintptr_t)" : "(void *)(uintptr_t)") + Q.Name;
+      if (Q.isHandle()) Handles += (NHandle++ ? ", (void *)(uintptr_t)" : "(void *)(uintptr_t)") + (Q.NoSig ? "0" : Q.Name);
     }
     std::string Ret = K.RetCType.empty() ? "void" : K.RetCType;
     OS << Ret << " __koi_stub_" << K.Name << "(" << (Sig.empty() ? "void" : Sig) << ") {\n";
@@ -278,7 +326,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     OS << "  void *const koi__handles[" << (NHandle ? NHandle : 1) << "] = {" << (NHandle ? Handles : "0") << "};\n";
     OS << "  unsigned char koi__args[" << (K.ArgsSize ? K.ArgsSize : 1) << "] = {0};\n";
     for (auto &Q : K.Params)
-      if (Q.Kind == PScalar) OS << "  memcpy(koi__args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
+      if (Q.Kind == PScalar && !Q.NoSig) OS << "  memcpy(koi__args + " << Q.Offset << ", &" << Q.Name << ", " << Q.Size << ");\n";
     if (K.Stage == StageCompute) {
       if (Host) {
         OS << "  koi__fr_" << K.Name << " koi__frame = {";

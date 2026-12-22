@@ -16,6 +16,13 @@ unsigned builtinStage(const std::string &W);
 std::string builtinCName(const std::string &W);
 bool fragmentOnly(llvm::StringRef N);
 const char *stageName(unsigned S);
+// koi.h's swizzles (koi_<T>_<n>_swizzle<m>, koi_<T>_<n>_with<m>): T with
+// "$s<k>" replaced by the component letter of constant argument k, and
+// "$with" by a select in language Lang ('w' WGSL, 'g' GLSL 4.50, 'm' MSL, 'e'
+// GLSL ES 1.00) that takes argument 1's components at the constant indices
+// from argument 2 on and argument 0's elsewhere. On a bad index Err is set.
+std::string swizzleTemplate(llvm::StringRef Fn, std::string T, const clang::CallExpr *C, clang::ASTContext &Ctx,
+                            char Lang, std::string &Err);
 
 // Texture and sampler handle types (see emitter.cpp).
 struct HandleInfo {

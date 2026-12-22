@@ -1568,3 +1568,46 @@ A project written with Koi builds with a vanilla C compiler (User: "I want a use
 - `driver/koicc.cpp`: `--koi-emit`'s dependency file (`writeEmitDeps`). `device/stub.cpp`, `driver/devlink.cpp`: the link file's reference.
 - README: "Shipping a Koi library".
 - Tests: `driver.ship` (Linux), the done check. A CMake project has a static library with a kernel (whose scale comes from a header) and a draw, generated with `koi_generate` into its source tree. The author's build runs `koicc`, runs on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU, doesn't regenerate when nothing changed, and does when the header changes. The tree as shipped then builds without `koicc` with gcc and the system's Clang, and runs on every backend. With `driver.emit` (a generated file failing to compile for wasm32 with its message) and `driver.libs` (two libraries sharing one runtime and context), every point of the done check is tested. The full suite passes (152 tests).
+
+## M29: Runtime shader hooks
+
+### Swizzle functions
+
+#### Decisions
+
+- **Every pattern by name, generated** (Claude): `koi_xx` to `koi_wwww` (336 patterns) read, and `koi_with_xy` to `koi_with_wzyx` (60 patterns, each component at most once) replace. Each is a macro over a `_Generic` that lists only the types with every component the pattern names, so `koi_xyz` of a `koi_f32_2` doesn't compile, in host code and device code alike. By index: `koi_swizzle2/3/4(v, i, ...)` and `koi_with2/3/4(v, u, i, ...)`; typed: `koi_<type>_swizzle<m>` and `koi_<type>_with<m>`, for the f32, i32, u32 and f16 vectors.
+- **Device code needs constant indices** (Claude), from 0 to the vector's last component, and `with` can't set a component twice. Each emitter checks them, with the message at the call.
+- **`with` is a select, so each argument is evaluated once** (Claude): WGSL's `select`, GLSL 4.50's `mix` with a `bvec`, MSL's `select`, and on OpenGL ES 2.0 the existing `koi_select` helper (GLSL ES 1.00 has no vector select).
+- **Host code copies to an array** (Claude) rather than indexing from `&v.x`, which compilers may flag as out of bounds once inlined.
+
+#### Built
+
+- `tools/gen-vec.py`: the functions and macros, in the vec region of `koi.h`, and the documentation there; README.
+- `device/emitter.cpp`: `swizzleTemplate`, used by the WGSL, GLSL, MSL and GLSL ES emitters.
+- Tests: `test_swizzles` (`tests/run/vectors.c`: host results against values worked out by hand, then a kernel against the host), `test_gdraw_swizzle` (a fragment shader, so OpenGL ES 2.0's path runs), half vectors in `test_half`, and `errors.swizzle`. They pass on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU on Linux, and on Metal on the Mac (Metal work: the MSL emitter changed). The full suite passes (160 tests).
+
+### Hooks
+
+#### Decisions
+
+- **Hook data are hidden parameters** (Claude): for each hook point a kernel or shader reaches, koicc adds parameters after its own. The uniforms are an array of `koi_f32_4` in the arguments (WebGPU's argument struct, Vulkan's push constants or argument block, Metal's `KoiArgs`, GLSL ES uniforms), and each texture slot is a texture and a sampler. The kernel's description lists the hook points with their uniforms' offset and first handle, so the runtime fills them per launch or draw. Empty slots get a 1x1 transparent black texture, made once per context.
+- **Uniforms are laid out** with the hook's own first, then each child's from a multiple of 16 bytes. A child hook's uniforms must fit its own point's `koi_hook_uniforms` and its parent's room.
+- **A kernel reaches a hook point only through its own file** (Claude): koicc finds the hook points an entry reaches by following calls in its translation unit.
+- **Default bodies are hook source** (Claude): koicc compiles each default with the hook compiler itself (in `koi.h`, built into koicc as `device/hookc.c`), with errors at the body's place. A default can't use uniforms, slots or children.
+- **Children have no slots or children of their own** (Claude), but they may have uniforms.
+- **The language has no 16-bit types or bitwise operators**, and uniforms are floats: an `int` or `unsigned` uniform holds a float value. The interpreter's integer division by zero gives the dividend, and `%` by zero gives 0, as WGSL's; the GPUs' code uses the hardware's division.
+- **`koi_hook_sample` is for fragment shaders**; kernels and vertex shaders use `koi_hook_sample_level`. OpenGL ES 2.0's fragment shaders have no `koi_hook_sample_level` (GLSL ES 1.00 has no explicit level there). On WebGPU the hook's fragment function turns off the derivative uniformity diagnostic, since the user's code chooses its control flow.
+- **Limits** (Claude): 16 parameters, 8 texture slots, 8 children, 1024 bytes of uniforms per hook point; 16 hook points per kernel or shader; 64 functions per hook with its children.
+- **`-DKOI_HOOKS` on the koicc link command** (Claude) adds `KOI_HOOKS` to the runtime koicc builds. koicc drops other `-D` options when linking, so it looks for this one.
+- **The CPU backend: weak defaults, strong dispatchers** (Claude): on the host, `__hook__` makes the definition weak; koicc's generated code defines the hook point again, strong, as a dispatcher that runs the launch's hook in the interpreter or a copy of the default. So a program compiled without koicc still runs its defaults. OpenGL ES 2.0's kernels run on the CPU, and so use the interpreter too.
+- **Vulkan's SPIR-V is written at run time into the module koicc compiled** (Claude), not into a template with a table (the plan's sketch). koicc's GLSL adds helpers for each hook point it reaches: `koi_hkh_u_<point>(i)` reads uniform vector `i`, and `koi_hkh_l_<point>_<slot>(uv, lod)` and (fragment shaders) `koi_hkh_i_<point>_<slot>(uv)` sample. glslang drops functions nothing calls, so devlink compiles modules with helpers with its keep-uncalled option. The runtime finds the hook function and the helpers by their names (`OpName`), reuses the module's types (SPIR-V allows one declaration of each), adds the types and constants it lacks before the first function, writes the hook's functions with new IDs, and replaces the hook function's body, dropping the names of the old body's IDs. Locals are function variables and control flow is structured. The modules it writes pass `spirv-val` (Vulkan 1.3), checked by hand with SPIRV-Tools: the machine has no validation layer.
+- **Metal reaches hook data through `koi_c`** (Claude): device functions take the kernel's context (`KoiC`), a template parameter, so a hook's uniforms (a pointer into `KoiArgs`) and its slots' textures and samplers are members of it, set at the entry point.
+- **Variants are cached by each hook's identity and generation** (and its children's), per backend, until the program exits. A hook's source never changes, and setting uniforms or textures doesn't change its generation.
+- **`koi_hook_prepare` builds what it can** (Claude): the hook's code in every kernel and shader used so far with its hook point (with the other hook points' current bindings), and the compute pipelines on Vulkan and Metal. WebGPU builds pipelines only at a launch, and shaders' pipelines depend on the draw, so those are built at first use. On the CPU it compiles the bytecode.
+
+#### Built
+
+- `koi.h`: the public API (the "hooks" section); the hook compiler (tokenizer, parser and type checker; WGSL, MSL and GLSL ES text; SPIR-V; bytecode and its interpreter) under `KOI_HOOKS`; the runtime's hooks (binding, variants, per-launch and per-draw hooks, `koi_hook_prepare`).
+- `device/hooks.cpp`, `device/hookc.c`: hook points, their checks and hidden parameters. `device/emitter.cpp`, `glsl.cpp`, `msl.cpp`, `gles.cpp`, `stub.cpp`: each backend's hidden parameters and the hook points' descriptions; `driver/devlink.cpp`, `driver/koicc.cpp`.
+- `examples/basics/hooks.c`; README: "Runtime shader hooks".
+- Tests (`tests/run/hooks.c`): hook points in a kernel (through a device function) and a fragment shader, run with their defaults; hooks with uniforms, a loop, a helper, bound on the context and per launch; a child hook; much of the language against the same code compiled on the host; hooks whose source is the default body; compile errors with their places; a fragment shader's hook with uniforms and a texture slot, per draw and bound. `test_errors_hooks_without_koi_hooks` (a program without `KOI_HOOKS`) and `errors.hooks` (hook points koicc rejects). They pass on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU on Linux, and on Metal on the Mac. The full suite passes (161 tests).

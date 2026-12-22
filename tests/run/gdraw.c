@@ -432,3 +432,21 @@ void test_gdraw_wrapped(void) {
   TEST_IGNORE_MESSAGE("WebGPU only");
 #endif
 }
+
+/* Swizzle functions in a fragment shader (M29): OpenGL ES 2.0's GLSL has
+ * no vector select, so koi_with_* there goes through a helper. */
+__fragment__ koi_f32_4 gdfs_swizzle(GdVaryings in, koi_f32_4 color) {
+  koi_f32_4 c = koi_wzyx(color);                     /* (1, 0, 0.5, 1) */
+  return koi_with_xz(c, koi_yx(koi_xy(color)));      /* (0.5, 0, 1, 1) */
+}
+
+void test_gdraw_swizzle(void) {
+  if (koi_context_get_backend(NULL) == KOI_BACKEND_CPU) TEST_IGNORE_MESSAGE("no draws on the CPU runtime");
+  koi_texture *rt = gd_target();
+  unsigned char img[W * H * 4];
+  OK(koi_draw(gdvs_full, gdfs_swizzle, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3), (0.5f),
+              (koi_f32_4_make(1.0f, 0.5f, 0.0f, 1.0f))));
+  gd_read(rt, img);
+  GPX(img, 4, 4, 128, 0, 255, 255);
+  koi_texture_destroy(rt);
+}

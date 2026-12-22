@@ -203,3 +203,27 @@ void test_errors_device_loss(void) {
   EXPECT(KOI_ERROR_DEVICE_LOST, koi_device_synchronize());
   koi_context_destroy(ctx);
 }
+
+/* Hooks in a program built without KOI_HOOKS (as this one is): hook points
+ * run their default bodies, and koi_hook_create is unsupported. */
+__hook__ float err_hook(float x) { return x * 3.0f; }
+__compute__ koi_workgroup_size(1, 1, 1) void err_hook_kernel(float *out) { out[0] = err_hook(2.0f); }
+
+void test_errors_hooks_without_koi_hooks(void) {
+  koi_context *c;
+  OK(koi_init((const koi_backend[]){KOI_BACKEND_CPU, KOI_BACKEND_NONE}, &c));
+  koi_dptr(float) d;
+  OK(koi_malloc(&d, sizeof(float)));
+  OK(koi_launch(err_hook_kernel, koi_dim3_make(1, 1, 1), d));
+  float v = 0.0f;
+  OK(koi_memcpy(&v, d, sizeof v));
+  CHECK(v == 6.0f);
+  koi_hook *h = NULL;
+  koi_hook_error e;
+  EXPECT(KOI_ERROR_UNSUPPORTED, koi_hook_create(err_hook, "float err_hook(float x) { return x; }", &h, &e));
+  CHECK(h == NULL);
+  CHECK(strstr(e.message, "KOI_HOOKS") != NULL);
+  OK(koi_hook_bind(err_hook, NULL));
+  OK(koi_free(d));
+  koi_context_destroy(c);
+}

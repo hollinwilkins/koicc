@@ -1,0 +1,247 @@
+// hooks.cpp - hook points (__hook__): the device function whose body the
+// runtime replaces with hook source (see "hooks" in koi.h).
+//
+// Each entry point that reaches a hook point gets hidden parameters for it
+// (not in the C signature): the hook's uniforms, an array of vec4<f32> at
+// the end of the argument block, and a 2D float texture and a sampler per
+// texture slot, after its own handles. The default code ignores them; the
+// runtime's hook code reads them. Every backend's emitter adds the same
+// parameters with hookParams.
+#include "koi_device.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Lex/Lexer.h"
+#include <functional>
+
+using namespace clang;
+
+extern "C" int koi__device_hook_check(const char *name, unsigned ret, unsigned nparams, const unsigned *params,
+                                      const char *src, int *line, int *col, char *msg, size_t n);
+
+namespace koi {
+
+// The hook compiler's type codes (KOI__HT in koi.h).
+enum : unsigned { HI = 2, HU = 3, HF = 4 };
+static unsigned ht(unsigned K, unsigned N, bool M) { return K | (N << 4) | (M ? 0x100u : 0u); }
+
+// T's code, or ~0u if a hook point can't take it.
+static unsigned hookType(QualType T) {
+  T = T.getCanonicalType().getUnqualifiedType();
+  if (auto *BT = T->getAs<BuiltinType>()) {
+    if (BT->getKind() == BuiltinType::Float) return ht(HF, 1, false);
+    if (BT->getKind() == BuiltinType::Int) return ht(HI, 1, false);
+    if (BT->getKind() == BuiltinType::UInt) return ht(HU, 1, false);
+    return ~0u;
+  }
+  auto *RT = T->getAs<RecordType>();
+  if (!RT) return ~0u;
+  StringRef N = RT->getDecl()->getName();
+  if (!N.consume_front("koi_")) return ~0u;
+  unsigned K = N.consume_front("f32_") ? HF : N.consume_front("i32_") ? HI : N.consume_front("u32_") ? HU : 0;
+  if (!K) return ~0u;
+  if (N == "2" || N == "3" || N == "4") return ht(K, N[0] - '0', false);
+  if (K == HF && (N == "2x2" || N == "3x3" || N == "4x4")) return ht(K, N[0] - '0', true);
+  return ~0u;
+}
+
+static std::string typeName(unsigned T) {
+  unsigned K = T & 15, N = (T >> 4) & 15;
+  bool M = T & 0x100;
+  if (N == 1 && !M) return K == HF ? "float" : K == HI ? "int" : "unsigned";
+  std::string R = K == HF ? "koi_f32_" : K == HI ? "koi_i32_" : "koi_u32_";
+  return R + std::to_string(N) + (M ? "x" + std::to_string(N) : "");
+}
+
+static std::vector<std::string> splitList(StringRef S) {
+  std::vector<std::string> R;
+  SmallVector<StringRef, 8> Parts;
+  S.split(Parts, ',', -1, false);
+  for (StringRef P : Parts)
+    if (!P.trim().empty()) R.push_back(P.trim().str());
+  return R;
+}
+
+static bool isIdent(const std::string &S) {
+  if (S.empty() || isdigit((unsigned char)S[0])) return false;
+  for (char c : S)
+    if (!isalnum((unsigned char)c) && c != '_') return false;
+  return true;
+}
+
+bool isHookPoint(const FunctionDecl *FD) { return FD && hasAnnotation(FD, NHook); }
+
+void collectHooks(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T) {
+  auto &SM = Ctx.getSourceManager();
+  auto err = [&](SourceLocation L, const std::string &M) {
+    Diags.Report(L, Diags.getCustomDiagID(DiagnosticsEngine::Error, "%0")) << M;
+  };
+  std::set<const FunctionDecl *> Seen;
+  std::vector<const FunctionDecl *> Points;
+  for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
+    auto *FD = dyn_cast<FunctionDecl>(D);
+    if (!FD || !isHookPoint(FD) || !Seen.insert(FD->getCanonicalDecl()).second) continue;
+    const FunctionDecl *Def = FD->getDefinition();
+    Points.push_back(Def ? Def : FD);
+  }
+  for (const FunctionDecl *FD : Points) {
+    SourceLocation L = FD->getLocation();
+    HookPoint H;
+    H.Name = FD->getName().str();
+    bool Ok = true;
+    if (isEntry(kindOf(FD))) err(L, "__hook__ marks device functions, not kernels or shaders"), Ok = false;
+    if (FD->getFormalLinkage() != Linkage::External)
+      err(L, "a hook point must have external linkage (remove 'static')"), Ok = false;
+    if (FD->isVariadic()) err(L, "a hook point cannot be variadic"), Ok = false;
+    const char *Types = "int, unsigned, float, or Koi's 32-bit vectors (koi_f32_4, koi_i32_2, ...) and square float "
+                        "matrices (koi_f32_4x4)";
+    H.Ret = hookType(FD->getReturnType());
+    if (H.Ret == ~0u) err(L, std::string("a hook point returns ") + Types), Ok = false;
+    for (const ParmVarDecl *P : FD->parameters()) {
+      unsigned PT = hookType(P->getType());
+      if (PT == ~0u) err(P->getLocation(), std::string("a hook point's parameters are ") + Types), Ok = false;
+      H.Params.push_back(PT);
+    }
+    if (H.Params.size() > 16) err(L, "a hook point has at most 16 parameters"), Ok = false;
+    std::string A;
+    if (hasAnnotation(FD, NHookTextures, &A)) {
+      H.Slots = splitList(StringRef(A).drop_front(strlen(NHookTextures) + 1));
+      for (auto &S : H.Slots)
+        if (!isIdent(S)) err(L, "koi_hook_textures takes the texture slots' names"), Ok = false;
+      if (H.Slots.size() > 8) err(L, "a hook point has at most 8 texture slots"), Ok = false;
+    }
+    if (hasAnnotation(FD, NHookUniforms, &A)) {
+      StringRef V = StringRef(A).drop_front(strlen(NHookUniforms) + 1).trim();
+      unsigned long long U;
+      if (V.getAsInteger(0, U) || U > 1024) err(L, "koi_hook_uniforms takes a byte count from 0 to 1024"), Ok = false;
+      else H.UBytes = (unsigned)(U + 15) / 16 * 16;
+    }
+    if (hasAnnotation(FD, NHookChildren, &A)) {
+      H.Children = splitList(StringRef(A).drop_front(strlen(NHookChildren) + 1));
+      if (H.Children.size() > 8) err(L, "a hook point has at most 8 children"), Ok = false;
+      for (auto &C : H.Children) {
+        const FunctionDecl *CF = nullptr;
+        for (auto *P : Points)
+          if (P->getName() == C) CF = P;
+        if (!CF) {
+          err(L, "child '" + C + "' isn't a hook point declared in this file (declare it with __hook__ first)");
+          Ok = false;
+        } else if (hasAnnotation(CF, NHookTextures) || hasAnnotation(CF, NHookChildren)) {
+          err(L, "child '" + C + "' has texture slots or children of its own, which children can't have");
+          Ok = false;
+        } else if (CF == FD) {
+          err(L, "a hook point can't be its own child");
+          Ok = false;
+        }
+      }
+    }
+    // The default body, as hook source: checked by the hook compiler.
+    if (Ok && FD->doesThisDeclarationHaveABody()) {
+      const Stmt *B = FD->getBody();
+      CharSourceRange R = CharSourceRange::getTokenRange(SM.getExpansionRange(B->getSourceRange()).getAsRange());
+      std::string Body = Lexer::getSourceText(R, SM, Ctx.getLangOpts()).str();
+      std::string Head = typeName(H.Ret) + " " + H.Name + "(";
+      for (unsigned i = 0; i < FD->getNumParams(); ++i) {
+        std::string PN = FD->getParamDecl(i)->getName().str();
+        Head += (i ? ", " : "") + typeName(H.Params[i]) + " " + (PN.empty() ? "_" + std::to_string(i) : PN);
+      }
+      Head += ") ";
+      H.Source = Head + Body + "\n";
+      int Line = 0, Col = 0;
+      char Msg[256];
+      if (koi__device_hook_check(H.Name.c_str(), H.Ret, (unsigned)H.Params.size(), H.Params.data(), H.Source.c_str(),
+                                 &Line, &Col, Msg, sizeof Msg)) {
+        // Back to the file: line 1 of the source is the head, then the body.
+        SourceLocation BL = SM.getExpansionLoc(B->getBeginLoc());
+        unsigned BLine = SM.getExpansionLineNumber(BL), BCol = SM.getExpansionColumnNumber(BL);
+        SourceLocation EL = BL;
+        if (Line >= 1) {
+          unsigned FL = BLine + Line - 1, FC = Line == 1 ? (unsigned)std::max<int>(1, Col - (int)Head.size()) + BCol - 1
+                                                         : (unsigned)std::max(Col, 1);
+          SourceLocation X = SM.translateLineCol(SM.getFileID(BL), FL, FC);
+          if (X.isValid()) EL = X;
+        }
+        err(EL, std::string("a hook point's default body must be hook source (its parameters, Koi's vector and math "
+                            "functions; no uniforms, slots or children): ") + Msg);
+      }
+    }
+    T.Hooks[H.Name] = H;
+  }
+}
+
+namespace {
+struct CallFinder : RecursiveASTVisitor<CallFinder> {
+  std::vector<const FunctionDecl *> Callees;
+  bool VisitCallExpr(CallExpr *C) {
+    if (auto *F = C->getDirectCallee()) Callees.push_back(F);
+    return true;
+  }
+};
+} // namespace
+
+std::vector<std::string> hooksReached(const FunctionDecl *Entry) {
+  std::set<std::string> R;
+  std::set<const FunctionDecl *> Seen;
+  std::function<void(const FunctionDecl *)> Walk = [&](const FunctionDecl *F) {
+    if (!Seen.insert(F->getCanonicalDecl()).second) return;
+    if (isHookPoint(F)) {
+      R.insert(F->getName().str());
+      return; // a default body calls nothing
+    }
+    const FunctionDecl *Def = F->getDefinition();
+    if (!Def || !Def->getBody()) return;
+    CallFinder CF;
+    CF.TraverseStmt(const_cast<Stmt *>(Def->getBody()));
+    for (auto *C : CF.Callees) Walk(C);
+  };
+  Walk(Entry);
+  return std::vector<std::string>(R.begin(), R.end());
+}
+
+void hookParams(const TuOutput &T, const FunctionDecl *Entry, uint64_t &End, unsigned &NHandle,
+                std::vector<ParamInfo> &Params, std::vector<HookUse> &Uses) {
+  Uses.clear();
+  for (auto &N : hooksReached(Entry)) {
+    auto It = T.Hooks.find(N);
+    if (It == T.Hooks.end()) continue;
+    const HookPoint &H = It->second;
+    HookUse U;
+    U.Point = N;
+    if (H.UBytes) {
+      ParamInfo P;
+      P.Name = "koi_hu_" + N;
+      P.Kind = PScalar;
+      P.WgslType = "array<vec4<f32>, " + std::to_string(H.UBytes / 16) + ">";
+      P.CType = "float";
+      P.Size = H.UBytes;
+      P.Align = 16;
+      P.Offset = (unsigned)((End + 15) / 16 * 16);
+      P.NoSig = true;
+      End = P.Offset + H.UBytes;
+      U.UOff = P.Offset;
+      Params.push_back(P);
+    }
+    U.Handle = NHandle;
+    for (auto &S : H.Slots) {
+      ParamInfo Tx, Sm;
+      Tx.Name = "koi_ht_" + N + "_" + S;
+      Tx.Kind = PTexture;
+      Tx.WgslType = "texture_2d<f32>";
+      Tx.CType = "void *";
+      Tx.Dim = 2;
+      Tx.Sample = 1;
+      Tx.Flags = PFFiltered;
+      Tx.Offset = NHandle++;
+      Tx.NoSig = true;
+      Sm.Name = "koi_hs_" + N + "_" + S;
+      Sm.Kind = PSampler;
+      Sm.WgslType = "sampler";
+      Sm.CType = "void *";
+      Sm.Offset = NHandle++;
+      Sm.NoSig = true;
+      Params.push_back(Tx);
+      Params.push_back(Sm);
+    }
+    Uses.push_back(U);
+  }
+}
+
+} // namespace koi

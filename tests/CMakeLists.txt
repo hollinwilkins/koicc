@@ -155,7 +155,7 @@ endfunction()
 # bin/<toolchain>/<name>[.mjs], running the Unity tests in TESTS and the
 # programs in EXAMPLES. Its target is tests-<name>.
 function(koi_test_binary name)
-  cmake_parse_arguments(T "OWN_CONTEXT" "" "TOOLCHAINS;TESTS;EXAMPLES" ${ARGN})
+  cmake_parse_arguments(T "OWN_CONTEXT" "" "TOOLCHAINS;TESTS;EXAMPLES;LINK" ${ARGN})
   set(gen ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unity/gen_cases.py -o ${TOBJ}/${name}.cases.c)
   if(T_OWN_CONTEXT)
     list(APPEND gen --own-context)
@@ -197,19 +197,19 @@ function(koi_test_binary name)
   foreach(tc ${T_TOOLCHAINS})
     if(tc STREQUAL "native")
       set(out ${TBIN}/native/${name})
-      set(link ${KOICC} ${objs_native} ${NATIVE_LINK} -lm -o ${out})
+      set(link ${KOICC} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
       set(deps ${objs_native} ${KOI_HEADER})
     elseif(tc STREQUAL "wgpu")
       set(out ${TBIN}/wgpu/${name})
-      set(link ${KOICC} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} -lm
-               -o ${out})
+      set(link ${KOICC} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} ${T_LINK}
+               -lm -o ${out})
       set(deps ${objs_wgpu} ${KOI_HEADER})
     else()
       set(out ${TBIN}/${tc}/${name}.mjs)
       # node links at -O1: Binaryen's -O2 passes more than double the link
       # time. Browser builds keep them.
       set(link ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${objs_wasm} ${WASM_FLAGS}
-               -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH)
+               ${T_LINK} -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH)
       if(tc MATCHES "^web-")
         list(APPEND link -O2 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=ENV,FS)
       else()
@@ -255,8 +255,9 @@ option(KOI_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" 
 if(KOI_BROWSER_TESTS AND KOI_WASM_LIBDIR)
   set(BROWSER_TOOLCHAINS web-jspi web-asyncify)
 endif()
+# (The runtime binary has hooks, KOI_HOOKS; the others don't.)
 koi_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} ${WGPU_TOOLCHAINS} TESTS ${RUN_TESTS}
-               EXAMPLES ${BASIC_EXAMPLES})
+               EXAMPLES ${BASIC_EXAMPLES} LINK -DKOI_HOOKS)
 koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} ${WGPU_TOOLCHAINS}
                TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
 koi_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)

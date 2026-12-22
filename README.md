@@ -75,7 +75,16 @@ What works:
   (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`;
   half vectors with x86 F16C or AArch64, natively with its FP16 extension)
   with the same results as plain C, which is the fallback elsewhere or with
-  `KOI_NO_SIMD`.
+  `KOI_NO_SIMD`. Swizzles are functions as well, in host and device code on
+  every backend: `koi_xyz(v)`, `koi_wzyx(v)` and every other pattern of two
+  to four components read them, and `koi_with_xz(v, u)` returns `v` with
+  those components replaced by `u`'s (also by index, `koi_swizzle3(v, 2, 1,
+  0)` and `koi_with2(v, u, 0, 2)`, with constant indices in device code).
+- Runtime shader hooks: a device function marked `__hook__` is a hook
+  point whose body is the default, and code given as a string at run time
+  (Koi C) replaces it in kernels, vertex shaders and fragment shaders on
+  every backend, with uniforms, texture slots and child hooks. See
+  [Runtime shader hooks](#runtime-shader-hooks).
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
 - Indirect launches: `koi_launch_indirect(kernel, counts, args...)` takes
@@ -1045,6 +1054,79 @@ the top. GL errors are only checked with `KOI_DEBUG`. There are no compute
 shaders, 3D, array, multisampled or storage textures. Indirect draws
 (`.indirect`, `.draw_count`) read their records on the host as the draw is
 issued.
+
+## Runtime shader hooks
+
+A program can let its users plug their own shader code into its kernels and
+shaders at run time. A hook point is a device function marked `__hook__`;
+its body is the default, and a hook, compiled at run time from Koi C source,
+replaces it ([examples/basics/hooks.c](examples/basics/hooks.c)):
+
+```c
+/* Two texture slots the user's code may sample, and 256 bytes of uniforms. */
+__hook__ koi_hook_textures(albedo, detail) koi_hook_uniforms(256)
+koi_f32_4 surface(koi_f32_2 uv, koi_f32_4 base) {
+  return base;
+}
+
+__fragment__ koi_f32_4 fs(Varyings in, koi_texture2d tex, koi_sampler s) {
+  return surface(in.uv, koi_mul(koi_texture2d_sample(tex, s, in.uv), in.color));
+}
+```
+
+The user's code defines the same function, with its own uniforms and
+helpers:
+
+```c
+koi_hook_uniform float strength;
+
+koi_f32_4 surface(koi_f32_2 uv, koi_f32_4 base) {
+  koi_f32_4 d = koi_hook_sample(detail, koi_scale(uv, 8.0f));
+  return koi_lerp(base, koi_mul(base, d), strength);
+}
+```
+
+```c
+koi_hook *h;
+koi_hook_error err;
+if (koi_hook_create(surface, user_src, &h, &err) != KOI_SUCCESS)
+  fprintf(stderr, "surface.koi:%d:%d: %s\n", err.line, err.column, err.message);
+koi_hook_set_f32(h, "strength", 0.5f);            /* never recompiles */
+koi_hook_set_texture(h, "detail", noise, sampler); /* only the declared slots */
+koi_hook_bind(surface, h);    /* later launches and draws that reach surface */
+koi_hook_bind(surface, NULL); /* the default again */
+```
+
+- **Hooks need `KOI_HOOKS`** where the runtime is built (`koicc -DKOI_HOOKS`
+  when linking, or defined where `koi.h`'s implementation is compiled). It
+  adds Koi's hook compiler, about 100 KB of code. Without it, hook points
+  run their defaults and `koi_hook_create` returns
+  `KOI_ERROR_UNSUPPORTED`.
+- **Hook points** take and return `int`, `unsigned`, `float`, Koi's 32-bit
+  vectors and its square float matrices. A kernel or shader must reach the
+  hook point from its own file. Attributes: `koi_hook_textures(names...)`
+  (up to 8 slots), `koi_hook_uniforms(bytes)` (up to 1024; 0 by default)
+  and `koi_hook_children(points...)`: hook points whose hooks the program
+  binds into this one's (`koi_hook_set_child`), and which user code calls.
+- **The hook language** is Koi C: uniforms (`koi_hook_uniform`), helper
+  functions, `if`, `for` loops with constant bounds (iterations capped:
+  `koi_hook_set_loop_cap`, 4096 by default), arithmetic on scalars, Koi's
+  vector, matrix and swizzle functions, `<math.h>`'s float functions,
+  `koi_hook_sample(slot, uv)` (fragment shaders) and
+  `koi_hook_sample_level(slot, uv, lod)`. No pointers, arrays, structs,
+  recursion, buffers or bitwise operators. Uniforms are floats; an `int`
+  uniform holds a float value. A hook compiles on the host too, as plain C
+  with `koi.h`, to test it.
+- **Binding**: `koi_hook_bind(point, hook)` on the current context, or for
+  one call: `koi_launch_hooks(kernel, groups, hooks, args...)` and
+  `koi_draw_config`'s `.hooks`, NULL-terminated arrays of hooks.
+- **How it runs**: WebGPU, Metal and OpenGL ES 2.0 shaders get the hook
+  translated to WGSL, MSL and GLSL ES in place of the default. On Vulkan
+  Koi writes the hook's SPIR-V into the module koicc prepared. The CPU
+  backend (and OpenGL ES 2.0's kernels) run hooks in an interpreter, about
+  5 times slower than compiled code. A kernel or shader with a new hook is
+  built the first time it runs with it (milliseconds; `koi_hook_prepare`
+  builds it ahead). Setting a uniform or a texture never rebuilds.
 
 ## WebAssembly
 

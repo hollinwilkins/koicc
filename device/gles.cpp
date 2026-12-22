@@ -1008,6 +1008,11 @@ public:
       std::vector<std::string> A;
       for (unsigned i = 0; i < C->getNumArgs(); ++i) A.push_back(expr(C->getArg(i)));
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
+      {
+        std::string SwErr;
+        T = swizzleTemplate(N, T, C, Ctx, 'e', SwErr);
+        if (!SwErr.empty()) err(L, SwErr);
+      }
       for (const char *Bad : {"texture", "bitcast", "pack", "Bits", "subgroup", "f16", "frexp", "ldexp", "koi_set_",
                               "Emit", "EndPrimitive", "atomic", "countOneBits", "firstLeading", "firstTrailing",
                               "workgroupBarrier", "storageBarrier", "<"})
@@ -1425,6 +1430,9 @@ public:
     Unit &U = Units["f:" + Name];
     U.Proto = Head + ";\n";
     U.Text = Head + " {\n" + join(B) + Tail + "}\n";
+    // A hook point's function: in a slot the runtime replaces with the
+    // hook's code (see "hooks" in koi.h).
+    if (isHookPoint(FD)) U.Text = "/*koi-hook " + FD->getName().str() + " " + Name + "{*/\n" + U.Text + "/*}koi-hook*/\n";
     CurDeps.erase("f:" + Name);
     U.Deps = CurDeps;
     U.Flags = CurFlags;
@@ -1946,6 +1954,33 @@ public:
         MainPre += "  " + PN + " = " + N + ";\n";
       } else
         Names[P] = N;
+    }
+    // Hidden parameters for the hook points it reaches (hooks.cpp): a
+    // uniform array per hook, a sampler2D per texture slot.
+    {
+      std::vector<ParamInfo> HP;
+      hookParams(Out, FD, ArgsEnd, NHandle, HP, K.Hooks);
+      size_t q = 0;
+      for (size_t u = 0; u < K.Hooks.size(); ++u) {
+        const HookPoint &H = Out.Hooks.at(K.Hooks[u].Point);
+        std::string US = std::to_string(u);
+        if (H.UBytes) {
+          std::string N = Pfx + "hu" + US, Idx = std::to_string(PIdx++);
+          Globals += "uniform vec4 " + N + "[" + std::to_string(H.UBytes / 16) + "];\n";
+          for (unsigned i = 0; i < H.UBytes / 16; ++i)
+            Recs += "U " + Idx + " " + std::to_string(16 * i) + " v4 0 " + N + "[" + std::to_string(i) + "]\n";
+          MaxA = std::max<uint64_t>(MaxA, 16);
+          K.Params.push_back(HP[q++]);
+        }
+        for (size_t sl = 0; sl < H.Slots.size(); ++sl) {
+          std::string N = Pfx + "ht" + US + "_" + std::to_string(sl);
+          unsigned TI = PIdx++, SI = PIdx++;
+          Globals += "uniform sampler2D " + N + ";\n";
+          Recs += "T " + std::to_string(TI) + " " + std::to_string(SI) + " 2 " + N + "\n";
+          K.Params.push_back(HP[q++]);
+          K.Params.push_back(HP[q++]);
+        }
+      }
     }
     ParamDeps = CurDeps;
     unsigned ParamFlags = CurFlags;

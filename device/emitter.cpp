@@ -81,6 +81,52 @@ bool fragmentOnly(StringRef N) {
          N.contains("_dpdy") || N.contains("_fwidth") || N.ends_with("_sample") || N.ends_with("_sample_bias") ||
          N.ends_with("_sample_compare");
 }
+std::string swizzleTemplate(StringRef Fn, std::string T, const CallExpr *C, ASTContext &Ctx, char Lang,
+                            std::string &Err) {
+  bool With = T == "$with";
+  if (!With && T.find("$s") == std::string::npos) return T;
+  size_t P = Fn.find(With ? "_with" : "_swizzle");
+  unsigned N = P != StringRef::npos && P > 0 ? Fn[P - 1] - '0' : 4; // v's components
+  unsigned First = With ? 2 : 1;
+  std::vector<unsigned> Idx;
+  for (unsigned i = First; i < C->getNumArgs(); ++i) {
+    auto I = C->getArg(i)->getIntegerConstantExpr(Ctx);
+    if (!I || *I < 0 || *I >= N) {
+      Err = "'" + Fn.str() + "' needs constant component indices from 0 to " + std::to_string(N - 1);
+      return With ? "$0" : "$0.x";
+    }
+    for (unsigned J : Idx)
+      if (With && J == I->getExtValue()) {
+        Err = "'" + Fn.str() + "' sets a component twice";
+        return "$0";
+      }
+    Idx.push_back((unsigned)I->getExtValue());
+  }
+  if (!With) {
+    std::string R;
+    for (size_t i = 0; i < T.size(); ++i)
+      if (T[i] == '$' && i + 2 < T.size() && T[i + 1] == 's' && isdigit((unsigned char)T[i + 2])) {
+        unsigned K = T[i + 2] - '0';
+        R += K >= First && K - First < Idx.size() ? "xyzw"[Idx[K - First]] : 'x';
+        i += 2;
+      } else R += T[i];
+    return R;
+  }
+  // u's components spread to v's places, and which places take them.
+  std::string Spread, Mask;
+  for (unsigned c = 0; c < N; ++c) {
+    char L = 'x';
+    bool Set = false;
+    for (size_t k = 0; k < Idx.size(); ++k)
+      if (Idx[k] == c) L = "xyzw"[k], Set = true;
+    Spread += L;
+    Mask += std::string(c ? ", " : "") + (Set ? "true" : "false");
+  }
+  std::string Bv = Lang == 'w' ? "vec" + std::to_string(N) + "<bool>" : Lang == 'm' ? "bool" + std::to_string(N)
+                                                                                    : "bvec" + std::to_string(N);
+  std::string Sel = Lang == 'g' ? "mix" : Lang == 'e' ? "koi_select" : "select";
+  return Sel + "($0, $1." + Spread + ", " + Bv + "(" + Mask + "))";
+}
 const char *stageName(unsigned S) {
   return S == StageVertex ? "vertex shaders" : S == StageFragment ? "fragment shaders" : "kernels";
 }
@@ -2802,7 +2848,8 @@ public:
       return FD->getName().ends_with("_u") ? "vec4<u32>()" : FD->getName().ends_with("_i") ? "vec4<i32>()" : "vec4<f32>()";
     }
     if (IsIntr) { // "koi_intrinsic:<template>" with $0, $1, ...
-      std::string T = Intr.substr(strlen(NIntrinsic) + 1), R;
+      std::string SwErr, T = swizzleTemplate(FD->getName(), Intr.substr(strlen(NIntrinsic) + 1), C, Ctx, 'w', SwErr), R;
+      if (!SwErr.empty()) err(L, SwErr);
       if (T.compare(0, 8, "subgroup") == 0) CurFlags |= FlagSubgroups;
       for (size_t N = 0; N < A.size(); ++N) { // an argument used twice is evaluated once
         std::string Tok = "$" + std::to_string(N);
@@ -4730,6 +4777,21 @@ public:
       }
       K.Params.push_back(PI);
     }
+    // Hidden parameters for the hook points it reaches (hooks.cpp).
+    if (!FromFile) {
+      std::vector<ParamInfo> HP;
+      hookParams(Out, FD, End, NHandle, HP, K.Hooks);
+      for (auto &P : HP) {
+        if (P.Kind == PScalar) {
+          Fields += "  s_" + P.Name + ": " + P.WgslType + ",\n";
+          MaxA = std::max<uint64_t>(MaxA, 16);
+          K.Flags |= FlagNoImmediates;
+        } else
+          K.HandlesDecl += "@group(" + std::to_string(HGroup) + ") @binding(" + std::to_string(P.Offset) + ") var koi_h" +
+                           std::to_string(P.Offset) + ": " + P.WgslType + ";\n";
+        K.Params.push_back(P);
+      }
+    }
     if (End) K.ArgsDecl = "struct CwArgs {\n" + Fields + "}\n";
     for (size_t I : BoundScalars) {
       ParamInfo &Q = K.Params[I];
@@ -5665,6 +5727,7 @@ public:
       if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)))
         AP.TraverseDecl(FD);
     Em.HandleBits = AP.result();
+    collectHooks(Ctx, CI.getDiagnostics(), T);
     std::vector<const FunctionDecl *> Deferred; // static device functions, emitted if called
     std::set<const FunctionDecl *> WgslDecls;
     for (auto &E : CI.getHeaderSearchOpts().UserEntries) Em.IncludeDirs.push_back(E.Path);
