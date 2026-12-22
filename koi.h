@@ -29862,7 +29862,7 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
   case KOI__BK_GLES20: case KOI__BK_GLES30:
     if (t->x.data && t->g.texture) { /* the host copy, cleared above, uploaded (GL can't render to every format) */
       for (uint32_t l = 0; l < t->x.levels && r == KOI_SUCCESS; ++l)
-        for (uint32_t f = 0; f < (t->g.cube ? 6u : 1u) && r == KOI_SUCCESS; ++f)
+        for (uint32_t f = 0; f < koigles20__tfaces(&t->g, l) && r == KOI_SUCCESS; ++f) /* (faces, layers or slices) */
           r = koigles20__texture_write(&t->g, l, f, 0, 0, 0, 0, koi__htx_at(&t->x, (int)l, 0, 0, (int)f), what);
       return r;
     }
