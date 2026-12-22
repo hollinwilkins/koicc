@@ -233,7 +233,7 @@ export PATH="$HOME/.local/koi/bin:$PATH"
 Configuring runs `tools/fetch-deps.sh`, which downloads the pinned
 dependencies into `~/.cache/koi-deps` (`KOI_DEPS_DIR`, or the `KOI_DEPS`
 environment variable): LLVM 21.1.8, zstd, Dawn, emsdk, Dawn's node
-bindings and Unity; the Vulkan headers and glslang on Linux; CMake and ANGLE
+bindings, Unity and glslang; the Vulkan headers on Linux; CMake and ANGLE
 on macOS. The first run takes a while (about 3 GB of downloads); later ones
 only check. `-DKOI_FETCH_DEPS=OFF` skips it, for dependencies fetched by
 hand (`tools/fetch-deps.sh [what...]`). A Mac without CMake can bootstrap
@@ -332,8 +332,9 @@ library or program: `DIR/a.koi.c` for each source (its kernels' descriptors
 and launch stubs, with every backend's code) and `DIR/koi-link.c` for the
 set (each kernel's device code resolved across the files, and its SPIR-V for
 Vulkan). It compiles the files with all of `koicc`'s checks, for every
-backend (Metal's too on Linux; on macOS, where `koicc` has no glslang,
-not Vulkan's; `--koi-backends` narrows the list), and checks them together as
+backend, on Linux and macOS alike (Vulkan's SPIR-V and Metal's MSL
+included, whichever platform runs it; `--koi-backends` narrows the list),
+and checks them together as
 a link would. A kernel that calls a device function none of the files define
 is an error. Then, with no `koicc`, Koi Clang or glslang:
 
