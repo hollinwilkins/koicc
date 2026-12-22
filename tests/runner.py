@@ -460,7 +460,7 @@ def cmd_backends(a):
     exe = os.path.join(work, "triangle")
     sh([os.path.join(a.bin, "koicc"), "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
     native = ("metal", "Metal") if platform.system() == "Darwin" else ("vulkan", "Vulkan")
-    for backend, name in [("webgpu", "WebGPU"), native, ("gles20", "OpenGL ES 2.0"), ("", native[1]), ("cpu", None)]:
+    for backend, name in [("webgpu", "WebGPU"), native, ("gles30", "OpenGL ES 3.0"), ("", native[1]), ("cpu", None)]:
         env = adapter_env(dict(os.environ), a.adapter)
         if backend:
             env["KOI_BACKEND"] = backend
@@ -633,7 +633,7 @@ def cmd_emit_backends(a):
 def cmd_emit(a):
     """M28: koicc --koi-emit writes a library's generated files, which gcc
     and Clang build without koicc (the sources, the files and the runtime's
-    koi.c) into a program that runs on Vulkan, OpenGL ES 2.0 and the CPU; and
+    koi.c) into a program that runs on Vulkan, OpenGL ES 3.0 and the CPU; and
     koicc links them too (with WebGPU). A generated file whose source changed
     is stale (koicc warns when it builds one), a set missing a device function
     is an error, and a file whose device code fixed 8-byte pointers doesn't
@@ -659,7 +659,7 @@ def cmd_emit(a):
         exe = os.path.join(work, "app-" + os.path.basename(cc))
         sh([cc, "-std=c11", "-O2", "-Wall", "-Werror", "-DKOI_NO_WEBGPU"] + inc + p("main.c", "scale.c", "offset.c",
            "items.c") + files + [rt, "-lpthread", "-ldl", "-lm", "-o", exe])
-        for backend, name in [("vulkan", "Vulkan"), ("gles20", "OpenGL ES 2.0"), ("cpu", "CPU")]:
+        for backend, name in [("vulkan", "Vulkan"), ("gles30", "OpenGL ES 3.0"), ("cpu", "CPU")]:
             env = adapter_env(dict(os.environ), a.adapter)
             env["KOI_BACKEND"] = backend
             r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -802,7 +802,7 @@ def cmd_libs(a):
         return exe
 
     exe = build("ok", a.include)
-    for backend in ("vulkan", "gles20", "cpu"):
+    for backend in ("vulkan", "gles30", "cpu"):
         for mode in ("own", "shared"):
             env = adapter_env(dict(os.environ), a.adapter)
             env["KOI_BACKEND"] = backend
@@ -915,7 +915,7 @@ def cmd_ship(a):
     koi_generate, which writes the generated files into the source tree and
     regenerates them when a source's header changes. A consumer builds that
     tree with gcc and the system's Clang, without koicc, Koi's LLVM or
-    glslang, and it runs on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU."""
+    glslang, and it runs on WebGPU, Vulkan, OpenGL ES 3.0 and the CPU."""
     work = fresh(a.work)
     proj = os.path.join(work, "proj")
     for name, text in SHIP_PROJECT.items():
@@ -926,7 +926,7 @@ def cmd_ship(a):
     webgpu = bool(a.webgpu_include)
     cflags = "-idirafter %s" % a.vulkan_include + (" -idirafter %s" % a.webgpu_include if webgpu else " -DKOI_NO_WEBGPU")
     libs = ";".join(a.link + ["pthread", "dl", "m"])
-    backends = (["webgpu"] if webgpu else []) + ["vulkan", "gles20", "cpu"]
+    backends = (["webgpu"] if webgpu else []) + ["vulkan", "gles30", "cpu"]
 
     def configure(src, build, cc, koicc):
         sh(["cmake", "-S", src, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=" + cc,

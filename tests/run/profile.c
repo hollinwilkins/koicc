@@ -49,7 +49,7 @@ static void pf_dump(const koi_profile_record *r, uint32_t n) {
 void test_profile_limits(void) {
   uint32_t t = pf_level();
   koi_backend b = koi_context_get_backend(NULL);
-  if (b == KOI_BACKEND_CPU || b == KOI_BACKEND_GLES20) CHECK(t == 0);
+  if (b == KOI_BACKEND_CPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30) CHECK(t == 0);
   if (b == KOI_BACKEND_WEBGPU) CHECK(t <= 1);
   if (b == KOI_BACKEND_VULKAN) CHECK(t == 0 || t == 2);
   if (b == KOI_BACKEND_METAL) CHECK(t == 1 || t == 2);

@@ -70,11 +70,11 @@ void test_errors_backend_choice(void) {
   OK(koi_init(NULL, &c));
   koi_backend b = koi_context_get_backend(c);
 #if defined(__EMSCRIPTEN__)
-  CHECK(b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU);
+  CHECK(b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30 || b == KOI_BACKEND_CPU);
 #elif defined(__APPLE__)
   CHECK(b == KOI_BACKEND_METAL);
 #else
-  CHECK(b == KOI_BACKEND_VULKAN || b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_CPU);
+  CHECK(b == KOI_BACKEND_VULKAN || b == KOI_BACKEND_WEBGPU || b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30 || b == KOI_BACKEND_CPU);
 #endif
   koi_context_destroy(c);
   /* KOI_BACKEND names one, and nothing else */

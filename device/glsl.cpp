@@ -209,6 +209,8 @@ public:
       }
       if (RN.starts_with("koi_vertex_")) {
         std::string R = vertexFormatRead(RN.substr(11).str());
+        if (R == "u32" || R == "i32" || R == "f32") // (scalars: the template has vectors' names)
+          return R == "u32" ? "uint" : R == "i32" ? "int" : "float";
         if (!R.empty()) return translateTemplate("", R);
       }
       return structType(RT->getDecl(), L);
@@ -3149,7 +3151,7 @@ public:
               return;
             }
             PI.Attrs.push_back({Fmt, (unsigned)Off, NLoc});
-            Prologue += "  " + Dst + " = " + In(translateTemplate("", RT)) + ";\n";
+            Prologue += "  " + Dst + " = " + In(RT == "u32" ? "uint" : RT == "i32" ? "int" : RT == "f32" ? "float" : translateTemplate("", RT)) + ";\n";
             return;
           }
           static const std::map<std::string, std::string> Plain = {

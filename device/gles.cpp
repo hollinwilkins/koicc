@@ -216,6 +216,8 @@ public:
           err(L, "integer vertex attributes are not supported (OpenGL ES 2.0's attributes are floats)");
           return "vec4";
         }
+        if (R == "u32" || R == "i32" || R == "f32") // (scalars: the template has vectors' names)
+          return R == "u32" ? "uint" : R == "i32" ? "int" : "float";
         if (!R.empty()) return translateTemplate("", R);
       }
       if (RN.starts_with("koiv_") || RN.starts_with("koim_")) {
@@ -1996,7 +1998,7 @@ public:
             std::string RT = vertexFormatRead(Fmt);
             if (Es3 && !RT.empty() && Fmt.find("bgra") == std::string::npos) {
               PI.Attrs.push_back({Fmt, (unsigned)Off, NLoc});
-              MainPre += "  " + Dst + " = " + In(translateTemplate("", RT)) + ";\n";
+              MainPre += "  " + Dst + " = " + In(RT == "u32" ? "uint" : RT == "i32" ? "int" : RT == "f32" ? "float" : translateTemplate("", RT)) + ";\n";
               return;
             }
             if (RT.empty() || RT.find("f32") == std::string::npos || Fmt.find("float16") != std::string::npos ||
@@ -2006,7 +2008,7 @@ public:
               return;
             }
             PI.Attrs.push_back({Fmt, (unsigned)Off, NLoc});
-            MainPre += "  " + Dst + " = " + In(translateTemplate("", RT)) + ";\n";
+            MainPre += "  " + Dst + " = " + In(RT == "u32" ? "uint" : RT == "i32" ? "int" : RT == "f32" ? "float" : translateTemplate("", RT)) + ";\n";
             return;
           }
           static const std::map<std::string, std::string> Plain = {
@@ -2056,7 +2058,7 @@ public:
         std::string ST = samplerType(P);
         if (!H || !H->Kind) continue;
         PI.Kind = H->Kind;
-        PI.CType = H->Api == Bk ? "void *"
+        PI.CType = H->Api & (BkGles20 | BkGles30) ? "void *"
                                        : H->Kind == PSampler ? RawSamplerC : RawTextureC;
         PI.Offset = NHandle++;
         PI.Dim = H->Dim;

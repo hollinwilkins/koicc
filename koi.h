@@ -100,6 +100,10 @@
 #if (defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)) && !defined(KOI_NO_GLES30)
 #  define KOI_GLES30 1
 #endif
+/* Either: the OpenGL ES runtime, which both share. */
+#if defined(KOI_GLES20) || defined(KOI_GLES30)
+#  define KOI__GL 1
+#endif
 
 /* ---- BEGIN GENERATED vec: tools/gen-vec.py writes this region; do not edit ---- */
 /*
@@ -3407,10 +3411,11 @@ typedef enum koi_backend {
 /* Makes a context on the first backend in order (a list ending with
  * KOI_BACKEND_NONE) that starts, makes it current on this thread, and
  * optionally returns it. order NULL is the default, native backends first:
- * Vulkan, WebGPU, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 2.0,
- * CPU on macOS; WebGPU, OpenGL ES 2.0 (WebGL 1), CPU on the web. Backends
- * the program wasn't compiled for (koicc --koi-backends) are skipped.
- * KOI_BACKEND=webgpu, vulkan, metal, gles20 or cpu picks one backend
+ * Vulkan, WebGPU, OpenGL ES 3.0, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU,
+ * OpenGL ES 3.0, OpenGL ES 2.0, CPU on macOS; WebGPU, OpenGL ES 3.0 (WebGL
+ * 2), OpenGL ES 2.0 (WebGL 1), CPU on the web. Backends the program wasn't
+ * compiled for (koicc --koi-backends; OpenGL ES 2.0 only when named) are
+ * skipped. KOI_BACKEND=webgpu, vulkan, metal, gles30, gles20 or cpu picks one backend
  * instead, without falling back. KOI_ADAPTER selects the device:
  * "high-performance" (default), "low-power", "cpu" (software rendering:
  * lavapipe, llvmpipe) or "host" (the CPU runtime, koi_init_host). */
@@ -3607,7 +3612,7 @@ void *koim_context_get_queue(koi_context *c);
 koi_result koim_get_buffer(koi_dptr(const void) ptr, void **buffer, uint64_t *offset);
 #endif
 
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 /* OpenGL ES 2.0 contexts. One is a CPU context, whose kernels run on the
  * CPU and whose device memory is host memory, that draws with OpenGL ES
  * 2.0 (koigles20_draw). Kernels use koi_textures through a copy in host
@@ -3621,8 +3626,30 @@ koi_result koim_get_buffer(koi_dptr(const void) ptr, void **buffer, uint64_t *of
  * time, with the program's context current on it. koi_init does
  * the same when KOI_BACKEND=gles20. Shaders run on OpenGL ES 2.0 when they
  * were compiled for it (koicc --koi-backends), in GLSL ES 1.00. */
+#ifdef KOI_GLES20
 koi_result koigles20_init(koi_context **out);
-/* The context's EGLDisplay and EGLContext, or NULL for other contexts. */
+#endif
+#ifdef KOI_GLES30
+/* OpenGL ES 3.0 contexts: as OpenGL ES 2.0's, drawing with OpenGL ES 3.0
+ * (WebGL 2 on the web) and shaders in GLSL ES 3.00 (koicc's default; see
+ * "OpenGL ES 3.0 shaders" in the README). koigles30_init wraps the GL
+ * context current on this thread, or makes its own headless one as
+ * koigles20_init does. get_proc, if not NULL, is the host's GL loader
+ * (glfwGetProcAddress, SDL_GL_GetProcAddress, eglGetProcAddress): Koi
+ * loads GL through it, needs no EGL, and wraps the host's context, which
+ * must be current on this thread: OpenGL ES 3.0 or later, or desktop
+ * OpenGL 3.3 core or later (shaders get "#version 330 core"). koi_init
+ * makes one when KOI_BACKEND=gles30. The koigles20_ functions and types
+ * work on these contexts too; the koigles30_ names below are the same
+ * ones, for code that uses OpenGL ES 3.0 only. */
+typedef void *(*koigles30_get_proc)(const char *name);
+koi_result koigles30_init(koigles30_get_proc get_proc, koi_context **out);
+#define koigles30_context_get_egl_display koigles20_context_get_egl_display
+#define koigles30_context_get_egl_context koigles20_context_get_egl_context
+#define koigles30_has_extension koigles20_has_extension
+#endif
+/* The context's EGLDisplay and EGLContext, or NULL for other contexts (and
+ * for contexts wrapped through a loader). */
 void *koigles20_context_get_egl_display(koi_context *c);
 void *koigles20_context_get_egl_context(koi_context *c);
 /* Whether the context's OpenGL ES has an extension ("GL_OES_texture_float"). */
@@ -4009,6 +4036,14 @@ koi_result koigles20_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t
 koi_result koigles20_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
 koi_result koigles20_memset(koi_dptr(void) dptr, int value, size_t n);
 #define koigles20_malloc(dptr, size) koigles20_malloc((koi_dptr(void) *)(dptr), (size))
+#endif
+#ifdef KOI_GLES30
+koi_result koigles30_malloc(koi_dptr(void) *dptr, size_t size);
+koi_result koigles30_free(koi_dptr(void) dptr);
+koi_result koigles30_memcpy(koi_dptr(void) dst, koi_dptr(const void) src, size_t n);
+koi_result koigles30_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
+koi_result koigles30_memset(koi_dptr(void) dptr, int value, size_t n);
+#define koigles30_malloc(dptr, size) koigles30_malloc((koi_dptr(void) *)(dptr), (size))
 #endif
 
 /* ------------------------------------------------------------- graphics */
@@ -4786,12 +4821,13 @@ typedef struct koigles20__texture *koigles20_texture2d, *koigles20_texture_cube;
 #define koigles20_texture_name(name) ((struct koigles20__texture *)(uintptr_t)(name))
 typedef struct koigles20__sampler *koigles20_sampler;
 
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 /* Filters and wrap modes are GL enums; 0 means GL_NEAREST and
  * GL_CLAMP_TO_EDGE (a texture whose size isn't a power of two can only be
  * sampled with GL_CLAMP_TO_EDGE and without mipmaps on OpenGL ES 2.0). */
 typedef struct koigles20_sampler_desc {
   unsigned min_filter, mag_filter, wrap_s, wrap_t;
+  unsigned wrap_r; /* OpenGL ES 3.0: 3D and cube textures' third coordinate */
 } koigles20_sampler_desc;
 #define koigles20_sampler_desc(...) (&(const koigles20_sampler_desc){__VA_ARGS__})
 /* desc NULL: nearest filtering, clamp to edge. */
@@ -4804,11 +4840,21 @@ void koigles20_sampler_destroy(koigles20_sampler sampler);
  * (OES_texture_float) or GL_HALF_FLOAT_OES; or a depth or stencil format
  * (GL_DEPTH_COMPONENT16, GL_STENCIL_INDEX8, GL_DEPTH24_STENCIL8_OES), which
  * makes a renderbuffer for a draw's depth attachment. cube: a cube texture
- * (six faces, square). mip_levels defaults to 1. */
+ * (six faces, square). mip_levels defaults to 1.
+ * OpenGL ES 3.0 contexts also take its sized color formats (GL_RGBA8,
+ * GL_SRGB8_ALPHA8, GL_R8, GL_RG8, the snorm ones, GL_R16F to GL_RGBA32F,
+ * GL_RGB10_A2, GL_R11F_G11F_B10F, and the integer ones, GL_R8UI to
+ * GL_RGBA32I: type is then implied, and texels in host memory are the
+ * format's own; float ones are color targets with EXT_color_buffer_float,
+ * integer ones with integer fragment outputs), more depth formats
+ * (GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT32F, GL_DEPTH32F_STENCIL8: still
+ * renderbuffers), layers: a 2D array texture of that many layers, and
+ * depth: a 3D texture that deep (0 for both: a 2D or cube texture). */
 typedef struct koigles20_texture_desc {
   unsigned format, type;
   uint32_t width, height, mip_levels;
   int cube;
+  uint32_t layers, depth;
 } koigles20_texture_desc;
 #define koigles20_texture_desc(...) (&(const koigles20_texture_desc){__VA_ARGS__})
 typedef struct koigles20_texture {
@@ -4817,14 +4863,19 @@ typedef struct koigles20_texture {
   unsigned format, type;
   uint32_t width, height, mip_levels;
   int cube;
+  uint32_t layers;       /* 2D array textures: the layers (else 0) */
+  uint32_t depth;        /* 3D textures: the depth (else 0) */
 } koigles20_texture;
 koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles20_texture *out);
 void koigles20_texture_destroy(koigles20_texture *texture);
 /* Writes a whole mip level of one face (0 for 2D textures; 0 to 5 for +x,
- * -x, +y, -y, +z, -z) from tightly packed rows, top row first. */
+ * -x, +y, -y, +z, -z; the layer of 2D array textures, the slice of 3D
+ * ones) from tightly packed rows, top row first. */
 koi_result koigles20_texture_write(const koigles20_texture *texture, uint32_t level, uint32_t face, const void *src);
-/* Reads level 0 of a GL_RGBA, GL_UNSIGNED_BYTE texture (face 0), top row
- * first. It waits for the draws before it. */
+/* Reads level 0 of a face (as koigles20_texture_write's) of a GL_RGBA,
+ * GL_UNSIGNED_BYTE texture, top row first; on OpenGL ES 3.0 also the
+ * unorm8, float (with EXT_color_buffer_float) and integer sized formats,
+ * in their texels' own layout. It waits for the draws before it. */
 koi_result koigles20_texture_read(const koigles20_texture *texture, uint32_t face, void *dst);
 /* Clears every level and face to color (depth and stencil for those formats). */
 koi_result koigles20_texture_clear(const koigles20_texture *texture, const double color[4], double depth,
@@ -4860,10 +4911,10 @@ extern const koigles20_blend koigles20_blend_alpha_state, koigles20_blend_additi
  * EXT_draw_buffers. */
 typedef struct koigles20_color_attachment {
   unsigned texture;
-  uint32_t level, face;
+  uint32_t level, face; /* (face: the layer of 2D array textures) */
   uint32_t width, height;
   int clear;
-  double clear_color[4];
+  double clear_color[4]; /* (integer targets: the values, converted) */
 } koigles20_color_attachment;
 /* The depth and stencil target: a GL renderbuffer. compare is the depth
  * test (a GL enum, 0: GL_LESS); read_only keeps depth unchanged. */
@@ -4909,7 +4960,19 @@ typedef struct koigles20_scissor {
  *     instance_count, first_index, base_vertex, first_instance);
  *     first_instance and base_vertex must be 0, and the draw's own counts
  *     are ignored
- *   primitive: a GL enum (0: GL_TRIANGLES; KOIGLES20_POINTS) */
+ *   primitive: a GL enum (0: GL_TRIANGLES; KOIGLES20_POINTS)
+ *   framebuffer: with no targets, a framebuffer of the program's to draw
+ *     into (and clear) in place of the current one; its size is the
+ *     viewport's (the config's, else GL's current one)
+ *   restore_state: put back the GL state the draw changes, which it
+ *     otherwise leaves (it costs a query of each): the program, the
+ *     framebuffer binding, viewport, depth range and scissor, the enables
+ *     (blend, cull face, depth, stencil, scissor tests), blend, color mask,
+ *     depth, stencil and front face state, the active texture and the
+ *     bindings of the texture units it uses, the array and element array
+ *     buffer bindings and (OpenGL ES 3.0) the vertex array and sampler
+ *     bindings. Without it, a draw leaves vertex attribute arrays disabled,
+ *     buffers unbound and the framebuffer as it found it. */
 typedef struct koigles20_draw_config {
   koigles20_color_attachment color[KOIGLES20_MAX_COLOR_ATTACHMENTS];
   koigles20_depth_attachment depth;
@@ -4929,6 +4992,8 @@ typedef struct koigles20_draw_config {
   koigles20_stencil stencil_front, stencil_back;
   uint32_t stencil_reference;
   float blend_constant[4];
+  unsigned framebuffer;
+  int restore_state;
 } koigles20_draw_config;
 #define koigles20_draw_config(...) (&(const koigles20_draw_config){__VA_ARGS__})
 
@@ -4955,6 +5020,55 @@ void koigles20__draw_start(const koigles20_draw_config *config, int mode);
     __koi_stub_##vs vargs;                                        \
     koi__draw_finish();                                           \
   }))
+#endif
+
+/* ---- OpenGL ES 3.0 graphics (koigles30_): the OpenGL ES 2.0 API's
+ * functions and types (above), which work on OpenGL ES 3.0 contexts, under
+ * the koigles30_ names, and the raw texture types GLSL ES 3.00 adds:
+ * shaders take 2D array, 3D and integer textures (koigles30_texture2d_array,
+ * koigles30_utexture2d, ...), as GL texture names
+ * (koigles30_texture_name). Shaders: generic ones, and
+ * __koigles30_vertex__ and __koigles30_fragment__ ones, in GLSL ES 3.00
+ * (see "OpenGL ES 3.0 shaders" in the README). */
+typedef struct koigles20__texture *koigles30_texture2d, *koigles30_texture_cube, *koigles30_texture2d_array,
+    *koigles30_texture3d, *koigles30_itexture2d, *koigles30_utexture2d, *koigles30_itexture2d_array,
+    *koigles30_utexture2d_array, *koigles30_itexture3d, *koigles30_utexture3d, *koigles30_itexture_cube,
+    *koigles30_utexture_cube, *koigles30_depth_texture2d, *koigles30_depth_texture_cube,
+    *koigles30_depth_texture2d_array;
+#define koigles30_texture_name koigles20_texture_name
+typedef koigles20_sampler koigles30_sampler;
+#ifdef KOI_GLES30
+typedef koigles20_sampler_desc koigles30_sampler_desc;
+#define koigles30_sampler_desc(...) koigles20_sampler_desc(__VA_ARGS__)
+#define koigles30_sampler_create koigles20_sampler_create
+#define koigles30_sampler_destroy koigles20_sampler_destroy
+typedef koigles20_texture_desc koigles30_texture_desc;
+#define koigles30_texture_desc(...) koigles20_texture_desc(__VA_ARGS__)
+typedef koigles20_texture koigles30_texture;
+#define koigles30_texture_create koigles20_texture_create
+#define koigles30_texture_destroy koigles20_texture_destroy
+#define koigles30_texture_write koigles20_texture_write
+#define koigles30_texture_read koigles20_texture_read
+#define koigles30_texture_clear koigles20_texture_clear
+#define KOIGLES30_MAX_COLOR_ATTACHMENTS KOIGLES20_MAX_COLOR_ATTACHMENTS
+#define KOIGLES30_ZERO KOIGLES20_ZERO
+#define KOIGLES30_POINTS KOIGLES20_POINTS
+#define KOIGLES30_WRITE_NONE KOIGLES20_WRITE_NONE
+typedef koigles20_blend koigles30_blend;
+#define koigles30_blend_alpha koigles20_blend_alpha
+#define koigles30_blend_additive koigles20_blend_additive
+#define koigles30_blend_premultiplied koigles20_blend_premultiplied
+typedef koigles20_color_attachment koigles30_color_attachment;
+typedef koigles20_depth_attachment koigles30_depth_attachment;
+typedef koigles20_stencil koigles30_stencil;
+typedef koigles20_viewport koigles30_viewport;
+typedef koigles20_scissor koigles30_scissor;
+typedef koigles20_draw_config koigles30_draw_config;
+#define koigles30_draw_config(...) koigles20_draw_config(__VA_ARGS__)
+/* Draws with a vertex and a fragment shader (generic or __koigles30_). */
+#define koigles30_draw koigles20_draw
+#define koigles30_draw_prepare koigles20_draw_prepare
+#define koigles30_draw_depth_only koigles20_draw_depth_only
 #endif
 
 #ifdef KOI_WEBGPU
@@ -5251,11 +5365,17 @@ koi_result koi_texture_from_koim(const koim_texture *texture, koi_texture **out)
 koim_sampler koi_sampler_get_koim(koi_sampler sampler);
 koi_result koi_sampler_from_koim(koim_sampler sampler, koi_sampler *out);
 #endif
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 koigles20_texture koi_texture_get_koigles20(const koi_texture *texture);
 koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_texture **out);
 koigles20_sampler koi_sampler_get_koigles20(koi_sampler sampler);
 koi_result koi_sampler_from_koigles20(koigles20_sampler sampler, koi_sampler *out);
+#endif
+#ifdef KOI_GLES30
+#define koi_texture_get_koigles30 koi_texture_get_koigles20
+#define koi_texture_from_koigles30 koi_texture_from_koigles20
+#define koi_sampler_get_koigles30 koi_sampler_get_koigles20
+#define koi_sampler_from_koigles30 koi_sampler_from_koigles20
 #endif
 
 /* ------------------------------------------------------------- textures on the host
@@ -6316,6 +6436,7 @@ enum koi__flags {
 enum koi__backend {
   KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4, KOI__BK_METAL = 8, KOI__BK_GLES20 = 16, KOI__BK_GLES30 = 32
 };
+#define KOI__BK_IS_GL(bk) (((bk) & (KOI__BK_GLES20 | KOI__BK_GLES30)) != 0)
 
 /* Device printf and assert. A module that uses them declares
  *   @group(G) @binding(KOI__PRINT_BINDING) var<storage, read_write>
@@ -8333,7 +8454,8 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
 }
 
 /* ================================================================
- * Text output: WGSL ('w'), MSL ('m'), GLSL 4.50 ('g'), GLSL ES 1.00 ('e').
+ * Text output: WGSL ('w'), MSL ('m'), GLSL 4.50 ('g'), GLSL ES 1.00 ('e'),
+ * GLSL ES 3.00 ('3': GLSL 4.50's expressions).
  * ================================================================ */
 typedef struct koi__hstr {
   char *p;
@@ -8369,7 +8491,7 @@ static void koi__hput(koi__hstr *b, const char *fmt, ...) {
 
 /* Where the code's resources are, per language (the runtime's). */
 typedef struct koi__hctx {
-  char lang;              /* 'w', 'm', 'g', 'e' */
+  char lang;              /* 'w', 'm', 'g', 'e', '3' */
   unsigned stage;         /* KOI__STAGE_* of the entry point */
   const char *fn_name;    /* the hook function's name in the output */
   const char *prefix;     /* for helpers, locals: unique in the program */
@@ -10709,7 +10831,8 @@ struct koi_context {
   int host;              /* a CPU context (the cpu section): no WebGPU objects */
   struct koiv__ctx *vk;  /* a Vulkan context (the vulkan section): no WebGPU objects */
   struct koim__ctx *mt;  /* a Metal context (the metal section): no WebGPU objects */
-  struct koigles20__ctx *gl; /* an OpenGL ES 2.0 context (the gles20 section): a CPU context that draws */
+  struct koigles20__ctx *gl; /* an OpenGL ES context (the gles20 section): a CPU context that draws */
+  int gl3;                   /* gl is OpenGL ES 3.0 (or OpenGL 3.3 core), not 2.0 */
   unsigned wgen;         /* ... counting writes to its memory (koi__alloc.gen) */
   struct koi__pool *pool; /* its thread pool */
   WGPUInstance instance;
@@ -10833,7 +10956,7 @@ static void koim__group(koi_context *c, const char *name);
 static koi_result koim__capture(koi_context *c, const char *path, int begin);
 static void koim__name(void *object, const char *label);
 #endif
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 static void koigles20__group(koi_context *c, const char *name);
 static void koigles20__label(koi_context *c, unsigned type, unsigned name, const char *label);
 #endif
@@ -10902,10 +11025,10 @@ static koi_result koim__profile_begin(koi_context *c);
 static koi_result koim__profile_mark(koi_context *c, int i);
 static koi_result koim__profile_end(koi_context *c);
 #endif
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 /* The OpenGL ES 2.0 backend (the gles20 section at the end). */
 static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg);
-static koi_result koigles20__check(const struct koi__kernel *k);
+static koi_result koigles20__check(koi_context *c, const struct koi__kernel *k);
 static void koigles20__destroy(koi_context *c);
 static void koigles20__free_abuf(koi_context *c, koi__alloc *a);
 #endif
@@ -11663,9 +11786,10 @@ static const char *const koi__toggles_off[] = {"timestamp_quantization"};
 #endif
 
 /* The backends the program was compiled for (koicc defines it from
- * --koi-backends when it builds the runtime): koi_init skips the others. */
+ * --koi-backends when it builds the runtime): koi_init skips the others.
+ * Without it, koicc's defaults: all but OpenGL ES 2.0, which programs name. */
 #ifndef KOI__PROGRAM_BACKENDS
-#define KOI__PROGRAM_BACKENDS 0x1f
+#define KOI__PROGRAM_BACKENDS 0x2f
 #endif
 
 #ifdef KOI_WEBGPU
@@ -11683,7 +11807,7 @@ koi_result koiw_init(koi_context **out) {
 const char *koi_backend_name(koi_backend b) { return koi__backend_name((unsigned)b); }
 static const char *koi__backend_env_name(koi_backend b) {
   return b == KOI_BACKEND_WEBGPU ? "webgpu" : b == KOI_BACKEND_VULKAN ? "vulkan" : b == KOI_BACKEND_METAL ? "metal"
-         : b == KOI_BACKEND_GLES20 ? "gles20" : b == KOI_BACKEND_CPU ? "cpu" : "?";
+         : b == KOI_BACKEND_GLES20 ? "gles20" : b == KOI_BACKEND_GLES30 ? "gles30" : b == KOI_BACKEND_CPU ? "cpu" : "?";
 }
 /* Whether this build of the runtime has backend b. */
 static int koi__built(koi_backend b) {
@@ -11702,6 +11826,9 @@ static int koi__built(koi_backend b) {
 #endif
 #ifdef KOI_GLES20
   case KOI_BACKEND_GLES20: return 1;
+#endif
+#ifdef KOI_GLES30
+  case KOI_BACKEND_GLES30: return 1;
 #endif
   default: return 0;
   }
@@ -11726,6 +11853,9 @@ static koi_result koi__init_one(koi_backend b, koi_context **out) {
 #ifdef KOI_GLES20
   case KOI_BACKEND_GLES20: r = koigles20_init(&c); break;
 #endif
+#ifdef KOI_GLES30
+  case KOI_BACKEND_GLES30: r = koigles30_init(NULL, &c); break;
+#endif
   case KOI_BACKEND_CPU: r = koi_init_host(&c); break;
   default: return koi__fail(KOI_ERROR_UNSUPPORTED, "this build of Koi has no %s backend", koi_backend_name(b));
   }
@@ -11737,11 +11867,11 @@ koi_result koi_init(const koi_backend *order, koi_context **out) {
   if (out) *out = NULL;
   static const koi_backend dflt[] = {
 #ifdef __EMSCRIPTEN__
-      KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES20,
+      KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
 #elif defined(__APPLE__)
-      KOI_BACKEND_METAL, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES20,
+      KOI_BACKEND_METAL, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
 #else
-      KOI_BACKEND_VULKAN, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES20,
+      KOI_BACKEND_VULKAN, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
 #endif
       KOI_BACKEND_CPU, KOI_BACKEND_NONE};
   const char *env = getenv("KOI_BACKEND"), *sel = getenv("KOI_ADAPTER");
@@ -11751,10 +11881,11 @@ koi_result koi_init(const koi_backend *order, koi_context **out) {
     return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_ADAPTER=%s: expected high-performance, low-power, cpu or host", sel);
   if (sel && !strcasecmp(sel, "host")) one[0] = KOI_BACKEND_CPU; /* (the CPU runtime, as before) */
   else if (env && *env) {
-    for (unsigned b = 1; b <= KOI_BACKEND_GLES20; b <<= 1)
+    for (unsigned b = 1; b <= KOI_BACKEND_GLES30; b <<= 1)
       if (!strcasecmp(env, koi__backend_env_name((koi_backend)b))) one[0] = (koi_backend)b;
     if (!one[0])
-      return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu, vulkan, metal, gles20 or cpu", env);
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_BACKEND=%s: expected webgpu, vulkan, metal, gles30, gles20 or cpu",
+                       env);
     if (!koi__built(one[0]))
       return koi__fail(KOI_ERROR_UNSUPPORTED, "KOI_BACKEND=%s: this build of Koi has no %s backend", env,
                        koi_backend_name(one[0]));
@@ -12007,7 +12138,7 @@ void koi_context_destroy(koi_context *c) {
   }
 #endif
   if (c->host) {
-#ifdef KOI_GLES20
+#ifdef KOI__GL
     if (c->gl) koigles20__destroy(c);
 #endif
     koi__host_destroy(c);
@@ -12757,8 +12888,8 @@ koi_result koi__kernel_supported(const koi__kernel *k) {
 #ifdef KOI_METAL
   if (c->mt) return koim__check(c, k, NULL, NULL);
 #endif
-#ifdef KOI_GLES20
-  if (c->gl && k->stage != KOI__STAGE_COMPUTE) return koigles20__check(k);
+#ifdef KOI__GL
+  if (c->gl && k->stage != KOI__STAGE_COMPUTE) return koigles20__check(c, k);
 #endif
   if (c->host) return koi__host_check(k);
   if (!(k->backends & KOI__BK_WEBGPU))
@@ -13317,7 +13448,7 @@ koi_result koi_free(void *dptr) {
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_free: %p is not the start of a device allocation", dptr);
   }
   if (c->host) {
-#ifdef KOI_GLES20
+#ifdef KOI__GL
     if (a->gl) koigles20__free_abuf(c, a);
 #endif
     free((void *)a->addr);
@@ -13425,8 +13556,8 @@ static koi_result koi__group(koi_context *c, const char *name) {
 #ifdef KOI_WEBGPU
   case KOI__BK_WEBGPU: r = koi__wgroup(c, name); break;
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20: koigles20__group(c, name); break;
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30: koigles20__group(c, name); break;
 #endif
   default: (void)name; break;
   }
@@ -13989,20 +14120,25 @@ void koi__set_launch_indirect(koi_dptr(const void) indirect, unsigned backend) {
   koi__tls_indirect_on = 1;
   koi__tls_indirect = indirect;
 }
+/* Backends a and b share objects and memory: the same, or both OpenGL ES
+ * (the koigles20_ functions work on OpenGL ES 3.0 contexts too). */
+static int koi__bk_same(unsigned a, unsigned b) { return a == b || (KOI__BK_IS_GL(a) && KOI__BK_IS_GL(b)); }
 static unsigned koi__context_backend(const koi_context *c) {
-  return c->gl ? KOI__BK_GLES20 : c->host ? KOI__BK_CPU : c->vk ? KOI__BK_VULKAN : c->mt ? KOI__BK_METAL : KOI__BK_WEBGPU;
+  return c->gl ? (c->gl3 ? KOI__BK_GLES30 : KOI__BK_GLES20) : c->host ? KOI__BK_CPU : c->vk ? KOI__BK_VULKAN : c->mt ? KOI__BK_METAL : KOI__BK_WEBGPU;
 }
 static const char *koi__backend_name(unsigned bk) {
   return bk == KOI__BK_WEBGPU ? "WebGPU" : bk == KOI__BK_VULKAN ? "Vulkan" : bk == KOI__BK_METAL ? "Metal"
-         : bk == KOI__BK_GLES20 ? "OpenGL ES 2.0" : bk == KOI__BK_CPU ? "CPU" : "?";
+         : bk == KOI__BK_GLES20 ? "OpenGL ES 2.0" : bk == KOI__BK_GLES30 ? "OpenGL ES 3.0" : bk == KOI__BK_CPU ? "CPU"
+                                                                                                         : "?";
 }
 static const char *koi__backend_prefix(unsigned bk) {
-  return bk == KOI__BK_WEBGPU ? "koiw" : bk == KOI__BK_METAL ? "koim" : bk == KOI__BK_GLES20 ? "koigles20" : "koiv";
+  return bk == KOI__BK_WEBGPU ? "koiw" : bk == KOI__BK_METAL ? "koim" : bk == KOI__BK_GLES20 ? "koigles20"
+         : bk == KOI__BK_GLES30 ? "koigles30" : "koiv";
 }
 /* The current context, if it is backend bk's (for the backend APIs). */
 static koi_context *koi__current_on(unsigned bk, const char *what, koi_result *r) {
   koi_context *c = koi__current(r);
-  if (c && koi__context_backend(c) != bk) {
+  if (c && !koi__bk_same(koi__context_backend(c), bk)) {
     *r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s needs a %s context (the current one is %s)", what,
                    koi__backend_name(bk), koi__backend_name(koi__context_backend(c)));
     return NULL;
@@ -14040,6 +14176,9 @@ KOI__BACKEND_MEMORY(koim, KOI__BK_METAL)
 #endif
 #ifdef KOI_GLES20
 KOI__BACKEND_MEMORY(koigles20, KOI__BK_GLES20)
+#endif
+#ifdef KOI_GLES30
+KOI__BACKEND_MEMORY(koigles30, KOI__BK_GLES30)
 #endif
 void koi__set_launch_result(koi_result r) { koi__tls_launch_result = r; }
 koi_result koi__take_launch_result(void) {
@@ -15102,7 +15241,7 @@ typedef struct koi__hvariant {
   void *state;
   const koi__linked *link;
   koi__linked linked;
-  koi__kcode glsl, msl, gles;
+  koi__kcode glsl, msl, gles, gles3;
   void *mem[64]; /* what it allocated */
   unsigned nmem;
 } koi__hvariant;
@@ -15180,7 +15319,7 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
   return NULL;
 #else
   const koi__linked *l = koi__linked_of(k);
-  if (!l && bk != KOI__BK_GLES20) {
+  if (!l && !KOI__BK_IS_GL(bk)) {
     *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s reaches hook points but no link step linked it", koi__what(k),
                    k->name);
     return NULL;
@@ -15291,6 +15430,17 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
       v->gles = *k->gles;
       v->gles.body = src;
       v->k.gles = &v->gles;
+      v->mem[v->nmem++] = src;
+    }
+  }
+  /* OpenGL ES 3.0: likewise, in GLSL ES 3.00 */
+  if (*r == KOI_SUCCESS && bk == KOI__BK_GLES30 && k->gles3 && !(k->gles3->flags & KOI__BROKEN) &&
+      k->stage != KOI__STAGE_COMPUTE) {
+    char *src = koi__hook_splice('3', k, hs, k->gles3->body, r);
+    if (src) {
+      v->gles3 = *k->gles3;
+      v->gles3.body = src;
+      v->k.gles3 = &v->gles3;
       v->mem[v->nmem++] = src;
     }
   }
@@ -15582,14 +15732,15 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       snprintf(sampl[s], sizeof sampl[s], "textureSampleLevel(koi_h%u, koi_h%u, $0, $1)", t, t + 1);
       sp[s] = samp[s], spl[s] = sampl[s];
     }
-  } else if (lang == 'e') {
+  } else if (lang == 'e' || lang == '3') { /* (GLSL ES 1.00, and 3.00: GLSL 4.50's expressions) */
     const char *pfx = k->stage == KOI__STAGE_VERTEX ? "kv_" : "kf_";
     snprintf(fn, sizeof fn, "%s", fnname ? fnname : "");
     if (p->uniform_bytes) snprintf(ubase, sizeof ubase, "%shu%u", pfx, ui);
     for (unsigned s = 0; s < ns; ++s) {
-      snprintf(samp[s], sizeof samp[s], "texture2D(%sht%u_%u, $0)", pfx, ui, s);
-      snprintf(sampl[s], sizeof sampl[s], "texture2DLod(%sht%u_%u, $0, $1)", pfx, ui, s);
-      sp[s] = samp[s], spl[s] = k->stage == KOI__STAGE_VERTEX ? sampl[s] : NULL;
+      snprintf(samp[s], sizeof samp[s], lang == '3' ? "texture(%sht%u_%u, $0)" : "texture2D(%sht%u_%u, $0)", pfx, ui, s);
+      snprintf(sampl[s], sizeof sampl[s], lang == '3' ? "textureLod(%sht%u_%u, $0, $1)" : "texture2DLod(%sht%u_%u, $0, $1)",
+               pfx, ui, s);
+      sp[s] = samp[s], spl[s] = k->stage == KOI__STAGE_VERTEX || lang == '3' ? sampl[s] : NULL;
     }
   } else if (lang == 'm') {
     snprintf(fn, sizeof fn, "f_%s", p->name);
@@ -17730,7 +17881,7 @@ koi_result koi__draw_finish(void) {
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koim_draw needs a Metal context");
   }
   if (koi__tls_draw.gl) {
-#ifdef KOI_GLES20
+#ifdef KOI__GL
     if (c->gl) {
       pthread_mutex_lock(&c->lock);
       r = koigles20__draw(c, mode, koi__tls_draw.vcfg);
@@ -26350,7 +26501,7 @@ koi_result koim_get_buffer(const void *ptr, void **buffer, uint64_t *offset) {
 
 #endif /* KOI_METAL */
 
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 /* ------------------------------------------------------------- gles20
  * OpenGL ES 2.0 contexts: a CPU context (kernels run on the CPU, device
  * memory is host memory, koi_textures kernels use have a copy there:
@@ -26526,6 +26677,24 @@ struct koigles20__fns {
   void (*glVertexAttribDivisor)(unsigned, unsigned);
   void (*glDrawArraysInstanced)(unsigned, int, int, int);
   void (*glDrawElementsInstanced)(unsigned, int, unsigned, const void *, int);
+  /* OpenGL ES 3.0 (and OpenGL 3.3), loaded for its contexts */
+  void (*glVertexAttribIPointer)(unsigned, int, unsigned, int, const void *);
+  void (*glUniform1uiv)(int, int, const unsigned *);
+  void (*glUniform2uiv)(int, int, const unsigned *);
+  void (*glUniform3uiv)(int, int, const unsigned *);
+  void (*glUniform4uiv)(int, int, const unsigned *);
+  void (*glGenVertexArrays)(int, unsigned *);
+  void (*glBindVertexArray)(unsigned);
+  void (*glDeleteVertexArrays)(int, const unsigned *);
+  void (*glTexImage3D)(unsigned, int, int, int, int, int, int, unsigned, unsigned, const void *);
+  void (*glTexSubImage3D)(unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void *);
+  void (*glFramebufferTextureLayer)(unsigned, unsigned, unsigned, int, int);
+  void (*glClearBufferfv)(unsigned, int, const float *);
+  void (*glClearBufferiv)(unsigned, int, const int *);
+  void (*glClearBufferuiv)(unsigned, int, const unsigned *);
+  void (*glReadBuffer)(unsigned);
+  const unsigned char *(*glGetStringi)(unsigned, unsigned);
+  void (*glBindSampler)(unsigned, unsigned);
   /* KHR_debug (the debug section) */
   void (*glObjectLabelKHR)(unsigned, unsigned, int, const char *);
   void (*glGetObjectLabelKHR)(unsigned, unsigned, int, int *, char *);
@@ -26543,6 +26712,9 @@ static int koigles20__loaded;
  * GL functions' wasm signatures are the ones above: every argument is an
  * i32 or an f32.) */
 #include <GLES2/gl2.h>
+#ifdef KOI_GLES30
+#include <GLES3/gl3.h>
+#endif
 #include <emscripten/html5_webgl.h>
 #include <webgl/webgl1_ext.h>
 static void *koigles20__web_proc(const char *n) {
@@ -26566,12 +26738,14 @@ static unsigned koigles20__web_destroy_context(void *d, void *ctx) {
 }
 static unsigned koigles20__web_destroy_surface(void *d, void *s) { return (void)d, (void)s, 1; }
 static int32_t koigles20__web_error(void) { return 0; }
-/* A hidden canvas for Koi's own context (0: no document, as in Node). */
-EM_JS(int, koigles20__web_canvas, (void), {
+/* A hidden canvas for Koi's own context (0: no document, as in Node); one
+ * per WebGL version, as a canvas has one kind of context. */
+EM_JS(int, koigles20__web_canvas, (int es3), {
   if (typeof document === 'undefined') return 0;
-  if (!document.getElementById('koi-gles20')) {
+  var id = es3 ? 'koi-gles30' : 'koi-gles20';
+  if (!document.getElementById(id)) {
     var c = document.createElement('canvas');
-    c.id = 'koi-gles20';
+    c.id = id;
     c.width = 1;
     c.height = 1;
     c.style.display = 'none';
@@ -26584,6 +26758,9 @@ EM_JS(int, koigles20__web_canvas, (void), {
 static koi_result koigles20__load(void) {
   pthread_mutex_lock(&koigles20__load_lock);
   koi_result r = KOI_SUCCESS;
+  if (koigles20__loaded == 2)
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "OpenGL ES: GL was loaded through the program's loader (koigles30_init), so "
+                  "Koi can't load EGL for a context of its own");
   if (koigles20__loaded) goto done;
 #ifdef __EMSCRIPTEN__
   {
@@ -26652,12 +26829,64 @@ done:
   return r;
 }
 
+typedef void *(*koigles20__get_proc)(const char *name); /* (koigles30_get_proc) */
+#ifndef __EMSCRIPTEN__
+/* GL through the program's loader (koigles30_init's get_proc): no EGL; the
+ * program's context is current when Koi draws (koigles20__current trusts
+ * it). Desktop OpenGL 3.3 has glClearDepth and glDepthRange (doubles)
+ * where OpenGL 4.1 and ES have the float forms. */
+static koigles20__get_proc koigles20__host_proc;
+static void (*koigles20__clear_depth_d)(double);
+static void (*koigles20__depth_range_d)(double, double);
+static void koigles20__clear_depthf(float d) { koigles20__clear_depth_d(d); }
+static void koigles20__depth_rangef(float n, float f) { koigles20__depth_range_d(n, f); }
+static void *koigles20__host_current(void) { return (void *)1; }
+static void *koigles20__host_null(void) { return NULL; }
+static void *koigles20__host_surface(int32_t which) { return (void)which, NULL; }
+static int32_t koigles20__host_error(void) { return 0; }
+static void *koigles20__host_get_proc(const char *n) { return koigles20__host_proc(n); }
+static koi_result koigles20__load_with(koigles20__get_proc get_proc) {
+  pthread_mutex_lock(&koigles20__load_lock);
+  koi_result r = KOI_SUCCESS;
+  if (koigles20__loaded == 1) {
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles30_init: Koi loaded EGL for a context of its own, so it can't load "
+                  "GL through the program's loader as well");
+    goto done;
+  }
+  struct koigles20__fns *g = &koigles20__gl;
+  koigles20__host_proc = get_proc;
+  g->eglGetProcAddress = koigles20__host_get_proc;
+  g->eglGetCurrentContext = koigles20__host_current;
+  g->eglGetCurrentDisplay = koigles20__host_null;
+  g->eglGetCurrentSurface = koigles20__host_surface;
+  g->eglGetError = koigles20__host_error;
+  *(void **)&koigles20__clear_depth_d = get_proc("glClearDepth");
+  *(void **)&koigles20__depth_range_d = get_proc("glDepthRange");
+#define KOIGLES20__X(rt, n, a)                                                                                         \
+  if (!(*(void **)&g->n = get_proc(#n))) {                                                                             \
+    if (!strcmp(#n, "glClearDepthf") && koigles20__clear_depth_d) *(void **)&g->n = (void *)koigles20__clear_depthf;   \
+    else if (!strcmp(#n, "glDepthRangef") && koigles20__depth_range_d)                                                 \
+      *(void **)&g->n = (void *)koigles20__depth_rangef;                                                               \
+    else {                                                                                                             \
+      r = koi__fail(KOI_ERROR_NO_DEVICE, "koigles30_init: the loader has no %s", #n);                                  \
+      goto done;                                                                                                       \
+    }                                                                                                                  \
+  }
+  KOIGLES20__FNS(KOIGLES20__X)
+#undef KOIGLES20__X
+  koigles20__loaded = 2;
+done:
+  pthread_mutex_unlock(&koigles20__load_lock);
+  return r;
+}
+#endif
+
 /* Per-context state. */
 typedef struct koigles20__rec {
   char kind, type[3];
   unsigned param, off, colstride, size, kt;
   int loc, loc_size, unit;
-  int cube;
+  unsigned cube; /* T: the texture's target (GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP, ...) */
   int sampler; /* T: the sampler parameter, or -1 */
 } koigles20__rec;
 typedef struct koigles20__prog {
@@ -26682,21 +26911,31 @@ struct koigles20__abuf { /* an allocation's GL objects */
   koigles20__dtex *dtex;
 };
 typedef struct koigles20__tinfo { /* a texture or renderbuffer Koi made */
-  unsigned name, rb;
+  unsigned name, rb; /* (rb ~0u: a cube texture; depth textures: both the texture) */
   uint32_t w, h;
   unsigned fmt;
+  uint32_t layers; /* 2D array textures' layers, 3D textures' depth */
 } koigles20__tinfo;
+static int koigles20__has_depth(unsigned f);
+static int koigles20__has_stencil(unsigned f);
+static char koigles20__cls(unsigned fmt, unsigned type);
+static void koigles20__clear_color(char cls, unsigned i, const double *color);
 typedef struct koigles20__fbo {
   unsigned key[KOIGLES20_MAX_COLOR_ATTACHMENTS * 3 + 2];
   unsigned fbo;
 } koigles20__fbo;
 struct koigles20__sampler {
-  unsigned min, mag, wrap_s, wrap_t;
+  unsigned min, mag, wrap_s, wrap_t, wrap_r;
 };
+/* The prefix of the API a context's functions are named for in messages. */
+#define KOIGLES20__PFX(c) ((c)->gl3 ? "koigles30" : "koigles20")
 struct koigles20__ctx {
   void *dpy, *ctx, *surf;
   int owned;          /* Koi made the context (and makes it current when it draws) */
   int owns_display;
+  int es3;            /* an OpenGL ES 3.0 context (koigles30_init): GLSL ES 3.00 shaders */
+  int core;           /* desktop OpenGL 3.3 core or later (through the program's loader) */
+  unsigned vao;       /* OpenGL ES 3.0: the vertex array Koi draws with */
   char exts[4096];    /* GL_EXTENSIONS */
   int max_tex, max_attribs, max_vunits, max_units;
   int has_float, has_draw_buffers, has_uint, has_depth24, debug;
@@ -26726,7 +26965,8 @@ static koi_result koigles20__current(koi_context *c) {
   const struct koigles20__fns *g = &koigles20__gl;
   if (g->eglGetCurrentContext() == gl->ctx) return KOI_SUCCESS;
   if (!gl->owned)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "OpenGL ES 2.0: the program's EGL context is not current on this thread");
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the program's EGL context is not current on this thread",
+                     gl->es3 ? "OpenGL ES 3.0" : "OpenGL ES 2.0");
   if (!g->eglMakeCurrent(gl->dpy, gl->surf, gl->surf, gl->ctx))
     return koi__fail(KOI_ERROR_INTERNAL, "OpenGL ES 2.0: eglMakeCurrent failed (0x%x; is the context current on "
                      "another thread?)", (unsigned)g->eglGetError());
@@ -26734,16 +26974,18 @@ static koi_result koigles20__current(koi_context *c) {
 }
 
 #ifdef __EMSCRIPTEN__
-/* WebGL 1 on a hidden canvas of Koi's own, with WebGL's extensions on. */
+/* WebGL 1 (WebGL 2 for OpenGL ES 3.0) on a hidden canvas of Koi's own, with
+ * WebGL's extensions on. */
 static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
-  if (!koigles20__web_canvas()) return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: WebGL needs a browser (no document)");
+  const char *api = gl->es3 ? "OpenGL ES 3.0" : "OpenGL ES 2.0";
+  if (!koigles20__web_canvas(gl->es3)) return koi__fail(KOI_ERROR_NO_DEVICE, "%s: WebGL needs a browser (no document)", api);
   EmscriptenWebGLContextAttributes a;
   emscripten_webgl_init_context_attributes(&a);
-  a.majorVersion = 1, a.minorVersion = 0;
+  a.majorVersion = gl->es3 ? 2 : 1, a.minorVersion = 0;
   a.alpha = 1, a.depth = 0, a.stencil = 0, a.antialias = 0, a.premultipliedAlpha = 0;
   a.enableExtensionsByDefault = 1;
-  EMSCRIPTEN_WEBGL_CONTEXT_HANDLE h = emscripten_webgl_create_context("#koi-gles20", &a);
-  if (h <= 0) return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: no WebGL 1 context (%d)", (int)h);
+  EMSCRIPTEN_WEBGL_CONTEXT_HANDLE h = emscripten_webgl_create_context(gl->es3 ? "#koi-gles30" : "#koi-gles20", &a);
+  if (h <= 0) return koi__fail(KOI_ERROR_NO_DEVICE, "%s: no WebGL %d context (%d)", api, gl->es3 ? 2 : 1, (int)h);
   gl->dpy = (void *)1;
   gl->ctx = (void *)(intptr_t)h;
   gl->owned = 1;
@@ -26788,15 +27030,16 @@ static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
   gl->dpy = dpy;
   gl->owns_display = 1;
   g->eglBindAPI(KOIGLES20__EGL_OPENGL_ES_API);
-  int32_t pb[] = {KOIGLES20__EGL_RENDERABLE_TYPE, KOIGLES20__EGL_OPENGL_ES2_BIT, KOIGLES20__EGL_SURFACE_TYPE,
-                  KOIGLES20__EGL_PBUFFER_BIT, KOIGLES20__EGL_NONE};
-  int32_t any[] = {KOIGLES20__EGL_RENDERABLE_TYPE, KOIGLES20__EGL_OPENGL_ES2_BIT, KOIGLES20__EGL_NONE};
+  int32_t bit = gl->es3 ? 0x40 /* EGL_OPENGL_ES3_BIT */ : KOIGLES20__EGL_OPENGL_ES2_BIT;
+  int32_t pb[] = {KOIGLES20__EGL_RENDERABLE_TYPE, bit, KOIGLES20__EGL_SURFACE_TYPE, KOIGLES20__EGL_PBUFFER_BIT,
+                  KOIGLES20__EGL_NONE};
+  int32_t any[] = {KOIGLES20__EGL_RENDERABLE_TYPE, bit, KOIGLES20__EGL_NONE};
   void *cfg = NULL;
   int32_t n = 0;
   int pbuffer = g->eglChooseConfig(dpy, pb, &cfg, 1, &n) && n > 0;
   if (!pbuffer && (!g->eglChooseConfig(dpy, any, &cfg, 1, &n) || n < 1))
-    return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: no EGL config for OpenGL ES 2.0");
-  int32_t ca[] = {KOIGLES20__EGL_CONTEXT_CLIENT_VERSION, 2, KOIGLES20__EGL_NONE};
+    return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES %d.0: no EGL config for it", gl->es3 ? 3 : 2);
+  int32_t ca[] = {KOIGLES20__EGL_CONTEXT_CLIENT_VERSION, gl->es3 ? 3 : 2, KOIGLES20__EGL_NONE};
   gl->ctx = g->eglCreateContext(dpy, cfg, NULL, ca);
   if (!gl->ctx) return koi__fail(KOI_ERROR_NO_DEVICE, "OpenGL ES 2.0: eglCreateContext failed (0x%x)", (unsigned)g->eglGetError());
   if (pbuffer) {
@@ -26812,6 +27055,7 @@ static koi_result koigles20__create_headless(struct koigles20__ctx *gl) {
 
 static void koigles20__release(struct koigles20__ctx *gl) {
   const struct koigles20__fns *g = &koigles20__gl;
+  if (gl->vao && g->glDeleteVertexArrays && g->eglGetCurrentContext() == gl->ctx) g->glDeleteVertexArrays(1, &gl->vao);
   if (gl->owned) {
     if (g->eglGetCurrentContext() == gl->ctx) g->eglMakeCurrent(gl->dpy, NULL, NULL, NULL);
     if (gl->surf) g->eglDestroySurface(gl->dpy, gl->surf);
@@ -26821,13 +27065,23 @@ static void koigles20__release(struct koigles20__ctx *gl) {
   free(gl);
 }
 
-koi_result koigles20_init(koi_context **out) {
+/* koigles20_init (es3 0) and koigles30_init (es3 1; get_proc: the
+ * program's loader). */
+static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_context **out) {
   if (out) *out = NULL;
-  koi_result r = koigles20__load();
+  koi_result r;
+#ifdef __EMSCRIPTEN__
+  (void)get_proc;
+  r = koigles20__load();
+#else
+  r = get_proc ? koigles20__load_with(get_proc) : koigles20__load();
+#endif
   if (r != KOI_SUCCESS) return r;
+  const char *api = es3 ? "OpenGL ES 3.0" : "OpenGL ES 2.0";
   const struct koigles20__fns *g = &koigles20__gl;
   struct koigles20__ctx *gl = calloc(1, sizeof *gl);
   if (!gl) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  gl->es3 = es3;
   if (g->eglGetCurrentContext()) {
     gl->dpy = g->eglGetCurrentDisplay();
     gl->ctx = g->eglGetCurrentContext();
@@ -26840,35 +27094,102 @@ koi_result koigles20_init(koi_context **out) {
   if (!gl->owned) /* the program's context: the extensions Koi uses */
     for (const char *const *x = (const char *const[]){"OES_texture_float", "ANGLE_instanced_arrays", "WEBGL_draw_buffers",
                                                         "EXT_frag_depth", "OES_element_index_uint",
-                                                        "OES_standard_derivatives", NULL};
+                                                        "OES_standard_derivatives", "EXT_color_buffer_float", NULL};
          *x; ++x)
       emscripten_webgl_enable_extension((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)gl->ctx, *x);
 #endif
-  const char *e = (const char *)g->glGetString(KOIGLES20__EXTENSIONS);
-  snprintf(gl->exts, sizeof gl->exts, "%s", e ? e : "");
   const char *ver = (const char *)g->glGetString(KOIGLES20__VERSION);
-  int es3 = ver && strncmp(ver, "OpenGL ES ", 10) == 0 && ver[10] >= '3';
+  int es = ver && strncmp(ver, "OpenGL ES ", 10) == 0, v3 = es && ver[10] >= '3';
+#ifdef __EMSCRIPTEN__
+  es = 1, v3 = ver && (strstr(ver, "WebGL 2") != NULL || !strncmp(ver, "OpenGL ES 3", 11));
+#endif
+  if (es3 && !es) { /* desktop OpenGL: 3.3 core or later */
+    int maj = ver ? atoi(ver) : 0, min = ver && strchr(ver, '.') ? atoi(strchr(ver, '.') + 1) : 0;
+    if (maj < 3 || (maj == 3 && min < 3)) {
+      koigles20__release(gl);
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles30_init: the current context is OpenGL %s; Koi needs OpenGL "
+                       "ES 3.0 or OpenGL 3.3 core", ver ? ver : "?");
+    }
+    gl->core = 1;
+  } else if (es3 && !v3) {
+    koigles20__release(gl);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles30_init: the current context is %s, not OpenGL ES 3.0",
+                     ver ? ver : "?");
+  }
+  struct koigles20__fns *gm = &koigles20__gl;
+  if (es3) { /* OpenGL ES 3.0's functions */
+#if defined(__EMSCRIPTEN__) && defined(KOI_GLES30) /* (WebGL 2's: linked with -sMAX_WEBGL_VERSION=2) */
+    gm->glVertexAttribIPointer = glVertexAttribIPointer, gm->glUniform1uiv = glUniform1uiv;
+    gm->glUniform2uiv = glUniform2uiv, gm->glUniform3uiv = glUniform3uiv, gm->glUniform4uiv = glUniform4uiv;
+    gm->glGenVertexArrays = glGenVertexArrays, gm->glBindVertexArray = glBindVertexArray;
+    gm->glDeleteVertexArrays = glDeleteVertexArrays, gm->glTexImage3D = glTexImage3D;
+    gm->glTexSubImage3D = glTexSubImage3D, gm->glFramebufferTextureLayer = glFramebufferTextureLayer;
+    gm->glClearBufferfv = glClearBufferfv, gm->glClearBufferiv = glClearBufferiv;
+    gm->glClearBufferuiv = glClearBufferuiv, gm->glReadBuffer = glReadBuffer, gm->glGetStringi = glGetStringi;
+    gm->glBindSampler = glBindSampler;
+#elif !defined(__EMSCRIPTEN__)
+#define KOIGLES20__P3(n) *(void **)&gm->n = g->eglGetProcAddress(#n)
+    KOIGLES20__P3(glVertexAttribIPointer), KOIGLES20__P3(glUniform1uiv), KOIGLES20__P3(glUniform2uiv);
+    KOIGLES20__P3(glUniform3uiv), KOIGLES20__P3(glUniform4uiv), KOIGLES20__P3(glGenVertexArrays);
+    KOIGLES20__P3(glBindVertexArray), KOIGLES20__P3(glDeleteVertexArrays), KOIGLES20__P3(glTexImage3D);
+    KOIGLES20__P3(glTexSubImage3D), KOIGLES20__P3(glFramebufferTextureLayer), KOIGLES20__P3(glClearBufferfv);
+    KOIGLES20__P3(glClearBufferiv), KOIGLES20__P3(glClearBufferuiv), KOIGLES20__P3(glReadBuffer);
+    KOIGLES20__P3(glGetStringi), KOIGLES20__P3(glBindSampler);
+#undef KOIGLES20__P3
+#endif
+    if (!gm->glVertexAttribIPointer || !gm->glUniform4uiv || !gm->glGenVertexArrays || !gm->glTexImage3D ||
+        !gm->glFramebufferTextureLayer || !gm->glClearBufferuiv || !gm->glGetStringi) {
+      koigles20__release(gl);
+      return koi__fail(KOI_ERROR_NO_DEVICE, "koigles30_init: OpenGL ES 3.0 functions missing");
+    }
+#ifndef __EMSCRIPTEN__
+    if (gl->core && koigles20__clear_depth_d && koigles20__depth_range_d) /* (the forms OpenGL 3.3 has) */
+      gm->glClearDepthf = koigles20__clear_depthf, gm->glDepthRangef = koigles20__depth_rangef;
+#endif
+    gm->glGenVertexArrays(1, &gl->vao);
+  }
+  if (gl->core) { /* GL_EXTENSIONS one by one (glGetString can't give them in core profiles) */
+    int ne = 0;
+    size_t n = 0;
+    g->glGetIntegerv(0x821D /* GL_NUM_EXTENSIONS */, &ne);
+    for (int i = 0; i < ne && n + 2 < sizeof gl->exts; ++i) {
+      const char *x = (const char *)gm->glGetStringi(KOIGLES20__EXTENSIONS, (unsigned)i);
+      if (x) n += (size_t)snprintf(gl->exts + n, sizeof gl->exts - n, "%s%s", n ? " " : "", x);
+    }
+  } else {
+    const char *e = (const char *)g->glGetString(KOIGLES20__EXTENSIONS);
+    snprintf(gl->exts, sizeof gl->exts, "%s", e ? e : "");
+  }
+  int v3ctx = v3 || gl->core;
   g->glGetIntegerv(KOIGLES20__MAX_TEXTURE_SIZE, &gl->max_tex);
   g->glGetIntegerv(KOIGLES20__MAX_VERTEX_ATTRIBS, &gl->max_attribs);
   g->glGetIntegerv(KOIGLES20__MAX_VERTEX_TEXTURE_IMAGE_UNITS, &gl->max_vunits);
   g->glGetIntegerv(KOIGLES20__MAX_COMBINED_TEXTURE_IMAGE_UNITS, &gl->max_units);
-  gl->has_float = koigles20__ext(gl, "GL_OES_texture_float") || es3;
-  gl->float_internal = es3 ? 0x8814u /* GL_RGBA32F */ : KOIGLES20__RGBA;
-  gl->has_draw_buffers = koigles20__ext(gl, "GL_EXT_draw_buffers") || koigles20__ext(gl, "GL_WEBGL_draw_buffers");
-  gl->has_uint = koigles20__ext(gl, "GL_OES_element_index_uint") || es3;
-  gl->has_depth24 = koigles20__ext(gl, "GL_OES_packed_depth_stencil") || es3;
+  gl->has_float = koigles20__ext(gl, "GL_OES_texture_float") || v3ctx;
+  gl->float_internal = v3ctx ? 0x8814u /* GL_RGBA32F */ : KOIGLES20__RGBA;
+  gl->has_draw_buffers = koigles20__ext(gl, "GL_EXT_draw_buffers") || koigles20__ext(gl, "GL_WEBGL_draw_buffers") || es3;
+  gl->has_uint = koigles20__ext(gl, "GL_OES_element_index_uint") || v3ctx;
+  gl->has_depth24 = koigles20__ext(gl, "GL_OES_packed_depth_stencil") || v3ctx;
   gl->debug = getenv("KOI_DEBUG") != NULL;
-  struct koigles20__fns *gm = &koigles20__gl;
-  *(void **)&gm->glDrawBuffersEXT = g->eglGetProcAddress("glDrawBuffersEXT");
+  *(void **)&gm->glDrawBuffersEXT = g->eglGetProcAddress(es3 ? "glDrawBuffers" : "glDrawBuffersEXT");
+#if defined(__EMSCRIPTEN__) && defined(KOI_GLES30)
+  if (es3) gm->glDrawBuffersEXT = glDrawBuffers;
+#endif
   if (koigles20__ext(gl, "GL_KHR_debug")) {
-    *(void **)&gm->glObjectLabelKHR = g->eglGetProcAddress("glObjectLabelKHR");
-    *(void **)&gm->glGetObjectLabelKHR = g->eglGetProcAddress("glGetObjectLabelKHR");
-    *(void **)&gm->glPushDebugGroupKHR = g->eglGetProcAddress("glPushDebugGroupKHR");
-    *(void **)&gm->glPopDebugGroupKHR = g->eglGetProcAddress("glPopDebugGroupKHR");
+    const char *sfx = gl->core ? "" : "KHR"; /* (desktop OpenGL's are unsuffixed) */
+    char n[64];
+    snprintf(n, sizeof n, "glObjectLabel%s", sfx);
+    *(void **)&gm->glObjectLabelKHR = g->eglGetProcAddress(n);
+    snprintf(n, sizeof n, "glGetObjectLabel%s", sfx);
+    *(void **)&gm->glGetObjectLabelKHR = g->eglGetProcAddress(n);
+    snprintf(n, sizeof n, "glPushDebugGroup%s", sfx);
+    *(void **)&gm->glPushDebugGroupKHR = g->eglGetProcAddress(n);
+    snprintf(n, sizeof n, "glPopDebugGroup%s", sfx);
+    *(void **)&gm->glPopDebugGroupKHR = g->eglGetProcAddress(n);
     gl->khr_debug = gm->glObjectLabelKHR && gm->glPushDebugGroupKHR && gm->glPopDebugGroupKHR;
   }
-  const char *inst = koigles20__ext(gl, "GL_ANGLE_instanced_arrays") ? "ANGLE"
-                     : koigles20__ext(gl, "GL_EXT_instanced_arrays") ? "EXT" : es3 ? "" : NULL;
+  const char *inst = v3ctx ? "" : koigles20__ext(gl, "GL_ANGLE_instanced_arrays") ? "ANGLE"
+                     : koigles20__ext(gl, "GL_EXT_instanced_arrays") ? "EXT" : NULL;
   if (inst) {
     char n[64];
     snprintf(n, sizeof n, "glVertexAttribDivisor%s", inst);
@@ -26878,18 +27199,31 @@ koi_result koigles20_init(koi_context **out) {
     snprintf(n, sizeof n, "glDrawElementsInstanced%s", inst);
     *(void **)&gm->glDrawElementsInstanced = g->eglGetProcAddress(n);
   }
+#if defined(__EMSCRIPTEN__) && defined(KOI_GLES30)
+  if (es3) {
+    gm->glVertexAttribDivisor = glVertexAttribDivisor, gm->glDrawArraysInstanced = glDrawArraysInstanced;
+    gm->glDrawElementsInstanced = glDrawElementsInstanced;
+  }
+#endif
   koi_context *c;
   if ((r = koi_init_host(&c)) != KOI_SUCCESS) {
     koigles20__release(gl);
     return r;
   }
   c->gl = gl;
+  c->gl3 = es3;
   if (getenv("KOI_DEBUG"))
-    fprintf(stderr, "koi: OpenGL ES 2.0: %s (%s)%s\n", (const char *)g->glGetString(KOIGLES20__RENDERER), ver ? ver : "?",
-            gl->owned ? ", headless" : "");
+    fprintf(stderr, "koi: %s: %s (%s)%s\n", api, (const char *)g->glGetString(KOIGLES20__RENDERER), ver ? ver : "?",
+            gl->owned ? ", headless" : gl->core ? ", the program's (desktop OpenGL)" : "");
   if (out) *out = c;
   return KOI_SUCCESS;
 }
+#ifdef KOI_GLES20
+koi_result koigles20_init(koi_context **out) { return koigles20__init(0, NULL, out); }
+#endif
+#ifdef KOI_GLES30
+koi_result koigles30_init(koigles30_get_proc get_proc, koi_context **out) { return koigles20__init(1, get_proc, out); }
+#endif
 
 void *koigles20_context_get_egl_display(koi_context *c) { return c && c->gl ? c->gl->dpy : NULL; }
 void *koigles20_context_get_egl_context(koi_context *c) { return c && c->gl ? c->gl->ctx : NULL; }
@@ -26936,28 +27270,37 @@ static void koigles20__destroy(koi_context *c) {
 }
 
 /* ---- shaders and programs */
-static const koi__kcode *koigles20__code(const koi__kernel *k, koi_result *r) {
-  if (!k->gles) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s was not compiled for OpenGL ES 2.0 (see koicc --koi-backends)",
-                   k->name);
+/* A shader's code for the context: GLSL ES 3.00 on OpenGL ES 3.0 ones
+ * (es3), GLSL ES 1.00 on OpenGL ES 2.0 ones. */
+static const koi__kcode *koigles20__code(const koi__kernel *k, int es3, koi_result *r) {
+  const koi__kcode *kc = es3 ? k->gles3 : k->gles;
+  const char *api = es3 ? "OpenGL ES 3.0" : "OpenGL ES 2.0";
+  if (!kc) {
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s was not compiled for %s (see koicc --koi-backends%s)", k->name, api,
+                   es3 ? "" : ": gles20 is opt-in");
     return NULL;
   }
-  if (k->gles->flags & KOI__BROKEN) {
-    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s is not available on OpenGL ES 2.0: %s", k->name, k->gles->body);
+  if (kc->flags & KOI__BROKEN) {
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s is not available on %s: %s", k->name, api, kc->body);
     return NULL;
   }
-  return k->gles;
+  return kc;
 }
-static koi_result koigles20__check(const koi__kernel *k) {
+static koi_result koigles20__check(koi_context *c, const koi__kernel *k) {
   koi_result r = KOI_SUCCESS;
-  koigles20__code(k, &r);
+  koigles20__code(k, c->gl->es3, &r);
   return r;
 }
 
-static unsigned koigles20__shader(unsigned type, const char *src, const char *name, koi_result *r) {
+static unsigned koigles20__shader(const struct koigles20__ctx *gl, unsigned type, const char *src, const char *name,
+                                  koi_result *r) {
   const struct koigles20__fns *g = &koigles20__gl;
   unsigned s = g->glCreateShader(type);
-  g->glShaderSource(s, 1, &src, NULL);
+  const char *parts[2] = {src, NULL};
+  int np = 1;
+  if (gl->core && !strncmp(src, "#version 300 es\n", 16)) /* desktop OpenGL: GLSL 3.30 takes GLSL ES 3.00's code */
+    parts[0] = "#version 330 core\n", parts[1] = src + 16, np = 2;
+  g->glShaderSource(s, np, parts, NULL);
   g->glCompileShader(s);
   int ok = 0;
   g->glGetShaderiv(s, KOIGLES20__COMPILE_STATUS, &ok);
@@ -26974,13 +27317,13 @@ static unsigned koigles20__shader(unsigned type, const char *src, const char *na
 
 
 /* Parses a shader's binding records and finds their uniforms in prog. */
-static koi_result koigles20__parse(const koi__kernel *k, unsigned prog, koigles20__rec **out, unsigned *n, int *inst,
-                                   int *db) {
+static koi_result koigles20__parse(const koi__kernel *k, const koi__kcode *kc, unsigned prog, koigles20__rec **out,
+                                   unsigned *n, int *inst, int *db) {
   const struct koigles20__fns *g = &koigles20__gl;
   unsigned cap = 0;
   *out = NULL;
   *n = 0;
-  for (const char *p = k->gles->decls; p && *p;) {
+  for (const char *p = kc->decls; p && *p;) {
     const char *e = strchr(p, '\n');
     size_t len = e ? (size_t)(e - p) : strlen(p);
     char line[512], name[440], t[8];
@@ -27008,7 +27351,9 @@ static koi_result koigles20__parse(const koi__kernel *k, unsigned prog, koigles2
     if (!ok || rc->param >= k->nparams || (rc->sampler >= 0 && (unsigned)rc->sampler >= k->nparams))
       return koi__fail(KOI_ERROR_INTERNAL, "shader %s: bad binding record '%s'", k->name, line);
     if (line[0] == 'U') memcpy(rc->type, t, 2), rc->type[2] = 0;
-    if (line[0] == 'T') rc->cube = t[0] == 'c';
+    if (line[0] == 'T') /* the texture's GL target */
+      rc->cube = t[0] == 'c' ? KOIGLES20__TEXTURE_CUBE_MAP : t[0] == 'a' ? 0x8C1A /* GL_TEXTURE_2D_ARRAY */
+                 : t[0] == '3' ? 0x806F /* GL_TEXTURE_3D */ : KOIGLES20__TEXTURE_2D;
     rc->loc = g->glGetUniformLocation(prog, name);
     if (line[0] == 'D') {
       char sz[460];
@@ -27026,7 +27371,7 @@ static koigles20__prog *koigles20__program(koi_context *c, const koi__kernel *vk
   const struct koigles20__fns *g = &koigles20__gl;
   for (koigles20__prog *p = gl->progs; p; p = p->next)
     if (p->vk == vk && p->fk == fk) return p;
-  const koi__kcode *vc = koigles20__code(vk, r), *fc = fk ? koigles20__code(fk, r) : NULL;
+  const koi__kcode *vc = koigles20__code(vk, gl->es3, r), *fc = fk ? koigles20__code(fk, gl->es3, r) : NULL;
   if (!vc || (fk && !fc)) return NULL;
   koigles20__prog *p = calloc(1, sizeof *p);
   if (!p) {
@@ -27035,12 +27380,15 @@ static koigles20__prog *koigles20__program(koi_context *c, const koi__kernel *vk
   }
   p->vk = vk;
   p->fk = fk;
-  unsigned vs = koigles20__shader(KOIGLES20__VERTEX_SHADER, vc->body, vk->name, r), fs = 0;
-  if (vs && fc) fs = koigles20__shader(KOIGLES20__FRAGMENT_SHADER, fc->body, fk->name, r);
+  unsigned vs = koigles20__shader(gl, KOIGLES20__VERTEX_SHADER, vc->body, vk->name, r), fs = 0;
+  if (vs && fc) fs = koigles20__shader(gl, KOIGLES20__FRAGMENT_SHADER, fc->body, fk->name, r);
   else if (vs) {
     if (!gl->empty_fs)
-      gl->empty_fs = koigles20__shader(KOIGLES20__FRAGMENT_SHADER, "#version 100\nprecision mediump float;\nvoid main() "
-                                       "{ gl_FragColor = vec4(0.0); }\n", "(depth only)", r);
+      gl->empty_fs = koigles20__shader(gl, KOIGLES20__FRAGMENT_SHADER,
+                                       gl->es3 ? "#version 300 es\nprecision mediump float;\nvoid main() {}\n"
+                                               : "#version 100\nprecision mediump float;\nvoid main() "
+                                                 "{ gl_FragColor = vec4(0.0); }\n",
+                                       "(depth only)", r);
     fs = gl->empty_fs;
   }
   if (!vs || !fs) {
@@ -27094,8 +27442,9 @@ static koigles20__prog *koigles20__program(koi_context *c, const koi__kernel *vk
   p->iid_loc = g->glGetAttribLocation(p->prog, "koi_aiid");
   p->loc_flip = g->glGetUniformLocation(p->prog, "koi_flip");
   p->loc_fcy = g->glGetUniformLocation(p->prog, "koi_fcy");
-  *r = koigles20__parse(vk, p->prog, &p->recs[0], &p->nrecs[0], &p->instanced, &p->draw_buffers);
-  if (*r == KOI_SUCCESS && fk) *r = koigles20__parse(fk, p->prog, &p->recs[1], &p->nrecs[1], &p->instanced, &p->draw_buffers);
+  *r = koigles20__parse(vk, vc, p->prog, &p->recs[0], &p->nrecs[0], &p->instanced, &p->draw_buffers);
+  if (*r == KOI_SUCCESS && fk)
+    *r = koigles20__parse(fk, fc, p->prog, &p->recs[1], &p->nrecs[1], &p->instanced, &p->draw_buffers);
   /* texture units: the vertex shader's, then the fragment shader's */
   int unit = 0, vunits = 0;
   g->glUseProgram(p->prog);
@@ -27183,6 +27532,12 @@ static void koigles20__set_uniform(const koigles20__rec *rc, const unsigned char
     memcpy(iv, p, 4 * n);
     (n == 1 ? g->glUniform1iv : n == 2 ? g->glUniform2iv : n == 3 ? g->glUniform3iv : g->glUniform4iv)(rc->loc, 1, iv);
     break;
+  case 'u': { /* (GLSL ES 3.00) */
+    unsigned uv[4];
+    memcpy(uv, p, 4 * n);
+    (n == 1 ? g->glUniform1uiv : n == 2 ? g->glUniform2uiv : n == 3 ? g->glUniform3uiv : g->glUniform4uiv)(rc->loc, 1, uv);
+    break;
+  }
   case 'b': g->glUniform1i(rc->loc, p[0] != 0); break;
   case 'm':
     for (unsigned cl = 0; cl < n; ++cl) memcpy(f + cl * n, p + cl * rc->colstride, 4 * n);
@@ -27205,7 +27560,7 @@ static koi_result koigles20__data_texture(koi_context *c, const koigles20__rec *
   koi__alloc *a = koi__lookup(c, p, &off);
   if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "shader %s: %s (%p) is not a device pointer", k->name,
                            k->params[rc->param].name, p);
-  if (!gl->has_float)
+  if (!gl->has_float && !gl->es3)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s indexes %s, which is read from a float texture: that needs "
                      "OES_texture_float", k->name, k->params[rc->param].name);
   struct koigles20__abuf *b = koigles20__abuf(a, &r);
@@ -27239,8 +27594,12 @@ static koi_result koigles20__data_texture(koi_context *c, const koigles20__rec *
       for (size_t e = 0; e < ne; ++e) memcpy((char *)buf + e * rc->kt * 16, (const char *)p + e * rc->size, rc->size);
     g->glBindTexture(KOIGLES20__TEXTURE_2D, d->tex);
     g->glPixelStorei(KOIGLES20__UNPACK_ALIGNMENT, 4);
-    g->glTexImage2D(KOIGLES20__TEXTURE_2D, 0, gl->float_internal, (int)w, (int)h, 0, KOIGLES20__RGBA, KOIGLES20__FLOAT,
-                    buf);
+    if (gl->es3) /* 32-bit words: RGBA32UI, read with texelFetch */
+      g->glTexImage2D(KOIGLES20__TEXTURE_2D, 0, 0x8D70 /* GL_RGBA32UI */, (int)w, (int)h, 0,
+                      0x8D99 /* GL_RGBA_INTEGER */, KOIGLES20__UNSIGNED_INT, buf);
+    else
+      g->glTexImage2D(KOIGLES20__TEXTURE_2D, 0, gl->float_internal, (int)w, (int)h, 0, KOIGLES20__RGBA,
+                      KOIGLES20__FLOAT, buf);
     free(buf);
     d->w = (unsigned)w, d->h = (unsigned)h, d->gen = a->gen;
   }
@@ -27338,18 +27697,22 @@ static koi_result koigles20__target(koi_context *c, const koigles20_draw_config 
   for (unsigned i = 0; i < n; ++i) {
     const koigles20_color_attachment *a = &cfg->color[i];
     koigles20__tinfo *t = koigles20__tinfo_of(gl, a->texture, 0);
-    int cube = a->face || (t && t->rb == ~0u); /* (rb ~0u marks Koi's cube textures) */
-    g->glFramebufferTexture2D(KOIGLES20__FRAMEBUFFER, KOIGLES20__COLOR_ATTACHMENT0 + i,
-                              cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + a->face : KOIGLES20__TEXTURE_2D, a->texture,
-                              (int)a->level);
+    int cube = t ? t->rb == ~0u : a->face != 0; /* (rb ~0u marks Koi's cube textures) */
+    if (t && t->layers && gl->es3) /* (a 2D array or 3D texture: face is the layer) */
+      g->glFramebufferTextureLayer(KOIGLES20__FRAMEBUFFER, KOIGLES20__COLOR_ATTACHMENT0 + i, a->texture, (int)a->level,
+                                   (int)a->face);
+    else
+      g->glFramebufferTexture2D(KOIGLES20__FRAMEBUFFER, KOIGLES20__COLOR_ATTACHMENT0 + i,
+                                cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + a->face : KOIGLES20__TEXTURE_2D, a->texture,
+                                (int)a->level);
     bufs[i] = KOIGLES20__COLOR_ATTACHMENT0 + i;
   }
   if (cfg->depth.renderbuffer) {
     koigles20__tinfo *t = koigles20__tinfo_of(gl, cfg->depth.renderbuffer, 1);
-    if (!t || t->fmt != KOIGLES20__STENCIL_INDEX8)
+    if (!t || koigles20__has_depth(t->fmt))
       g->glFramebufferRenderbuffer(KOIGLES20__FRAMEBUFFER, KOIGLES20__DEPTH_ATTACHMENT, KOIGLES20__RENDERBUFFER,
                                    cfg->depth.renderbuffer);
-    if (cfg->depth.has_stencil && (!t || t->fmt != KOIGLES20__DEPTH_COMPONENT16))
+    if (cfg->depth.has_stencil && (!t || koigles20__has_stencil(t->fmt)))
       g->glFramebufferRenderbuffer(KOIGLES20__FRAMEBUFFER, KOIGLES20__STENCIL_ATTACHMENT, KOIGLES20__RENDERBUFFER,
                                    cfg->depth.renderbuffer);
   }
@@ -27358,9 +27721,12 @@ static koi_result koigles20__target(koi_context *c, const koigles20_draw_config 
   if (st != KOIGLES20__FRAMEBUFFER_COMPLETE) {
     g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, 0);
     g->glDeleteFramebuffers(1, &e.fbo);
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw: the targets don't make a complete framebuffer (0x%x; "
-                     "OpenGL ES 2.0 renders to RGBA and RGB 8-bit textures, and float ones with "
-                     "EXT_color_buffer_float)", st);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s_draw: the targets don't make a complete framebuffer (0x%x; %s)",
+                     KOIGLES20__PFX(c), st,
+                     gl->es3 ? "OpenGL ES 3.0 renders to its sized formats but snorm ones, and float ones with "
+                               "EXT_color_buffer_float"
+                             : "OpenGL ES 2.0 renders to RGBA and RGB 8-bit textures, and float ones with "
+                               "EXT_color_buffer_float");
   }
   if (gl->nfbos == sizeof gl->fbos / sizeof *gl->fbos) { /* round robin */
     unsigned v = gl->next_fbo++ % gl->nfbos;
@@ -27386,10 +27752,26 @@ static void koigles20__drop_fbos(struct koigles20__ctx *gl, unsigned name) {
   }
 }
 
-static int koigles20__vformat(const char *f, int *n, unsigned *type, unsigned char *norm) {
+/* A vertex format's GL form: 1 (glVertexAttribPointer), 2 (integers:
+ * glVertexAttribIPointer, OpenGL ES 3.0), or 0 if GL hasn't it. */
+static int koigles20__vformat(const char *f, int es3, int *n, unsigned *type, unsigned char *norm) {
   const char *x = strchr(f, 'x');
   *n = x ? atoi(x + 1) : 1;
   *norm = 0;
+  if (es3) {
+    static const struct { const char *p; unsigned type; } ints[] = {
+        {"uint8", KOIGLES20__UNSIGNED_BYTE}, {"sint8", KOIGLES20__BYTE}, {"uint16", KOIGLES20__UNSIGNED_SHORT},
+        {"sint16", KOIGLES20__SHORT}, {"uint32", KOIGLES20__UNSIGNED_INT}, {"sint32", 0x1404 /* GL_INT */}};
+    for (unsigned i = 0; i < sizeof ints / sizeof *ints; ++i)
+      if (!strncmp(f, ints[i].p, strlen(ints[i].p)) && (f[strlen(ints[i].p)] == 0 || f[strlen(ints[i].p)] == 'x')) {
+        *type = ints[i].type;
+        return *n >= 1 && *n <= 4 ? 2 : 0;
+      }
+    if (!strncmp(f, "float16", 7)) return *type = 0x140B /* GL_HALF_FLOAT */, *n >= 1 && *n <= 4;
+    if (!strcmp(f, "unorm10_10_10_2") || !strcmp(f, "snorm10_10_10_2"))
+      return *n = 4, *norm = 1, *type = f[0] == 'u' ? 0x8368 /* GL_UNSIGNED_INT_2_10_10_10_REV */
+                                                    : 0x8D9F /* GL_INT_2_10_10_10_REV */, 1;
+  }
   if (!strncmp(f, "float32", 7)) *type = KOIGLES20__FLOAT;
   else if (!strncmp(f, "unorm8", 6)) *type = KOIGLES20__UNSIGNED_BYTE, *norm = 1;
   else if (!strncmp(f, "snorm8", 6)) *type = KOIGLES20__BYTE, *norm = 1;
@@ -27440,8 +27822,8 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
     for (uint32_t d = 0; d < nd; ++d) {
       const uint32_t *q = ir + d * rw;
       if (q[rw - 1] || (cfg->indices && q[3]))
-        return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw: indirect record %u has a first_instance or "
-                         "base_vertex (OpenGL ES 2.0 has neither)", d);
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "%s_draw: indirect record %u has a first_instance or "
+                         "base_vertex (%s has neither)", KOIGLES20__PFX(c), d, koi__backend_name(koi__context_backend(c)));
       if (q[0] && q[1] > ninst) ninst = q[1];
     }
   }
@@ -27499,11 +27881,17 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
       if (!a->clear) continue;
       unsigned bufs[KOIGLES20_MAX_COLOR_ATTACHMENTS];
       for (unsigned j = 0; j < ncolor; ++j) bufs[j] = j == i ? KOIGLES20__COLOR_ATTACHMENT0 + j : KOIGLES20__NONE;
-      if (ncolor > 1) g->glDrawBuffersEXT((int)ncolor, bufs);
       g->glColorMask(1, 1, 1, 1);
-      g->glClearColor((float)a->clear_color[0], (float)a->clear_color[1], (float)a->clear_color[2],
-                      (float)a->clear_color[3]);
-      g->glClear(KOIGLES20__COLOR_BUFFER_BIT);
+      koigles20__tinfo *t = gl->es3 ? koigles20__tinfo_of(gl, a->texture, 0) : NULL;
+      char cls = t ? koigles20__cls(t->fmt, 0) : 'n';
+      if (cls == 'u' || cls == 's') { /* (ClearBuffer clears just the one, draw buffer i) */
+        for (unsigned j = 0; j < ncolor; ++j) bufs[j] = KOIGLES20__COLOR_ATTACHMENT0 + j;
+        if (ncolor > 1) g->glDrawBuffersEXT((int)ncolor, bufs);
+        koigles20__clear_color(cls, i, a->clear_color);
+        continue;
+      }
+      if (ncolor > 1) g->glDrawBuffersEXT((int)ncolor, bufs);
+      koigles20__clear_color(cls, i, a->clear_color);
     }
     if (ncolor > 1) {
       unsigned bufs[KOIGLES20_MAX_COLOR_ATTACHMENTS];
@@ -27573,6 +27961,7 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   if (flip < 0) cw = !cw; /* (y is flipped: so is the winding) */
   g->glFrontFace(cw ? KOIGLES20__CW : KOIGLES20__CCW);
   /* the program and its uniforms and textures */
+  if (gl->vao) g->glBindVertexArray(gl->vao);
   g->glUseProgram(p->prog);
   if (p->loc_flip >= 0) g->glUniform1fv(p->loc_flip, 1, &flip);
   if (p->loc_fcy >= 0) {
@@ -27601,13 +27990,17 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
         const struct koigles20__sampler *sm =
             rc->sampler >= 0 ? (const struct koigles20__sampler *)s->handles[koigles20__ord(k, (unsigned)rc->sampler, 1)]
                              : NULL;
-        unsigned target = rc->cube ? KOIGLES20__TEXTURE_CUBE_MAP : KOIGLES20__TEXTURE_2D;
+        unsigned target = rc->cube;
         g->glActiveTexture(KOIGLES20__TEXTURE0 + (unsigned)rc->unit);
         g->glBindTexture(target, tex);
+        if (gl->es3 && g->glBindSampler) g->glBindSampler((unsigned)rc->unit, 0); /* (the texture's own state) */
         g->glTexParameteri(target, KOIGLES20__TEXTURE_MIN_FILTER, (int)(sm && sm->min ? sm->min : KOIGLES20__NEAREST));
         g->glTexParameteri(target, KOIGLES20__TEXTURE_MAG_FILTER, (int)(sm && sm->mag ? sm->mag : KOIGLES20__NEAREST));
         g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_S, (int)(sm && sm->wrap_s ? sm->wrap_s : KOIGLES20__CLAMP_TO_EDGE));
         g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_T, (int)(sm && sm->wrap_t ? sm->wrap_t : KOIGLES20__CLAMP_TO_EDGE));
+        if (gl->es3 && target != KOIGLES20__TEXTURE_2D)
+          g->glTexParameteri(target, 0x8072 /* GL_TEXTURE_WRAP_R */,
+                             (int)(sm && sm->wrap_r ? sm->wrap_r : KOIGLES20__CLAMP_TO_EDGE));
       }
     }
   }
@@ -27623,14 +28016,17 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
       int n;
       unsigned type;
       unsigned char norm;
-      if (!koigles20__vformat(q->attrs[a].format, &n, &type, &norm)) {
-        r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw: vertex format %s", q->attrs[a].format);
+      int kind = koigles20__vformat(q->attrs[a].format, gl->es3, &n, &type, &norm);
+      if (!kind) {
+        r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s_draw: vertex format %s", KOIGLES20__PFX(c), q->attrs[a].format);
         break;
       }
       unsigned loc = q->attrs[a].location;
       g->glEnableVertexAttribArray(loc);
       if (nen < 64) enabled[nen++] = loc;
-      g->glVertexAttribPointer(loc, n, type, norm, (int)q->size, (const void *)(uintptr_t)(off + q->attrs[a].offset));
+      const void *at = (const void *)(uintptr_t)(off + q->attrs[a].offset);
+      if (kind == 2) g->glVertexAttribIPointer(loc, n, type, (int)q->size, at);
+      else g->glVertexAttribPointer(loc, n, type, norm, (int)q->size, at);
       if (g->glVertexAttribDivisor) g->glVertexAttribDivisor(loc, q->kind == KOI__PARAM_INSTANCE);
     }
   }
@@ -27740,7 +28136,9 @@ koi_result koigles20_sampler_create(const koigles20_sampler_desc *desc, koigles2
   if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_sampler_create: out must not be NULL");
   struct koigles20__sampler *s = calloc(1, sizeof *s);
   if (!s) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  if (desc) s->min = desc->min_filter, s->mag = desc->mag_filter, s->wrap_s = desc->wrap_s, s->wrap_t = desc->wrap_t;
+  if (desc)
+    s->min = desc->min_filter, s->mag = desc->mag_filter, s->wrap_s = desc->wrap_s, s->wrap_t = desc->wrap_t,
+    s->wrap_r = desc->wrap_r;
   *out = s;
   return KOI_SUCCESS;
 }
@@ -27761,8 +28159,93 @@ static koi_context *koigles20__enter(const char *what, koi_result *r) {
   }
   return c;
 }
+/* Depth and stencil formats (renderbuffers). */
 static int koigles20__is_depth(unsigned f) {
-  return f == KOIGLES20__DEPTH_COMPONENT16 || f == KOIGLES20__STENCIL_INDEX8 || f == KOIGLES20__DEPTH24_STENCIL8_OES;
+  return f == KOIGLES20__DEPTH_COMPONENT16 || f == KOIGLES20__STENCIL_INDEX8 || f == KOIGLES20__DEPTH24_STENCIL8_OES ||
+         f == 0x81A6 /* GL_DEPTH_COMPONENT24 */ || f == 0x8CAC /* GL_DEPTH_COMPONENT32F */ ||
+         f == 0x8CAD /* GL_DEPTH32F_STENCIL8 */;
+}
+static int koigles20__has_depth(unsigned f) { return f != KOIGLES20__STENCIL_INDEX8; }
+static int koigles20__has_stencil(unsigned f) {
+  return f == KOIGLES20__STENCIL_INDEX8 || f == KOIGLES20__DEPTH24_STENCIL8_OES || f == 0x8CAD;
+}
+/* OpenGL ES 3.0's sized color formats: their texels' format and type in
+ * host memory, size, channels and class: 'n' 8-bit unorm, 'f' float, 'u'
+ * and 's' integers (all read back), 'm' (snorm) and 'x' (packed): not read
+ * back. */
+typedef struct {
+  unsigned internal, format, type;
+  unsigned char size, nch;
+  char cls;
+} koigles20__sfmt;
+#define KOIGLES20__RED 0x1903u
+#define KOIGLES20__RG 0x8227u
+#define KOIGLES20__RED_INT 0x8D94u
+#define KOIGLES20__RG_INT 0x8228u
+#define KOIGLES20__RGBA_INT 0x8D99u
+#define KOIGLES20__INT 0x1404u
+#define KOIGLES20__HALF 0x140Bu
+static const koigles20__sfmt koigles20__sfmts[] = {
+    {0x8058, KOIGLES20__RGBA, KOIGLES20__UNSIGNED_BYTE, 4, 4, 'n'},  /* GL_RGBA8 */
+    {0x8C43, KOIGLES20__RGBA, KOIGLES20__UNSIGNED_BYTE, 4, 4, 'n'},  /* GL_SRGB8_ALPHA8 */
+    {0x8229, KOIGLES20__RED, KOIGLES20__UNSIGNED_BYTE, 1, 1, 'n'},   /* GL_R8 */
+    {0x822B, KOIGLES20__RG, KOIGLES20__UNSIGNED_BYTE, 2, 2, 'n'},    /* GL_RG8 */
+    {0x8F97, KOIGLES20__RGBA, KOIGLES20__BYTE, 4, 4, 'm'},           /* GL_RGBA8_SNORM */
+    {0x8F94, KOIGLES20__RED, KOIGLES20__BYTE, 1, 1, 'm'},            /* GL_R8_SNORM */
+    {0x8F95, KOIGLES20__RG, KOIGLES20__BYTE, 2, 2, 'm'},             /* GL_RG8_SNORM */
+    {0x822D, KOIGLES20__RED, KOIGLES20__HALF, 2, 1, 'f'},            /* GL_R16F */
+    {0x822F, KOIGLES20__RG, KOIGLES20__HALF, 4, 2, 'f'},             /* GL_RG16F */
+    {0x881A, KOIGLES20__RGBA, KOIGLES20__HALF, 8, 4, 'f'},           /* GL_RGBA16F */
+    {0x822E, KOIGLES20__RED, KOIGLES20__FLOAT, 4, 1, 'f'},           /* GL_R32F */
+    {0x8230, KOIGLES20__RG, KOIGLES20__FLOAT, 8, 2, 'f'},            /* GL_RG32F */
+    {0x8814, KOIGLES20__RGBA, KOIGLES20__FLOAT, 16, 4, 'f'},         /* GL_RGBA32F */
+    {0x8059, KOIGLES20__RGBA, 0x8368, 4, 4, 'x'},                    /* GL_RGB10_A2 */
+    {0x8C3A, 0x1907 /* GL_RGB */, 0x8C3B, 4, 3, 'x'},                /* GL_R11F_G11F_B10F */
+    {0x8232, KOIGLES20__RED_INT, KOIGLES20__UNSIGNED_BYTE, 1, 1, 'u'}, /* GL_R8UI */
+    {0x8231, KOIGLES20__RED_INT, KOIGLES20__BYTE, 1, 1, 's'},          /* GL_R8I */
+    {0x8234, KOIGLES20__RED_INT, KOIGLES20__UNSIGNED_SHORT, 2, 1, 'u'},
+    {0x8233, KOIGLES20__RED_INT, KOIGLES20__SHORT, 2, 1, 's'},
+    {0x8236, KOIGLES20__RED_INT, KOIGLES20__UNSIGNED_INT, 4, 1, 'u'},
+    {0x8235, KOIGLES20__RED_INT, KOIGLES20__INT, 4, 1, 's'},
+    {0x8238, KOIGLES20__RG_INT, KOIGLES20__UNSIGNED_BYTE, 2, 2, 'u'},
+    {0x8237, KOIGLES20__RG_INT, KOIGLES20__BYTE, 2, 2, 's'},
+    {0x823A, KOIGLES20__RG_INT, KOIGLES20__UNSIGNED_SHORT, 4, 2, 'u'},
+    {0x8239, KOIGLES20__RG_INT, KOIGLES20__SHORT, 4, 2, 's'},
+    {0x823C, KOIGLES20__RG_INT, KOIGLES20__UNSIGNED_INT, 8, 2, 'u'},
+    {0x823B, KOIGLES20__RG_INT, KOIGLES20__INT, 8, 2, 's'},
+    {0x8D7C, KOIGLES20__RGBA_INT, KOIGLES20__UNSIGNED_BYTE, 4, 4, 'u'}, /* GL_RGBA8UI */
+    {0x8D8E, KOIGLES20__RGBA_INT, KOIGLES20__BYTE, 4, 4, 's'},
+    {0x8D76, KOIGLES20__RGBA_INT, KOIGLES20__UNSIGNED_SHORT, 8, 4, 'u'},
+    {0x8D88, KOIGLES20__RGBA_INT, KOIGLES20__SHORT, 8, 4, 's'},
+    {0x8D70, KOIGLES20__RGBA_INT, KOIGLES20__UNSIGNED_INT, 16, 4, 'u'}, /* GL_RGBA32UI */
+    {0x8D82, KOIGLES20__RGBA_INT, KOIGLES20__INT, 16, 4, 's'},          /* GL_RGBA32I */
+};
+static const koigles20__sfmt *koigles20__sized(unsigned f) {
+  for (unsigned i = 0; i < sizeof koigles20__sfmts / sizeof *koigles20__sfmts; ++i)
+    if (koigles20__sfmts[i].internal == f) return &koigles20__sfmts[i];
+  return NULL;
+}
+/* A texture's texels in host memory: its format's (sized or unsized). */
+static koigles20__sfmt koigles20__host_fmt(unsigned fmt, unsigned type) {
+  const koigles20__sfmt *sf = koigles20__sized(fmt);
+  if (sf) return *sf;
+  koigles20__sfmt u = {fmt, fmt, type, 0, 0, 'x'};
+  u.nch = fmt == KOIGLES20__RGBA ? 4 : fmt == KOIGLES20__RGB ? 3 : fmt == KOIGLES20__LUMINANCE_ALPHA ? 2 : 1;
+  unsigned ch = type == KOIGLES20__FLOAT ? 4 : type == KOIGLES20__HALF_FLOAT_OES ? 2 : 1;
+  u.size = (unsigned char)(u.nch * ch);
+  if (fmt == KOIGLES20__RGBA) u.cls = type == KOIGLES20__UNSIGNED_BYTE ? 'n' : type == KOIGLES20__FLOAT ? 'f' : 'x';
+  return u;
+}
+static char koigles20__cls(unsigned fmt, unsigned type) { return koigles20__host_fmt(fmt, type).cls; }
+/* A texture's GL target. */
+static unsigned koigles20__ttarget(const koigles20_texture *t) {
+  return t->layers ? 0x8C1A /* GL_TEXTURE_2D_ARRAY */ : t->depth ? 0x806F /* GL_TEXTURE_3D */
+         : t->cube ? KOIGLES20__TEXTURE_CUBE_MAP : KOIGLES20__TEXTURE_2D;
+}
+/* Its faces (cube), layers (2D array) or slices (3D) at level. */
+static uint32_t koigles20__tfaces(const koigles20_texture *t, uint32_t level) {
+  if (t->depth) return t->depth >> level ? t->depth >> level : 1;
+  return t->cube ? 6u : t->layers ? t->layers : 1u;
 }
 koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles20_texture *out) {
   if (!desc || !out || !desc->width || !desc->height)
@@ -27775,6 +28258,21 @@ koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles2
   const struct koigles20__fns *g = &koigles20__gl;
   unsigned fmt = desc->format ? desc->format : KOIGLES20__RGBA, type = desc->type ? desc->type : KOIGLES20__UNSIGNED_BYTE;
   uint32_t levels = desc->mip_levels ? desc->mip_levels : 1;
+  const koigles20__sfmt *sf = koigles20__sized(fmt);
+  unsigned xfmt = fmt; /* (the texels' format) */
+  if (sf) xfmt = sf->format, type = sf->type;
+  if (!gl->es3 && (sf || desc->layers || desc->depth || (koigles20__is_depth(fmt) && fmt != KOIGLES20__DEPTH_COMPONENT16 &&
+                                                            fmt != KOIGLES20__STENCIL_INDEX8 &&
+                                                            fmt != KOIGLES20__DEPTH24_STENCIL8_OES))) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_create: format 0x%x, layers and depth need OpenGL ES 3.0",
+                     fmt);
+  }
+  if ((desc->layers != 0) + (desc->depth != 0) + (desc->cube != 0) > 1) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s_texture_create: a texture is a cube, a 2D array (layers) or 3D "
+                     "(depth), not several", KOIGLES20__PFX(c));
+  }
   if (gl->ntinfo == gl->cap_tinfo) {
     size_t n = gl->cap_tinfo ? 2 * gl->cap_tinfo : 16;
     koigles20__tinfo *t = realloc(gl->tinfo, n * sizeof *t);
@@ -27786,7 +28284,7 @@ koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles2
   }
   while (g->glGetError()) {
   }
-  koigles20__tinfo ti = {0, 0, desc->width, desc->height, fmt};
+  koigles20__tinfo ti = {0, 0, desc->width, desc->height, fmt, desc->layers ? desc->layers : desc->depth};
   if (koigles20__is_depth(fmt)) {
     if (fmt == KOIGLES20__DEPTH24_STENCIL8_OES && !gl->has_depth24)
       r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_create: GL_DEPTH24_STENCIL8_OES needs OES_packed_depth_stencil");
@@ -27799,23 +28297,29 @@ koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles2
   } else {
     if (desc->cube && desc->width != desc->height)
       r = koi__fail(KOI_ERROR_INVALID_VALUE, "koigles20_texture_create: cube textures are square");
-    else if (type == KOIGLES20__FLOAT && !gl->has_float)
+    else if (type == KOIGLES20__FLOAT && !gl->has_float && !gl->es3)
       r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_create: float textures need OES_texture_float");
     else {
-      unsigned target = desc->cube ? KOIGLES20__TEXTURE_CUBE_MAP : KOIGLES20__TEXTURE_2D;
+      out->layers = desc->layers, out->depth = desc->depth, out->cube = desc->cube;
+      unsigned target = koigles20__ttarget(out);
+      int internal = (int)(type == KOIGLES20__FLOAT && fmt == KOIGLES20__RGBA ? gl->float_internal : fmt);
       g->glGenTextures(1, &out->texture);
       g->glBindTexture(target, out->texture);
-      for (uint32_t l = 0; l < levels; ++l)
-        for (int f = 0; f < (desc->cube ? 6 : 1); ++f) {
-          uint32_t w = desc->width >> l ? desc->width >> l : 1, h = desc->height >> l ? desc->height >> l : 1;
-          g->glTexImage2D(desc->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + (unsigned)f : KOIGLES20__TEXTURE_2D,
-                          (int)l, (int)(type == KOIGLES20__FLOAT ? (fmt == KOIGLES20__RGBA ? gl->float_internal : fmt) : fmt),
-                          (int)w, (int)h, 0, fmt, type, NULL);
-        }
+      for (uint32_t l = 0; l < levels; ++l) {
+        uint32_t w = desc->width >> l ? desc->width >> l : 1, h = desc->height >> l ? desc->height >> l : 1;
+        if (desc->layers || desc->depth)
+          g->glTexImage3D(target, (int)l, internal, (int)w, (int)h, (int)koigles20__tfaces(out, l), 0, xfmt, type, NULL);
+        else
+          for (int f = 0; f < (desc->cube ? 6 : 1); ++f)
+            g->glTexImage2D(desc->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + (unsigned)f : KOIGLES20__TEXTURE_2D,
+                            (int)l, internal, (int)w, (int)h, 0, xfmt, type, NULL);
+      }
       g->glTexParameteri(target, KOIGLES20__TEXTURE_MIN_FILTER, KOIGLES20__NEAREST);
       g->glTexParameteri(target, KOIGLES20__TEXTURE_MAG_FILTER, KOIGLES20__NEAREST);
       g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_S, KOIGLES20__CLAMP_TO_EDGE);
       g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_T, KOIGLES20__CLAMP_TO_EDGE);
+      if (gl->es3) /* (the levels it has: levels past the base are then framebuffer attachments) */
+        g->glTexParameteri(target, 0x813D /* GL_TEXTURE_MAX_LEVEL */, (int)levels - 1);
       ti.name = out->texture;
       if (desc->cube) ti.rb = ~0u;
     }
@@ -27830,7 +28334,7 @@ koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles2
   if (r == KOI_SUCCESS) {
     gl->tinfo[gl->ntinfo++] = ti;
     out->format = fmt, out->type = type, out->width = desc->width, out->height = desc->height;
-    out->mip_levels = levels, out->cube = desc->cube;
+    out->mip_levels = levels, out->cube = desc->cube, out->layers = desc->layers, out->depth = desc->depth;
   }
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -27882,7 +28386,7 @@ static koi_result koigles20__rect(uint32_t lw, uint32_t lh, uint32_t x, uint32_t
 }
 static koi_result koigles20__texture_write(const koigles20_texture *t, uint32_t level, uint32_t face, uint32_t x,
                                            uint32_t y, uint32_t w, uint32_t h, const void *src, const char *what) {
-  if (!t || !t->texture || !src || level >= t->mip_levels || face >= (t->cube ? 6u : 1u))
+  if (!t || !t->texture || !src || level >= t->mip_levels || face >= koigles20__tfaces(t, level))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bad texture, level, face or source", what);
   koi_result r = koigles20__rect(t->width >> level ? t->width >> level : 1, t->height >> level ? t->height >> level : 1,
                                  x, y, &w, &h, what);
@@ -27890,11 +28394,15 @@ static koi_result koigles20__texture_write(const koigles20_texture *t, uint32_t 
   koi_context *c = koigles20__enter(what, &r);
   if (!c) return r;
   const struct koigles20__fns *g = &koigles20__gl;
-  unsigned target = t->cube ? KOIGLES20__TEXTURE_CUBE_MAP : KOIGLES20__TEXTURE_2D;
+  unsigned target = koigles20__ttarget(t);
+  koigles20__sfmt hf = koigles20__host_fmt(t->format, t->type);
   g->glBindTexture(target, t->texture);
   g->glPixelStorei(KOIGLES20__UNPACK_ALIGNMENT, 1);
-  g->glTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D, (int)level,
-                     (int)x, (int)y, (int)w, (int)h, t->format, t->type, src);
+  if (t->layers || t->depth)
+    g->glTexSubImage3D(target, (int)level, (int)x, (int)y, (int)face, (int)w, (int)h, 1, hf.format, hf.type, src);
+  else
+    g->glTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D, (int)level,
+                       (int)x, (int)y, (int)w, (int)h, hf.format, hf.type, src);
   (void)koigles20__texel;
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -27908,39 +28416,84 @@ static unsigned koigles20__temp_fbo(const koigles20_texture *t, uint32_t level, 
   unsigned fbo;
   g->glGenFramebuffers(1, &fbo);
   g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, fbo);
-  if (t->texture)
+  if (t->texture && (t->layers || t->depth))
+    g->glFramebufferTextureLayer(KOIGLES20__FRAMEBUFFER, KOIGLES20__COLOR_ATTACHMENT0, t->texture, (int)level, (int)face);
+  else if (t->texture)
     g->glFramebufferTexture2D(KOIGLES20__FRAMEBUFFER, KOIGLES20__COLOR_ATTACHMENT0,
                               t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D, t->texture,
                               (int)level);
   else {
-    if (t->format != KOIGLES20__STENCIL_INDEX8)
+    if (koigles20__has_depth(t->format))
       g->glFramebufferRenderbuffer(KOIGLES20__FRAMEBUFFER, KOIGLES20__DEPTH_ATTACHMENT, KOIGLES20__RENDERBUFFER, t->renderbuffer);
-    if (t->format != KOIGLES20__DEPTH_COMPONENT16)
+    if (koigles20__has_stencil(t->format))
       g->glFramebufferRenderbuffer(KOIGLES20__FRAMEBUFFER, KOIGLES20__STENCIL_ATTACHMENT, KOIGLES20__RENDERBUFFER, t->renderbuffer);
   }
   return fbo;
 }
-static koi_result koigles20__texture_read(const koigles20_texture *t, uint32_t face, uint32_t x, uint32_t y,
-                                          uint32_t w, uint32_t h, void *dst, const char *what) {
-  if (!t || !t->texture || !dst || face >= (t->cube ? 6u : 1u))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bad texture, face or destination", what);
-  if (t->format != KOIGLES20__RGBA || t->type != KOIGLES20__UNSIGNED_BYTE)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 reads GL_RGBA, GL_UNSIGNED_BYTE textures", what);
-  koi_result r = koigles20__rect(t->width, t->height, x, y, &w, &h, what);
+/* Whether level of t can be read back (else why not). */
+static const char *koigles20__unreadable(koi_context *c, const koigles20_texture *t, uint32_t level) {
+  koigles20__sfmt hf = koigles20__host_fmt(t->format, t->type);
+  if (!c->gl->es3)
+    return level || t->format != KOIGLES20__RGBA || t->type != KOIGLES20__UNSIGNED_BYTE
+               ? "OpenGL ES 2.0 reads level 0 of GL_RGBA, GL_UNSIGNED_BYTE textures"
+               : NULL;
+  if (hf.cls == 'm' || hf.cls == 'x') return "OpenGL ES 3.0 doesn't read back snorm and packed formats";
+  if (hf.cls == 'f' && !koigles20__ext(c->gl, "GL_EXT_color_buffer_float") && !c->gl->core)
+    return "OpenGL ES 3.0 reads float textures with EXT_color_buffer_float";
+  return NULL;
+}
+static koi_result koigles20__texture_read(const koigles20_texture *t, uint32_t level, uint32_t face, uint32_t x,
+                                          uint32_t y, uint32_t w, uint32_t h, void *dst, const char *what) {
+  if (!t || !t->texture || !dst || level >= t->mip_levels || face >= koigles20__tfaces(t, level))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bad texture, level, face or destination", what);
+  koi_result r = koigles20__rect(t->width >> level ? t->width >> level : 1, t->height >> level ? t->height >> level : 1,
+                                 x, y, &w, &h, what);
   if (r != KOI_SUCCESS) return r;
   koi_context *c = koigles20__enter(what, &r);
   if (!c) return r;
+  const char *why = koigles20__unreadable(c, t, level);
+  if (why) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s", what, why);
+  }
   const struct koigles20__fns *g = &koigles20__gl;
   int prev = 0;
   g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &prev);
-  unsigned fbo = koigles20__temp_fbo(t, 0, face);
+  unsigned fbo = koigles20__temp_fbo(t, level, face);
   unsigned st = g->glCheckFramebufferStatus(KOIGLES20__FRAMEBUFFER);
   if (st != KOIGLES20__FRAMEBUFFER_COMPLETE) r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: can't read it (0x%x)", what, st);
   else {
-    g->glPixelStorei(KOIGLES20__PACK_ALIGNMENT, 1);
-    g->glReadPixels((int)x, (int)y, (int)w, (int)h, KOIGLES20__RGBA, KOIGLES20__UNSIGNED_BYTE, dst);
-    unsigned e = g->glGetError();
-    if (e) r = koi__fail(KOI_ERROR_INTERNAL, "OpenGL ES 2.0: GL error 0x%x", e);
+    /* GL reads RGBA of the class (bytes, floats or 32-bit integers): the
+     * texels' own layout is taken from them. */
+    koigles20__sfmt hf = koigles20__host_fmt(t->format, t->type);
+    unsigned rf = hf.cls == 'n' || hf.cls == 'f' ? KOIGLES20__RGBA : KOIGLES20__RGBA_INT;
+    unsigned rt = hf.cls == 'n' ? KOIGLES20__UNSIGNED_BYTE : hf.cls == 'f' ? KOIGLES20__FLOAT
+                  : hf.cls == 'u' ? KOIGLES20__UNSIGNED_INT : KOIGLES20__INT;
+    size_t rs = hf.cls == 'n' ? 4 : 16, n = (size_t)w * h;
+    unsigned char *buf = hf.size == rs ? dst : malloc(n * rs);
+    if (!buf) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    else {
+      g->glPixelStorei(KOIGLES20__PACK_ALIGNMENT, 1);
+      g->glReadPixels((int)x, (int)y, (int)w, (int)h, rf, rt, buf);
+      unsigned e = g->glGetError();
+      if (e) r = koi__fail(KOI_ERROR_INTERNAL, "%s: GL error 0x%x", what, e);
+      if (buf != dst) {
+        unsigned cs = hf.size / hf.nch;
+        unsigned char *o = dst;
+        for (size_t i = 0; i < n && r == KOI_SUCCESS; ++i)
+          for (unsigned ch = 0; ch < hf.nch; ++ch, o += cs) {
+            const unsigned char *in = buf + i * rs + ch * (rs / 4);
+            if (hf.cls == 'f' && cs == 2) {
+              float f;
+              memcpy(&f, in, 4);
+              uint16_t hb = (uint16_t)koi__f16_bits_from_f32(f);
+              memcpy(o, &hb, 2);
+            } else
+              memcpy(o, in, cs); /* (bytes, floats, and integers' low bytes: little-endian) */
+          }
+        free(buf);
+      }
+    }
   }
   g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, (unsigned)prev);
   g->glDeleteFramebuffers(1, &fbo);
@@ -27948,7 +28501,27 @@ static koi_result koigles20__texture_read(const koigles20_texture *t, uint32_t f
   return r;
 }
 koi_result koigles20_texture_read(const koigles20_texture *t, uint32_t face, void *dst) {
-  return koigles20__texture_read(t, face, 0, 0, 0, 0, dst, "koigles20_texture_read");
+  return koigles20__texture_read(t, 0, face, 0, 0, 0, 0, dst, "koigles20_texture_read");
+}
+/* Clears color target i (bound, and the only draw buffer when it isn't 0)
+ * of class cls to color (NULL: zeros). */
+static void koigles20__clear_color(char cls, unsigned i, const double *color) {
+  const struct koigles20__fns *g = &koigles20__gl;
+  double z[4] = {0, 0, 0, 0};
+  if (!color) color = z;
+  if (cls == 'u') {
+    unsigned v[4];
+    for (int j = 0; j < 4; ++j) v[j] = color[j] <= 0 ? 0u : color[j] >= 4294967295.0 ? 0xffffffffu : (unsigned)color[j];
+    g->glClearBufferuiv(0x1800 /* GL_COLOR */, (int)i, v);
+  } else if (cls == 's') {
+    int v[4];
+    for (int j = 0; j < 4; ++j)
+      v[j] = color[j] <= -2147483648.0 ? INT_MIN : color[j] >= 2147483647.0 ? INT_MAX : (int)color[j];
+    g->glClearBufferiv(0x1800, (int)i, v);
+  } else {
+    g->glClearColor((float)color[0], (float)color[1], (float)color[2], (float)color[3]);
+    g->glClear(KOIGLES20__COLOR_BUFFER_BIT);
+  }
 }
 koi_result koigles20_texture_clear(const koigles20_texture *t, const double color[4], double depth, uint32_t stencil) {
   if (!t || (!t->texture && !t->renderbuffer))
@@ -27960,24 +28533,23 @@ koi_result koigles20_texture_clear(const koigles20_texture *t, const double colo
   int prev = 0;
   g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &prev);
   g->glDisable(KOIGLES20__SCISSOR_TEST);
+  char cls = koigles20__host_fmt(t->format, t->type).cls;
   for (uint32_t l = 0; l < (t->texture ? t->mip_levels : 1) && r == KOI_SUCCESS; ++l)
-    for (uint32_t f = 0; f < (t->cube ? 6u : 1u) && r == KOI_SUCCESS; ++f) {
+    for (uint32_t f = 0; f < koigles20__tfaces(t, l) && r == KOI_SUCCESS; ++f) {
       unsigned fbo = koigles20__temp_fbo(t, l, f);
       unsigned st = g->glCheckFramebufferStatus(KOIGLES20__FRAMEBUFFER);
       if (st != KOIGLES20__FRAMEBUFFER_COMPLETE)
         r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_clear: can't render to it (0x%x)", st);
       else if (t->texture) {
         g->glColorMask(1, 1, 1, 1);
-        g->glClearColor(color ? (float)color[0] : 0, color ? (float)color[1] : 0, color ? (float)color[2] : 0,
-                        color ? (float)color[3] : 0);
-        g->glClear(KOIGLES20__COLOR_BUFFER_BIT);
+        koigles20__clear_color(cls, 0, color);
       } else {
         g->glDepthMask(1);
         g->glStencilMaskSeparate(KOIGLES20__FRONT_AND_BACK, 0xff);
         g->glClearDepthf((float)depth);
         g->glClearStencil((int)stencil);
-        g->glClear((t->format != KOIGLES20__STENCIL_INDEX8 ? KOIGLES20__DEPTH_BUFFER_BIT : 0) |
-                   (t->format != KOIGLES20__DEPTH_COMPONENT16 ? KOIGLES20__STENCIL_BUFFER_BIT : 0));
+        g->glClear((koigles20__has_depth(t->format) ? KOIGLES20__DEPTH_BUFFER_BIT : 0) |
+                   (koigles20__has_stencil(t->format) ? KOIGLES20__STENCIL_BUFFER_BIT : 0));
       }
       g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, (unsigned)prev);
       g->glDeleteFramebuffers(1, &fbo);
@@ -27986,7 +28558,7 @@ koi_result koigles20_texture_clear(const koigles20_texture *t, const double colo
   return r;
 }
 
-#endif /* KOI_GLES20 */
+#endif /* KOI__GL */
 
 /* ------------------------------------------------------------- runtime: generic textures and samplers
  * koi_texture and koi_sampler objects over the backends' high-level layers.
@@ -28111,7 +28683,7 @@ struct koi_texture {
   koim_texture m;
   void *m_other; /* Metal: a view of the other kind, for parameters (koi__gtex_param_view), or NULL */
 #endif
-#ifdef KOI_GLES20
+#ifdef KOI__GL
   koigles20_texture g;
 #endif
 };
@@ -28226,7 +28798,7 @@ static koi_result koi__gtex_param_view(koi_texture *t, const koi__param *p, void
   }
 }
 
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 static koi_result koi__gl_flush(koi_texture *t, const char *what);
 #endif
 static koi_result koi__native_handle(koi_context *c, void **h, const koi__param *p, const char *what, const char *kname,
@@ -28237,8 +28809,8 @@ static koi_result koi__native_handle(koi_context *c, void **h, const koi__param 
   if (c && o->ctx != c)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a %s of another context", what, kname, pname,
                      o->kind == KOI__GOBJ_TEXTURE ? "texture" : "sampler");
-#ifdef KOI_GLES20
-  if (o->kind == KOI__GOBJ_TEXTURE && o->bk == KOI__BK_GLES20) {
+#ifdef KOI__GL
+  if (o->kind == KOI__GOBJ_TEXTURE && KOI__BK_IS_GL(o->bk)) {
     koi_texture *t = (koi_texture *)o;
     if (t->host_only)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a texture only kernels can use (OpenGL ES 2.0 "
@@ -28315,11 +28887,29 @@ static koi_texture *koi__gtex(const koi_texture *t, const char *what, koi_result
   return (koi_texture *)o;
 }
 
-#ifdef KOI_GLES20
-/* NULL if OpenGL ES 2.0 has textures of format f on c, else why not. */
+#ifdef KOI__GL
+/* OpenGL ES 3.0's sized internal format for each format (0: none). */
+static const unsigned short koi__gl3[KOI_FORMAT_COUNT] = {
+    [KOI_FORMAT_RGBA8_UNORM] = 0x8058, [KOI_FORMAT_RGBA8_UNORM_SRGB] = 0x8C43, [KOI_FORMAT_RGBA8_SNORM] = 0x8F97,
+    [KOI_FORMAT_RGBA8_UINT] = 0x8D7C, [KOI_FORMAT_RGBA8_SINT] = 0x8D8E, [KOI_FORMAT_R8_UNORM] = 0x8229,
+    [KOI_FORMAT_R8_SNORM] = 0x8F94, [KOI_FORMAT_R8_UINT] = 0x8232, [KOI_FORMAT_R8_SINT] = 0x8231,
+    [KOI_FORMAT_RG8_UNORM] = 0x822B, [KOI_FORMAT_RG8_SNORM] = 0x8F95, [KOI_FORMAT_RG8_UINT] = 0x8238,
+    [KOI_FORMAT_RG8_SINT] = 0x8237, [KOI_FORMAT_R16_UINT] = 0x8234, [KOI_FORMAT_R16_SINT] = 0x8233,
+    [KOI_FORMAT_R16_FLOAT] = 0x822D, [KOI_FORMAT_RG16_UINT] = 0x823A, [KOI_FORMAT_RG16_SINT] = 0x8239,
+    [KOI_FORMAT_RG16_FLOAT] = 0x822F, [KOI_FORMAT_RGBA16_UINT] = 0x8D76, [KOI_FORMAT_RGBA16_SINT] = 0x8D88,
+    [KOI_FORMAT_RGBA16_FLOAT] = 0x881A, [KOI_FORMAT_R32_UINT] = 0x8236, [KOI_FORMAT_R32_SINT] = 0x8235,
+    [KOI_FORMAT_R32_FLOAT] = 0x822E, [KOI_FORMAT_RG32_UINT] = 0x823C, [KOI_FORMAT_RG32_SINT] = 0x823B,
+    [KOI_FORMAT_RG32_FLOAT] = 0x8230, [KOI_FORMAT_RGBA32_UINT] = 0x8D70, [KOI_FORMAT_RGBA32_SINT] = 0x8D82,
+    [KOI_FORMAT_RGBA32_FLOAT] = 0x8814, [KOI_FORMAT_RGB10A2_UNORM] = 0x8059, [KOI_FORMAT_RG11B10_UFLOAT] = 0x8C3A,
+    [KOI_FORMAT_STENCIL8] = 0x8D48, [KOI_FORMAT_DEPTH16_UNORM] = 0x81A5, [KOI_FORMAT_DEPTH24_PLUS] = 0x81A6,
+    [KOI_FORMAT_DEPTH24_PLUS_STENCIL8] = 0x88F0, [KOI_FORMAT_DEPTH32_FLOAT] = 0x8CAC,
+    [KOI_FORMAT_DEPTH32_FLOAT_STENCIL8] = 0x8CAD,
+};
+/* NULL if OpenGL ES 2.0 or 3.0 has textures of format f on c, else why not. */
 static const char *koi__gl_format(koi_context *c, koi_format f) {
   const koi__gfmt *m = &koi__gfmts[f];
   struct koigles20__ctx *gl = c->gl;
+  if (gl->es3) return koi__gl3[f] ? NULL : "it has no bgra formats";
   if (!m->gl_format)
     return "it has rgba8unorm, r8unorm, r16float, rgba16float, r32float, rgba32float, depth16unorm, depth24plus, "
            "depth24plus-stencil8 and stencil8";
@@ -28363,13 +28953,13 @@ static koi_result koi__format_check(koi_context *c, koi_format f, const char *wh
   case KOI__BK_METAL:
     return KOI_SUCCESS; /* Metal has every format in the table on the devices Koi supports */
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20: {
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30: {
     /* What GL lacks is kept in host memory, for kernels (koi__gl_format). */
     const char *why = koi__gl_format(c, f);
     if (!why || m->size) return KOI_SUCCESS;
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no %s textures (%s), and %s can't be kept in host memory",
-                     what, m->name, why, m->name);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s has no %s textures (%s), and %s can't be kept in host memory",
+                     what, koi__backend_name(koi__context_backend(c)), m->name, why, m->name);
   }
 #endif
   case KOI__BK_CPU:
@@ -28480,7 +29070,7 @@ static koi_result koi__htex_copy(koi__htex *x, uint32_t level, uint32_t layer, c
   return KOI_SUCCESS;
 }
 
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 /* OpenGL ES 2.0: the host copy of t for a kernel, made or brought up to
  * date (see struct koi_texture). */
 static koi_result koi__gl_shadow(koi_texture *t, const char *what) {
@@ -28496,13 +29086,18 @@ static koi_result koi__gl_shadow(koi_texture *t, const char *what) {
   }
   /* GL holds texels the host hasn't seen: read them back */
   const koi_texture_desc *d = &t->desc;
-  if (d->format != KOI_FORMAT_RGBA8_UNORM || d->mip_levels > 1 || d->dimension != KOI_TEXTURE_2D)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the %s texture was %s before a kernel used it, and OpenGL ES 2.0 reads "
-                     "back only rgba8unorm textures of one level (make it with KOI_TEXTURE_USAGE_STORAGE: it then has a "
-                     "copy in host memory from the start)", what, koi__gfmts[d->format].name,
-                     t->stale ? "drawn to" : "written");
+  int es3 = t->h.ctx->gl && t->h.ctx->gl->es3;
+  if (es3 ? d->mip_levels > 1 || koigles20__unreadable(t->h.ctx, &t->g, 0)
+          : d->format != KOI_FORMAT_RGBA8_UNORM || d->mip_levels > 1 || d->dimension != KOI_TEXTURE_2D)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the %s texture was %s before a kernel used it, and %s reads back only "
+                     "%s textures of one level (make it with KOI_TEXTURE_USAGE_STORAGE: it then has a copy in host memory "
+                     "from the start)", what, koi__gfmts[d->format].name, t->stale ? "drawn to" : "written",
+                     es3 ? "OpenGL ES 3.0" : "OpenGL ES 2.0", es3 ? "unorm8, float and integer" : "rgba8unorm");
   if (!t->x.data && (r = koi__htex_alloc(t, 1, what)) != KOI_SUCCESS) return r;
-  if ((r = koigles20__texture_read(&t->g, 0, 0, 0, d->width, d->height, t->x.data, what)) != KOI_SUCCESS) return r;
+  for (uint32_t f = 0; f < koigles20__tfaces(&t->g, 0); ++f)
+    if ((r = koigles20__texture_read(&t->g, 0, f, 0, 0, d->width, d->height, koi__htx_at(&t->x, 0, 0, 0, (int)f),
+                                     what)) != KOI_SUCCESS)
+      return r;
   t->stale = 0;
   t->x.dirty_lo = INT_MAX, t->x.dirty_hi = 0;
   return KOI_SUCCESS;
@@ -28516,7 +29111,7 @@ static koi_result koi__gl_flush(koi_texture *t, const char *what) {
   if (lo >= hi) return KOI_SUCCESS;
   x->dirty_lo = INT_MAX, x->dirty_hi = 0;
   koi_result r = KOI_SUCCESS;
-  for (uint32_t face = 0; face < (t->g.cube ? 6u : 1u) && r == KOI_SUCCESS; ++face) /* (rows of level 0, every face) */
+  for (uint32_t face = 0; face < koigles20__tfaces(&t->g, 0) && r == KOI_SUCCESS; ++face) /* (rows of level 0, every face) */
     r = koigles20__texture_write(&t->g, 0, face, 0, (uint32_t)lo, x->width, (uint32_t)(hi - lo),
                                  koi__htx_at(x, 0, 0, lo, (int)face), what);
   return r;
@@ -28551,7 +29146,7 @@ static koi_result koi__host_handles(koi_context *c, const koi__kernel *k, void *
     if (p->kind == KOI__PARAM_STORAGE_TEXTURE && p->format && strcmp(p->format, fn) != 0)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "kernel %s: parameter '%s' takes %s textures, not %s", k->name, p->name,
                        p->format, fn);
-#ifdef KOI_GLES20
+#ifdef KOI__GL
     if (c->gl) {
       char what[160];
       snprintf(what, sizeof what, "kernel %s: argument '%s'", k->name, p->name);
@@ -28597,11 +29192,13 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   /* OpenGL ES 2.0 has 2D and cube textures (one layer or cube) of some
    * formats; the rest are kept in host memory, for kernels and copies. */
   int host_only = bk == KOI__BK_CPU;
-#ifdef KOI_GLES20
-  if (bk == KOI__BK_GLES20) {
-    if (d.sample_count > 1) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no multisampled textures", what);
-    host_only = d.dimension == KOI_TEXTURE_3D || d.dimension == KOI_TEXTURE_1D ||
-                (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1) ||
+#ifdef KOI__GL
+  if (KOI__BK_IS_GL(bk)) {
+    if (d.sample_count > 1)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s has no multisampled textures", what, koi__backend_name(bk));
+    int es3 = c->gl->es3; /* (3D and 2D array textures) */
+    host_only = (d.dimension == KOI_TEXTURE_3D && !es3) || d.dimension == KOI_TEXTURE_1D ||
+                (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1 && !es3) ||
                 (d.dimension == KOI_TEXTURE_CUBE && d.depth_or_layers > 6) || koi__gl_format(c, d.format);
   }
 #endif
@@ -28671,10 +29268,15 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
     break;
   }
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20: {
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30: {
     koigles20_texture_desc gd = {m->gl_format, m->gl_type, d.width, d.height, d.mip_levels,
-                                 d.dimension == KOI_TEXTURE_CUBE};
+                                 d.dimension == KOI_TEXTURE_CUBE, 0, 0};
+    if (c->gl->es3) {
+      gd.format = koi__gl3[d.format], gd.type = 0;
+      if (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1) gd.layers = d.depth_or_layers;
+      if (d.dimension == KOI_TEXTURE_3D) gd.depth = d.depth_or_layers;
+    }
     r = koigles20_texture_create(&gd, &t->g);
     t->h.native = (void *)(uintptr_t)t->g.texture; /* 0 for renderbuffers */
     /* a storage texture: kernels use it, so a host copy from the start */
@@ -28775,8 +29377,8 @@ void koi_texture_destroy(koi_texture *texture) {
 #ifdef KOI_METAL
     case KOI__BK_METAL: koim_texture_destroy(&t->m); break;
 #endif
-#ifdef KOI_GLES20
-    case KOI__BK_GLES20: koigles20_texture_destroy(&t->g); break;
+#ifdef KOI__GL
+    case KOI__BK_GLES20: case KOI__BK_GLES30: koigles20_texture_destroy(&t->g); break;
 #endif
     default: break;
     }
@@ -28812,8 +29414,8 @@ static koi_result koi__gtex_label(koi_texture *t, const char *label) {
 #ifdef KOI_METAL
   case KOI__BK_METAL: koim__name(t->m.texture, s); break;
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20:
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30:
     if (t->g.texture) koigles20__label(t->h.ctx, 0x1702 /* GL_TEXTURE */, t->g.texture, n);
     else if (t->g.renderbuffer) koigles20__label(t->h.ctx, 0x8D41 /* GL_RENDERBUFFER */, t->g.renderbuffer, n);
     break;
@@ -28873,8 +29475,8 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
     r = koi__htex_copy(&t->x, level, layer, &e, host, bpr, write, what);
     if (r != KOI_SUCCESS || t->host_only || !write) return r;
   }
-#ifdef KOI_GLES20
-  if (t->h.bk == KOI__BK_GLES20 && write && !t->x.data) t->gl_written = 1, t->gl_cleared = 0;
+#ifdef KOI__GL
+  if (KOI__BK_IS_GL(t->h.bk) && write && !t->x.data) t->gl_written = 1, t->gl_cleared = 0;
 #endif
   switch (t->h.bk) {
 #ifdef KOI_WEBGPU
@@ -28893,24 +29495,29 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
     return write ? koim__texture_write(&t->m, level, layer, e.x, e.y, e.width, e.height, host, bpr, what)
                  : koim__texture_read(&t->m, level, layer, e.x, e.y, e.width, e.height, host, bpr, what);
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20: {
-    if (!t->g.texture) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 depth and stencil textures can't be copied", what);
-    if (!write && (level || d->format != KOI_FORMAT_RGBA8_UNORM))
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 reads level 0 of rgba8unorm textures only", what);
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30: {
+    if (!t->g.texture)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s depth and stencil textures can't be copied", what,
+                       koi__backend_name(t->h.bk));
+    const char *why = write ? NULL : koigles20__unreadable(t->h.ctx, &t->g, level);
+    if (why) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s", what, why);
     uint32_t w = e.width, h = e.height;
     size_t row = (size_t)w * koi__gfmts[d->format].size;
-    if (!bpr || bpr == row)
-      return write ? koigles20__texture_write(&t->g, level, layer, e.x, e.y, w, h, host, what)
-                   : koigles20__texture_read(&t->g, layer, e.x, e.y, w, h, host, what);
-    if (bpr < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row %zu is less than a row (%zu)", what, bpr, row);
-    void *tmp = malloc(row * h);
-    if (!tmp) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-    if (write) {
-      koi__repack(tmp, row, host, bpr, row, h);
-      r = koigles20__texture_write(&t->g, level, layer, e.x, e.y, w, h, tmp, what);
-    } else if ((r = koigles20__texture_read(&t->g, layer, e.x, e.y, w, h, tmp, what)) == KOI_SUCCESS) {
-      koi__repack(host, bpr, tmp, row, row, h);
+    if (bpr && bpr < row)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row %zu is less than a row (%zu)", what, bpr, row);
+    if (!bpr) bpr = row;
+    void *tmp = bpr == row ? NULL : malloc(row * h);
+    if (bpr != row && !tmp) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    for (uint32_t z = 0; z < (is3d ? e.depth : 1) && r == KOI_SUCCESS; ++z) { /* (3D: a slice at a time) */
+      uint32_t f = is3d ? e.z + z : layer;
+      unsigned char *hp = (unsigned char *)host + (size_t)z * bpr * h;
+      if (write) {
+        if (tmp) koi__repack(tmp, row, hp, bpr, row, h);
+        r = koigles20__texture_write(&t->g, level, f, e.x, e.y, w, h, tmp ? tmp : hp, what);
+      } else if ((r = koigles20__texture_read(&t->g, level, f, e.x, e.y, w, h, tmp ? tmp : hp, what)) == KOI_SUCCESS &&
+                 tmp)
+        koi__repack(hp, bpr, tmp, row, row, h);
     }
     free(tmp);
     return r;
@@ -28955,8 +29562,8 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
     t->stale = 0;
     if (t->host_only) return KOI_SUCCESS;
   }
-#ifdef KOI_GLES20
-  if (t->h.bk == KOI__BK_GLES20 && !t->x.data) t->gl_cleared = 1, t->gl_clear = *v, t->gl_written = 0;
+#ifdef KOI__GL
+  if (KOI__BK_IS_GL(t->h.bk) && !t->x.data) t->gl_cleared = 1, t->gl_clear = *v, t->gl_written = 0;
 #endif
   switch (t->h.bk) {
 #ifdef KOI_WEBGPU
@@ -29005,8 +29612,8 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
   case KOI__BK_METAL:
     return koim_texture_clear(&t->m, v->color, v->depth, v->stencil);
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20:
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30:
     if (t->x.data && t->g.texture) { /* the host copy, cleared above, uploaded (GL can't render to every format) */
       for (uint32_t l = 0; l < t->x.levels && r == KOI_SUCCESS; ++l)
         for (uint32_t f = 0; f < (t->g.cube ? 6u : 1u) && r == KOI_SUCCESS; ++f)
@@ -29106,17 +29713,17 @@ koi_result koi_sampler_create(const koi_sampler_desc *desc, koi_sampler *out) {
     break;
   }
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20: {
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30: {
     /* Base level only: mipmapped filters need complete mip chains on
      * OpenGL ES 2.0 (koigles20_sampler_desc gives them). */
     static const unsigned am[] = {0x812Fu /* GL_CLAMP_TO_EDGE */, 0x2901u /* GL_REPEAT */, 0x8370u /* GL_MIRRORED_REPEAT */};
     if (d.compare) {
-      r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: OpenGL ES 2.0 has no comparison samplers", what);
+      r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s has no comparison samplers", what, koi__backend_name(s->h.bk));
       break;
     }
     koigles20_sampler_desc gd = {d.min_filter ? 0x2601u : 0x2600u, d.mag_filter ? 0x2601u : 0x2600u, am[d.address_u],
-                                 am[d.address_v]};
+                                 am[d.address_v], am[d.address_w]};
     koigles20_sampler gs = NULL;
     r = koigles20_sampler_create(&gd, &gs);
     s->h.native = gs;
@@ -29149,8 +29756,8 @@ void koi_sampler_destroy(koi_sampler sampler) {
 #ifdef KOI_METAL
     case KOI__BK_METAL: koim_sampler_destroy((koim_sampler)o->native); break;
 #endif
-#ifdef KOI_GLES20
-    case KOI__BK_GLES20: koigles20_sampler_destroy((koigles20_sampler)o->native); break;
+#ifdef KOI__GL
+    case KOI__BK_GLES20: case KOI__BK_GLES30: koigles20_sampler_destroy((koigles20_sampler)o->native); break;
 #endif
     default: break;
     }
@@ -29172,7 +29779,7 @@ static koi_result koi__gwrap_ctx(unsigned bk, const char *what, koi_context **cp
   koi_result r = KOI_SUCCESS;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (koi__context_backend(c) != bk)
+  if (!koi__bk_same(koi__context_backend(c), bk))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s needs a %s context (the current one is %s)", what, koi__backend_name(bk),
                      koi__backend_name(koi__context_backend(c)));
   *cp = c;
@@ -29196,11 +29803,11 @@ KOI__UNUSED static koi_result koi__gsmp_wrap(unsigned bk, void *native, koi_samp
 }
 KOI__UNUSED static void *koi__gsmp_native(koi_sampler sampler, unsigned bk) {
   koi__gobj *o = koi__gobj_get(sampler, KOI__GOBJ_SAMPLER);
-  return o && o->bk == bk ? o->native : NULL;
+  return o && koi__bk_same(o->bk, bk) ? o->native : NULL;
 }
 KOI__UNUSED static const koi_texture *koi__gtex_on(const koi_texture *texture, unsigned bk) {
   koi__gobj *o = koi__gobj_get(texture, KOI__GOBJ_TEXTURE);
-  return o && o->bk == bk ? (const koi_texture *)o : NULL;
+  return o && koi__bk_same(o->bk, bk) ? (const koi_texture *)o : NULL;
 }
 
 #ifdef KOI_WEBGPU
@@ -29299,7 +29906,7 @@ koi_result koi_sampler_from_koim(koim_sampler sampler, koi_sampler *out) {
 }
 #endif
 
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 koigles20_texture koi_texture_get_koigles20(const koi_texture *texture) {
   const koi_texture *t = koi__gtex_on(texture, KOI__BK_GLES20);
   koigles20_texture z;
@@ -29317,8 +29924,12 @@ koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_text
   if (r != KOI_SUCCESS) return r;
   unsigned fmt = texture->format ? texture->format : KOI__GL_RGBA;
   unsigned type = texture->renderbuffer ? 0 : texture->type ? texture->type : KOI__GL_UBYTE;
-  koi_texture_desc d = {texture->cube ? KOI_TEXTURE_CUBE : KOI_TEXTURE_2D, koi__gfmt_from(3, fmt, type), texture->width,
-                        texture->height, texture->cube ? 6u : 1u, texture->mip_levels ? texture->mip_levels : 1, 1, 0, NULL};
+  koi_texture_desc d = {texture->cube ? KOI_TEXTURE_CUBE : texture->depth ? KOI_TEXTURE_3D : KOI_TEXTURE_2D,
+                        koi__gfmt_from(3, fmt, type), texture->width, texture->height,
+                        texture->cube ? 6u : texture->layers ? texture->layers : texture->depth ? texture->depth : 1u,
+                        texture->mip_levels ? texture->mip_levels : 1, 1, 0, NULL};
+  for (unsigned f = 0; f < KOI_FORMAT_COUNT; ++f) /* (OpenGL ES 3.0's sized formats) */
+    if (koi__gl3[f] == fmt && f != KOI_FORMAT_DEPTH24_PLUS_STENCIL8) d.format = (koi_format)f;
   if (fmt == KOI__GL_D24S8) d.format = KOI_FORMAT_DEPTH24_PLUS_STENCIL8;
   koi_texture *t = koi__gtex_new(c, &d);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -29359,7 +29970,7 @@ static _Thread_local struct {
   koim_draw_config m;
   koim_blend mb[KOI_MAX_COLOR_TARGETS];
 #endif
-#ifdef KOI_GLES20
+#ifdef KOI__GL
   koigles20_draw_config g;
   koigles20_blend gb;
 #endif
@@ -29721,7 +30332,7 @@ static koi_result koi__gdraw_metal(const koi_draw_config *d) {
 #endif
 
 /* ---- OpenGL ES 2.0 */
-#ifdef KOI_GLES20
+#ifdef KOI__GL
 static koi_result koi__gdraw_gles20(const koi_draw_config *d) {
   static const unsigned bf[] = {1u, KOIGLES20_ZERO, 1u, 0x0300u, 0x0301u, 0x0302u, 0x0303u, 0x0306u, 0x0307u,
                                 0x0304u, 0x0305u, 0x0308u, 0x8001u, 0x8002u};
@@ -29901,8 +30512,8 @@ koi_result koi_context_get_limits(koi_context *ctx, koi_limits *out) {
     break;
   }
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20: out->max_texture_2d = (uint32_t)ctx->gl->max_tex; break;
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30: out->max_texture_2d = (uint32_t)ctx->gl->max_tex; break;
 #endif
   default: break;
   }
@@ -29935,8 +30546,8 @@ void koi__gdraw_start(const koi_draw_config *config, int mode) {
     koim__draw_start(&koi__gd.m, mode);
     break;
 #endif
-#ifdef KOI_GLES20
-  case KOI__BK_GLES20:
+#ifdef KOI__GL
+  case KOI__BK_GLES20: case KOI__BK_GLES30:
     r = koi__gdraw_gles20(config);
     koigles20__draw_start(&koi__gd.g, mode);
     break;

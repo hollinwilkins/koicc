@@ -362,6 +362,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endforeach()
 endif()
 
+# OpenGL ES 3.0 (Linux, headless EGL): the same, with KOI_BACKEND=gles30
+# (GLSL ES 3.00 shaders; the OpenGL ES 3.0 API's graphics are
+# tests/run/glesgraphics.c too).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(GLES30_ENV --env KOI_BACKEND=gles30
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
+  foreach(adapter ${RUN_ADAPTERS})
+    if(NOT adapter MATCHES "^(gpu|cpu)$")
+      continue()
+    endif()
+    koi_adapter_arg(aarg ${adapter})
+    foreach(i RANGE 1 ${SHARDS})
+      koi_unity_test(run.${i}of${SHARDS}.gles30-${adapter} native runtime "run;gles30" ${aarg} ${GLES30_ENV}
+                    --args "--shard ${i}/${SHARDS}")
+    endforeach()
+    koi_unity_test(run.threads.gles30-${adapter} native threads "run;gles30" ${aarg} --env KOI_BACKEND=gles30)
+  endforeach()
+endif()
+
 # Metal (macOS): the runtime binary's shards and the threads
 # tests with KOI_BACKEND=metal, without the koiw_ graphics and texture tests
 # and those for Vulkan's own features. Run by hand on a Mac (no Mac CI

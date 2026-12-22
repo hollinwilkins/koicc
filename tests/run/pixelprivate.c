@@ -45,8 +45,8 @@ __fragment__ PwOut pwfs_read(PwVaryings in, const unsigned *buf) {
  * sees it. */
 void test_pixel_private(void) {
   if (koi_context_get_backend(NULL) == KOI_BACKEND_CPU) TEST_IGNORE_MESSAGE("no draws on the CPU runtime");
-  if (koi_context_get_backend(NULL) == KOI_BACKEND_GLES20)
-    TEST_IGNORE_MESSAGE("OpenGL ES 2.0 shaders don't write memory");
+  if (koi_context_get_backend(NULL) == KOI_BACKEND_GLES20 || koi_context_get_backend(NULL) == KOI_BACKEND_GLES30)
+    TEST_IGNORE_MESSAGE("OpenGL ES shaders don't write memory");
   koi_texture *rt;
   OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_R32_UINT, .width = W, .height = H), &rt));
   koi_dptr(unsigned) buf;

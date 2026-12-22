@@ -361,7 +361,8 @@ const HandleInfo *declHandle(const ValueDecl *D) {
 }
 std::string foreignHandle(const ValueDecl *D, unsigned Bit) {
   const HandleInfo *H = handleInfo(D->getType());
-  if (!H || !H->Api || H->Api == Bit) return "";
+  const unsigned Gl = BkGles20 | BkGles30; // (the two GL APIs' types are the same ones)
+  if (!H || !H->Api || H->Api == Bit || ((H->Api & Gl) && (Bit & Gl))) return "";
   std::string T = D->getType().getAsString();
   if (auto *TT = D->getType()->getAs<TypedefType>()) T = TT->getDecl()->getName().str();
   return "'" + T + "' is a " + backendName(H->Api) + " type; " + backendName(Bit) + " code can't use it (use the " +

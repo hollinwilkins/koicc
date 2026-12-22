@@ -1126,6 +1126,12 @@ Decided (User, from the design questions; Claude's suggestions marked):
 - **An OpenGL ES 3.0 context runs `gles30` code only** (Claude → User), not code compiled only for `gles20`. Programs that also want WebGL 1 compile for both.
 - **Its own milestone, M30, before the release** (Claude → User); the release becomes M31.
 
+Decided while building (Claude):
+- **Namespaces stay strict.** `__koigles20_` code is compiled for `gles20` only and `__koigles30_` code for `gles30` only, as the decision above has it; the two APIs' types (`koigles20_texture2d`, `koigles30_texture2d`, ...) are the same ones, so either is taken in either's code.
+- **Depth and stencil formats stay renderbuffers** on OpenGL ES 3.0, as on 2.0 (OpenGL ES 3.0 can't read depth back, and Koi's GL shaders have no comparison sampling): `depth24plus`, `depth32float` and `depth32float-stencil8` join them.
+- **Textures on OpenGL ES 3.0** take every generic format but the bgra ones, as sized formats, with 2D arrays (a 2D texture with more than one layer) and 3D textures; reads and kernels' read-backs take the unorm8, float and integer formats at any level, in their texels' own layout.
+- **A fix outside M30**: a scalar `koi_vertex_field(uint32)`, `(sint32)` or `(float32)` had a WGSL type name (`u32`) in Vulkan's GLSL and in MSL; they are `uint`, `int` and `float` now.
+
 **Also proposed** (Claude, tentative):
 - **The emitter is the GLSL ES 1.00 emitter with a GLSL ES 3.00 mode**: the same parameter mapping, with GLSL ES 1.00's limits lifted (`uint`, bitwise operators, `while`, `do`, `switch`, dynamic indexing of local arrays), `in` and `out`, `texture`, and fragment outputs with locations. A generic shader is compiled for each of `gles20` and `gles30` that are selected, each with its own limits.
 - **Vertex input**: instancing without an extension, and integer attributes (`glVertexAttribIPointer`).
