@@ -22,7 +22,8 @@
   runner.py example --bin DIR --work DIR EXAMPLE_DIR
       Copies a example project and builds it with `make CC=koicc`, then runs it.
 """
-import argparse, glob, http.server, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time
+import argparse
+import hashlib, glob, http.server, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time
 
 
 def sh(cmd, env=None, cwd=None, check=True, capture=False):
@@ -582,6 +583,50 @@ __compute__ koi_workgroup_size(64, 1, 1) void lib_vals(int *out, const struct it
 }
 
 
+# A kernel and a vertex and fragment shader, for every backend's code.
+EMIT_BACKENDS_SRC = r"""#include <koi.h>
+__compute__ koi_workgroup_size(64, 1, 1)
+void eb_twice(float *p) { p[koi_global_id.x] *= 2.0f; }
+typedef struct { koi_f32_4 pos __position__; } EbV;
+__vertex__ EbV eb_vs(void) { EbV o; o.pos = koi_f32_4_make(0.0f, 0.0f, 0.0f, 1.0f); return o; }
+__fragment__ koi_f32_4 eb_fs(EbV in, koi_f32_4 c) { return c; }
+"""
+
+
+def cmd_emit_backends(a):
+    """koicc --koi-emit writes every backend's code, on Linux and macOS
+    alike: Vulkan's SPIR-V (glslang, which koicc links on both), Metal's
+    MSL, WebGPU's WGSL and OpenGL ES 2.0's GLSL ES, each under its guard; and
+    the files compile with the platform's C compiler. The files' hashes are
+    printed, to compare one platform's with another's."""
+    work = fresh(a.work)
+    with open(os.path.join(work, "eb.c"), "w") as f:
+        f.write(EMIT_BACKENDS_SRC)
+    sh([os.path.join(a.bin, "koicc"), "--koi-emit=gen", "eb.c"], cwd=work)
+    want = {
+        "eb.koi.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_GLES20", "#ifdef __KOI_BACKEND_CPU__",
+                     "@vertex", "#version 100", "kernel void koi_main"],
+        "koi-link.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_WEBGPU", "0x07230203"],
+    }
+    for name, marks in want.items():
+        path = os.path.join(work, "gen", name)
+        text = open(path).read()
+        missing = [m for m in marks if m not in text]
+        if missing:
+            sys.exit("%s lacks %s" % (name, ", ".join(missing)))
+        print("%s: sha256 %s" % (name, hashlib.sha256(text.encode()).hexdigest()))
+    # SPIR-V for each of the three entry points, in Vulkan's section.
+    link = open(os.path.join(work, "gen", "koi-link.c")).read()
+    if link.count("0x07230203") != 3:
+        sys.exit("koi-link.c: expected 3 SPIR-V modules, found %d" % link.count("0x07230203"))
+    cc = os.environ.get("CC") or ("cc" if shutil.which("cc") else os.path.join(a.llvm, "bin", "clang"))
+    inc = ["-I" + a.include] + (["-idirafter", a.vulkan_include] if a.vulkan_include else [])
+    for name in want:
+        sh([cc, "-std=c11", "-Wall", "-Werror", "-DKOI_NO_WEBGPU"] + inc +
+           ["-c", os.path.join(work, "gen", name), "-o", os.path.join(work, name + ".o")])
+    print("PASS")
+
+
 def cmd_emit(a):
     """M28: koicc --koi-emit writes a library's generated files, which gcc
     and Clang build without koicc (the sources, the files and the runtime's
@@ -1046,7 +1091,7 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header", "emit", "libs", "ship"])
+                                     "header", "emit", "emit-backends", "libs", "ship"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -1089,6 +1134,8 @@ def main():
         cmd_header(a)
     elif a.mode == "emit":
         cmd_emit(a)
+    elif a.mode == "emit-backends":
+        cmd_emit_backends(a)
     elif a.mode == "libs":
         cmd_libs(a)
     elif a.mode == "ship":

@@ -2,14 +2,15 @@
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
 # Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [wgpu] [vulkan] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
-#   (default: all but arm64 and browsers; cmake and angle only on macOS;
-#   vulkan only on Linux). `angle` (macOS only) takes ANGLE's libEGL.dylib
+#   (default: all but arm64 and browsers; cmake and angle only on macOS).
+#   `angle` (macOS only) takes ANGLE's libEGL.dylib
 #   and libGLESv2.dylib, for OpenGL ES 2.0, from Chrome for Testing
 #   $ANGLE_CHROME, the last release to ship them as libraries (Chrome links
 #   ANGLE in from 152), into angle-<version>/. `wgpu` fetches wgpu-native's
 #   release (headers and libraries; the tests run Koi's WebGPU backend on it
-#   too) into wgpu-native-<version>/. `vulkan` fetches the Vulkan headers and glslang (its release
-#   build, for compiling GLSL in programs at run time). Linux x86_64
+#   too) into wgpu-native-<version>/. `vulkan` fetches glslang (its release build: koicc compiles
+#   Vulkan kernels' GLSL to SPIR-V with it, on macOS for --koi-emit's
+#   generated files) and, on Linux, the Vulkan headers. Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
 #   cmake-<version>/. `arm64` (Linux only) fetches qemu-user and an
@@ -51,8 +52,8 @@ fi
 what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn wgpu emsdk node unity)
+  what+=(vulkan)
   [ "$OS" = macos ] && what+=(cmake angle)
-  [ "$OS" = linux ] && what+=(vulkan)
 fi
 
 have() { [ -e "$1/.complete" ]; }
@@ -113,21 +114,21 @@ for w in "${what[@]}"; do
     fi
     done_ "$d"; echo "dawn:  $d" ;;
   vulkan)
-    [ "$OS" = linux ] || { echo "vulkan: Linux only (Koi uses Metal on macOS)" >&2; exit 1; }
     d="$DEPS/vulkan-headers-$VULKAN_HEADERS_VERSION"
-    if ! have "$d"; then
+    if [ "$OS" = linux ] && ! have "$d"; then
       echo "fetching the Vulkan headers $VULKAN_HEADERS_VERSION"
       tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
       curl -fsSL "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$VULKAN_HEADERS_VERSION.tar.gz" \
         | tar xz -C "$tmp" --strip-components=1
       rm -rf "$d"; mkdir -p "$d"; mv "$tmp/include" "$d/include"; cp "$tmp/LICENSE.md" "$d/"; rm -rf "$tmp"; done_ "$d"
     fi
-    echo "vulkan headers: $d"
+    [ "$OS" = linux ] && echo "vulkan headers: $d"
     d="$DEPS/glslang-$GLSLANG_VERSION"
     if ! have "$d"; then
       echo "fetching glslang $GLSLANG_VERSION"
       tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
-      curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG_VERSION/glslang-$GLSLANG_VERSION-linux-x86_64-release.tar.gz" \
+      asset=linux-x86_64; [ "$OS" = macos ] && asset=macos-universal
+      curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG_VERSION/glslang-$GLSLANG_VERSION-$asset-release.tar.gz" \
         | tar xz -C "$tmp"
       rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
     fi

@@ -611,11 +611,9 @@ Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) 
   Args all = {"webgpu", "vulkan", "gles20", "cpu"};
 #endif
   if (tc.emcc) all = {"webgpu", "gles20", "cpu"};
-#ifndef __APPLE__
-  // Generated files hold every backend: Metal's too (its MSL is source).
-  // (Vulkan's SPIR-V needs glslang, which koicc has only on Linux.)
+  // Generated files hold every backend, on Linux and macOS alike: Metal's
+  // MSL is source, and Vulkan's SPIR-V comes from the glslang koicc links.
   if (!inv.emit.empty() && !tc.emcc) all = {"webgpu", "vulkan", "metal", "gles20", "cpu"};
-#endif
   if (!tc.emcc && webgpuIncludeFor(cfg, inv).empty()) {
     all.erase(all.begin());
     if (inv.backends == "webgpu" || startsWith(inv.backends, "webgpu,") || inv.backends.find(",webgpu") != std::string::npos)

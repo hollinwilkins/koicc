@@ -502,6 +502,15 @@ endif()
 add_test(NAME driver.header COMMAND ${RUNNER} header --work ${WORK}/header --include ${PROJECT_SOURCE_DIR}
          --webgpu-include ${KOI_DAWN_DIR}/include --llvm ${KOI_LLVM_DIR} ${header_emsdk})
 set_tests_properties(driver.header PROPERTIES LABELS driver)
+# Generated files hold every backend's code, Vulkan's SPIR-V included, on
+# Linux and macOS alike.
+set(emit_vk)
+if(KOI_VULKAN_HEADERS_DIR)
+  set(emit_vk --vulkan-include ${KOI_VULKAN_HEADERS_DIR}/include)
+endif()
+add_test(NAME driver.emit-backends COMMAND ${RUNNER} emit-backends --bin ${BIN} --work ${WORK}/emit-backends
+         --include ${PROJECT_SOURCE_DIR} --llvm ${KOI_LLVM_DIR} ${emit_vk})
+set_tests_properties(driver.emit-backends PROPERTIES LABELS driver)
 # Generated files (M28): koicc --koi-emit's, built by gcc and Clang alone.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME driver.emit COMMAND ${RUNNER} emit --bin ${BIN} --work ${WORK}/emit --include ${PROJECT_SOURCE_DIR}
