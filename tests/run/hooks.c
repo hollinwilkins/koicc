@@ -201,6 +201,37 @@ void test_hooks_kernel(void) {
   koi_hook_destroy(h);
 }
 
+/* Hooks whose source is the default body give the default's results. */
+void test_hooks_default_source(void) {
+  koi_hook *h, *c;
+  OK(koi_hook_create(hk_map, "float hk_map(float x, int i) {\n  return x + 1.0f;\n}", &h, NULL));
+  OK(koi_hook_create(hk_pattern, "float hk_pattern(float x) { return 0.0f; }", &c, NULL));
+  OK(koi_hook_set_child(h, "hk_pattern", c));
+  koi_hook *const hooks[] = {h, NULL};
+  float a[64], b[64];
+  hk_run(a, 64, NULL);
+  hk_run(b, 64, hooks);
+  CHECK(!memcmp(a, b, sizeof a));
+  if (koi_context_get_backend(NULL) != KOI_BACKEND_CPU) {
+    koi_hook *s;
+    OK(koi_hook_create(hk_surface, "koi_f32_4 hk_surface(koi_f32_2 uv, koi_f32_4 base) {\n  return base;\n}", &s, NULL));
+    koi_texture *rt;
+    OK(koi_texture_create(koi_texture_desc(.width = HW, .height = HH), &rt));
+    unsigned char x[HW * HH * 4], y[HW * HH * 4];
+    koi_f32_4 color = koi_f32_4_make(0.25f, 0.5f, 0.75f, 1.0f);
+    hk_draw(rt, NULL, color);
+    OK(koi_texture_read(rt, 0, 0, x, 0));
+    koi_hook *const sh[] = {s, NULL};
+    hk_draw(rt, sh, color);
+    OK(koi_texture_read(rt, 0, 0, y, 0));
+    CHECK(!memcmp(x, y, sizeof x));
+    koi_texture_destroy(rt);
+    koi_hook_destroy(s);
+  }
+  koi_hook_destroy(h);
+  koi_hook_destroy(c);
+}
+
 /* A child hook, compiled for the child hook point, with its own uniforms. */
 void test_hooks_child(void) {
   koi_hook *h, *c;
