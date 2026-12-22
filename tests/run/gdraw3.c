@@ -280,3 +280,52 @@ void test_gdraw3_array1(void) {
   koi_texture_destroy(arr);
   koi_texture_destroy(plain);
 }
+
+/* A clear of a 2D array clears every layer, as draws see them: after
+ * writes and a draw into layer 2, with a host copy (storage usage: OpenGL ES uploads it
+ * again) and without. */
+__fragment__ G3Target g3_const_fs(koi_f32_4 pos, unsigned v) {
+  G3Target t;
+  t.v = v;
+  return t;
+}
+__fragment__ G3Target g3_layer_fs(koi_f32_4 pos, koi_utexture2d_array a, unsigned layer) {
+  G3Target t;
+  t.v = koi_utexture2d_array_load(a, koi_i32_2_make((int)pos.x, (int)pos.y), layer, 0).x;
+  return t;
+}
+
+void test_gdraw3_array_clear(void) {
+  G3_ONLY();
+  enum { L = 3, AW = 4, AH = 2 };
+  for (int storage = 0; storage < 2; ++storage) {
+    koi_texture *a, *t;
+    OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_R32_UINT, .width = AW, .height = AH,
+                                           .depth_or_layers = L,
+                                           .usage = KOI_TEXTURE_USAGE_SAMPLED | KOI_TEXTURE_USAGE_RENDER_TARGET |
+                                                    (storage ? KOI_TEXTURE_USAGE_STORAGE : 0)),
+                          &a));
+    OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_R32_UINT, .width = AW, .height = AH), &t));
+    unsigned fill[AW * AH];
+    for (uint32_t l = 0; l < L; ++l) {
+      for (int i = 0; i < AW * AH; ++i) fill[i] = 40u + l;
+      OK(koi_texture_write(a, 0, l, fill, 0));
+    }
+    /* (Vulkan draws to layer 0 only for now) */
+    koi_result dr = koi_draw(g3_full_vs, g3_const_fs, koi_draw_config(.color = {{a, .layer = 2}}, .vertex_count = 3), (),
+                             (55u));
+    if (dr != KOI_ERROR_UNSUPPORTED) OK(dr);
+    koi_clear_value v = {{7, 0, 0, 0}, 0, 0};
+    OK(koi_texture_clear(a, &v));
+    unsigned px[AW * AH];
+    for (uint32_t l = 0; l < L; ++l) {
+      OK(koi_draw(g3_full_vs, g3_layer_fs, koi_draw_config(.color = {{t}}, .vertex_count = 3), (), (a, l)));
+      OK(koi_texture_read(t, 0, 0, px, 0));
+      char m[48];
+      snprintf(m, sizeof m, "layer %u, %s", l, storage ? "storage" : "sampled");
+      for (int i = 0; i < AW * AH; ++i) TEST_ASSERT_EQUAL_UINT32_MESSAGE(7u, px[i], m);
+    }
+    koi_texture_destroy(t);
+    koi_texture_destroy(a);
+  }
+}
