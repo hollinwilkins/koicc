@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-22
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is planned and in progress; M30 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -1008,12 +1008,12 @@ Decided (User, from the design discussion; Claude's suggestions marked):
 - **Variants can be built ahead**, with `koi_hook_prepare` (Claude → User), so programs can avoid a stall the first time a variant is used.
 - **Its own milestone, M29, before the release** (Claude → User); the release becomes M30.
 
-**Design sketch** (Claude, tentative, to be settled when the milestone is planned):
-- **The template table** records the module's ID bound; the IDs of every type and constant the hook language can use (scalars, vectors, matrices, function-local pointers, the `GLSL.std.450` import); and the word offsets of the end of the annotations, the end of the types and globals, and the hook function's first and last word. The runtime emits the user's function with the template's type IDs and new IDs counting up from the bound, adds any new constants at the end of the globals, replaces the hook function and updates the bound ([I29.1](#m29-investigations)).
-- **Uniforms** go in one uniform buffer per hook point, declared in the template as a std140 array of `koi_f32_4`, so a hook needs no new decorations or descriptor-set layouts. The compiler reads each uniform at its offset in that array.
+**Design sketch** (Claude; as built, with the decisions in the execution report):
+- **Vulkan's template is the module koicc compiles** (no table): its GLSL keeps, though nothing calls them, helpers that read the hook point's uniforms and sample its slots (`koi_hkh_*`; glslang's keep-uncalled option). The runtime finds the hook function and the helpers by their names, reuses the module's types, adds new types, constants and the `GLSL.std.450` import where the module lacks them, writes the hook's functions with new IDs from the bound, and replaces the hook function's body ([I29.1](#m29-investigations)).
+- **Uniforms** go in the kernel's or shader's arguments, after its own, as an array of `koi_f32_4` per hook point (WebGPU's argument struct, Vulkan's push constants or argument block, Metal's `KoiArgs`, GLSL ES uniforms), so a hook needs no new bindings. The compiler reads each uniform at its offset in that array; a child's uniforms follow its parent's.
 - **Children** are compiled the same way, as more functions.
-- **Variants are cached by the hook point and a hash of the hook tree**, so setting a uniform never recompiles. The backends' pipeline caches (Vulkan's pipeline cache, Metal's binary archives) back the variant cache.
-- **Compile errors** are returned by `koi_hook_set` with a line, a column and a message.
+- **Variants are cached by each hook's identity and generation** (and its children's), per backend, so setting a uniform or a texture never recompiles.
+- **Compile errors** are returned by `koi_hook_create` with a line, a column and a message.
 
 **Compiler: written from scratch** (Claude → User; User: "Maybe even look at minicc if we could just plug our own backends into it, or if making it from scratch is easier" / "Look at tinycc too"). The two small C compilers meant (User: "I was thinking chibicc and tinycc") were checked:
 - **chibicc** (MIT, about 8,500 lines; parser, types and tokenizer about 4,500): a clean recursive-descent parser that builds an AST with structured `if` and `for` nodes, which suits WGSL, MSL and GLSL ES text and structured SPIR-V. But it is a command-line compiler, not a library: errors call `exit(1)`, it never frees memory (by design), and its state is global, so it can't compile twice in one process or on two threads. It lowers arrays and member access to pointer arithmetic, which the shader languages can't express. It has no vector types, swizzles or matrices, and its preprocessor and most of C (pointers, unions, `goto`, varargs) would be removed.
@@ -1080,11 +1080,11 @@ Child hooks work like texture slots: the hook point declares `koi_hook_children(
 **Scope** (Claude, tentative), in six pull requests:
 
 1. ~~**Swizzle functions.**~~ **Done** (decisions in the execution report: patterns a vector can't take don't compile; `with` is a select, so arguments are evaluated once). `koi_xyz`, `koi_with_xy` and the rest, by index and typed, generated with the other vector functions; each device emitter writes its language's swizzle, and a select (`select`, `mix` with a `bvec`, or a helper on OpenGL ES 2.0) for `koi_with_*`.
-2. **Hook points in koicc.** `__hook__` with its attributes, checked like other device functions; the default body in a marked slot in the WGSL, MSL and GLSL ES; the SPIR-V template and its table; each hook point's signature, slots and uniform size in the generated and link files; the runtime's registry of hook points, with `koi_hook_bind(point, NULL)` and the default code everywhere.
-3. **The hook compiler, for the text backends.** `KOI_HOOKS`; the tokenizer, parser and type checker for the hook language, its limits and errors; `koi_hook_create`, uniforms, `koi_hook_bind`, the per-draw and per-launch override, `koi_hook_prepare` and the variant cache; WGSL, MSL and GLSL ES output into the slots.
-4. **Vulkan.** SPIR-V output for the hook language and the template swap ([I29.1](#m29-investigations)).
-5. **The CPU backend.** The bytecode, its interpreter, and the CPU backend's hook points calling it ([I29.3](#m29-investigations)).
-6. **Texture slots, child hooks and the done check.** Slots and children on every backend, the README section, an example, and the tests below.
+2. ~~**Hook points in koicc.**~~ **Done.** `__hook__` with its attributes, checked like other device functions; the default body in a marked slot in the WGSL, MSL and GLSL ES; the SPIR-V template and its table; each hook point's signature, slots and uniform size in the generated and link files; the runtime's registry of hook points, with `koi_hook_bind(point, NULL)` and the default code everywhere.
+3. ~~**The hook compiler, for the text backends.**~~ **Done.** `KOI_HOOKS`; the tokenizer, parser and type checker for the hook language, its limits and errors; `koi_hook_create`, uniforms, `koi_hook_bind`, the per-draw and per-launch override, `koi_hook_prepare` and the variant cache; WGSL, MSL and GLSL ES output into the slots.
+4. ~~**Vulkan.**~~ **Done.** SPIR-V output for the hook language and the template swap ([I29.1](#m29-investigations)).
+5. ~~**The CPU backend.**~~ **Done.** The bytecode, its interpreter, and the CPU backend's hook points calling it ([I29.3](#m29-investigations)).
+6. ~~**Texture slots, child hooks and the done check.**~~ **Done.** Slots and children on every backend, the README section, an example, and the tests below.
 
 **Open questions:** none.
 
@@ -1096,6 +1096,12 @@ Child hooks work like texture slots: the hook point declares `koi_hook_children(
 | I29.2 | Time to build a variant on each backend, and how much each backend's pipeline cache saves |
 | I29.3 | The interpreter's speed against compiled CPU code, for typical hooks |
 | I29.4 | The hook compiler's size in a program, with every emitter |
+
+Results (Claude, measured on the Linux machine and the Mac):
+- **I29.1**: nothing needs declaring ahead. The hook language has no 16-bit types, so it needs no new capabilities; the runtime adds the types and constants it uses and the `GLSL.std.450` import when the module lacks them. Resources are the template's: the hook reaches them through the helpers koicc keeps.
+- **I29.2**: compiling a hook takes 0.02–0.05 ms. Building a variant: Vulkan about 8 ms (the SPIR-V and the compute pipeline, on Mesa), WebGPU about 7 ms on its first launch (Dawn on Vulkan), Metal 0.2 ms (Metal caches compiled shaders itself). Pipelines are cached per variant for the program's life; no on-disk cache was added.
+- **I29.3**: the interpreter runs a typical hook (a loop of 8 `sinf`) about 5 times slower than the compiled default (62 ms against 12 ms for a million calls on one core).
+- **I29.4**: about 105 KB of x86-64 code at `-O2` (the runtime's text grows from 302 KB to 408 KB with `KOI_HOOKS`), with every emitter and the interpreter.
 
 **Done when** (Claude, tentative): a program with hook points in a compute kernel and a fragment shader runs hooks given as source at run time (with uniforms, a child hook and a whitelisted texture) on WebGPU, Vulkan, OpenGL ES 2.0 and the CPU in Linux CI, and on Metal in the Mac cleanup; a hook whose source is its default body gives the same results as the default code; a program that doesn't define `KOI_HOOKS` is unchanged; invalid hook source fails with the line and the message.
 

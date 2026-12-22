@@ -15506,6 +15506,7 @@ koi_result koi_hook_prepare(koi_hook *h) {
   return r;
 }
 
+#ifdef KOI_HOOKS
 /* A C value of hook type t to a register, and back: vectors are their
  * components; matrices their columns (koi_f32_2x2's 8 bytes apart, the
  * others' 16, as in a register). */
@@ -15522,6 +15523,7 @@ static void koi__hook_from_reg(unsigned t, const void *r, void *p) {
   else
     for (unsigned c = 0; c < N; ++c) memcpy((char *)p + c * (N == 2 ? 8 : 16), (const char *)r + c * 16, N * 4);
 }
+#endif
 
 int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *ret) {
 #ifdef KOI_HOOKS
