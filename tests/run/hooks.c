@@ -4,6 +4,7 @@
  * context, per launch and per draw. The shaders keep to what GLSL ES 1.00
  * allows, so every backend runs every test. */
 #include "koitest.h"
+#include <math.h>
 #include <string.h>
 
 /* ------------------------------------------------------------- hook points */
@@ -12,7 +13,7 @@
 __hook__ koi_hook_uniforms(16) float hk_pattern(float x) { return 0.0f; }
 
 /* The kernel's hook point: room for uniforms, and a child. */
-__hook__ koi_hook_uniforms(64) koi_hook_children(hk_pattern)
+__hook__ koi_hook_uniforms(128) koi_hook_children(hk_pattern)
 float hk_map(float x, int i) {
   return x + 1.0f;
 }
@@ -82,6 +83,67 @@ static void hk_draw(koi_texture *rt, koi_hook *const *hooks, koi_f32_4 color) {
   OK(koi_draw(hk_vs, hk_fs, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3, .hooks = hooks), (0.5f),
               (color)));
 }
+
+/* A hook using much of the language. It is Koi C, so the test runs it on the
+ * host too (hk_lang_host, its uniforms static variables) for the expected
+ * values. */
+#define HK_LANG(...)                                                                                                   \
+  static const char hk_lang_src[] = #__VA_ARGS__;                                                                      \
+  __VA_ARGS__
+#define hk_map hk_lang_host
+HK_LANG(
+koi_hook_uniform koi_f32_4x4 hm;
+koi_hook_uniform koi_i32_2 hofs;
+koi_hook_uniform unsigned hu;
+static koi_f32_3 hk_bend(koi_f32_3 v, int k) {
+  if (k > 2) {
+    v.y = v.y * 2.0f;
+  } else if (k == 1) {
+    return koi_f32_3_splat(1.0f);
+  }
+  koi_f32_3 c = koi_cross(v, koi_f32_3_make(0.0f, 0.0f, 1.0f));
+  return koi_add(v, koi_scale(c, 0.5f));
+}
+static int hk_sign(int v) { return v < 0 ? -1 : v > 0 ? 1 : 0; }
+float hk_map(float x, int i) {
+  koi_f32_4 v = koi_f32_4_make(x, (float)i, 1.0f, -2.0f);
+  koi_f32_4 w = koi_mul(hm, v);
+  koi_f32_4x4 t = koi_transpose(hm);
+  w = koi_add(w, koi_mul(t, v));
+  w.z += 0.25f;
+  t.c[1].y = 3.0f;
+  int j = i % 4;
+  t.c[j] = koi_f32_4_splat(x);
+  koi_f32_3 b = hk_bend(koi_xyz(w), j);
+  koi_i32_2 q = koi_i32_2_make(i, -i);
+  q = koi_add(q, hofs);
+  int d = koi_dot(q, koi_i32_2_make(2, 1)) + hk_sign(q.y);
+  unsigned u = hu + (unsigned)i;
+  u = u / 3u + u % 5u;
+  float acc = 0.0f;
+  for (int k = 0; k < 8; k += 2) {
+    if (k == 4) continue;
+    if (k > 6) break;
+    acc += (float)k * 0.5f;
+  }
+  for (int k = 3; k >= 0; k--) acc -= 0.125f;
+  float s = sinf(x * 0.1f) + sqrtf(fabsf(x)) + fmodf(x, 3.0f) + floorf(x * 0.5f) + powf(2.0f, (float)j);
+  float r = i > 10 && i < 20 ? acc : -acc;
+  koi_f32_4 l = koi_lerp(v, w, 0.25f);
+  koi_f32_2 sw = koi_swizzle2(l, 3, 0);
+  l = koi_with_yw(l, sw);
+  koi_f32_4 n = koi_normalize(koi_add(w, koi_f32_4_splat(1.0f)));
+  float e = 0.0f;
+  if (i > 30) {
+    if (j == 2) return -1.0f;
+    e = 0.5f;
+  } else {
+    e = (float)!(i > 3) + fmaxf(koi_length(koi_clamp(n, koi_f32_4_splat(-0.5f), koi_f32_4_splat(0.5f))), 0.1f);
+  }
+  return b.x + b.y + b.z + (float)d + (float)u + r + s + koi_dot(l, koi_f32_4_splat(1.0f)) + t.c[j].x + t.c[1].y + e;
+}
+)
+#undef hk_map
 
 /* ------------------------------------------------------------- tests */
 /* The default bodies, with no hooks bound. */
@@ -154,6 +216,35 @@ void test_hooks_child(void) {
   CHECK(out[3] == 6.0f);
   koi_hook_destroy(h);
   koi_hook_destroy(c);
+}
+
+/* Much of the language, against the same code on the host. */
+void test_hooks_language(void) {
+  koi_hook *h;
+  koi_hook_error e;
+  if (koi_hook_create(hk_map, hk_lang_src, &h, &e) != KOI_SUCCESS) {
+    char m[320];
+    snprintf(m, sizeof m, "%d:%d: %s", e.line, e.column, e.message);
+    TEST_FAIL_MESSAGE(m);
+  }
+  koi_f32_4x4 m;
+  for (int c = 0; c < 4; ++c) m.c[c] = koi_f32_4_make(c + 0.5f, c - 1.0f, 0.25f * c, c == 2 ? 2.0f : -1.0f);
+  OK(koi_hook_set_f32_4x4(h, "hm", m));
+  OK(koi_hook_set_uniform(h, "hofs", (const float[]){3.0f, -5.0f}, 2));
+  OK(koi_hook_set_uniform(h, "hu", (const float[]){7.0f}, 1));
+  hm = m, hofs = koi_i32_2_make(3, -5), hu = 7;
+  koi_hook *const hooks[] = {h, NULL};
+  float out[64];
+  hk_run(out, 64, hooks);
+  for (int i = 0; i < 64; ++i) {
+    float want = hk_lang_host((float)i, i) * 2.0f;
+    if (fabsf(out[i] - want) > 1e-3f * (1.0f + fabsf(want))) {
+      char msg[96];
+      snprintf(msg, sizeof msg, "out[%d] is %g, expected %g", i, out[i], want);
+      TEST_FAIL_MESSAGE(msg);
+    }
+  }
+  koi_hook_destroy(h);
 }
 
 /* Compile errors: their place and message. */
