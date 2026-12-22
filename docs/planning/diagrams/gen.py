@@ -97,7 +97,8 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m23", "M23", "Vulkan backend"), ("m24", "M24", "Metal backend"),
       ("m25", "M25", "OpenGL ES 2.0", "backend"), ("m26", "M26", "Unified API"),
       ("m27", "M27", "Optional WebGPU"), ("m28", "M28", "Builds without", "koicc"),
-      ("m29", "M29", "Runtime shader", "hooks"), ("m30", "M30", "Release + docs")]
+      ("m29", "M29", "Runtime shader", "hooks"), ("m30", "M30", "OpenGL ES 3.0,", "WebGL 2"),
+      ("m31", "M31", "Release + docs")]
 s = Svg(980, 30 + (len(ms) + 3) // 4 * 120)  # one 120-pixel row per four milestones
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
@@ -268,3 +269,28 @@ for k, x in (("text", 455), ("spv", 665), ("bc", 875)):
     s.line([(665, 215), (665, 238), (x, 238), (x, 260)])
     s.line([(x, 330), (x, 370)])
 s.save("hooks.svg")
+
+# ---------------------------------------------------------------- OpenGL ES 3.0 backend (M30)
+s = Svg(1000, 500)
+s.group(10, 10, 300, 480, "build time (koicc)")
+s.box("src", 30, 50, 260, 80, ["__vertex__, __fragment__", "and shared", "__host__ __device__ code"], kind="file")
+s.box("emit", 30, 180, 260, 70, ["GLSL ES emitter", "1.00 mode · 3.00 mode"], kind="tool")
+s.box("g2", 30, 300, 120, 70, ["gles20", "GLSL ES 1.00"], kind="file")
+s.box("g3", 170, 300, 120, 70, ["gles30", "GLSL ES 3.00"], kind="file")
+s.group(340, 10, 650, 480, "run time (koi.h)")
+s.box("ctx", 500, 50, 330, 80, ["koigles30_ context", "kernels on the CPU", "draws with OpenGL ES 3.0"], kind="rt")
+s.box("mem", 360, 190, 290, 80, ["host memory → GL", "buffers, uniforms,", "RGBA32UI word textures"], kind="rt")
+s.box("drw", 680, 190, 290, 80, ["draws", "in/out · instancing", "several targets"], kind="rt")
+s.box("egl", 360, 340, 140, 70, ["EGL + GLES 3.0", "Linux"], kind="ext")
+s.box("web", 515, 340, 140, 70, ["WebGL 2", "Emscripten"], kind="ext")
+s.box("angle", 670, 340, 140, 70, ["ANGLE", "macOS"], kind="ext")
+s.box("host", 825, 340, 145, 70, ["host's GL 3.3", "(proposed)"], kind="ext")
+s.arrow("src", "b", "emit", "t")
+s.arrow("emit", "b", "g2", "t")
+s.arrow("emit", "b", "g3", "t")
+s.arrow("g3", "r", "ctx", "l", via=[(320, 335), (320, 90)], dashed=True)
+s.arrow("ctx", "b", "mem", "t")
+s.arrow("ctx", "b", "drw", "t")
+for k, x in (("egl", 430), ("web", 585), ("angle", 740), ("host", 897)):
+    s.line([(665, 270), (665, 305), (x, 305), (x, 340)])
+s.save("gles30.svg")

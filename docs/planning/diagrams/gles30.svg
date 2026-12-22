@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500" viewBox="0 0 1000 500">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#555"/></marker></defs>
+<rect width="1000" height="500" fill="#ffffff"/>
+<rect x="10" y="10" width="300" height="480" rx="10" fill="none" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="20" y="28" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#666" text-anchor="start">build time (koicc)</text>
+<rect x="30" y="50" width="260" height="80" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="160.0" y="78.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">__vertex__, __fragment__</text>
+<text x="160.0" y="95.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">and shared</text>
+<text x="160.0" y="112.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">__host__ __device__ code</text>
+<rect x="30" y="180" width="260" height="70" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
+<text x="160.0" y="211.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">GLSL ES emitter</text>
+<text x="160.0" y="228.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">1.00 mode · 3.00 mode</text>
+<rect x="30" y="300" width="120" height="70" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="90.0" y="331.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">gles20</text>
+<text x="90.0" y="348.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">GLSL ES 1.00</text>
+<rect x="170" y="300" width="120" height="70" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="230.0" y="331.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">gles30</text>
+<text x="230.0" y="348.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">GLSL ES 3.00</text>
+<rect x="340" y="10" width="650" height="480" rx="10" fill="none" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="350" y="28" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#666" text-anchor="start">run time (koi.h)</text>
+<rect x="500" y="50" width="330" height="80" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
+<text x="665.0" y="78.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">koigles30_ context</text>
+<text x="665.0" y="95.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">kernels on the CPU</text>
+<text x="665.0" y="112.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">draws with OpenGL ES 3.0</text>
+<rect x="360" y="190" width="290" height="80" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
+<text x="505.0" y="218.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">host memory → GL</text>
+<text x="505.0" y="235.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">buffers, uniforms,</text>
+<text x="505.0" y="252.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">RGBA32UI word textures</text>
+<rect x="680" y="190" width="290" height="80" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
+<text x="825.0" y="218.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">draws</text>
+<text x="825.0" y="235.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">in/out · instancing</text>
+<text x="825.0" y="252.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">several targets</text>
+<rect x="360" y="340" width="140" height="70" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
+<text x="430.0" y="371.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">EGL + GLES 3.0</text>
+<text x="430.0" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Linux</text>
+<rect x="515" y="340" width="140" height="70" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
+<text x="585.0" y="371.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">WebGL 2</text>
+<text x="585.0" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">Emscripten</text>
+<rect x="670" y="340" width="140" height="70" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
+<text x="740.0" y="371.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">ANGLE</text>
+<text x="740.0" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">macOS</text>
+<rect x="825" y="340" width="145" height="70" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
+<text x="897.5" y="371.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">host's GL 3.3</text>
+<text x="897.5" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">(proposed)</text>
+<path d="M 160.0 130 L 160.0 180" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 160.0 250 L 90.0 300" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 160.0 250 L 230.0 300" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 290 335.0 L 320 335 L 320 90 L 500 90.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
+<path d="M 665.0 130 L 505.0 190" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 665.0 130 L 825.0 190" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 665 270 L 665 305 L 430 305 L 430 340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 665 270 L 665 305 L 585 305 L 585 340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 665 270 L 665 305 L 740 305 L 740 340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 665 270 L 665 305 L 897 305 L 897 340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+</svg>
