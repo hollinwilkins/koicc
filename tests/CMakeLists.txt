@@ -381,6 +381,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endforeach()
 endif()
 
+# Koi in a program's own desktop OpenGL 3.3 core context (M30): Mesa's EGL,
+# surfaceless, llvmpipe.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME driver.hostgl COMMAND ${RUNNER} hostgl --bin ${BIN} --work ${WORK}/hostgl
+           ${PROJECT_SOURCE_DIR}/tests/hostgl/hostgl.c)
+  set_tests_properties(driver.hostgl PROPERTIES LABELS "driver;gles30")
+endif()
+
 # Metal (macOS): the runtime binary's shards and the threads
 # tests with KOI_BACKEND=metal, without the koiw_ graphics and texture tests
 # and those for Vulkan's own features. Run by hand on a Mac (no Mac CI

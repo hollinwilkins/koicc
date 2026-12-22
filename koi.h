@@ -4970,9 +4970,13 @@ typedef struct koigles20_scissor {
  *     (blend, cull face, depth, stencil, scissor tests), blend, color mask,
  *     depth, stencil and front face state, the active texture and the
  *     bindings of the texture units it uses, the array and element array
- *     buffer bindings and (OpenGL ES 3.0) the vertex array and sampler
- *     bindings. Without it, a draw leaves vertex attribute arrays disabled,
- *     buffers unbound and the framebuffer as it found it. */
+ *     buffer bindings, the clear values, the unpack alignment, and (OpenGL
+ *     ES 3.0) the vertex array and sampler bindings. Without it, a draw
+ *     leaves that state as it set it, except that vertex attribute arrays
+ *     it enabled are disabled, the array and element array buffers and
+ *     (OpenGL ES 3.0) vertex array 0 are bound, and the framebuffer binding
+ *     is as it found it. Either way, it sets the filter and wrap
+ *     parameters of the textures it samples to their samplers'. */
 typedef struct koigles20_draw_config {
   koigles20_color_attachment color[KOIGLES20_MAX_COLOR_ATTACHMENTS];
   koigles20_depth_attachment depth;
@@ -26612,6 +26616,8 @@ enum {
   X(int, glGetAttribLocation, (unsigned, const char *))                                                       \
   X(unsigned, glGetError, (void))                                                                             \
   X(void, glGetIntegerv, (unsigned, int *))                                                                   \
+  X(void, glGetFloatv, (unsigned, float *))                                                                   \
+  X(unsigned char, glIsEnabled, (unsigned))                                                                   \
   X(void, glGetProgramInfoLog, (unsigned, int, int *, char *))                                                \
   X(void, glGetProgramiv, (unsigned, unsigned, int *))                                                        \
   X(void, glGetShaderInfoLog, (unsigned, int, int *, char *))                                                 \
@@ -27785,13 +27791,109 @@ static unsigned koigles20__or(unsigned v, unsigned dflt) {
   return v == KOIGLES20_ZERO ? 0 : v ? v : dflt;
 }
 
-/* A draw: the shaders' calls are in koi__tls_draw (caller holds the lock). */
-static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
+/* The GL state a draw changes (koigles20_draw_config.restore_state). */
+#define KOIGLES20__SAVED_UNITS 32
+typedef struct koigles20__saved {
+  int prog, fb, vao, abuf, ebuf, active, unpack, vp[4], sc[4], blend[6], cmask[4], dfunc, dmask, front, cull, cs;
+  int stencil[2][7]; /* func, ref, value mask, fail, depth fail, pass, write mask */
+  unsigned char en[5];
+  float dr[2], bc[4], cc[4], cd;
+  unsigned nunits;
+  int tex[KOIGLES20__SAVED_UNITS][5]; /* 2D, cube, 2D array, 3D, sampler */
+} koigles20__saved;
+static const unsigned koigles20__enables[5] = {0x0BE2 /* BLEND */, 0x0B44 /* CULL_FACE */, 0x0B71 /* DEPTH_TEST */,
+                                               0x0B90 /* STENCIL_TEST */, 0x0C11 /* SCISSOR_TEST */};
+static void koigles20__save(const struct koigles20__ctx *gl, koigles20__saved *sv) {
+  const struct koigles20__fns *g = &koigles20__gl;
+  memset(sv, 0, sizeof *sv);
+  g->glGetIntegerv(0x8B8D /* CURRENT_PROGRAM */, &sv->prog);
+  g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &sv->fb);
+  if (gl->es3) g->glGetIntegerv(0x85B5 /* VERTEX_ARRAY_BINDING */, &sv->vao);
+  g->glGetIntegerv(0x8894 /* ARRAY_BUFFER_BINDING */, &sv->abuf);
+  g->glGetIntegerv(0x8895 /* ELEMENT_ARRAY_BUFFER_BINDING */, &sv->ebuf);
+  g->glGetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &sv->active);
+  g->glGetIntegerv(0x0CF5 /* UNPACK_ALIGNMENT */, &sv->unpack);
+  g->glGetIntegerv(KOIGLES20__VIEWPORT, sv->vp);
+  g->glGetIntegerv(0x0C10 /* SCISSOR_BOX */, sv->sc);
+  static const unsigned bq[6] = {0x80C9, 0x80C8, 0x80CB, 0x80CA, 0x8009, 0x883D}; /* blend factors, equations */
+  for (int i = 0; i < 6; ++i) g->glGetIntegerv(bq[i], &sv->blend[i]);
+  g->glGetIntegerv(0x0C23 /* COLOR_WRITEMASK */, sv->cmask);
+  g->glGetIntegerv(0x0B74 /* DEPTH_FUNC */, &sv->dfunc);
+  g->glGetIntegerv(0x0B72 /* DEPTH_WRITEMASK */, &sv->dmask);
+  g->glGetIntegerv(0x0B46 /* FRONT_FACE */, &sv->front);
+  g->glGetIntegerv(0x0B45 /* CULL_FACE_MODE */, &sv->cull);
+  g->glGetIntegerv(0x0B91 /* STENCIL_CLEAR_VALUE */, &sv->cs);
+  static const unsigned sq[2][7] = {{0x0B92, 0x0B97, 0x0B93, 0x0B94, 0x0B95, 0x0B96, 0x0B98},
+                                    {0x8800, 0x8CA3, 0x8CA4, 0x8801, 0x8802, 0x8803, 0x8CA5}};
+  for (int f = 0; f < 2; ++f)
+    for (int i = 0; i < 7; ++i) g->glGetIntegerv(sq[f][i], &sv->stencil[f][i]);
+  for (int i = 0; i < 5; ++i) sv->en[i] = g->glIsEnabled(koigles20__enables[i]);
+  g->glGetFloatv(0x0B70 /* DEPTH_RANGE */, sv->dr);
+  g->glGetFloatv(0x8005 /* BLEND_COLOR */, sv->bc);
+  g->glGetFloatv(0x0C22 /* COLOR_CLEAR_VALUE */, sv->cc);
+  g->glGetFloatv(0x0B73 /* DEPTH_CLEAR_VALUE */, &sv->cd);
+}
+/* ... and the bindings of the texture units p uses. */
+static void koigles20__save_units(const struct koigles20__ctx *gl, const koigles20__prog *p, koigles20__saved *sv) {
+  const struct koigles20__fns *g = &koigles20__gl;
+  for (int st = 0; st < 2; ++st)
+    for (unsigned i = 0; p && i < p->nrecs[st]; ++i)
+      if (p->recs[st][i].kind != 'U' && p->recs[st][i].unit >= 0 && (unsigned)p->recs[st][i].unit + 1 > sv->nunits)
+        sv->nunits = (unsigned)p->recs[st][i].unit + 1;
+  if (sv->nunits > KOIGLES20__SAVED_UNITS) sv->nunits = KOIGLES20__SAVED_UNITS;
+  static const unsigned tq[5] = {0x8069, 0x8514, 0x8C1D, 0x806A, 0x8919}; /* 2D, cube, 2D array, 3D, sampler */
+  for (unsigned u = 0; u < sv->nunits; ++u) {
+    g->glActiveTexture(KOIGLES20__TEXTURE0 + u);
+    for (int i = 0; i < (gl->es3 ? 5 : 2); ++i) g->glGetIntegerv(tq[i], &sv->tex[u][i]);
+  }
+  g->glActiveTexture((unsigned)sv->active);
+}
+static void koigles20__restore(const struct koigles20__ctx *gl, const koigles20__saved *sv) {
+  const struct koigles20__fns *g = &koigles20__gl;
+  static const unsigned tt[4] = {KOIGLES20__TEXTURE_2D, KOIGLES20__TEXTURE_CUBE_MAP, 0x8C1A, 0x806F};
+  for (unsigned u = 0; u < sv->nunits; ++u) {
+    g->glActiveTexture(KOIGLES20__TEXTURE0 + u);
+    for (int i = 0; i < (gl->es3 ? 4 : 2); ++i) g->glBindTexture(tt[i], (unsigned)sv->tex[u][i]);
+    if (gl->es3 && g->glBindSampler) g->glBindSampler(u, (unsigned)sv->tex[u][4]);
+  }
+  g->glActiveTexture((unsigned)sv->active);
+  g->glUseProgram((unsigned)sv->prog);
+  g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, (unsigned)sv->fb);
+  if (gl->es3) g->glBindVertexArray((unsigned)sv->vao);
+  else g->glBindBuffer(KOIGLES20__ELEMENT_ARRAY_BUFFER, (unsigned)sv->ebuf); /* (a vertex array's, on 3.0) */
+  g->glBindBuffer(KOIGLES20__ARRAY_BUFFER, (unsigned)sv->abuf);
+  g->glPixelStorei(KOIGLES20__UNPACK_ALIGNMENT, sv->unpack);
+  g->glViewport(sv->vp[0], sv->vp[1], sv->vp[2], sv->vp[3]);
+  g->glScissor(sv->sc[0], sv->sc[1], sv->sc[2], sv->sc[3]);
+  for (int i = 0; i < 5; ++i)
+    if (sv->en[i]) g->glEnable(koigles20__enables[i]);
+    else g->glDisable(koigles20__enables[i]);
+  g->glBlendFuncSeparate((unsigned)sv->blend[0], (unsigned)sv->blend[1], (unsigned)sv->blend[2], (unsigned)sv->blend[3]);
+  g->glBlendEquationSeparate((unsigned)sv->blend[4], (unsigned)sv->blend[5]);
+  g->glBlendColor(sv->bc[0], sv->bc[1], sv->bc[2], sv->bc[3]);
+  g->glColorMask(sv->cmask[0] != 0, sv->cmask[1] != 0, sv->cmask[2] != 0, sv->cmask[3] != 0);
+  g->glDepthFunc((unsigned)sv->dfunc);
+  g->glDepthMask(sv->dmask != 0);
+  g->glDepthRangef(sv->dr[0], sv->dr[1]);
+  g->glFrontFace((unsigned)sv->front);
+  g->glCullFace((unsigned)sv->cull);
+  for (int f = 0; f < 2; ++f) {
+    const int *q = sv->stencil[f];
+    unsigned face = f ? KOIGLES20__BACK : KOIGLES20__FRONT;
+    g->glStencilFuncSeparate(face, (unsigned)q[0], q[1], (unsigned)q[2]);
+    g->glStencilOpSeparate(face, (unsigned)q[3], (unsigned)q[4], (unsigned)q[5]);
+    g->glStencilMaskSeparate(face, (unsigned)q[6]);
+  }
+  g->glClearColor(sv->cc[0], sv->cc[1], sv->cc[2], sv->cc[3]);
+  g->glClearDepthf(sv->cd);
+  g->glClearStencil(sv->cs);
+}
+
+/* A draw: the shaders' calls are in koi__tls_draw (caller holds the lock).
+ * sv: the state to put back after (restore_state), or NULL. */
+static koi_result koigles20__draw1(koi_context *c, int mode, const koigles20_draw_config *cfg, koigles20__saved *sv) {
   struct koigles20__ctx *gl = c->gl;
   const struct koigles20__fns *g = &koigles20__gl;
-  koigles20_draw_config zero;
-  memset(&zero, 0, sizeof zero);
-  const koigles20_draw_config *cfg = cfg_ ? cfg_ : &zero;
   int ns = mode == 2 ? 1 : 2;
   if (koi__tls_draw.n != ns) return koi__fail(KOI_ERROR_INTERNAL, "koigles20_draw: shader arguments missing");
   koi__shader_call *vs = &koi__tls_draw.call[0], *fs = ns == 2 ? &koi__tls_draw.call[1] : NULL;
@@ -27804,6 +27906,7 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   if (r != KOI_SUCCESS) return r;
   koigles20__prog *p = koigles20__program(c, vk, fk, &r);
   if (!p) return r;
+  if (sv) koigles20__save_units(gl, p, sv);
   uint32_t ninst = cfg->instance_count ? cfg->instance_count : 1;
   /* Indirect records: the context is the host's, so they're read here. */
   const uint32_t *ir = NULL;
@@ -27834,7 +27937,9 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   /* the target */
   int prev = 0;
   g->glGetIntegerv(KOIGLES20__FRAMEBUFFER_BINDING, &prev);
+  const unsigned bound = (unsigned)prev; /* (put back after) */
   int own = cfg->color[0].texture || cfg->depth.renderbuffer;
+  unsigned host_fb = own ? 0 : cfg->framebuffer; /* (a framebuffer of the program's) */
   unsigned fbo = (unsigned)prev, ncolor = 0;
   uint32_t tw = 0, th = 0;
   float flip = -1.0f;
@@ -27842,8 +27947,11 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
     if ((r = koigles20__target(c, cfg, &ncolor, &fbo, &tw, &th)) != KOI_SUCCESS) return r;
   } else {
     int vp[4];
+    if (host_fb) g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, fbo = host_fb), prev = (int)host_fb;
     g->glGetIntegerv(KOIGLES20__VIEWPORT, vp);
     tw = (uint32_t)(vp[0] + vp[2]), th = (uint32_t)(vp[1] + vp[3]);
+    if (host_fb && cfg->viewport.width > 0)
+      tw = (uint32_t)(cfg->viewport.x + cfg->viewport.width), th = (uint32_t)(cfg->viewport.y + cfg->viewport.height);
 #ifdef __EMSCRIPTEN__
     int sw = 0, sh = 0; /* the canvas's drawing buffer */
     if (!prev && emscripten_webgl_get_drawing_buffer_size((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)gl->ctx, &sw, &sh) ==
@@ -28112,11 +28220,27 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   }
   g->glBindBuffer(KOIGLES20__ARRAY_BUFFER, 0);
   g->glBindBuffer(KOIGLES20__ELEMENT_ARRAY_BUFFER, 0);
-  if (own) g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, (unsigned)prev);
+  if (gl->vao) g->glBindVertexArray(0);
+  if (own || host_fb) g->glBindFramebuffer(KOIGLES20__FRAMEBUFFER, bound);
   if (r == KOI_SUCCESS && gl->debug) {
     unsigned e = g->glGetError();
     if (e) r = koi__fail(KOI_ERROR_INTERNAL, "koigles20_draw: GL error 0x%x", e);
   }
+  return r;
+}
+static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
+  koigles20_draw_config zero;
+  memset(&zero, 0, sizeof zero);
+  const koigles20_draw_config *cfg = cfg_ ? cfg_ : &zero;
+  if (!cfg->restore_state) return koigles20__draw1(c, mode, cfg, NULL);
+  koi_result r = koigles20__current(c);
+  if (r != KOI_SUCCESS) return r;
+  koigles20__saved *sv = malloc(sizeof *sv);
+  if (!sv) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  koigles20__save(c->gl, sv); /* (before the program is made: linking binds it) */
+  r = koigles20__draw1(c, mode, cfg, sv);
+  koigles20__restore(c->gl, sv);
+  free(sv);
   return r;
 }
 

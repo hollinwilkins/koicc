@@ -452,6 +452,24 @@ def cmd_example(a):
     print("PASS")
 
 
+def cmd_hostgl(a):
+    """M30: Koi in a program's own desktop OpenGL 3.3 core context
+    (tests/hostgl/hostgl.c), on Mesa's EGL and llvmpipe."""
+    work = fresh(a.work)
+    exe = os.path.join(work, "hostgl")
+    sh([os.path.join(a.bin, "koicc"), "--koi-backends=gles30,cpu", "-O1", "-Wall", "-Werror", a.src[0], "-ldl",
+        "-o", exe])
+    env = dict(os.environ)
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    if os.path.exists(mesa):
+        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = mesa  # (glvnd: Mesa's EGL, not a GPU vendor's)
+    r = sh([exe], env=env, capture=True)
+    if "hostgl: ok" not in r.stdout:
+        sys.exit("expected 'hostgl: ok'")
+    print("PASS")
+
+
 def cmd_backends(a):
     """M26's done check: one program, built with koicc's defaults, runs on
     each backend by KOI_BACKEND alone (and on the native one without it); on
@@ -1094,7 +1112,7 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header", "emit", "emit-backends", "libs", "ship"])
+                                     "header", "emit", "emit-backends", "libs", "ship", "hostgl"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -1145,6 +1163,8 @@ def main():
         cmd_ship(a)
     elif a.mode == "backends":
         cmd_backends(a)
+    elif a.mode == "hostgl":
+        cmd_hostgl(a)
     elif a.mode == "nowebgpu":
         cmd_nowebgpu(a)
     elif a.mode == "webgpulib":
