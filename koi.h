@@ -93,6 +93,13 @@
 #if (defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)) && !defined(KOI_NO_GLES20)
 #  define KOI_GLES20 1
 #endif
+/* The OpenGL ES 3.0 backend (the same platforms; WebGL 2 on the web, and
+ * desktop OpenGL 3.3 core in a host's context). It draws as the OpenGL ES
+ * 2.0 backend does, with GLSL ES 3.00 shaders; koicc emits GLSL ES 3.00 by
+ * default and GLSL ES 1.00 only for programs that name gles20. */
+#if (defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)) && !defined(KOI_NO_GLES30)
+#  define KOI_GLES30 1
+#endif
 
 /* ---- BEGIN GENERATED vec: tools/gen-vec.py writes this region; do not edit ---- */
 /*
@@ -2698,7 +2705,7 @@ extern "C" {
 
 /* Namespaced keywords: an entry or device function for one backend's API
  * (__koiw_ WebGPU, __koiv_ Vulkan, __koim_ Metal, __koigles20_ OpenGL ES
- * 2.0). It is compiled for that backend only, whatever --koi-backends says,
+ * 2.0, __koigles30_ OpenGL ES 3.0). It is compiled for that backend only, whatever --koi-backends says,
  * and can use that backend's types and features; generic code (__compute__,
  * __device__) is compiled for every selected backend. One function may
  * carry the keywords of several backends. */
@@ -2732,6 +2739,9 @@ extern "C" {
 #define __koigles20_vertex__   KOI__BK_ATTR(koi_vertex, "gles20") /* (no compute on OpenGL ES 2.0) */
 #define __koigles20_fragment__ KOI__BK_ATTR(koi_fragment, "gles20")
 #define __koigles20_device__   KOI__BK_ATTR(koi_device, "gles20")
+#define __koigles30_vertex__   KOI__BK_ATTR(koi_vertex, "gles30") /* (no compute on OpenGL ES 3.0) */
+#define __koigles30_fragment__ KOI__BK_ATTR(koi_fragment, "gles30")
+#define __koigles30_device__   KOI__BK_ATTR(koi_device, "gles30")
 
 /* ------------------------------------------------------------- sizes */
 /* 32-bit size and pointer-difference types, the same on the host and the
@@ -3391,7 +3401,8 @@ typedef enum koi_backend {
   KOI_BACKEND_VULKAN = 2,
   KOI_BACKEND_CPU = 4, /* the CPU runtime (koi_init_host) */
   KOI_BACKEND_METAL = 8,
-  KOI_BACKEND_GLES20 = 16 /* OpenGL ES 2.0 for graphics, the CPU runtime for kernels */
+  KOI_BACKEND_GLES20 = 16, /* OpenGL ES 2.0 for graphics, the CPU runtime for kernels */
+  KOI_BACKEND_GLES30 = 32  /* OpenGL ES 3.0 (WebGL 2) for graphics, the CPU runtime for kernels */
 } koi_backend;
 /* Makes a context on the first backend in order (a list ending with
  * KOI_BACKEND_NONE) that starts, makes it current on this thread, and
@@ -6273,7 +6284,7 @@ void koi__set_launch_hooks(koi_hook *const *hooks);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 17
+#define KOI__ABI_VERSION 18
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -6302,7 +6313,9 @@ enum koi__flags {
 #define KOI__PLS_WORDS(flags) (((flags) >> 16) & 255u)
 
 /* The backends a kernel was compiled for (koi__kernel.backends). */
-enum koi__backend { KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4, KOI__BK_METAL = 8, KOI__BK_GLES20 = 16 };
+enum koi__backend {
+  KOI__BK_WEBGPU = 1, KOI__BK_VULKAN = 2, KOI__BK_CPU = 4, KOI__BK_METAL = 8, KOI__BK_GLES20 = 16, KOI__BK_GLES30 = 32
+};
 
 /* Device printf and assert. A module that uses them declares
  *   @group(G) @binding(KOI__PRINT_BINDING) var<storage, read_write>
@@ -6496,7 +6509,8 @@ typedef struct koi__kernel {
   unsigned backends;     /* koi__backend: the backends it was compiled for */
   const struct koi__kcode *glsl; /* Vulkan, or NULL */
   const struct koi__kcode *msl;  /* Metal, or NULL */
-  const struct koi__kcode *gles; /* OpenGL ES 2.0 (shaders), or NULL */
+  const struct koi__kcode *gles; /* OpenGL ES 2.0 (shaders: GLSL ES 1.00), or NULL */
+  const struct koi__kcode *gles3; /* OpenGL ES 3.0 (shaders: GLSL ES 3.00), or NULL */
   const struct koi__hookuse *hooks; /* the hook points it reaches */
   unsigned nhooks;
 } koi__kernel;
@@ -6557,6 +6571,11 @@ int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *re
 #  define KOI__IF_GLES20(x) x
 #else
 #  define KOI__IF_GLES20(x) 0
+#endif
+#ifdef KOI_GLES30
+#  define KOI__IF_GLES30(x) x
+#else
+#  define KOI__IF_GLES30(x) 0
 #endif
 #ifdef __KOI_BACKEND_CPU__
 #  define KOI__IF_CPU(x) x

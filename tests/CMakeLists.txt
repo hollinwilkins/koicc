@@ -131,17 +131,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${KOI_WGPU_NATIVE_DIR}/lib/lib
   set(WGPU_TOOLCHAINS wgpu)
 endif()
 set(WGPU_INCLUDE --koi-webgpu-include=${KOI_WGPU_NATIVE_DIR}/include)
+# The test binaries have koicc's default backends and OpenGL ES 2.0, which
+# is opt-in (M30), so its suites run too.
+set(TEST_BACKENDS --koi-backends=default,gles20?)
 
 # koi_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
 # koicc for <kind> (native or wasm) into obj/<kind>/<name>.o.
 function(koi_test_obj var kind name src)
   set(obj ${TOBJ}/${kind}/${name}.o)
   if(kind STREQUAL "wasm")
-    set(cc ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${WASM_FLAGS})
+    set(cc ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${TEST_BACKENDS} ${WASM_FLAGS})
   elseif(kind STREQUAL "wgpu")
-    set(cc ${KOICC} ${WGPU_INCLUDE})
+    set(cc ${KOICC} ${TEST_BACKENDS} ${WGPU_INCLUDE})
   else()
-    set(cc ${KOICC})
+    set(cc ${KOICC} ${TEST_BACKENDS})
   endif()
   add_custom_command(OUTPUT ${obj}
     COMMAND ${cc} -std=c11 -O2 ${UNITY_INCLUDES} ${ARGN} -MD -MF ${obj}.d -c ${src} -o ${obj}
@@ -197,18 +200,18 @@ function(koi_test_binary name)
   foreach(tc ${T_TOOLCHAINS})
     if(tc STREQUAL "native")
       set(out ${TBIN}/native/${name})
-      set(link ${KOICC} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
+      set(link ${KOICC} ${TEST_BACKENDS} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
       set(deps ${objs_native} ${KOI_HEADER})
     elseif(tc STREQUAL "wgpu")
       set(out ${TBIN}/wgpu/${name})
-      set(link ${KOICC} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} ${T_LINK}
+      set(link ${KOICC} ${TEST_BACKENDS} ${WGPU_INCLUDE} ${objs_wgpu} ${KOI_WGPU_NATIVE_DIR}/lib/libwgpu_native.a ${NATIVE_LINK} ${T_LINK}
                -lm -o ${out})
       set(deps ${objs_wgpu} ${KOI_HEADER})
     else()
       set(out ${TBIN}/${tc}/${name}.mjs)
       # node links at -O1: Binaryen's -O2 passes more than double the link
       # time. Browser builds keep them.
-      set(link ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${objs_wasm} ${WASM_FLAGS}
+      set(link ${CMAKE_COMMAND} -E env KOI_HOSTCC=${KOI_EMCC} ${KOICC} ${TEST_BACKENDS} ${objs_wasm} ${WASM_FLAGS}
                ${T_LINK} -sEXIT_RUNTIME -sALLOW_MEMORY_GROWTH)
       if(tc MATCHES "^web-")
         list(APPEND link -O2 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=ENV,FS)

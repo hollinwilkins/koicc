@@ -185,7 +185,7 @@ const std::map<std::string, HandleInfo> &handleMap() {
     std::vector<std::pair<std::string, HandleInfo>> W;
     for (auto &[N, H] : R)
       if (StringRef(N).starts_with("koi_"))
-        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal, BkGles20}) {
+        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30}) {
           HandleInfo B = H;
           B.Api = Bk;
           W.push_back({std::string(backendPrefix(Bk)) + "_" + N.substr(4), B});
@@ -5690,11 +5690,13 @@ public:
       // Code for several backends is compiled for those the target has; code
       // for none of them is an error.
       unsigned Have = (avail("webgpu") ? BkWebgpu : 0) | (avail("vulkan") ? BkVulkan : 0) |
-                      (avail("metal") ? BkMetal : 0) | (avail("gles20") ? BkGles20 : 0);
+                      (avail("metal") ? BkMetal : 0) | (avail("gles20") ? BkGles20 : 0) |
+                      (avail("gles30") ? BkGles30 : 0);
       if (!(M & Have))
         D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
             << "this is " + backendList(M) + " code (__" +
-                   backendPrefix(M & BkWebgpu ? BkWebgpu : M & BkVulkan ? BkVulkan : M & BkMetal ? BkMetal : BkGles20) +
+                   backendPrefix(M & BkWebgpu ? BkWebgpu : M & BkVulkan ? BkVulkan : M & BkMetal ? BkMetal
+                                 : M & BkGles30 ? BkGles30 : BkGles20) +
                    "_), but this target has no " + backendList(M) + " backend";
     }
     return Used;
@@ -5714,6 +5716,7 @@ public:
     bool Glsl = has("vulkan") || ((Ns & BkVulkan) && avail("vulkan"));
     bool Msl = has("metal") || ((Ns & BkMetal) && avail("metal"));
     bool Gles = has("gles20") || ((Ns & BkGles20) && avail("gles20"));
+    bool Gles3 = has("gles30") || ((Ns & BkGles30) && avail("gles30"));
     T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
     // With no WebGPU, Vulkan or Metal pass to describe the kernels (cpu,
     // gles20,cpu: compute on a GLES 2.0 context runs on the CPU), the WGSL
@@ -5793,6 +5796,7 @@ public:
     if (Glsl && !backendPass(Ctx, T, "vulkan", emitGlsl)) return;
     if (Msl && !backendPass(Ctx, T, "metal", emitMsl)) return;
     if (Gles && !backendPass(Ctx, T, "gles20", emitGles20)) return;
+    if (Gles3 && !backendPass(Ctx, T, "gles30", emitGles30)) return;
     if (OutPath.empty()) return;
     if (Wgsl) {
       DrawFinder DF(Em);

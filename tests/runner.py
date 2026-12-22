@@ -596,16 +596,17 @@ __fragment__ koi_f32_4 eb_fs(EbV in, koi_f32_4 c) { return c; }
 def cmd_emit_backends(a):
     """koicc --koi-emit writes every backend's code, on Linux and macOS
     alike: Vulkan's SPIR-V (glslang, which koicc links on both), Metal's
-    MSL, WebGPU's WGSL and OpenGL ES 2.0's GLSL ES, each under its guard; and
-    the files compile with the platform's C compiler. The files' hashes are
-    printed, to compare one platform's with another's."""
+    MSL, WebGPU's WGSL and OpenGL ES 3.0's GLSL ES 3.00, each under its
+    guard (and no GLSL ES 1.00: OpenGL ES 2.0 is opt-in, M30); and the files
+    compile with the platform's C compiler. The files' hashes are printed, to
+    compare one platform's with another's."""
     work = fresh(a.work)
     with open(os.path.join(work, "eb.c"), "w") as f:
         f.write(EMIT_BACKENDS_SRC)
     sh([os.path.join(a.bin, "koicc"), "--koi-emit=gen", "eb.c"], cwd=work)
     want = {
-        "eb.koi.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_GLES20", "#ifdef __KOI_BACKEND_CPU__",
-                     "@vertex", "#version 100", "kernel void koi_main"],
+        "eb.koi.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_GLES30", "#ifdef __KOI_BACKEND_CPU__",
+                     "@vertex", "#version 300 es", "kernel void koi_main"],
         "koi-link.c": ["#ifdef KOI_VULKAN", "#ifdef KOI_METAL", "#ifdef KOI_WEBGPU", "0x07230203"],
     }
     for name, marks in want.items():
@@ -614,6 +615,8 @@ def cmd_emit_backends(a):
         missing = [m for m in marks if m not in text]
         if missing:
             sys.exit("%s lacks %s" % (name, ", ".join(missing)))
+        if "#version 100" in text or "#ifdef KOI_GLES20" in text:
+            sys.exit("%s has GLSL ES 1.00, which only programs naming gles20 get" % name)
         print("%s: sha256 %s" % (name, hashlib.sha256(text.encode()).hexdigest()))
     # SPIR-V for each of the three entry points, in Vulkan's section.
     link = open(os.path.join(work, "gen", "koi-link.c")).read()
