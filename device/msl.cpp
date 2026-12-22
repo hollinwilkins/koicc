@@ -1186,6 +1186,11 @@ public:
       }
       if (N == "koi_discard") return "discard_fragment()";
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
+      {
+        std::string SwErr;
+        T = swizzleTemplate(N, T, C, Ctx, 'm', SwErr);
+        if (!SwErr.empty()) err(L, SwErr);
+      }
       if (T.find("texture") != std::string::npos) {
         err(L, "'" + N + "' is not supported on Metal yet");
         return "0";

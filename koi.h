@@ -126,6 +126,17 @@
  *   length normalize lerp(a, b, t) cross     float and half only
  *   mul(m, v) mul(m, m) transpose identity   matrices
  *
+ * Swizzles are functions too, in host and device code alike:
+ *   koi_xyz(v), koi_wzyx(v), koi_xx(v), ...  every pattern of two to four of
+ *                         x y z w, as a vector of that many components
+ *   koi_with_xy(v, u), koi_with_zx(v, u), ...  v with those components set
+ *                         to u's, in order (each component at most once)
+ *   koi_swizzle2/3/4(v, i, j, ...)   the same by index (0-3), and
+ *   koi_with2/3/4(v, u, i, j, ...); also typed, koi_f32_4_swizzle3,
+ *                         koi_f32_4_with2. Device code needs constant indices.
+ * A pattern naming a component v lacks (koi_xyz of a koi_f32_2) doesn't
+ * compile. Single components are v.x, v.y, ... as usual.
+ *
  * koi_f32_as_u32, koi_u32_as_f32, koi_f32_as_i32 and
  * koi_i32_as_f32 reinterpret the bits of a 32-bit value.
  *
@@ -676,6 +687,10 @@ KOI__INTRINSIC("abs($0)") koi_f32_2 koi_f32_2_abs(koi_f32_2 a);
 KOI__INTRINSIC("length($0)") float koi_f32_2_length(koi_f32_2 a);
 KOI__INTRINSIC("normalize($0)") koi_f32_2 koi_f32_2_normalize(koi_f32_2 a);
 KOI__INTRINSIC("mix($0, $1, $2)") koi_f32_2 koi_f32_2_lerp(koi_f32_2 a, koi_f32_2 b, float t);
+KOI__INTRINSIC("$0.$s1$s2") koi_f32_2 koi_f32_2_swizzle2(koi_f32_2 v, int i, int j);
+KOI__INTRINSIC("$with") koi_f32_2 koi_f32_2_with2(koi_f32_2 v, koi_f32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_f32_3 koi_f32_2_swizzle3(koi_f32_2 v, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_f32_4 koi_f32_2_swizzle4(koi_f32_2 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_f32_2 koi_f32_2_make(float x, float y) { koi_f32_2 r = {x, y}; return r; }
 static inline koi_f32_2 koi_f32_2_splat(float v) { koi_f32_2 r = {v, v}; return r; }
@@ -693,6 +708,10 @@ static inline koi_f32_2 koi_f32_2_abs(koi_f32_2 a) { koi_f32_2 r; koi__stf2(&r.x
 static inline float koi_f32_2_length(koi_f32_2 a) { return sqrtf((float)koi_f32_2_dot(a, a)); }
 static inline koi_f32_2 koi_f32_2_normalize(koi_f32_2 a) { float l = koi_f32_2_length(a); koi_f32_2 r; koi__stf2(&r.x, koi__divf(koi__ldf2(&a.x), koi__splatf(l))); return r; }
 static inline koi_f32_2 koi_f32_2_lerp(koi_f32_2 a, koi_f32_2 b, float t) { koi_f32_2 r; koi__stf2(&r.x, koi__addf(koi__mulf(koi__ldf2(&a.x), koi__splatf(1.0f - t)), koi__mulf(koi__ldf2(&b.x), koi__splatf(t)))); return r; }
+static inline koi_f32_2 koi_f32_2_swizzle2(koi_f32_2 v, int i, int j) { const float p[2] = {v.x, v.y}; koi_f32_2 r = {p[i], p[j]}; return r; }
+static inline koi_f32_2 koi_f32_2_with2(koi_f32_2 v, koi_f32_2 u, int i, int j) { float p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_f32_2 r = {p[0], p[1]}; return r; }
+static inline koi_f32_3 koi_f32_2_swizzle3(koi_f32_2 v, int i, int j, int k) { const float p[2] = {v.x, v.y}; koi_f32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f32_4 koi_f32_2_swizzle4(koi_f32_2 v, int i, int j, int k, int l) { const float p[2] = {v.x, v.y}; koi_f32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_f32_2 koi_f32_2_make(float x, float y) { koi_f32_2 r = {x, y}; return r; }
 static inline koi_f32_2 koi_f32_2_splat(float v) { koi_f32_2 r = {v, v}; return r; }
@@ -710,6 +729,10 @@ static inline koi_f32_2 koi_f32_2_abs(koi_f32_2 a) { koi_f32_2 r = {fabsf(a.x), 
 static inline float koi_f32_2_length(koi_f32_2 a) { return sqrtf((float)koi_f32_2_dot(a, a)); }
 static inline koi_f32_2 koi_f32_2_normalize(koi_f32_2 a) { float l = koi_f32_2_length(a); koi_f32_2 r = {a.x / l, a.y / l}; return r; }
 static inline koi_f32_2 koi_f32_2_lerp(koi_f32_2 a, koi_f32_2 b, float t) { koi_f32_2 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t}; return r; }
+static inline koi_f32_2 koi_f32_2_swizzle2(koi_f32_2 v, int i, int j) { const float p[2] = {v.x, v.y}; koi_f32_2 r = {p[i], p[j]}; return r; }
+static inline koi_f32_2 koi_f32_2_with2(koi_f32_2 v, koi_f32_2 u, int i, int j) { float p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_f32_2 r = {p[0], p[1]}; return r; }
+static inline koi_f32_3 koi_f32_2_swizzle3(koi_f32_2 v, int i, int j, int k) { const float p[2] = {v.x, v.y}; koi_f32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f32_4 koi_f32_2_swizzle4(koi_f32_2 v, int i, int j, int k, int l) { const float p[2] = {v.x, v.y}; koi_f32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec3<f32>($0, $1, $2)") koi_f32_3 koi_f32_3_make(float x, float y, float z);
@@ -729,6 +752,11 @@ KOI__INTRINSIC("length($0)") float koi_f32_3_length(koi_f32_3 a);
 KOI__INTRINSIC("normalize($0)") koi_f32_3 koi_f32_3_normalize(koi_f32_3 a);
 KOI__INTRINSIC("mix($0, $1, $2)") koi_f32_3 koi_f32_3_lerp(koi_f32_3 a, koi_f32_3 b, float t);
 KOI__INTRINSIC("cross($0, $1)") koi_f32_3 koi_f32_3_cross(koi_f32_3 a, koi_f32_3 b);
+KOI__INTRINSIC("$0.$s1$s2") koi_f32_2 koi_f32_3_swizzle2(koi_f32_3 v, int i, int j);
+KOI__INTRINSIC("$with") koi_f32_3 koi_f32_3_with2(koi_f32_3 v, koi_f32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_f32_3 koi_f32_3_swizzle3(koi_f32_3 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_f32_3 koi_f32_3_with3(koi_f32_3 v, koi_f32_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_f32_4 koi_f32_3_swizzle4(koi_f32_3 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_f32_3 koi_f32_3_make(float x, float y, float z) { koi_f32_3 r = {x, y, z}; return r; }
 static inline koi_f32_3 koi_f32_3_splat(float v) { koi_f32_3 r = {v, v, v}; return r; }
@@ -747,6 +775,11 @@ static inline float koi_f32_3_length(koi_f32_3 a) { return sqrtf((float)koi_f32_
 static inline koi_f32_3 koi_f32_3_normalize(koi_f32_3 a) { float l = koi_f32_3_length(a); koi_f32_3 r; koi__stf(&r.x, koi__divf(koi__ldf(&a.x), koi__splatf(l))); return r; }
 static inline koi_f32_3 koi_f32_3_lerp(koi_f32_3 a, koi_f32_3 b, float t) { koi_f32_3 r; koi__stf(&r.x, koi__addf(koi__mulf(koi__ldf(&a.x), koi__splatf(1.0f - t)), koi__mulf(koi__ldf(&b.x), koi__splatf(t)))); return r; }
 static inline koi_f32_3 koi_f32_3_cross(koi_f32_3 a, koi_f32_3 b) { koi__vf a_ = koi__ldf(&a.x), b_ = koi__ldf(&b.x); koi_f32_3 r; koi__stf(&r.x, koi__subf(koi__mulf(koi__yzx(a_), koi__zxy(b_)), koi__mulf(koi__zxy(a_), koi__yzx(b_)))); return r; }
+static inline koi_f32_2 koi_f32_3_swizzle2(koi_f32_3 v, int i, int j) { const float p[3] = {v.x, v.y, v.z}; koi_f32_2 r = {p[i], p[j]}; return r; }
+static inline koi_f32_3 koi_f32_3_with2(koi_f32_3 v, koi_f32_2 u, int i, int j) { float p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_f32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f32_3 koi_f32_3_swizzle3(koi_f32_3 v, int i, int j, int k) { const float p[3] = {v.x, v.y, v.z}; koi_f32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f32_3 koi_f32_3_with3(koi_f32_3 v, koi_f32_3 u, int i, int j, int k) { float p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f32_4 koi_f32_3_swizzle4(koi_f32_3 v, int i, int j, int k, int l) { const float p[3] = {v.x, v.y, v.z}; koi_f32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_f32_3 koi_f32_3_make(float x, float y, float z) { koi_f32_3 r = {x, y, z}; return r; }
 static inline koi_f32_3 koi_f32_3_splat(float v) { koi_f32_3 r = {v, v, v}; return r; }
@@ -765,6 +798,11 @@ static inline float koi_f32_3_length(koi_f32_3 a) { return sqrtf((float)koi_f32_
 static inline koi_f32_3 koi_f32_3_normalize(koi_f32_3 a) { float l = koi_f32_3_length(a); koi_f32_3 r = {a.x / l, a.y / l, a.z / l}; return r; }
 static inline koi_f32_3 koi_f32_3_lerp(koi_f32_3 a, koi_f32_3 b, float t) { koi_f32_3 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t}; return r; }
 static inline koi_f32_3 koi_f32_3_cross(koi_f32_3 a, koi_f32_3 b) { koi_f32_3 r = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; return r; }
+static inline koi_f32_2 koi_f32_3_swizzle2(koi_f32_3 v, int i, int j) { const float p[3] = {v.x, v.y, v.z}; koi_f32_2 r = {p[i], p[j]}; return r; }
+static inline koi_f32_3 koi_f32_3_with2(koi_f32_3 v, koi_f32_2 u, int i, int j) { float p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_f32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f32_3 koi_f32_3_swizzle3(koi_f32_3 v, int i, int j, int k) { const float p[3] = {v.x, v.y, v.z}; koi_f32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f32_3 koi_f32_3_with3(koi_f32_3 v, koi_f32_3 u, int i, int j, int k) { float p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f32_4 koi_f32_3_swizzle4(koi_f32_3 v, int i, int j, int k, int l) { const float p[3] = {v.x, v.y, v.z}; koi_f32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec4<f32>($0, $1, $2, $3)") koi_f32_4 koi_f32_4_make(float x, float y, float z, float w);
@@ -783,6 +821,12 @@ KOI__INTRINSIC("abs($0)") koi_f32_4 koi_f32_4_abs(koi_f32_4 a);
 KOI__INTRINSIC("length($0)") float koi_f32_4_length(koi_f32_4 a);
 KOI__INTRINSIC("normalize($0)") koi_f32_4 koi_f32_4_normalize(koi_f32_4 a);
 KOI__INTRINSIC("mix($0, $1, $2)") koi_f32_4 koi_f32_4_lerp(koi_f32_4 a, koi_f32_4 b, float t);
+KOI__INTRINSIC("$0.$s1$s2") koi_f32_2 koi_f32_4_swizzle2(koi_f32_4 v, int i, int j);
+KOI__INTRINSIC("$with") koi_f32_4 koi_f32_4_with2(koi_f32_4 v, koi_f32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_f32_3 koi_f32_4_swizzle3(koi_f32_4 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_f32_4 koi_f32_4_with3(koi_f32_4 v, koi_f32_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_f32_4 koi_f32_4_swizzle4(koi_f32_4 v, int i, int j, int k, int l);
+KOI__INTRINSIC("$with") koi_f32_4 koi_f32_4_with4(koi_f32_4 v, koi_f32_4 u, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_f32_4 koi_f32_4_make(float x, float y, float z, float w) { koi_f32_4 r = {x, y, z, w}; return r; }
 static inline koi_f32_4 koi_f32_4_splat(float v) { koi_f32_4 r = {v, v, v, v}; return r; }
@@ -800,6 +844,12 @@ static inline koi_f32_4 koi_f32_4_abs(koi_f32_4 a) { koi_f32_4 r; koi__stf(&r.x,
 static inline float koi_f32_4_length(koi_f32_4 a) { return sqrtf((float)koi_f32_4_dot(a, a)); }
 static inline koi_f32_4 koi_f32_4_normalize(koi_f32_4 a) { float l = koi_f32_4_length(a); koi_f32_4 r; koi__stf(&r.x, koi__divf(koi__ldf(&a.x), koi__splatf(l))); return r; }
 static inline koi_f32_4 koi_f32_4_lerp(koi_f32_4 a, koi_f32_4 b, float t) { koi_f32_4 r; koi__stf(&r.x, koi__addf(koi__mulf(koi__ldf(&a.x), koi__splatf(1.0f - t)), koi__mulf(koi__ldf(&b.x), koi__splatf(t)))); return r; }
+static inline koi_f32_2 koi_f32_4_swizzle2(koi_f32_4 v, int i, int j) { const float p[4] = {v.x, v.y, v.z, v.w}; koi_f32_2 r = {p[i], p[j]}; return r; }
+static inline koi_f32_4 koi_f32_4_with2(koi_f32_4 v, koi_f32_2 u, int i, int j) { float p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_f32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f32_3 koi_f32_4_swizzle3(koi_f32_4 v, int i, int j, int k) { const float p[4] = {v.x, v.y, v.z, v.w}; koi_f32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f32_4 koi_f32_4_with3(koi_f32_4 v, koi_f32_3 u, int i, int j, int k) { float p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f32_4 koi_f32_4_swizzle4(koi_f32_4 v, int i, int j, int k, int l) { const float p[4] = {v.x, v.y, v.z, v.w}; koi_f32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_f32_4 koi_f32_4_with4(koi_f32_4 v, koi_f32_4 u, int i, int j, int k, int l) { float p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_f32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #else
 static inline koi_f32_4 koi_f32_4_make(float x, float y, float z, float w) { koi_f32_4 r = {x, y, z, w}; return r; }
 static inline koi_f32_4 koi_f32_4_splat(float v) { koi_f32_4 r = {v, v, v, v}; return r; }
@@ -817,6 +867,12 @@ static inline koi_f32_4 koi_f32_4_abs(koi_f32_4 a) { koi_f32_4 r = {fabsf(a.x), 
 static inline float koi_f32_4_length(koi_f32_4 a) { return sqrtf((float)koi_f32_4_dot(a, a)); }
 static inline koi_f32_4 koi_f32_4_normalize(koi_f32_4 a) { float l = koi_f32_4_length(a); koi_f32_4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
 static inline koi_f32_4 koi_f32_4_lerp(koi_f32_4 a, koi_f32_4 b, float t) { koi_f32_4 r = {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t, a.w * (1.0f - t) + b.w * t}; return r; }
+static inline koi_f32_2 koi_f32_4_swizzle2(koi_f32_4 v, int i, int j) { const float p[4] = {v.x, v.y, v.z, v.w}; koi_f32_2 r = {p[i], p[j]}; return r; }
+static inline koi_f32_4 koi_f32_4_with2(koi_f32_4 v, koi_f32_2 u, int i, int j) { float p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_f32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f32_3 koi_f32_4_swizzle3(koi_f32_4 v, int i, int j, int k) { const float p[4] = {v.x, v.y, v.z, v.w}; koi_f32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f32_4 koi_f32_4_with3(koi_f32_4 v, koi_f32_3 u, int i, int j, int k) { float p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f32_4 koi_f32_4_swizzle4(koi_f32_4 v, int i, int j, int k, int l) { const float p[4] = {v.x, v.y, v.z, v.w}; koi_f32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_f32_4 koi_f32_4_with4(koi_f32_4 v, koi_f32_4 u, int i, int j, int k, int l) { float p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_f32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #endif
 
 /* ------------------------------------------------------------- int vectors */
@@ -834,6 +890,10 @@ KOI__INTRINSIC("min($0, $1)") koi_i32_2 koi_i32_2_min(koi_i32_2 a, koi_i32_2 b);
 KOI__INTRINSIC("max($0, $1)") koi_i32_2 koi_i32_2_max(koi_i32_2 a, koi_i32_2 b);
 KOI__INTRINSIC("clamp($0, $1, $2)") koi_i32_2 koi_i32_2_clamp(koi_i32_2 v, koi_i32_2 lo, koi_i32_2 hi);
 KOI__INTRINSIC("abs($0)") koi_i32_2 koi_i32_2_abs(koi_i32_2 a);
+KOI__INTRINSIC("$0.$s1$s2") koi_i32_2 koi_i32_2_swizzle2(koi_i32_2 v, int i, int j);
+KOI__INTRINSIC("$with") koi_i32_2 koi_i32_2_with2(koi_i32_2 v, koi_i32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_i32_3 koi_i32_2_swizzle3(koi_i32_2 v, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_i32_4 koi_i32_2_swizzle4(koi_i32_2 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_i32_2 koi_i32_2_make(int x, int y) { koi_i32_2 r = {x, y}; return r; }
 static inline koi_i32_2 koi_i32_2_splat(int v) { koi_i32_2 r = {v, v}; return r; }
@@ -848,6 +908,10 @@ static inline koi_i32_2 koi_i32_2_min(koi_i32_2 a, koi_i32_2 b) { koi_i32_2 r; k
 static inline koi_i32_2 koi_i32_2_max(koi_i32_2 a, koi_i32_2 b) { koi_i32_2 r; koi__sti2(&r.x, koi__maxs(koi__ldi2(&a.x), koi__ldi2(&b.x))); return r; }
 static inline koi_i32_2 koi_i32_2_clamp(koi_i32_2 v, koi_i32_2 lo, koi_i32_2 hi) { koi__vi v_ = koi__ldi2(&v.x), lo_ = koi__ldi2(&lo.x), hi_ = koi__ldi2(&hi.x); koi_i32_2 r; koi__sti2(&r.x, koi__seli(koi__lts(v_, lo_), lo_, koi__seli(koi__gts(v_, hi_), hi_, v_))); return r; }
 static inline koi_i32_2 koi_i32_2_abs(koi_i32_2 a) { koi_i32_2 r; koi__sti2(&r.x, koi__absi(koi__ldi2(&a.x))); return r; }
+static inline koi_i32_2 koi_i32_2_swizzle2(koi_i32_2 v, int i, int j) { const int p[2] = {v.x, v.y}; koi_i32_2 r = {p[i], p[j]}; return r; }
+static inline koi_i32_2 koi_i32_2_with2(koi_i32_2 v, koi_i32_2 u, int i, int j) { int p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_i32_2 r = {p[0], p[1]}; return r; }
+static inline koi_i32_3 koi_i32_2_swizzle3(koi_i32_2 v, int i, int j, int k) { const int p[2] = {v.x, v.y}; koi_i32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_i32_4 koi_i32_2_swizzle4(koi_i32_2 v, int i, int j, int k, int l) { const int p[2] = {v.x, v.y}; koi_i32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_i32_2 koi_i32_2_make(int x, int y) { koi_i32_2 r = {x, y}; return r; }
 static inline koi_i32_2 koi_i32_2_splat(int v) { koi_i32_2 r = {v, v}; return r; }
@@ -862,6 +926,10 @@ static inline koi_i32_2 koi_i32_2_min(koi_i32_2 a, koi_i32_2 b) { koi_i32_2 r = 
 static inline koi_i32_2 koi_i32_2_max(koi_i32_2 a, koi_i32_2 b) { koi_i32_2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
 static inline koi_i32_2 koi_i32_2_clamp(koi_i32_2 v, koi_i32_2 lo, koi_i32_2 hi) { koi_i32_2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
 static inline koi_i32_2 koi_i32_2_abs(koi_i32_2 a) { koi_i32_2 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y)}; return r; }
+static inline koi_i32_2 koi_i32_2_swizzle2(koi_i32_2 v, int i, int j) { const int p[2] = {v.x, v.y}; koi_i32_2 r = {p[i], p[j]}; return r; }
+static inline koi_i32_2 koi_i32_2_with2(koi_i32_2 v, koi_i32_2 u, int i, int j) { int p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_i32_2 r = {p[0], p[1]}; return r; }
+static inline koi_i32_3 koi_i32_2_swizzle3(koi_i32_2 v, int i, int j, int k) { const int p[2] = {v.x, v.y}; koi_i32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_i32_4 koi_i32_2_swizzle4(koi_i32_2 v, int i, int j, int k, int l) { const int p[2] = {v.x, v.y}; koi_i32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec3<i32>($0, $1, $2)") koi_i32_3 koi_i32_3_make(int x, int y, int z);
@@ -877,6 +945,11 @@ KOI__INTRINSIC("min($0, $1)") koi_i32_3 koi_i32_3_min(koi_i32_3 a, koi_i32_3 b);
 KOI__INTRINSIC("max($0, $1)") koi_i32_3 koi_i32_3_max(koi_i32_3 a, koi_i32_3 b);
 KOI__INTRINSIC("clamp($0, $1, $2)") koi_i32_3 koi_i32_3_clamp(koi_i32_3 v, koi_i32_3 lo, koi_i32_3 hi);
 KOI__INTRINSIC("abs($0)") koi_i32_3 koi_i32_3_abs(koi_i32_3 a);
+KOI__INTRINSIC("$0.$s1$s2") koi_i32_2 koi_i32_3_swizzle2(koi_i32_3 v, int i, int j);
+KOI__INTRINSIC("$with") koi_i32_3 koi_i32_3_with2(koi_i32_3 v, koi_i32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_i32_3 koi_i32_3_swizzle3(koi_i32_3 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_i32_3 koi_i32_3_with3(koi_i32_3 v, koi_i32_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_i32_4 koi_i32_3_swizzle4(koi_i32_3 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_i32_3 koi_i32_3_make(int x, int y, int z) { koi_i32_3 r = {x, y, z}; return r; }
 static inline koi_i32_3 koi_i32_3_splat(int v) { koi_i32_3 r = {v, v, v}; return r; }
@@ -891,6 +964,11 @@ static inline koi_i32_3 koi_i32_3_min(koi_i32_3 a, koi_i32_3 b) { koi_i32_3 r; k
 static inline koi_i32_3 koi_i32_3_max(koi_i32_3 a, koi_i32_3 b) { koi_i32_3 r; koi__sti(&r.x, koi__maxs(koi__ldi(&a.x), koi__ldi(&b.x))); return r; }
 static inline koi_i32_3 koi_i32_3_clamp(koi_i32_3 v, koi_i32_3 lo, koi_i32_3 hi) { koi__vi v_ = koi__ldi(&v.x), lo_ = koi__ldi(&lo.x), hi_ = koi__ldi(&hi.x); koi_i32_3 r; koi__sti(&r.x, koi__seli(koi__lts(v_, lo_), lo_, koi__seli(koi__gts(v_, hi_), hi_, v_))); return r; }
 static inline koi_i32_3 koi_i32_3_abs(koi_i32_3 a) { koi_i32_3 r; koi__sti(&r.x, koi__absi(koi__ldi(&a.x))); return r; }
+static inline koi_i32_2 koi_i32_3_swizzle2(koi_i32_3 v, int i, int j) { const int p[3] = {v.x, v.y, v.z}; koi_i32_2 r = {p[i], p[j]}; return r; }
+static inline koi_i32_3 koi_i32_3_with2(koi_i32_3 v, koi_i32_2 u, int i, int j) { int p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_i32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_i32_3 koi_i32_3_swizzle3(koi_i32_3 v, int i, int j, int k) { const int p[3] = {v.x, v.y, v.z}; koi_i32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_i32_3 koi_i32_3_with3(koi_i32_3 v, koi_i32_3 u, int i, int j, int k) { int p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_i32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_i32_4 koi_i32_3_swizzle4(koi_i32_3 v, int i, int j, int k, int l) { const int p[3] = {v.x, v.y, v.z}; koi_i32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_i32_3 koi_i32_3_make(int x, int y, int z) { koi_i32_3 r = {x, y, z}; return r; }
 static inline koi_i32_3 koi_i32_3_splat(int v) { koi_i32_3 r = {v, v, v}; return r; }
@@ -905,6 +983,11 @@ static inline koi_i32_3 koi_i32_3_min(koi_i32_3 a, koi_i32_3 b) { koi_i32_3 r = 
 static inline koi_i32_3 koi_i32_3_max(koi_i32_3 a, koi_i32_3 b) { koi_i32_3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
 static inline koi_i32_3 koi_i32_3_clamp(koi_i32_3 v, koi_i32_3 lo, koi_i32_3 hi) { koi_i32_3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
 static inline koi_i32_3 koi_i32_3_abs(koi_i32_3 a) { koi_i32_3 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y), (int)(a.z < 0 ? 0u - (unsigned)a.z : (unsigned)a.z)}; return r; }
+static inline koi_i32_2 koi_i32_3_swizzle2(koi_i32_3 v, int i, int j) { const int p[3] = {v.x, v.y, v.z}; koi_i32_2 r = {p[i], p[j]}; return r; }
+static inline koi_i32_3 koi_i32_3_with2(koi_i32_3 v, koi_i32_2 u, int i, int j) { int p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_i32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_i32_3 koi_i32_3_swizzle3(koi_i32_3 v, int i, int j, int k) { const int p[3] = {v.x, v.y, v.z}; koi_i32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_i32_3 koi_i32_3_with3(koi_i32_3 v, koi_i32_3 u, int i, int j, int k) { int p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_i32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_i32_4 koi_i32_3_swizzle4(koi_i32_3 v, int i, int j, int k, int l) { const int p[3] = {v.x, v.y, v.z}; koi_i32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec4<i32>($0, $1, $2, $3)") koi_i32_4 koi_i32_4_make(int x, int y, int z, int w);
@@ -920,6 +1003,12 @@ KOI__INTRINSIC("min($0, $1)") koi_i32_4 koi_i32_4_min(koi_i32_4 a, koi_i32_4 b);
 KOI__INTRINSIC("max($0, $1)") koi_i32_4 koi_i32_4_max(koi_i32_4 a, koi_i32_4 b);
 KOI__INTRINSIC("clamp($0, $1, $2)") koi_i32_4 koi_i32_4_clamp(koi_i32_4 v, koi_i32_4 lo, koi_i32_4 hi);
 KOI__INTRINSIC("abs($0)") koi_i32_4 koi_i32_4_abs(koi_i32_4 a);
+KOI__INTRINSIC("$0.$s1$s2") koi_i32_2 koi_i32_4_swizzle2(koi_i32_4 v, int i, int j);
+KOI__INTRINSIC("$with") koi_i32_4 koi_i32_4_with2(koi_i32_4 v, koi_i32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_i32_3 koi_i32_4_swizzle3(koi_i32_4 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_i32_4 koi_i32_4_with3(koi_i32_4 v, koi_i32_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_i32_4 koi_i32_4_swizzle4(koi_i32_4 v, int i, int j, int k, int l);
+KOI__INTRINSIC("$with") koi_i32_4 koi_i32_4_with4(koi_i32_4 v, koi_i32_4 u, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_i32_4 koi_i32_4_make(int x, int y, int z, int w) { koi_i32_4 r = {x, y, z, w}; return r; }
 static inline koi_i32_4 koi_i32_4_splat(int v) { koi_i32_4 r = {v, v, v, v}; return r; }
@@ -934,6 +1023,12 @@ static inline koi_i32_4 koi_i32_4_min(koi_i32_4 a, koi_i32_4 b) { koi_i32_4 r; k
 static inline koi_i32_4 koi_i32_4_max(koi_i32_4 a, koi_i32_4 b) { koi_i32_4 r; koi__sti(&r.x, koi__maxs(koi__ldi(&a.x), koi__ldi(&b.x))); return r; }
 static inline koi_i32_4 koi_i32_4_clamp(koi_i32_4 v, koi_i32_4 lo, koi_i32_4 hi) { koi__vi v_ = koi__ldi(&v.x), lo_ = koi__ldi(&lo.x), hi_ = koi__ldi(&hi.x); koi_i32_4 r; koi__sti(&r.x, koi__seli(koi__lts(v_, lo_), lo_, koi__seli(koi__gts(v_, hi_), hi_, v_))); return r; }
 static inline koi_i32_4 koi_i32_4_abs(koi_i32_4 a) { koi_i32_4 r; koi__sti(&r.x, koi__absi(koi__ldi(&a.x))); return r; }
+static inline koi_i32_2 koi_i32_4_swizzle2(koi_i32_4 v, int i, int j) { const int p[4] = {v.x, v.y, v.z, v.w}; koi_i32_2 r = {p[i], p[j]}; return r; }
+static inline koi_i32_4 koi_i32_4_with2(koi_i32_4 v, koi_i32_2 u, int i, int j) { int p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_i32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_i32_3 koi_i32_4_swizzle3(koi_i32_4 v, int i, int j, int k) { const int p[4] = {v.x, v.y, v.z, v.w}; koi_i32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_i32_4 koi_i32_4_with3(koi_i32_4 v, koi_i32_3 u, int i, int j, int k) { int p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_i32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_i32_4 koi_i32_4_swizzle4(koi_i32_4 v, int i, int j, int k, int l) { const int p[4] = {v.x, v.y, v.z, v.w}; koi_i32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_i32_4 koi_i32_4_with4(koi_i32_4 v, koi_i32_4 u, int i, int j, int k, int l) { int p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_i32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #else
 static inline koi_i32_4 koi_i32_4_make(int x, int y, int z, int w) { koi_i32_4 r = {x, y, z, w}; return r; }
 static inline koi_i32_4 koi_i32_4_splat(int v) { koi_i32_4 r = {v, v, v, v}; return r; }
@@ -948,6 +1043,12 @@ static inline koi_i32_4 koi_i32_4_min(koi_i32_4 a, koi_i32_4 b) { koi_i32_4 r = 
 static inline koi_i32_4 koi_i32_4_max(koi_i32_4 a, koi_i32_4 b) { koi_i32_4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
 static inline koi_i32_4 koi_i32_4_clamp(koi_i32_4 v, koi_i32_4 lo, koi_i32_4 hi) { koi_i32_4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
 static inline koi_i32_4 koi_i32_4_abs(koi_i32_4 a) { koi_i32_4 r = {(int)(a.x < 0 ? 0u - (unsigned)a.x : (unsigned)a.x), (int)(a.y < 0 ? 0u - (unsigned)a.y : (unsigned)a.y), (int)(a.z < 0 ? 0u - (unsigned)a.z : (unsigned)a.z), (int)(a.w < 0 ? 0u - (unsigned)a.w : (unsigned)a.w)}; return r; }
+static inline koi_i32_2 koi_i32_4_swizzle2(koi_i32_4 v, int i, int j) { const int p[4] = {v.x, v.y, v.z, v.w}; koi_i32_2 r = {p[i], p[j]}; return r; }
+static inline koi_i32_4 koi_i32_4_with2(koi_i32_4 v, koi_i32_2 u, int i, int j) { int p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_i32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_i32_3 koi_i32_4_swizzle3(koi_i32_4 v, int i, int j, int k) { const int p[4] = {v.x, v.y, v.z, v.w}; koi_i32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_i32_4 koi_i32_4_with3(koi_i32_4 v, koi_i32_3 u, int i, int j, int k) { int p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_i32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_i32_4 koi_i32_4_swizzle4(koi_i32_4 v, int i, int j, int k, int l) { const int p[4] = {v.x, v.y, v.z, v.w}; koi_i32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_i32_4 koi_i32_4_with4(koi_i32_4 v, koi_i32_4 u, int i, int j, int k, int l) { int p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_i32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #endif
 
 /* ------------------------------------------------------------- uint vectors */
@@ -963,6 +1064,10 @@ KOI__INTRINSIC("dot($0, $1)") unsigned koi_u32_2_dot(koi_u32_2 a, koi_u32_2 b);
 KOI__INTRINSIC("min($0, $1)") koi_u32_2 koi_u32_2_min(koi_u32_2 a, koi_u32_2 b);
 KOI__INTRINSIC("max($0, $1)") koi_u32_2 koi_u32_2_max(koi_u32_2 a, koi_u32_2 b);
 KOI__INTRINSIC("clamp($0, $1, $2)") koi_u32_2 koi_u32_2_clamp(koi_u32_2 v, koi_u32_2 lo, koi_u32_2 hi);
+KOI__INTRINSIC("$0.$s1$s2") koi_u32_2 koi_u32_2_swizzle2(koi_u32_2 v, int i, int j);
+KOI__INTRINSIC("$with") koi_u32_2 koi_u32_2_with2(koi_u32_2 v, koi_u32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_u32_3 koi_u32_2_swizzle3(koi_u32_2 v, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_u32_4 koi_u32_2_swizzle4(koi_u32_2 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_u32_2 koi_u32_2_make(unsigned x, unsigned y) { koi_u32_2 r = {x, y}; return r; }
 static inline koi_u32_2 koi_u32_2_splat(unsigned v) { koi_u32_2 r = {v, v}; return r; }
@@ -975,6 +1080,10 @@ static inline unsigned koi_u32_2_dot(koi_u32_2 a, koi_u32_2 b) { return (unsigne
 static inline koi_u32_2 koi_u32_2_min(koi_u32_2 a, koi_u32_2 b) { koi_u32_2 r; koi__sti2(&r.x, koi__minu(koi__ldi2(&a.x), koi__ldi2(&b.x))); return r; }
 static inline koi_u32_2 koi_u32_2_max(koi_u32_2 a, koi_u32_2 b) { koi_u32_2 r; koi__sti2(&r.x, koi__maxu(koi__ldi2(&a.x), koi__ldi2(&b.x))); return r; }
 static inline koi_u32_2 koi_u32_2_clamp(koi_u32_2 v, koi_u32_2 lo, koi_u32_2 hi) { koi__vi v_ = koi__ldi2(&v.x), lo_ = koi__ldi2(&lo.x), hi_ = koi__ldi2(&hi.x); koi_u32_2 r; koi__sti2(&r.x, koi__seli(koi__ltu(v_, lo_), lo_, koi__seli(koi__gtu(v_, hi_), hi_, v_))); return r; }
+static inline koi_u32_2 koi_u32_2_swizzle2(koi_u32_2 v, int i, int j) { const unsigned p[2] = {v.x, v.y}; koi_u32_2 r = {p[i], p[j]}; return r; }
+static inline koi_u32_2 koi_u32_2_with2(koi_u32_2 v, koi_u32_2 u, int i, int j) { unsigned p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_u32_2 r = {p[0], p[1]}; return r; }
+static inline koi_u32_3 koi_u32_2_swizzle3(koi_u32_2 v, int i, int j, int k) { const unsigned p[2] = {v.x, v.y}; koi_u32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_u32_4 koi_u32_2_swizzle4(koi_u32_2 v, int i, int j, int k, int l) { const unsigned p[2] = {v.x, v.y}; koi_u32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_u32_2 koi_u32_2_make(unsigned x, unsigned y) { koi_u32_2 r = {x, y}; return r; }
 static inline koi_u32_2 koi_u32_2_splat(unsigned v) { koi_u32_2 r = {v, v}; return r; }
@@ -987,6 +1096,10 @@ static inline unsigned koi_u32_2_dot(koi_u32_2 a, koi_u32_2 b) { return a.x * b.
 static inline koi_u32_2 koi_u32_2_min(koi_u32_2 a, koi_u32_2 b) { koi_u32_2 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y}; return r; }
 static inline koi_u32_2 koi_u32_2_max(koi_u32_2 a, koi_u32_2 b) { koi_u32_2 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y}; return r; }
 static inline koi_u32_2 koi_u32_2_clamp(koi_u32_2 v, koi_u32_2 lo, koi_u32_2 hi) { koi_u32_2 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y}; return r; }
+static inline koi_u32_2 koi_u32_2_swizzle2(koi_u32_2 v, int i, int j) { const unsigned p[2] = {v.x, v.y}; koi_u32_2 r = {p[i], p[j]}; return r; }
+static inline koi_u32_2 koi_u32_2_with2(koi_u32_2 v, koi_u32_2 u, int i, int j) { unsigned p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_u32_2 r = {p[0], p[1]}; return r; }
+static inline koi_u32_3 koi_u32_2_swizzle3(koi_u32_2 v, int i, int j, int k) { const unsigned p[2] = {v.x, v.y}; koi_u32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_u32_4 koi_u32_2_swizzle4(koi_u32_2 v, int i, int j, int k, int l) { const unsigned p[2] = {v.x, v.y}; koi_u32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec3<u32>($0, $1, $2)") koi_u32_3 koi_u32_3_make(unsigned x, unsigned y, unsigned z);
@@ -1000,6 +1113,11 @@ KOI__INTRINSIC("dot($0, $1)") unsigned koi_u32_3_dot(koi_u32_3 a, koi_u32_3 b);
 KOI__INTRINSIC("min($0, $1)") koi_u32_3 koi_u32_3_min(koi_u32_3 a, koi_u32_3 b);
 KOI__INTRINSIC("max($0, $1)") koi_u32_3 koi_u32_3_max(koi_u32_3 a, koi_u32_3 b);
 KOI__INTRINSIC("clamp($0, $1, $2)") koi_u32_3 koi_u32_3_clamp(koi_u32_3 v, koi_u32_3 lo, koi_u32_3 hi);
+KOI__INTRINSIC("$0.$s1$s2") koi_u32_2 koi_u32_3_swizzle2(koi_u32_3 v, int i, int j);
+KOI__INTRINSIC("$with") koi_u32_3 koi_u32_3_with2(koi_u32_3 v, koi_u32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_u32_3 koi_u32_3_swizzle3(koi_u32_3 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_u32_3 koi_u32_3_with3(koi_u32_3 v, koi_u32_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_u32_4 koi_u32_3_swizzle4(koi_u32_3 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_u32_3 koi_u32_3_make(unsigned x, unsigned y, unsigned z) { koi_u32_3 r = {x, y, z}; return r; }
 static inline koi_u32_3 koi_u32_3_splat(unsigned v) { koi_u32_3 r = {v, v, v}; return r; }
@@ -1012,6 +1130,11 @@ static inline unsigned koi_u32_3_dot(koi_u32_3 a, koi_u32_3 b) { return (unsigne
 static inline koi_u32_3 koi_u32_3_min(koi_u32_3 a, koi_u32_3 b) { koi_u32_3 r; koi__sti(&r.x, koi__minu(koi__ldi(&a.x), koi__ldi(&b.x))); return r; }
 static inline koi_u32_3 koi_u32_3_max(koi_u32_3 a, koi_u32_3 b) { koi_u32_3 r; koi__sti(&r.x, koi__maxu(koi__ldi(&a.x), koi__ldi(&b.x))); return r; }
 static inline koi_u32_3 koi_u32_3_clamp(koi_u32_3 v, koi_u32_3 lo, koi_u32_3 hi) { koi__vi v_ = koi__ldi(&v.x), lo_ = koi__ldi(&lo.x), hi_ = koi__ldi(&hi.x); koi_u32_3 r; koi__sti(&r.x, koi__seli(koi__ltu(v_, lo_), lo_, koi__seli(koi__gtu(v_, hi_), hi_, v_))); return r; }
+static inline koi_u32_2 koi_u32_3_swizzle2(koi_u32_3 v, int i, int j) { const unsigned p[3] = {v.x, v.y, v.z}; koi_u32_2 r = {p[i], p[j]}; return r; }
+static inline koi_u32_3 koi_u32_3_with2(koi_u32_3 v, koi_u32_2 u, int i, int j) { unsigned p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_u32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_u32_3 koi_u32_3_swizzle3(koi_u32_3 v, int i, int j, int k) { const unsigned p[3] = {v.x, v.y, v.z}; koi_u32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_u32_3 koi_u32_3_with3(koi_u32_3 v, koi_u32_3 u, int i, int j, int k) { unsigned p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_u32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_u32_4 koi_u32_3_swizzle4(koi_u32_3 v, int i, int j, int k, int l) { const unsigned p[3] = {v.x, v.y, v.z}; koi_u32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_u32_3 koi_u32_3_make(unsigned x, unsigned y, unsigned z) { koi_u32_3 r = {x, y, z}; return r; }
 static inline koi_u32_3 koi_u32_3_splat(unsigned v) { koi_u32_3 r = {v, v, v}; return r; }
@@ -1024,6 +1147,11 @@ static inline unsigned koi_u32_3_dot(koi_u32_3 a, koi_u32_3 b) { return a.x * b.
 static inline koi_u32_3 koi_u32_3_min(koi_u32_3 a, koi_u32_3 b) { koi_u32_3 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z}; return r; }
 static inline koi_u32_3 koi_u32_3_max(koi_u32_3 a, koi_u32_3 b) { koi_u32_3 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z}; return r; }
 static inline koi_u32_3 koi_u32_3_clamp(koi_u32_3 v, koi_u32_3 lo, koi_u32_3 hi) { koi_u32_3 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z}; return r; }
+static inline koi_u32_2 koi_u32_3_swizzle2(koi_u32_3 v, int i, int j) { const unsigned p[3] = {v.x, v.y, v.z}; koi_u32_2 r = {p[i], p[j]}; return r; }
+static inline koi_u32_3 koi_u32_3_with2(koi_u32_3 v, koi_u32_2 u, int i, int j) { unsigned p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_u32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_u32_3 koi_u32_3_swizzle3(koi_u32_3 v, int i, int j, int k) { const unsigned p[3] = {v.x, v.y, v.z}; koi_u32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_u32_3 koi_u32_3_with3(koi_u32_3 v, koi_u32_3 u, int i, int j, int k) { unsigned p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_u32_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_u32_4 koi_u32_3_swizzle4(koi_u32_3 v, int i, int j, int k, int l) { const unsigned p[3] = {v.x, v.y, v.z}; koi_u32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec4<u32>($0, $1, $2, $3)") koi_u32_4 koi_u32_4_make(unsigned x, unsigned y, unsigned z, unsigned w);
@@ -1037,6 +1165,12 @@ KOI__INTRINSIC("dot($0, $1)") unsigned koi_u32_4_dot(koi_u32_4 a, koi_u32_4 b);
 KOI__INTRINSIC("min($0, $1)") koi_u32_4 koi_u32_4_min(koi_u32_4 a, koi_u32_4 b);
 KOI__INTRINSIC("max($0, $1)") koi_u32_4 koi_u32_4_max(koi_u32_4 a, koi_u32_4 b);
 KOI__INTRINSIC("clamp($0, $1, $2)") koi_u32_4 koi_u32_4_clamp(koi_u32_4 v, koi_u32_4 lo, koi_u32_4 hi);
+KOI__INTRINSIC("$0.$s1$s2") koi_u32_2 koi_u32_4_swizzle2(koi_u32_4 v, int i, int j);
+KOI__INTRINSIC("$with") koi_u32_4 koi_u32_4_with2(koi_u32_4 v, koi_u32_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_u32_3 koi_u32_4_swizzle3(koi_u32_4 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_u32_4 koi_u32_4_with3(koi_u32_4 v, koi_u32_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_u32_4 koi_u32_4_swizzle4(koi_u32_4 v, int i, int j, int k, int l);
+KOI__INTRINSIC("$with") koi_u32_4 koi_u32_4_with4(koi_u32_4 v, koi_u32_4 u, int i, int j, int k, int l);
 #elif defined(KOI_SIMD)
 static inline koi_u32_4 koi_u32_4_make(unsigned x, unsigned y, unsigned z, unsigned w) { koi_u32_4 r = {x, y, z, w}; return r; }
 static inline koi_u32_4 koi_u32_4_splat(unsigned v) { koi_u32_4 r = {v, v, v, v}; return r; }
@@ -1049,6 +1183,12 @@ static inline unsigned koi_u32_4_dot(koi_u32_4 a, koi_u32_4 b) { return (unsigne
 static inline koi_u32_4 koi_u32_4_min(koi_u32_4 a, koi_u32_4 b) { koi_u32_4 r; koi__sti(&r.x, koi__minu(koi__ldi(&a.x), koi__ldi(&b.x))); return r; }
 static inline koi_u32_4 koi_u32_4_max(koi_u32_4 a, koi_u32_4 b) { koi_u32_4 r; koi__sti(&r.x, koi__maxu(koi__ldi(&a.x), koi__ldi(&b.x))); return r; }
 static inline koi_u32_4 koi_u32_4_clamp(koi_u32_4 v, koi_u32_4 lo, koi_u32_4 hi) { koi__vi v_ = koi__ldi(&v.x), lo_ = koi__ldi(&lo.x), hi_ = koi__ldi(&hi.x); koi_u32_4 r; koi__sti(&r.x, koi__seli(koi__ltu(v_, lo_), lo_, koi__seli(koi__gtu(v_, hi_), hi_, v_))); return r; }
+static inline koi_u32_2 koi_u32_4_swizzle2(koi_u32_4 v, int i, int j) { const unsigned p[4] = {v.x, v.y, v.z, v.w}; koi_u32_2 r = {p[i], p[j]}; return r; }
+static inline koi_u32_4 koi_u32_4_with2(koi_u32_4 v, koi_u32_2 u, int i, int j) { unsigned p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_u32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_u32_3 koi_u32_4_swizzle3(koi_u32_4 v, int i, int j, int k) { const unsigned p[4] = {v.x, v.y, v.z, v.w}; koi_u32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_u32_4 koi_u32_4_with3(koi_u32_4 v, koi_u32_3 u, int i, int j, int k) { unsigned p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_u32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_u32_4 koi_u32_4_swizzle4(koi_u32_4 v, int i, int j, int k, int l) { const unsigned p[4] = {v.x, v.y, v.z, v.w}; koi_u32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_u32_4 koi_u32_4_with4(koi_u32_4 v, koi_u32_4 u, int i, int j, int k, int l) { unsigned p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_u32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #else
 static inline koi_u32_4 koi_u32_4_make(unsigned x, unsigned y, unsigned z, unsigned w) { koi_u32_4 r = {x, y, z, w}; return r; }
 static inline koi_u32_4 koi_u32_4_splat(unsigned v) { koi_u32_4 r = {v, v, v, v}; return r; }
@@ -1061,6 +1201,12 @@ static inline unsigned koi_u32_4_dot(koi_u32_4 a, koi_u32_4 b) { return a.x * b.
 static inline koi_u32_4 koi_u32_4_min(koi_u32_4 a, koi_u32_4 b) { koi_u32_4 r = {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w}; return r; }
 static inline koi_u32_4 koi_u32_4_max(koi_u32_4 a, koi_u32_4 b) { koi_u32_4 r = {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w}; return r; }
 static inline koi_u32_4 koi_u32_4_clamp(koi_u32_4 v, koi_u32_4 lo, koi_u32_4 hi) { koi_u32_4 r = {v.x < lo.x ? lo.x : v.x > hi.x ? hi.x : v.x, v.y < lo.y ? lo.y : v.y > hi.y ? hi.y : v.y, v.z < lo.z ? lo.z : v.z > hi.z ? hi.z : v.z, v.w < lo.w ? lo.w : v.w > hi.w ? hi.w : v.w}; return r; }
+static inline koi_u32_2 koi_u32_4_swizzle2(koi_u32_4 v, int i, int j) { const unsigned p[4] = {v.x, v.y, v.z, v.w}; koi_u32_2 r = {p[i], p[j]}; return r; }
+static inline koi_u32_4 koi_u32_4_with2(koi_u32_4 v, koi_u32_2 u, int i, int j) { unsigned p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_u32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_u32_3 koi_u32_4_swizzle3(koi_u32_4 v, int i, int j, int k) { const unsigned p[4] = {v.x, v.y, v.z, v.w}; koi_u32_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_u32_4 koi_u32_4_with3(koi_u32_4 v, koi_u32_3 u, int i, int j, int k) { unsigned p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_u32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_u32_4 koi_u32_4_swizzle4(koi_u32_4 v, int i, int j, int k, int l) { const unsigned p[4] = {v.x, v.y, v.z, v.w}; koi_u32_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_u32_4 koi_u32_4_with4(koi_u32_4 v, koi_u32_4 u, int i, int j, int k, int l) { unsigned p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_u32_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #endif
 
 /* ------------------------------------------------------------- half vectors */
@@ -1082,6 +1228,10 @@ KOI__INTRINSIC("abs($0)") koi_f16_2 koi_f16_2_abs(koi_f16_2 a);
 KOI__INTRINSIC("length($0)") koi_f16 koi_f16_2_length(koi_f16_2 a);
 KOI__INTRINSIC("normalize($0)") koi_f16_2 koi_f16_2_normalize(koi_f16_2 a);
 KOI__INTRINSIC("mix($0, $1, $2)") koi_f16_2 koi_f16_2_lerp(koi_f16_2 a, koi_f16_2 b, koi_f16 t);
+KOI__INTRINSIC("$0.$s1$s2") koi_f16_2 koi_f16_2_swizzle2(koi_f16_2 v, int i, int j);
+KOI__INTRINSIC("$with") koi_f16_2 koi_f16_2_with2(koi_f16_2 v, koi_f16_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_f16_3 koi_f16_2_swizzle3(koi_f16_2 v, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_f16_4 koi_f16_2_swizzle4(koi_f16_2 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD_HALF)
 static inline koi_f16_2 koi_f16_2_make(koi_f16 x, koi_f16 y) { koi_f16_2 r = {x, y}; return r; }
 static inline koi_f16_2 koi_f16_2_splat(koi_f16 v) { koi_f16_2 r = {v, v}; return r; }
@@ -1099,6 +1249,10 @@ static inline koi_f16_2 koi_f16_2_abs(koi_f16_2 a) { koi_f16_2 r; koi__sth2(&r.x
 static inline koi_f16 koi_f16_2_length(koi_f16_2 a) { return (koi_f16)sqrtf((float)koi_f16_2_dot(a, a)); }
 static inline koi_f16_2 koi_f16_2_normalize(koi_f16_2 a) { koi_f16 l = koi_f16_2_length(a); koi_f16_2 r; koi__sth2(&r.x, koi__divh(koi__ldh2(&a.x), koi__splath(l))); return r; }
 static inline koi_f16_2 koi_f16_2_lerp(koi_f16_2 a, koi_f16_2 b, koi_f16 t) { koi_f16 u = (koi_f16)1.0f - t; koi_f16_2 r; koi__sth2(&r.x, koi__addh(koi__mulh(koi__ldh2(&a.x), koi__splath(u)), koi__mulh(koi__ldh2(&b.x), koi__splath(t)))); return r; }
+static inline koi_f16_2 koi_f16_2_swizzle2(koi_f16_2 v, int i, int j) { const koi_f16 p[2] = {v.x, v.y}; koi_f16_2 r = {p[i], p[j]}; return r; }
+static inline koi_f16_2 koi_f16_2_with2(koi_f16_2 v, koi_f16_2 u, int i, int j) { koi_f16 p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_f16_2 r = {p[0], p[1]}; return r; }
+static inline koi_f16_3 koi_f16_2_swizzle3(koi_f16_2 v, int i, int j, int k) { const koi_f16 p[2] = {v.x, v.y}; koi_f16_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f16_4 koi_f16_2_swizzle4(koi_f16_2 v, int i, int j, int k, int l) { const koi_f16 p[2] = {v.x, v.y}; koi_f16_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_f16_2 koi_f16_2_make(koi_f16 x, koi_f16 y) { koi_f16_2 r = {x, y}; return r; }
 static inline koi_f16_2 koi_f16_2_splat(koi_f16 v) { koi_f16_2 r = {v, v}; return r; }
@@ -1116,6 +1270,10 @@ static inline koi_f16_2 koi_f16_2_abs(koi_f16_2 a) { koi_f16_2 r = {(koi_f16)fab
 static inline koi_f16 koi_f16_2_length(koi_f16_2 a) { return (koi_f16)sqrtf((float)koi_f16_2_dot(a, a)); }
 static inline koi_f16_2 koi_f16_2_normalize(koi_f16_2 a) { koi_f16 l = koi_f16_2_length(a); koi_f16_2 r = {a.x / l, a.y / l}; return r; }
 static inline koi_f16_2 koi_f16_2_lerp(koi_f16_2 a, koi_f16_2 b, koi_f16 t) { koi_f16 u = (koi_f16)1.0f - t; koi_f16_2 r = {(koi_f16)((koi_f16)(a.x * u) + (koi_f16)(b.x * t)), (koi_f16)((koi_f16)(a.y * u) + (koi_f16)(b.y * t))}; return r; }
+static inline koi_f16_2 koi_f16_2_swizzle2(koi_f16_2 v, int i, int j) { const koi_f16 p[2] = {v.x, v.y}; koi_f16_2 r = {p[i], p[j]}; return r; }
+static inline koi_f16_2 koi_f16_2_with2(koi_f16_2 v, koi_f16_2 u, int i, int j) { koi_f16 p[2] = {v.x, v.y}; p[i] = u.x; p[j] = u.y; koi_f16_2 r = {p[0], p[1]}; return r; }
+static inline koi_f16_3 koi_f16_2_swizzle3(koi_f16_2 v, int i, int j, int k) { const koi_f16 p[2] = {v.x, v.y}; koi_f16_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f16_4 koi_f16_2_swizzle4(koi_f16_2 v, int i, int j, int k, int l) { const koi_f16 p[2] = {v.x, v.y}; koi_f16_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec3<f16>($0, $1, $2)") koi_f16_3 koi_f16_3_make(koi_f16 x, koi_f16 y, koi_f16 z);
@@ -1135,6 +1293,11 @@ KOI__INTRINSIC("length($0)") koi_f16 koi_f16_3_length(koi_f16_3 a);
 KOI__INTRINSIC("normalize($0)") koi_f16_3 koi_f16_3_normalize(koi_f16_3 a);
 KOI__INTRINSIC("mix($0, $1, $2)") koi_f16_3 koi_f16_3_lerp(koi_f16_3 a, koi_f16_3 b, koi_f16 t);
 KOI__INTRINSIC("cross($0, $1)") koi_f16_3 koi_f16_3_cross(koi_f16_3 a, koi_f16_3 b);
+KOI__INTRINSIC("$0.$s1$s2") koi_f16_2 koi_f16_3_swizzle2(koi_f16_3 v, int i, int j);
+KOI__INTRINSIC("$with") koi_f16_3 koi_f16_3_with2(koi_f16_3 v, koi_f16_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_f16_3 koi_f16_3_swizzle3(koi_f16_3 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_f16_3 koi_f16_3_with3(koi_f16_3 v, koi_f16_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_f16_4 koi_f16_3_swizzle4(koi_f16_3 v, int i, int j, int k, int l);
 #elif defined(KOI_SIMD_HALF)
 static inline koi_f16_3 koi_f16_3_make(koi_f16 x, koi_f16 y, koi_f16 z) { koi_f16_3 r = {x, y, z}; return r; }
 static inline koi_f16_3 koi_f16_3_splat(koi_f16 v) { koi_f16_3 r = {v, v, v}; return r; }
@@ -1153,6 +1316,11 @@ static inline koi_f16 koi_f16_3_length(koi_f16_3 a) { return (koi_f16)sqrtf((flo
 static inline koi_f16_3 koi_f16_3_normalize(koi_f16_3 a) { koi_f16 l = koi_f16_3_length(a); koi_f16_3 r; koi__sth(&r.x, koi__divh(koi__ldh(&a.x), koi__splath(l))); return r; }
 static inline koi_f16_3 koi_f16_3_lerp(koi_f16_3 a, koi_f16_3 b, koi_f16 t) { koi_f16 u = (koi_f16)1.0f - t; koi_f16_3 r; koi__sth(&r.x, koi__addh(koi__mulh(koi__ldh(&a.x), koi__splath(u)), koi__mulh(koi__ldh(&b.x), koi__splath(t)))); return r; }
 static inline koi_f16_3 koi_f16_3_cross(koi_f16_3 a, koi_f16_3 b) { koi__vh a_ = koi__ldh(&a.x), b_ = koi__ldh(&b.x); koi_f16_3 r; koi__sth(&r.x, koi__subh(koi__mulh(koi__yzxh(a_), koi__zxyh(b_)), koi__mulh(koi__zxyh(a_), koi__yzxh(b_)))); return r; }
+static inline koi_f16_2 koi_f16_3_swizzle2(koi_f16_3 v, int i, int j) { const koi_f16 p[3] = {v.x, v.y, v.z}; koi_f16_2 r = {p[i], p[j]}; return r; }
+static inline koi_f16_3 koi_f16_3_with2(koi_f16_3 v, koi_f16_2 u, int i, int j) { koi_f16 p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_f16_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f16_3 koi_f16_3_swizzle3(koi_f16_3 v, int i, int j, int k) { const koi_f16 p[3] = {v.x, v.y, v.z}; koi_f16_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f16_3 koi_f16_3_with3(koi_f16_3 v, koi_f16_3 u, int i, int j, int k) { koi_f16 p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f16_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f16_4 koi_f16_3_swizzle4(koi_f16_3 v, int i, int j, int k, int l) { const koi_f16 p[3] = {v.x, v.y, v.z}; koi_f16_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #else
 static inline koi_f16_3 koi_f16_3_make(koi_f16 x, koi_f16 y, koi_f16 z) { koi_f16_3 r = {x, y, z}; return r; }
 static inline koi_f16_3 koi_f16_3_splat(koi_f16 v) { koi_f16_3 r = {v, v, v}; return r; }
@@ -1171,6 +1339,11 @@ static inline koi_f16 koi_f16_3_length(koi_f16_3 a) { return (koi_f16)sqrtf((flo
 static inline koi_f16_3 koi_f16_3_normalize(koi_f16_3 a) { koi_f16 l = koi_f16_3_length(a); koi_f16_3 r = {a.x / l, a.y / l, a.z / l}; return r; }
 static inline koi_f16_3 koi_f16_3_lerp(koi_f16_3 a, koi_f16_3 b, koi_f16 t) { koi_f16 u = (koi_f16)1.0f - t; koi_f16_3 r = {(koi_f16)((koi_f16)(a.x * u) + (koi_f16)(b.x * t)), (koi_f16)((koi_f16)(a.y * u) + (koi_f16)(b.y * t)), (koi_f16)((koi_f16)(a.z * u) + (koi_f16)(b.z * t))}; return r; }
 static inline koi_f16_3 koi_f16_3_cross(koi_f16_3 a, koi_f16_3 b) { koi_f16_3 r = {(koi_f16)((koi_f16)(a.y * b.z) - (koi_f16)(a.z * b.y)), (koi_f16)((koi_f16)(a.z * b.x) - (koi_f16)(a.x * b.z)), (koi_f16)((koi_f16)(a.x * b.y) - (koi_f16)(a.y * b.x))}; return r; }
+static inline koi_f16_2 koi_f16_3_swizzle2(koi_f16_3 v, int i, int j) { const koi_f16 p[3] = {v.x, v.y, v.z}; koi_f16_2 r = {p[i], p[j]}; return r; }
+static inline koi_f16_3 koi_f16_3_with2(koi_f16_3 v, koi_f16_2 u, int i, int j) { koi_f16 p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; koi_f16_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f16_3 koi_f16_3_swizzle3(koi_f16_3 v, int i, int j, int k) { const koi_f16 p[3] = {v.x, v.y, v.z}; koi_f16_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f16_3 koi_f16_3_with3(koi_f16_3 v, koi_f16_3 u, int i, int j, int k) { koi_f16 p[3] = {v.x, v.y, v.z}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f16_3 r = {p[0], p[1], p[2]}; return r; }
+static inline koi_f16_4 koi_f16_3_swizzle4(koi_f16_3 v, int i, int j, int k, int l) { const koi_f16 p[3] = {v.x, v.y, v.z}; koi_f16_4 r = {p[i], p[j], p[k], p[l]}; return r; }
 #endif
 #ifdef __KOI_DEVICE__
 KOI__INTRINSIC("vec4<f16>($0, $1, $2, $3)") koi_f16_4 koi_f16_4_make(koi_f16 x, koi_f16 y, koi_f16 z, koi_f16 w);
@@ -1189,6 +1362,12 @@ KOI__INTRINSIC("abs($0)") koi_f16_4 koi_f16_4_abs(koi_f16_4 a);
 KOI__INTRINSIC("length($0)") koi_f16 koi_f16_4_length(koi_f16_4 a);
 KOI__INTRINSIC("normalize($0)") koi_f16_4 koi_f16_4_normalize(koi_f16_4 a);
 KOI__INTRINSIC("mix($0, $1, $2)") koi_f16_4 koi_f16_4_lerp(koi_f16_4 a, koi_f16_4 b, koi_f16 t);
+KOI__INTRINSIC("$0.$s1$s2") koi_f16_2 koi_f16_4_swizzle2(koi_f16_4 v, int i, int j);
+KOI__INTRINSIC("$with") koi_f16_4 koi_f16_4_with2(koi_f16_4 v, koi_f16_2 u, int i, int j);
+KOI__INTRINSIC("$0.$s1$s2$s3") koi_f16_3 koi_f16_4_swizzle3(koi_f16_4 v, int i, int j, int k);
+KOI__INTRINSIC("$with") koi_f16_4 koi_f16_4_with3(koi_f16_4 v, koi_f16_3 u, int i, int j, int k);
+KOI__INTRINSIC("$0.$s1$s2$s3$s4") koi_f16_4 koi_f16_4_swizzle4(koi_f16_4 v, int i, int j, int k, int l);
+KOI__INTRINSIC("$with") koi_f16_4 koi_f16_4_with4(koi_f16_4 v, koi_f16_4 u, int i, int j, int k, int l);
 #elif defined(KOI_SIMD_HALF)
 static inline koi_f16_4 koi_f16_4_make(koi_f16 x, koi_f16 y, koi_f16 z, koi_f16 w) { koi_f16_4 r = {x, y, z, w}; return r; }
 static inline koi_f16_4 koi_f16_4_splat(koi_f16 v) { koi_f16_4 r = {v, v, v, v}; return r; }
@@ -1206,6 +1385,12 @@ static inline koi_f16_4 koi_f16_4_abs(koi_f16_4 a) { koi_f16_4 r; koi__sth(&r.x,
 static inline koi_f16 koi_f16_4_length(koi_f16_4 a) { return (koi_f16)sqrtf((float)koi_f16_4_dot(a, a)); }
 static inline koi_f16_4 koi_f16_4_normalize(koi_f16_4 a) { koi_f16 l = koi_f16_4_length(a); koi_f16_4 r; koi__sth(&r.x, koi__divh(koi__ldh(&a.x), koi__splath(l))); return r; }
 static inline koi_f16_4 koi_f16_4_lerp(koi_f16_4 a, koi_f16_4 b, koi_f16 t) { koi_f16 u = (koi_f16)1.0f - t; koi_f16_4 r; koi__sth(&r.x, koi__addh(koi__mulh(koi__ldh(&a.x), koi__splath(u)), koi__mulh(koi__ldh(&b.x), koi__splath(t)))); return r; }
+static inline koi_f16_2 koi_f16_4_swizzle2(koi_f16_4 v, int i, int j) { const koi_f16 p[4] = {v.x, v.y, v.z, v.w}; koi_f16_2 r = {p[i], p[j]}; return r; }
+static inline koi_f16_4 koi_f16_4_with2(koi_f16_4 v, koi_f16_2 u, int i, int j) { koi_f16 p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_f16_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f16_3 koi_f16_4_swizzle3(koi_f16_4 v, int i, int j, int k) { const koi_f16 p[4] = {v.x, v.y, v.z, v.w}; koi_f16_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f16_4 koi_f16_4_with3(koi_f16_4 v, koi_f16_3 u, int i, int j, int k) { koi_f16 p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f16_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f16_4 koi_f16_4_swizzle4(koi_f16_4 v, int i, int j, int k, int l) { const koi_f16 p[4] = {v.x, v.y, v.z, v.w}; koi_f16_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_f16_4 koi_f16_4_with4(koi_f16_4 v, koi_f16_4 u, int i, int j, int k, int l) { koi_f16 p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_f16_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #else
 static inline koi_f16_4 koi_f16_4_make(koi_f16 x, koi_f16 y, koi_f16 z, koi_f16 w) { koi_f16_4 r = {x, y, z, w}; return r; }
 static inline koi_f16_4 koi_f16_4_splat(koi_f16 v) { koi_f16_4 r = {v, v, v, v}; return r; }
@@ -1223,6 +1408,12 @@ static inline koi_f16_4 koi_f16_4_abs(koi_f16_4 a) { koi_f16_4 r = {(koi_f16)fab
 static inline koi_f16 koi_f16_4_length(koi_f16_4 a) { return (koi_f16)sqrtf((float)koi_f16_4_dot(a, a)); }
 static inline koi_f16_4 koi_f16_4_normalize(koi_f16_4 a) { koi_f16 l = koi_f16_4_length(a); koi_f16_4 r = {a.x / l, a.y / l, a.z / l, a.w / l}; return r; }
 static inline koi_f16_4 koi_f16_4_lerp(koi_f16_4 a, koi_f16_4 b, koi_f16 t) { koi_f16 u = (koi_f16)1.0f - t; koi_f16_4 r = {(koi_f16)((koi_f16)(a.x * u) + (koi_f16)(b.x * t)), (koi_f16)((koi_f16)(a.y * u) + (koi_f16)(b.y * t)), (koi_f16)((koi_f16)(a.z * u) + (koi_f16)(b.z * t)), (koi_f16)((koi_f16)(a.w * u) + (koi_f16)(b.w * t))}; return r; }
+static inline koi_f16_2 koi_f16_4_swizzle2(koi_f16_4 v, int i, int j) { const koi_f16 p[4] = {v.x, v.y, v.z, v.w}; koi_f16_2 r = {p[i], p[j]}; return r; }
+static inline koi_f16_4 koi_f16_4_with2(koi_f16_4 v, koi_f16_2 u, int i, int j) { koi_f16 p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; koi_f16_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f16_3 koi_f16_4_swizzle3(koi_f16_4 v, int i, int j, int k) { const koi_f16 p[4] = {v.x, v.y, v.z, v.w}; koi_f16_3 r = {p[i], p[j], p[k]}; return r; }
+static inline koi_f16_4 koi_f16_4_with3(koi_f16_4 v, koi_f16_3 u, int i, int j, int k) { koi_f16 p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; koi_f16_4 r = {p[0], p[1], p[2], p[3]}; return r; }
+static inline koi_f16_4 koi_f16_4_swizzle4(koi_f16_4 v, int i, int j, int k, int l) { const koi_f16 p[4] = {v.x, v.y, v.z, v.w}; koi_f16_4 r = {p[i], p[j], p[k], p[l]}; return r; }
+static inline koi_f16_4 koi_f16_4_with4(koi_f16_4 v, koi_f16_4 u, int i, int j, int k, int l) { koi_f16 p[4] = {v.x, v.y, v.z, v.w}; p[i] = u.x; p[j] = u.y; p[k] = u.z; p[l] = u.w; koi_f16_4 r = {p[0], p[1], p[2], p[3]}; return r; }
 #endif
 #endif
 
@@ -1345,6 +1536,423 @@ static inline koi_f32_4x4 koi_f32_4x4_transpose(koi_f32_4x4 m) { koi_f32_4x4 r =
 #define koi_cross(...) _Generic(KOI__FIRST(__VA_ARGS__, 0), koi_f32_3: koi_f32_3_cross KOI__GH(cross, 3))(__VA_ARGS__)
 #define koi_mul(...) _Generic(KOI__FIRST(__VA_ARGS__, 0), koi_f32_2: koi_f32_2_mul, koi_f32_3: koi_f32_3_mul, koi_f32_4: koi_f32_4_mul, koi_i32_2: koi_i32_2_mul, koi_i32_3: koi_i32_3_mul, koi_i32_4: koi_i32_4_mul, koi_u32_2: koi_u32_2_mul, koi_u32_3: koi_u32_3_mul, koi_u32_4: koi_u32_4_mul KOI__GH(mul, 2) KOI__GH(mul, 3) KOI__GH(mul, 4), koi_f32_2x2: _Generic(KOI__SECOND(__VA_ARGS__, 0, 0), koi_f32_2: koi_f32_2x2_mul_f32_2, default: koi_f32_2x2_mul), koi_f32_3x3: _Generic(KOI__SECOND(__VA_ARGS__, 0, 0), koi_f32_3: koi_f32_3x3_mul_f32_3, default: koi_f32_3x3_mul), koi_f32_4x4: _Generic(KOI__SECOND(__VA_ARGS__, 0, 0), koi_f32_4: koi_f32_4x4_mul_f32_4, default: koi_f32_4x4_mul))(__VA_ARGS__)
 #define koi_transpose(m) _Generic((m), koi_f32_2x2: koi_f32_2x2_transpose, koi_f32_3x3: koi_f32_3x3_transpose, koi_f32_4x4: koi_f32_4x4_transpose)(m)
+#define KOI__SW2_2(v) _Generic((v), koi_f32_2: koi_f32_2_swizzle2, koi_f32_3: koi_f32_3_swizzle2, koi_f32_4: koi_f32_4_swizzle2, koi_i32_2: koi_i32_2_swizzle2, koi_i32_3: koi_i32_3_swizzle2, koi_i32_4: koi_i32_4_swizzle2, koi_u32_2: koi_u32_2_swizzle2, koi_u32_3: koi_u32_3_swizzle2, koi_u32_4: koi_u32_4_swizzle2 KOI__GH(swizzle2, 2) KOI__GH(swizzle2, 3) KOI__GH(swizzle2, 4))
+#define KOI__WI2_2(v) _Generic((v), koi_f32_2: koi_f32_2_with2, koi_f32_3: koi_f32_3_with2, koi_f32_4: koi_f32_4_with2, koi_i32_2: koi_i32_2_with2, koi_i32_3: koi_i32_3_with2, koi_i32_4: koi_i32_4_with2, koi_u32_2: koi_u32_2_with2, koi_u32_3: koi_u32_3_with2, koi_u32_4: koi_u32_4_with2 KOI__GH(with2, 2) KOI__GH(with2, 3) KOI__GH(with2, 4))
+#define KOI__SW2_3(v) _Generic((v), koi_f32_3: koi_f32_3_swizzle2, koi_f32_4: koi_f32_4_swizzle2, koi_i32_3: koi_i32_3_swizzle2, koi_i32_4: koi_i32_4_swizzle2, koi_u32_3: koi_u32_3_swizzle2, koi_u32_4: koi_u32_4_swizzle2 KOI__GH(swizzle2, 3) KOI__GH(swizzle2, 4))
+#define KOI__WI2_3(v) _Generic((v), koi_f32_3: koi_f32_3_with2, koi_f32_4: koi_f32_4_with2, koi_i32_3: koi_i32_3_with2, koi_i32_4: koi_i32_4_with2, koi_u32_3: koi_u32_3_with2, koi_u32_4: koi_u32_4_with2 KOI__GH(with2, 3) KOI__GH(with2, 4))
+#define KOI__SW2_4(v) _Generic((v), koi_f32_4: koi_f32_4_swizzle2, koi_i32_4: koi_i32_4_swizzle2, koi_u32_4: koi_u32_4_swizzle2 KOI__GH(swizzle2, 4))
+#define KOI__WI2_4(v) _Generic((v), koi_f32_4: koi_f32_4_with2, koi_i32_4: koi_i32_4_with2, koi_u32_4: koi_u32_4_with2 KOI__GH(with2, 4))
+#define koi_swizzle2(v, i, j) KOI__SW2_2(v)(v, i, j)
+#define koi_with2(v, u, i, j) KOI__WI2_2(v)(v, u, i, j)
+#define KOI__SW3_2(v) _Generic((v), koi_f32_2: koi_f32_2_swizzle3, koi_f32_3: koi_f32_3_swizzle3, koi_f32_4: koi_f32_4_swizzle3, koi_i32_2: koi_i32_2_swizzle3, koi_i32_3: koi_i32_3_swizzle3, koi_i32_4: koi_i32_4_swizzle3, koi_u32_2: koi_u32_2_swizzle3, koi_u32_3: koi_u32_3_swizzle3, koi_u32_4: koi_u32_4_swizzle3 KOI__GH(swizzle3, 2) KOI__GH(swizzle3, 3) KOI__GH(swizzle3, 4))
+#define KOI__SW3_3(v) _Generic((v), koi_f32_3: koi_f32_3_swizzle3, koi_f32_4: koi_f32_4_swizzle3, koi_i32_3: koi_i32_3_swizzle3, koi_i32_4: koi_i32_4_swizzle3, koi_u32_3: koi_u32_3_swizzle3, koi_u32_4: koi_u32_4_swizzle3 KOI__GH(swizzle3, 3) KOI__GH(swizzle3, 4))
+#define KOI__WI3_3(v) _Generic((v), koi_f32_3: koi_f32_3_with3, koi_f32_4: koi_f32_4_with3, koi_i32_3: koi_i32_3_with3, koi_i32_4: koi_i32_4_with3, koi_u32_3: koi_u32_3_with3, koi_u32_4: koi_u32_4_with3 KOI__GH(with3, 3) KOI__GH(with3, 4))
+#define KOI__SW3_4(v) _Generic((v), koi_f32_4: koi_f32_4_swizzle3, koi_i32_4: koi_i32_4_swizzle3, koi_u32_4: koi_u32_4_swizzle3 KOI__GH(swizzle3, 4))
+#define KOI__WI3_4(v) _Generic((v), koi_f32_4: koi_f32_4_with3, koi_i32_4: koi_i32_4_with3, koi_u32_4: koi_u32_4_with3 KOI__GH(with3, 4))
+#define koi_swizzle3(v, i, j, k) KOI__SW3_2(v)(v, i, j, k)
+#define koi_with3(v, u, i, j, k) KOI__WI3_3(v)(v, u, i, j, k)
+#define KOI__SW4_2(v) _Generic((v), koi_f32_2: koi_f32_2_swizzle4, koi_f32_3: koi_f32_3_swizzle4, koi_f32_4: koi_f32_4_swizzle4, koi_i32_2: koi_i32_2_swizzle4, koi_i32_3: koi_i32_3_swizzle4, koi_i32_4: koi_i32_4_swizzle4, koi_u32_2: koi_u32_2_swizzle4, koi_u32_3: koi_u32_3_swizzle4, koi_u32_4: koi_u32_4_swizzle4 KOI__GH(swizzle4, 2) KOI__GH(swizzle4, 3) KOI__GH(swizzle4, 4))
+#define KOI__SW4_3(v) _Generic((v), koi_f32_3: koi_f32_3_swizzle4, koi_f32_4: koi_f32_4_swizzle4, koi_i32_3: koi_i32_3_swizzle4, koi_i32_4: koi_i32_4_swizzle4, koi_u32_3: koi_u32_3_swizzle4, koi_u32_4: koi_u32_4_swizzle4 KOI__GH(swizzle4, 3) KOI__GH(swizzle4, 4))
+#define KOI__SW4_4(v) _Generic((v), koi_f32_4: koi_f32_4_swizzle4, koi_i32_4: koi_i32_4_swizzle4, koi_u32_4: koi_u32_4_swizzle4 KOI__GH(swizzle4, 4))
+#define KOI__WI4_4(v) _Generic((v), koi_f32_4: koi_f32_4_with4, koi_i32_4: koi_i32_4_with4, koi_u32_4: koi_u32_4_with4 KOI__GH(with4, 4))
+#define koi_swizzle4(v, i, j, k, l) KOI__SW4_2(v)(v, i, j, k, l)
+#define koi_with4(v, u, i, j, k, l) KOI__WI4_4(v)(v, u, i, j, k, l)
+#define koi_xx(v) KOI__SW2_2(v)(v, 0, 0)
+#define koi_xy(v) KOI__SW2_2(v)(v, 0, 1)
+#define koi_xz(v) KOI__SW2_3(v)(v, 0, 2)
+#define koi_xw(v) KOI__SW2_4(v)(v, 0, 3)
+#define koi_yx(v) KOI__SW2_2(v)(v, 1, 0)
+#define koi_yy(v) KOI__SW2_2(v)(v, 1, 1)
+#define koi_yz(v) KOI__SW2_3(v)(v, 1, 2)
+#define koi_yw(v) KOI__SW2_4(v)(v, 1, 3)
+#define koi_zx(v) KOI__SW2_3(v)(v, 2, 0)
+#define koi_zy(v) KOI__SW2_3(v)(v, 2, 1)
+#define koi_zz(v) KOI__SW2_3(v)(v, 2, 2)
+#define koi_zw(v) KOI__SW2_4(v)(v, 2, 3)
+#define koi_wx(v) KOI__SW2_4(v)(v, 3, 0)
+#define koi_wy(v) KOI__SW2_4(v)(v, 3, 1)
+#define koi_wz(v) KOI__SW2_4(v)(v, 3, 2)
+#define koi_ww(v) KOI__SW2_4(v)(v, 3, 3)
+#define koi_xxx(v) KOI__SW3_2(v)(v, 0, 0, 0)
+#define koi_xxy(v) KOI__SW3_2(v)(v, 0, 0, 1)
+#define koi_xxz(v) KOI__SW3_3(v)(v, 0, 0, 2)
+#define koi_xxw(v) KOI__SW3_4(v)(v, 0, 0, 3)
+#define koi_xyx(v) KOI__SW3_2(v)(v, 0, 1, 0)
+#define koi_xyy(v) KOI__SW3_2(v)(v, 0, 1, 1)
+#define koi_xyz(v) KOI__SW3_3(v)(v, 0, 1, 2)
+#define koi_xyw(v) KOI__SW3_4(v)(v, 0, 1, 3)
+#define koi_xzx(v) KOI__SW3_3(v)(v, 0, 2, 0)
+#define koi_xzy(v) KOI__SW3_3(v)(v, 0, 2, 1)
+#define koi_xzz(v) KOI__SW3_3(v)(v, 0, 2, 2)
+#define koi_xzw(v) KOI__SW3_4(v)(v, 0, 2, 3)
+#define koi_xwx(v) KOI__SW3_4(v)(v, 0, 3, 0)
+#define koi_xwy(v) KOI__SW3_4(v)(v, 0, 3, 1)
+#define koi_xwz(v) KOI__SW3_4(v)(v, 0, 3, 2)
+#define koi_xww(v) KOI__SW3_4(v)(v, 0, 3, 3)
+#define koi_yxx(v) KOI__SW3_2(v)(v, 1, 0, 0)
+#define koi_yxy(v) KOI__SW3_2(v)(v, 1, 0, 1)
+#define koi_yxz(v) KOI__SW3_3(v)(v, 1, 0, 2)
+#define koi_yxw(v) KOI__SW3_4(v)(v, 1, 0, 3)
+#define koi_yyx(v) KOI__SW3_2(v)(v, 1, 1, 0)
+#define koi_yyy(v) KOI__SW3_2(v)(v, 1, 1, 1)
+#define koi_yyz(v) KOI__SW3_3(v)(v, 1, 1, 2)
+#define koi_yyw(v) KOI__SW3_4(v)(v, 1, 1, 3)
+#define koi_yzx(v) KOI__SW3_3(v)(v, 1, 2, 0)
+#define koi_yzy(v) KOI__SW3_3(v)(v, 1, 2, 1)
+#define koi_yzz(v) KOI__SW3_3(v)(v, 1, 2, 2)
+#define koi_yzw(v) KOI__SW3_4(v)(v, 1, 2, 3)
+#define koi_ywx(v) KOI__SW3_4(v)(v, 1, 3, 0)
+#define koi_ywy(v) KOI__SW3_4(v)(v, 1, 3, 1)
+#define koi_ywz(v) KOI__SW3_4(v)(v, 1, 3, 2)
+#define koi_yww(v) KOI__SW3_4(v)(v, 1, 3, 3)
+#define koi_zxx(v) KOI__SW3_3(v)(v, 2, 0, 0)
+#define koi_zxy(v) KOI__SW3_3(v)(v, 2, 0, 1)
+#define koi_zxz(v) KOI__SW3_3(v)(v, 2, 0, 2)
+#define koi_zxw(v) KOI__SW3_4(v)(v, 2, 0, 3)
+#define koi_zyx(v) KOI__SW3_3(v)(v, 2, 1, 0)
+#define koi_zyy(v) KOI__SW3_3(v)(v, 2, 1, 1)
+#define koi_zyz(v) KOI__SW3_3(v)(v, 2, 1, 2)
+#define koi_zyw(v) KOI__SW3_4(v)(v, 2, 1, 3)
+#define koi_zzx(v) KOI__SW3_3(v)(v, 2, 2, 0)
+#define koi_zzy(v) KOI__SW3_3(v)(v, 2, 2, 1)
+#define koi_zzz(v) KOI__SW3_3(v)(v, 2, 2, 2)
+#define koi_zzw(v) KOI__SW3_4(v)(v, 2, 2, 3)
+#define koi_zwx(v) KOI__SW3_4(v)(v, 2, 3, 0)
+#define koi_zwy(v) KOI__SW3_4(v)(v, 2, 3, 1)
+#define koi_zwz(v) KOI__SW3_4(v)(v, 2, 3, 2)
+#define koi_zww(v) KOI__SW3_4(v)(v, 2, 3, 3)
+#define koi_wxx(v) KOI__SW3_4(v)(v, 3, 0, 0)
+#define koi_wxy(v) KOI__SW3_4(v)(v, 3, 0, 1)
+#define koi_wxz(v) KOI__SW3_4(v)(v, 3, 0, 2)
+#define koi_wxw(v) KOI__SW3_4(v)(v, 3, 0, 3)
+#define koi_wyx(v) KOI__SW3_4(v)(v, 3, 1, 0)
+#define koi_wyy(v) KOI__SW3_4(v)(v, 3, 1, 1)
+#define koi_wyz(v) KOI__SW3_4(v)(v, 3, 1, 2)
+#define koi_wyw(v) KOI__SW3_4(v)(v, 3, 1, 3)
+#define koi_wzx(v) KOI__SW3_4(v)(v, 3, 2, 0)
+#define koi_wzy(v) KOI__SW3_4(v)(v, 3, 2, 1)
+#define koi_wzz(v) KOI__SW3_4(v)(v, 3, 2, 2)
+#define koi_wzw(v) KOI__SW3_4(v)(v, 3, 2, 3)
+#define koi_wwx(v) KOI__SW3_4(v)(v, 3, 3, 0)
+#define koi_wwy(v) KOI__SW3_4(v)(v, 3, 3, 1)
+#define koi_wwz(v) KOI__SW3_4(v)(v, 3, 3, 2)
+#define koi_www(v) KOI__SW3_4(v)(v, 3, 3, 3)
+#define koi_xxxx(v) KOI__SW4_2(v)(v, 0, 0, 0, 0)
+#define koi_xxxy(v) KOI__SW4_2(v)(v, 0, 0, 0, 1)
+#define koi_xxxz(v) KOI__SW4_3(v)(v, 0, 0, 0, 2)
+#define koi_xxxw(v) KOI__SW4_4(v)(v, 0, 0, 0, 3)
+#define koi_xxyx(v) KOI__SW4_2(v)(v, 0, 0, 1, 0)
+#define koi_xxyy(v) KOI__SW4_2(v)(v, 0, 0, 1, 1)
+#define koi_xxyz(v) KOI__SW4_3(v)(v, 0, 0, 1, 2)
+#define koi_xxyw(v) KOI__SW4_4(v)(v, 0, 0, 1, 3)
+#define koi_xxzx(v) KOI__SW4_3(v)(v, 0, 0, 2, 0)
+#define koi_xxzy(v) KOI__SW4_3(v)(v, 0, 0, 2, 1)
+#define koi_xxzz(v) KOI__SW4_3(v)(v, 0, 0, 2, 2)
+#define koi_xxzw(v) KOI__SW4_4(v)(v, 0, 0, 2, 3)
+#define koi_xxwx(v) KOI__SW4_4(v)(v, 0, 0, 3, 0)
+#define koi_xxwy(v) KOI__SW4_4(v)(v, 0, 0, 3, 1)
+#define koi_xxwz(v) KOI__SW4_4(v)(v, 0, 0, 3, 2)
+#define koi_xxww(v) KOI__SW4_4(v)(v, 0, 0, 3, 3)
+#define koi_xyxx(v) KOI__SW4_2(v)(v, 0, 1, 0, 0)
+#define koi_xyxy(v) KOI__SW4_2(v)(v, 0, 1, 0, 1)
+#define koi_xyxz(v) KOI__SW4_3(v)(v, 0, 1, 0, 2)
+#define koi_xyxw(v) KOI__SW4_4(v)(v, 0, 1, 0, 3)
+#define koi_xyyx(v) KOI__SW4_2(v)(v, 0, 1, 1, 0)
+#define koi_xyyy(v) KOI__SW4_2(v)(v, 0, 1, 1, 1)
+#define koi_xyyz(v) KOI__SW4_3(v)(v, 0, 1, 1, 2)
+#define koi_xyyw(v) KOI__SW4_4(v)(v, 0, 1, 1, 3)
+#define koi_xyzx(v) KOI__SW4_3(v)(v, 0, 1, 2, 0)
+#define koi_xyzy(v) KOI__SW4_3(v)(v, 0, 1, 2, 1)
+#define koi_xyzz(v) KOI__SW4_3(v)(v, 0, 1, 2, 2)
+#define koi_xyzw(v) KOI__SW4_4(v)(v, 0, 1, 2, 3)
+#define koi_xywx(v) KOI__SW4_4(v)(v, 0, 1, 3, 0)
+#define koi_xywy(v) KOI__SW4_4(v)(v, 0, 1, 3, 1)
+#define koi_xywz(v) KOI__SW4_4(v)(v, 0, 1, 3, 2)
+#define koi_xyww(v) KOI__SW4_4(v)(v, 0, 1, 3, 3)
+#define koi_xzxx(v) KOI__SW4_3(v)(v, 0, 2, 0, 0)
+#define koi_xzxy(v) KOI__SW4_3(v)(v, 0, 2, 0, 1)
+#define koi_xzxz(v) KOI__SW4_3(v)(v, 0, 2, 0, 2)
+#define koi_xzxw(v) KOI__SW4_4(v)(v, 0, 2, 0, 3)
+#define koi_xzyx(v) KOI__SW4_3(v)(v, 0, 2, 1, 0)
+#define koi_xzyy(v) KOI__SW4_3(v)(v, 0, 2, 1, 1)
+#define koi_xzyz(v) KOI__SW4_3(v)(v, 0, 2, 1, 2)
+#define koi_xzyw(v) KOI__SW4_4(v)(v, 0, 2, 1, 3)
+#define koi_xzzx(v) KOI__SW4_3(v)(v, 0, 2, 2, 0)
+#define koi_xzzy(v) KOI__SW4_3(v)(v, 0, 2, 2, 1)
+#define koi_xzzz(v) KOI__SW4_3(v)(v, 0, 2, 2, 2)
+#define koi_xzzw(v) KOI__SW4_4(v)(v, 0, 2, 2, 3)
+#define koi_xzwx(v) KOI__SW4_4(v)(v, 0, 2, 3, 0)
+#define koi_xzwy(v) KOI__SW4_4(v)(v, 0, 2, 3, 1)
+#define koi_xzwz(v) KOI__SW4_4(v)(v, 0, 2, 3, 2)
+#define koi_xzww(v) KOI__SW4_4(v)(v, 0, 2, 3, 3)
+#define koi_xwxx(v) KOI__SW4_4(v)(v, 0, 3, 0, 0)
+#define koi_xwxy(v) KOI__SW4_4(v)(v, 0, 3, 0, 1)
+#define koi_xwxz(v) KOI__SW4_4(v)(v, 0, 3, 0, 2)
+#define koi_xwxw(v) KOI__SW4_4(v)(v, 0, 3, 0, 3)
+#define koi_xwyx(v) KOI__SW4_4(v)(v, 0, 3, 1, 0)
+#define koi_xwyy(v) KOI__SW4_4(v)(v, 0, 3, 1, 1)
+#define koi_xwyz(v) KOI__SW4_4(v)(v, 0, 3, 1, 2)
+#define koi_xwyw(v) KOI__SW4_4(v)(v, 0, 3, 1, 3)
+#define koi_xwzx(v) KOI__SW4_4(v)(v, 0, 3, 2, 0)
+#define koi_xwzy(v) KOI__SW4_4(v)(v, 0, 3, 2, 1)
+#define koi_xwzz(v) KOI__SW4_4(v)(v, 0, 3, 2, 2)
+#define koi_xwzw(v) KOI__SW4_4(v)(v, 0, 3, 2, 3)
+#define koi_xwwx(v) KOI__SW4_4(v)(v, 0, 3, 3, 0)
+#define koi_xwwy(v) KOI__SW4_4(v)(v, 0, 3, 3, 1)
+#define koi_xwwz(v) KOI__SW4_4(v)(v, 0, 3, 3, 2)
+#define koi_xwww(v) KOI__SW4_4(v)(v, 0, 3, 3, 3)
+#define koi_yxxx(v) KOI__SW4_2(v)(v, 1, 0, 0, 0)
+#define koi_yxxy(v) KOI__SW4_2(v)(v, 1, 0, 0, 1)
+#define koi_yxxz(v) KOI__SW4_3(v)(v, 1, 0, 0, 2)
+#define koi_yxxw(v) KOI__SW4_4(v)(v, 1, 0, 0, 3)
+#define koi_yxyx(v) KOI__SW4_2(v)(v, 1, 0, 1, 0)
+#define koi_yxyy(v) KOI__SW4_2(v)(v, 1, 0, 1, 1)
+#define koi_yxyz(v) KOI__SW4_3(v)(v, 1, 0, 1, 2)
+#define koi_yxyw(v) KOI__SW4_4(v)(v, 1, 0, 1, 3)
+#define koi_yxzx(v) KOI__SW4_3(v)(v, 1, 0, 2, 0)
+#define koi_yxzy(v) KOI__SW4_3(v)(v, 1, 0, 2, 1)
+#define koi_yxzz(v) KOI__SW4_3(v)(v, 1, 0, 2, 2)
+#define koi_yxzw(v) KOI__SW4_4(v)(v, 1, 0, 2, 3)
+#define koi_yxwx(v) KOI__SW4_4(v)(v, 1, 0, 3, 0)
+#define koi_yxwy(v) KOI__SW4_4(v)(v, 1, 0, 3, 1)
+#define koi_yxwz(v) KOI__SW4_4(v)(v, 1, 0, 3, 2)
+#define koi_yxww(v) KOI__SW4_4(v)(v, 1, 0, 3, 3)
+#define koi_yyxx(v) KOI__SW4_2(v)(v, 1, 1, 0, 0)
+#define koi_yyxy(v) KOI__SW4_2(v)(v, 1, 1, 0, 1)
+#define koi_yyxz(v) KOI__SW4_3(v)(v, 1, 1, 0, 2)
+#define koi_yyxw(v) KOI__SW4_4(v)(v, 1, 1, 0, 3)
+#define koi_yyyx(v) KOI__SW4_2(v)(v, 1, 1, 1, 0)
+#define koi_yyyy(v) KOI__SW4_2(v)(v, 1, 1, 1, 1)
+#define koi_yyyz(v) KOI__SW4_3(v)(v, 1, 1, 1, 2)
+#define koi_yyyw(v) KOI__SW4_4(v)(v, 1, 1, 1, 3)
+#define koi_yyzx(v) KOI__SW4_3(v)(v, 1, 1, 2, 0)
+#define koi_yyzy(v) KOI__SW4_3(v)(v, 1, 1, 2, 1)
+#define koi_yyzz(v) KOI__SW4_3(v)(v, 1, 1, 2, 2)
+#define koi_yyzw(v) KOI__SW4_4(v)(v, 1, 1, 2, 3)
+#define koi_yywx(v) KOI__SW4_4(v)(v, 1, 1, 3, 0)
+#define koi_yywy(v) KOI__SW4_4(v)(v, 1, 1, 3, 1)
+#define koi_yywz(v) KOI__SW4_4(v)(v, 1, 1, 3, 2)
+#define koi_yyww(v) KOI__SW4_4(v)(v, 1, 1, 3, 3)
+#define koi_yzxx(v) KOI__SW4_3(v)(v, 1, 2, 0, 0)
+#define koi_yzxy(v) KOI__SW4_3(v)(v, 1, 2, 0, 1)
+#define koi_yzxz(v) KOI__SW4_3(v)(v, 1, 2, 0, 2)
+#define koi_yzxw(v) KOI__SW4_4(v)(v, 1, 2, 0, 3)
+#define koi_yzyx(v) KOI__SW4_3(v)(v, 1, 2, 1, 0)
+#define koi_yzyy(v) KOI__SW4_3(v)(v, 1, 2, 1, 1)
+#define koi_yzyz(v) KOI__SW4_3(v)(v, 1, 2, 1, 2)
+#define koi_yzyw(v) KOI__SW4_4(v)(v, 1, 2, 1, 3)
+#define koi_yzzx(v) KOI__SW4_3(v)(v, 1, 2, 2, 0)
+#define koi_yzzy(v) KOI__SW4_3(v)(v, 1, 2, 2, 1)
+#define koi_yzzz(v) KOI__SW4_3(v)(v, 1, 2, 2, 2)
+#define koi_yzzw(v) KOI__SW4_4(v)(v, 1, 2, 2, 3)
+#define koi_yzwx(v) KOI__SW4_4(v)(v, 1, 2, 3, 0)
+#define koi_yzwy(v) KOI__SW4_4(v)(v, 1, 2, 3, 1)
+#define koi_yzwz(v) KOI__SW4_4(v)(v, 1, 2, 3, 2)
+#define koi_yzww(v) KOI__SW4_4(v)(v, 1, 2, 3, 3)
+#define koi_ywxx(v) KOI__SW4_4(v)(v, 1, 3, 0, 0)
+#define koi_ywxy(v) KOI__SW4_4(v)(v, 1, 3, 0, 1)
+#define koi_ywxz(v) KOI__SW4_4(v)(v, 1, 3, 0, 2)
+#define koi_ywxw(v) KOI__SW4_4(v)(v, 1, 3, 0, 3)
+#define koi_ywyx(v) KOI__SW4_4(v)(v, 1, 3, 1, 0)
+#define koi_ywyy(v) KOI__SW4_4(v)(v, 1, 3, 1, 1)
+#define koi_ywyz(v) KOI__SW4_4(v)(v, 1, 3, 1, 2)
+#define koi_ywyw(v) KOI__SW4_4(v)(v, 1, 3, 1, 3)
+#define koi_ywzx(v) KOI__SW4_4(v)(v, 1, 3, 2, 0)
+#define koi_ywzy(v) KOI__SW4_4(v)(v, 1, 3, 2, 1)
+#define koi_ywzz(v) KOI__SW4_4(v)(v, 1, 3, 2, 2)
+#define koi_ywzw(v) KOI__SW4_4(v)(v, 1, 3, 2, 3)
+#define koi_ywwx(v) KOI__SW4_4(v)(v, 1, 3, 3, 0)
+#define koi_ywwy(v) KOI__SW4_4(v)(v, 1, 3, 3, 1)
+#define koi_ywwz(v) KOI__SW4_4(v)(v, 1, 3, 3, 2)
+#define koi_ywww(v) KOI__SW4_4(v)(v, 1, 3, 3, 3)
+#define koi_zxxx(v) KOI__SW4_3(v)(v, 2, 0, 0, 0)
+#define koi_zxxy(v) KOI__SW4_3(v)(v, 2, 0, 0, 1)
+#define koi_zxxz(v) KOI__SW4_3(v)(v, 2, 0, 0, 2)
+#define koi_zxxw(v) KOI__SW4_4(v)(v, 2, 0, 0, 3)
+#define koi_zxyx(v) KOI__SW4_3(v)(v, 2, 0, 1, 0)
+#define koi_zxyy(v) KOI__SW4_3(v)(v, 2, 0, 1, 1)
+#define koi_zxyz(v) KOI__SW4_3(v)(v, 2, 0, 1, 2)
+#define koi_zxyw(v) KOI__SW4_4(v)(v, 2, 0, 1, 3)
+#define koi_zxzx(v) KOI__SW4_3(v)(v, 2, 0, 2, 0)
+#define koi_zxzy(v) KOI__SW4_3(v)(v, 2, 0, 2, 1)
+#define koi_zxzz(v) KOI__SW4_3(v)(v, 2, 0, 2, 2)
+#define koi_zxzw(v) KOI__SW4_4(v)(v, 2, 0, 2, 3)
+#define koi_zxwx(v) KOI__SW4_4(v)(v, 2, 0, 3, 0)
+#define koi_zxwy(v) KOI__SW4_4(v)(v, 2, 0, 3, 1)
+#define koi_zxwz(v) KOI__SW4_4(v)(v, 2, 0, 3, 2)
+#define koi_zxww(v) KOI__SW4_4(v)(v, 2, 0, 3, 3)
+#define koi_zyxx(v) KOI__SW4_3(v)(v, 2, 1, 0, 0)
+#define koi_zyxy(v) KOI__SW4_3(v)(v, 2, 1, 0, 1)
+#define koi_zyxz(v) KOI__SW4_3(v)(v, 2, 1, 0, 2)
+#define koi_zyxw(v) KOI__SW4_4(v)(v, 2, 1, 0, 3)
+#define koi_zyyx(v) KOI__SW4_3(v)(v, 2, 1, 1, 0)
+#define koi_zyyy(v) KOI__SW4_3(v)(v, 2, 1, 1, 1)
+#define koi_zyyz(v) KOI__SW4_3(v)(v, 2, 1, 1, 2)
+#define koi_zyyw(v) KOI__SW4_4(v)(v, 2, 1, 1, 3)
+#define koi_zyzx(v) KOI__SW4_3(v)(v, 2, 1, 2, 0)
+#define koi_zyzy(v) KOI__SW4_3(v)(v, 2, 1, 2, 1)
+#define koi_zyzz(v) KOI__SW4_3(v)(v, 2, 1, 2, 2)
+#define koi_zyzw(v) KOI__SW4_4(v)(v, 2, 1, 2, 3)
+#define koi_zywx(v) KOI__SW4_4(v)(v, 2, 1, 3, 0)
+#define koi_zywy(v) KOI__SW4_4(v)(v, 2, 1, 3, 1)
+#define koi_zywz(v) KOI__SW4_4(v)(v, 2, 1, 3, 2)
+#define koi_zyww(v) KOI__SW4_4(v)(v, 2, 1, 3, 3)
+#define koi_zzxx(v) KOI__SW4_3(v)(v, 2, 2, 0, 0)
+#define koi_zzxy(v) KOI__SW4_3(v)(v, 2, 2, 0, 1)
+#define koi_zzxz(v) KOI__SW4_3(v)(v, 2, 2, 0, 2)
+#define koi_zzxw(v) KOI__SW4_4(v)(v, 2, 2, 0, 3)
+#define koi_zzyx(v) KOI__SW4_3(v)(v, 2, 2, 1, 0)
+#define koi_zzyy(v) KOI__SW4_3(v)(v, 2, 2, 1, 1)
+#define koi_zzyz(v) KOI__SW4_3(v)(v, 2, 2, 1, 2)
+#define koi_zzyw(v) KOI__SW4_4(v)(v, 2, 2, 1, 3)
+#define koi_zzzx(v) KOI__SW4_3(v)(v, 2, 2, 2, 0)
+#define koi_zzzy(v) KOI__SW4_3(v)(v, 2, 2, 2, 1)
+#define koi_zzzz(v) KOI__SW4_3(v)(v, 2, 2, 2, 2)
+#define koi_zzzw(v) KOI__SW4_4(v)(v, 2, 2, 2, 3)
+#define koi_zzwx(v) KOI__SW4_4(v)(v, 2, 2, 3, 0)
+#define koi_zzwy(v) KOI__SW4_4(v)(v, 2, 2, 3, 1)
+#define koi_zzwz(v) KOI__SW4_4(v)(v, 2, 2, 3, 2)
+#define koi_zzww(v) KOI__SW4_4(v)(v, 2, 2, 3, 3)
+#define koi_zwxx(v) KOI__SW4_4(v)(v, 2, 3, 0, 0)
+#define koi_zwxy(v) KOI__SW4_4(v)(v, 2, 3, 0, 1)
+#define koi_zwxz(v) KOI__SW4_4(v)(v, 2, 3, 0, 2)
+#define koi_zwxw(v) KOI__SW4_4(v)(v, 2, 3, 0, 3)
+#define koi_zwyx(v) KOI__SW4_4(v)(v, 2, 3, 1, 0)
+#define koi_zwyy(v) KOI__SW4_4(v)(v, 2, 3, 1, 1)
+#define koi_zwyz(v) KOI__SW4_4(v)(v, 2, 3, 1, 2)
+#define koi_zwyw(v) KOI__SW4_4(v)(v, 2, 3, 1, 3)
+#define koi_zwzx(v) KOI__SW4_4(v)(v, 2, 3, 2, 0)
+#define koi_zwzy(v) KOI__SW4_4(v)(v, 2, 3, 2, 1)
+#define koi_zwzz(v) KOI__SW4_4(v)(v, 2, 3, 2, 2)
+#define koi_zwzw(v) KOI__SW4_4(v)(v, 2, 3, 2, 3)
+#define koi_zwwx(v) KOI__SW4_4(v)(v, 2, 3, 3, 0)
+#define koi_zwwy(v) KOI__SW4_4(v)(v, 2, 3, 3, 1)
+#define koi_zwwz(v) KOI__SW4_4(v)(v, 2, 3, 3, 2)
+#define koi_zwww(v) KOI__SW4_4(v)(v, 2, 3, 3, 3)
+#define koi_wxxx(v) KOI__SW4_4(v)(v, 3, 0, 0, 0)
+#define koi_wxxy(v) KOI__SW4_4(v)(v, 3, 0, 0, 1)
+#define koi_wxxz(v) KOI__SW4_4(v)(v, 3, 0, 0, 2)
+#define koi_wxxw(v) KOI__SW4_4(v)(v, 3, 0, 0, 3)
+#define koi_wxyx(v) KOI__SW4_4(v)(v, 3, 0, 1, 0)
+#define koi_wxyy(v) KOI__SW4_4(v)(v, 3, 0, 1, 1)
+#define koi_wxyz(v) KOI__SW4_4(v)(v, 3, 0, 1, 2)
+#define koi_wxyw(v) KOI__SW4_4(v)(v, 3, 0, 1, 3)
+#define koi_wxzx(v) KOI__SW4_4(v)(v, 3, 0, 2, 0)
+#define koi_wxzy(v) KOI__SW4_4(v)(v, 3, 0, 2, 1)
+#define koi_wxzz(v) KOI__SW4_4(v)(v, 3, 0, 2, 2)
+#define koi_wxzw(v) KOI__SW4_4(v)(v, 3, 0, 2, 3)
+#define koi_wxwx(v) KOI__SW4_4(v)(v, 3, 0, 3, 0)
+#define koi_wxwy(v) KOI__SW4_4(v)(v, 3, 0, 3, 1)
+#define koi_wxwz(v) KOI__SW4_4(v)(v, 3, 0, 3, 2)
+#define koi_wxww(v) KOI__SW4_4(v)(v, 3, 0, 3, 3)
+#define koi_wyxx(v) KOI__SW4_4(v)(v, 3, 1, 0, 0)
+#define koi_wyxy(v) KOI__SW4_4(v)(v, 3, 1, 0, 1)
+#define koi_wyxz(v) KOI__SW4_4(v)(v, 3, 1, 0, 2)
+#define koi_wyxw(v) KOI__SW4_4(v)(v, 3, 1, 0, 3)
+#define koi_wyyx(v) KOI__SW4_4(v)(v, 3, 1, 1, 0)
+#define koi_wyyy(v) KOI__SW4_4(v)(v, 3, 1, 1, 1)
+#define koi_wyyz(v) KOI__SW4_4(v)(v, 3, 1, 1, 2)
+#define koi_wyyw(v) KOI__SW4_4(v)(v, 3, 1, 1, 3)
+#define koi_wyzx(v) KOI__SW4_4(v)(v, 3, 1, 2, 0)
+#define koi_wyzy(v) KOI__SW4_4(v)(v, 3, 1, 2, 1)
+#define koi_wyzz(v) KOI__SW4_4(v)(v, 3, 1, 2, 2)
+#define koi_wyzw(v) KOI__SW4_4(v)(v, 3, 1, 2, 3)
+#define koi_wywx(v) KOI__SW4_4(v)(v, 3, 1, 3, 0)
+#define koi_wywy(v) KOI__SW4_4(v)(v, 3, 1, 3, 1)
+#define koi_wywz(v) KOI__SW4_4(v)(v, 3, 1, 3, 2)
+#define koi_wyww(v) KOI__SW4_4(v)(v, 3, 1, 3, 3)
+#define koi_wzxx(v) KOI__SW4_4(v)(v, 3, 2, 0, 0)
+#define koi_wzxy(v) KOI__SW4_4(v)(v, 3, 2, 0, 1)
+#define koi_wzxz(v) KOI__SW4_4(v)(v, 3, 2, 0, 2)
+#define koi_wzxw(v) KOI__SW4_4(v)(v, 3, 2, 0, 3)
+#define koi_wzyx(v) KOI__SW4_4(v)(v, 3, 2, 1, 0)
+#define koi_wzyy(v) KOI__SW4_4(v)(v, 3, 2, 1, 1)
+#define koi_wzyz(v) KOI__SW4_4(v)(v, 3, 2, 1, 2)
+#define koi_wzyw(v) KOI__SW4_4(v)(v, 3, 2, 1, 3)
+#define koi_wzzx(v) KOI__SW4_4(v)(v, 3, 2, 2, 0)
+#define koi_wzzy(v) KOI__SW4_4(v)(v, 3, 2, 2, 1)
+#define koi_wzzz(v) KOI__SW4_4(v)(v, 3, 2, 2, 2)
+#define koi_wzzw(v) KOI__SW4_4(v)(v, 3, 2, 2, 3)
+#define koi_wzwx(v) KOI__SW4_4(v)(v, 3, 2, 3, 0)
+#define koi_wzwy(v) KOI__SW4_4(v)(v, 3, 2, 3, 1)
+#define koi_wzwz(v) KOI__SW4_4(v)(v, 3, 2, 3, 2)
+#define koi_wzww(v) KOI__SW4_4(v)(v, 3, 2, 3, 3)
+#define koi_wwxx(v) KOI__SW4_4(v)(v, 3, 3, 0, 0)
+#define koi_wwxy(v) KOI__SW4_4(v)(v, 3, 3, 0, 1)
+#define koi_wwxz(v) KOI__SW4_4(v)(v, 3, 3, 0, 2)
+#define koi_wwxw(v) KOI__SW4_4(v)(v, 3, 3, 0, 3)
+#define koi_wwyx(v) KOI__SW4_4(v)(v, 3, 3, 1, 0)
+#define koi_wwyy(v) KOI__SW4_4(v)(v, 3, 3, 1, 1)
+#define koi_wwyz(v) KOI__SW4_4(v)(v, 3, 3, 1, 2)
+#define koi_wwyw(v) KOI__SW4_4(v)(v, 3, 3, 1, 3)
+#define koi_wwzx(v) KOI__SW4_4(v)(v, 3, 3, 2, 0)
+#define koi_wwzy(v) KOI__SW4_4(v)(v, 3, 3, 2, 1)
+#define koi_wwzz(v) KOI__SW4_4(v)(v, 3, 3, 2, 2)
+#define koi_wwzw(v) KOI__SW4_4(v)(v, 3, 3, 2, 3)
+#define koi_wwwx(v) KOI__SW4_4(v)(v, 3, 3, 3, 0)
+#define koi_wwwy(v) KOI__SW4_4(v)(v, 3, 3, 3, 1)
+#define koi_wwwz(v) KOI__SW4_4(v)(v, 3, 3, 3, 2)
+#define koi_wwww(v) KOI__SW4_4(v)(v, 3, 3, 3, 3)
+#define koi_with_xy(v, u) KOI__WI2_2(v)(v, u, 0, 1)
+#define koi_with_xz(v, u) KOI__WI2_3(v)(v, u, 0, 2)
+#define koi_with_xw(v, u) KOI__WI2_4(v)(v, u, 0, 3)
+#define koi_with_yx(v, u) KOI__WI2_2(v)(v, u, 1, 0)
+#define koi_with_yz(v, u) KOI__WI2_3(v)(v, u, 1, 2)
+#define koi_with_yw(v, u) KOI__WI2_4(v)(v, u, 1, 3)
+#define koi_with_zx(v, u) KOI__WI2_3(v)(v, u, 2, 0)
+#define koi_with_zy(v, u) KOI__WI2_3(v)(v, u, 2, 1)
+#define koi_with_zw(v, u) KOI__WI2_4(v)(v, u, 2, 3)
+#define koi_with_wx(v, u) KOI__WI2_4(v)(v, u, 3, 0)
+#define koi_with_wy(v, u) KOI__WI2_4(v)(v, u, 3, 1)
+#define koi_with_wz(v, u) KOI__WI2_4(v)(v, u, 3, 2)
+#define koi_with_xyz(v, u) KOI__WI3_3(v)(v, u, 0, 1, 2)
+#define koi_with_xyw(v, u) KOI__WI3_4(v)(v, u, 0, 1, 3)
+#define koi_with_xzy(v, u) KOI__WI3_3(v)(v, u, 0, 2, 1)
+#define koi_with_xzw(v, u) KOI__WI3_4(v)(v, u, 0, 2, 3)
+#define koi_with_xwy(v, u) KOI__WI3_4(v)(v, u, 0, 3, 1)
+#define koi_with_xwz(v, u) KOI__WI3_4(v)(v, u, 0, 3, 2)
+#define koi_with_yxz(v, u) KOI__WI3_3(v)(v, u, 1, 0, 2)
+#define koi_with_yxw(v, u) KOI__WI3_4(v)(v, u, 1, 0, 3)
+#define koi_with_yzx(v, u) KOI__WI3_3(v)(v, u, 1, 2, 0)
+#define koi_with_yzw(v, u) KOI__WI3_4(v)(v, u, 1, 2, 3)
+#define koi_with_ywx(v, u) KOI__WI3_4(v)(v, u, 1, 3, 0)
+#define koi_with_ywz(v, u) KOI__WI3_4(v)(v, u, 1, 3, 2)
+#define koi_with_zxy(v, u) KOI__WI3_3(v)(v, u, 2, 0, 1)
+#define koi_with_zxw(v, u) KOI__WI3_4(v)(v, u, 2, 0, 3)
+#define koi_with_zyx(v, u) KOI__WI3_3(v)(v, u, 2, 1, 0)
+#define koi_with_zyw(v, u) KOI__WI3_4(v)(v, u, 2, 1, 3)
+#define koi_with_zwx(v, u) KOI__WI3_4(v)(v, u, 2, 3, 0)
+#define koi_with_zwy(v, u) KOI__WI3_4(v)(v, u, 2, 3, 1)
+#define koi_with_wxy(v, u) KOI__WI3_4(v)(v, u, 3, 0, 1)
+#define koi_with_wxz(v, u) KOI__WI3_4(v)(v, u, 3, 0, 2)
+#define koi_with_wyx(v, u) KOI__WI3_4(v)(v, u, 3, 1, 0)
+#define koi_with_wyz(v, u) KOI__WI3_4(v)(v, u, 3, 1, 2)
+#define koi_with_wzx(v, u) KOI__WI3_4(v)(v, u, 3, 2, 0)
+#define koi_with_wzy(v, u) KOI__WI3_4(v)(v, u, 3, 2, 1)
+#define koi_with_xyzw(v, u) KOI__WI4_4(v)(v, u, 0, 1, 2, 3)
+#define koi_with_xywz(v, u) KOI__WI4_4(v)(v, u, 0, 1, 3, 2)
+#define koi_with_xzyw(v, u) KOI__WI4_4(v)(v, u, 0, 2, 1, 3)
+#define koi_with_xzwy(v, u) KOI__WI4_4(v)(v, u, 0, 2, 3, 1)
+#define koi_with_xwyz(v, u) KOI__WI4_4(v)(v, u, 0, 3, 1, 2)
+#define koi_with_xwzy(v, u) KOI__WI4_4(v)(v, u, 0, 3, 2, 1)
+#define koi_with_yxzw(v, u) KOI__WI4_4(v)(v, u, 1, 0, 2, 3)
+#define koi_with_yxwz(v, u) KOI__WI4_4(v)(v, u, 1, 0, 3, 2)
+#define koi_with_yzxw(v, u) KOI__WI4_4(v)(v, u, 1, 2, 0, 3)
+#define koi_with_yzwx(v, u) KOI__WI4_4(v)(v, u, 1, 2, 3, 0)
+#define koi_with_ywxz(v, u) KOI__WI4_4(v)(v, u, 1, 3, 0, 2)
+#define koi_with_ywzx(v, u) KOI__WI4_4(v)(v, u, 1, 3, 2, 0)
+#define koi_with_zxyw(v, u) KOI__WI4_4(v)(v, u, 2, 0, 1, 3)
+#define koi_with_zxwy(v, u) KOI__WI4_4(v)(v, u, 2, 0, 3, 1)
+#define koi_with_zyxw(v, u) KOI__WI4_4(v)(v, u, 2, 1, 0, 3)
+#define koi_with_zywx(v, u) KOI__WI4_4(v)(v, u, 2, 1, 3, 0)
+#define koi_with_zwxy(v, u) KOI__WI4_4(v)(v, u, 2, 3, 0, 1)
+#define koi_with_zwyx(v, u) KOI__WI4_4(v)(v, u, 2, 3, 1, 0)
+#define koi_with_wxyz(v, u) KOI__WI4_4(v)(v, u, 3, 0, 1, 2)
+#define koi_with_wxzy(v, u) KOI__WI4_4(v)(v, u, 3, 0, 2, 1)
+#define koi_with_wyxz(v, u) KOI__WI4_4(v)(v, u, 3, 1, 0, 2)
+#define koi_with_wyzx(v, u) KOI__WI4_4(v)(v, u, 3, 1, 2, 0)
+#define koi_with_wzxy(v, u) KOI__WI4_4(v)(v, u, 3, 2, 0, 1)
+#define koi_with_wzyx(v, u) KOI__WI4_4(v)(v, u, 3, 2, 1, 0)
 #define KOI__FIRST(a, ...) (a)
 #define KOI__SECOND(a, b, ...) (b)
 /* ---- END GENERATED vec ---- */

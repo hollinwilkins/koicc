@@ -1008,6 +1008,11 @@ public:
       std::vector<std::string> A;
       for (unsigned i = 0; i < C->getNumArgs(); ++i) A.push_back(expr(C->getArg(i)));
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
+      {
+        std::string SwErr;
+        T = swizzleTemplate(N, T, C, Ctx, 'e', SwErr);
+        if (!SwErr.empty()) err(L, SwErr);
+      }
       for (const char *Bad : {"texture", "bitcast", "pack", "Bits", "subgroup", "f16", "frexp", "ldexp", "koi_set_",
                               "Emit", "EndPrimitive", "atomic", "countOneBits", "firstLeading", "firstTrailing",
                               "workgroupBarrier", "storageBarrier", "<"})

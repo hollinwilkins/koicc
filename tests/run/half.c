@@ -16,6 +16,7 @@ __host__ __device__ static float vecs(koi_f16 x) {
   koi_f16_4 b = koi_f16_4_splat(x);
   a = koi_add(a, koi_scale(a, (koi_f16)0.5f));
   b = koi_mul(b, koi_f16_4_make(a.x, a.y, (koi_f16)2.0f, (koi_f16)-1.0f));
+  b = koi_with_wy(b, koi_yx(koi_xy(b))); /* swizzles of half vectors (M29) */
   return koi_f16_to_f32(koi_dot(b, b)) + (float)a.y;
 }
 

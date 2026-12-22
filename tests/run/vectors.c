@@ -87,3 +87,72 @@ void test_vectors(void) {
     CHECK(v3[i].x == (float)i + 0.5f && v3[i].y == -1.0f && v3[i].z == 3.0f);
   }
 }
+
+/* Swizzles as functions (M29): by name, by index and typed, reading and
+ * replacing components, in host and device code. */
+__host__ __device__ static void swz(int i, koi_f32_4 *fo, koi_i32_4 *io, koi_u32_4 *uo) {
+  koi_f32_4 a = koi_f32_4_make((float)i, 1.0f, 2.0f, 3.0f);
+  koi_f32_3 b = koi_zyx(a);                                 /* (2, 1, i) */
+  koi_f32_2 c = koi_ww(a);                                  /* (3, 3) */
+  koi_f32_4 d = koi_with_zx(a, koi_f32_2_make(c.x, 9.0f));  /* (9, 1, 3, 3) */
+  d = koi_add(d, koi_wzyx(a));                              /* + (3, 2, 1, i) */
+  koi_f32_3 e = koi_with_xy(b, koi_yx(koi_xy(a)));          /* (1, i, i) */
+  koi_f32_2 g = koi_swizzle2(e, 2, 0);                      /* (i, 1) */
+  koi_f32_4 h = koi_f32_3_swizzle4(e, 0, 0, 1, 2);          /* (1, 1, i, i) */
+  h = koi_with3(h, koi_f32_3_make(g.x, g.y, 7.0f), 3, 1, 0); /* (7, 1, i, i) */
+  *fo = koi_add(koi_mul(d, h), koi_f32_4_make(g.x, g.y, e.z, koi_f32_4_with2(a, g, 2, 3).w));
+  koi_i32_3 v = koi_i32_3_make(i, -i, 5);
+  koi_i32_4 r = koi_xyzx(v);
+  *io = koi_with_yw(r, koi_i32_2_make(koi_zy(v).y * 2, 11));
+  koi_u32_2 x = koi_u32_2_make((unsigned)i, 7u);
+  koi_u32_4 u = koi_yxxy(x);
+  *uo = koi_with_wx(u, koi_yx(x));
+}
+
+__compute__ koi_workgroup_size(32, 1, 1)
+void k_swizzles(koi_f32_4 *fo, koi_i32_4 *io, koi_u32_4 *uo, int n) {
+  int i = koi_global_id.x;
+  if (i >= n) return;
+  swz(i, &fo[i], &io[i], &uo[i]);
+}
+
+void test_swizzles(void) {
+  /* the host's functions against values worked out by hand */
+  koi_f32_4 a = koi_f32_4_make(0, 1, 2, 3), w = koi_with_zx(a, koi_f32_2_make(8, 9));
+  koi_f32_3 z = koi_zyx(a);
+  CHECK(z.x == 2 && z.y == 1 && z.z == 0);
+  CHECK(w.x == 9 && w.y == 1 && w.z == 8 && w.w == 3);
+  koi_u32_4 q = koi_swizzle4(koi_u32_2_make(4, 5), 1, 1, 0, 1);
+  CHECK(q.x == 5 && q.y == 5 && q.z == 4 && q.w == 5);
+  koi_f32_4 hf;
+  koi_i32_4 hi;
+  koi_u32_4 hu;
+  swz(5, &hf, &hi, &hu); /* d (12, 3, 4, 8), h (7, 1, 5, 5), g (5, 1), e.z 5, with2.w 1 */
+  CHECK(hf.x == 89 && hf.y == 4 && hf.z == 25 && hf.w == 41);
+  CHECK(hi.x == 5 && hi.y == -10 && hi.z == 5 && hi.w == 11);
+  CHECK(hu.x == 5 && hu.y == 5 && hu.z == 5 && hu.w == 7);
+
+  enum { N = 40 };
+  static koi_f32_4 fo[N];
+  static koi_i32_4 io[N];
+  static koi_u32_4 uo[N];
+  koi_dptr(koi_f32_4) dfo;
+  koi_dptr(koi_i32_4) dio;
+  koi_dptr(koi_u32_4) duo;
+  OK(koi_malloc(&dfo, sizeof fo));
+  OK(koi_malloc(&dio, sizeof io));
+  OK(koi_malloc(&duo, sizeof uo));
+  OK(koi_launch(k_swizzles, koi_dim3_make((N + 31) / 32, 1, 1), dfo, dio, duo, N));
+  OK(koi_memcpy(fo, dfo, sizeof fo));
+  OK(koi_memcpy(io, dio, sizeof io));
+  OK(koi_memcpy(uo, duo, sizeof uo));
+  for (int i = 0; i < N; ++i) {
+    swz(i, &hf, &hi, &hu);
+    CHECK(fo[i].x == hf.x && fo[i].y == hf.y && fo[i].z == hf.z && fo[i].w == hf.w);
+    CHECK(io[i].x == hi.x && io[i].y == hi.y && io[i].z == hi.z && io[i].w == hi.w);
+    CHECK(uo[i].x == hu.x && uo[i].y == hu.y && uo[i].z == hu.z && uo[i].w == hu.w);
+  }
+  OK(koi_free(dfo));
+  OK(koi_free(dio));
+  OK(koi_free(duo));
+}

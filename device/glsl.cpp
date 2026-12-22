@@ -1898,6 +1898,11 @@ public:
         return "subpassLoad(koi_ca" + std::to_string(I->getExtValue()) + ")";
       }
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
+      {
+        std::string SwErr;
+        T = swizzleTemplate(N, T, C, Ctx, 'g', SwErr);
+        if (!SwErr.empty()) err(L, SwErr);
+      }
       if (T.compare(0, 8, "subgroup") == 0) CurFlags |= FlagSubgroups;
       if (T.find("texture") != std::string::npos) {
         err(L, "'" + N + "' is not supported on Vulkan yet");

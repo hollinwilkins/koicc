@@ -128,6 +128,20 @@ def vec_fns(s, n):
                           f"{{ {V} a_ = {ld('a')}, b_ = {ld('b')}; {T} r; koi__st{F}(&r.x, koi__sub{F}("
                           f"koi__mul{F}(koi__yzx{sx}(a_), koi__zxy{sx}(b_)), koi__mul{F}(koi__zxy{sx}(a_), "
                           f"koi__yzx{sx}(b_)))); return r; }}"))
+    # Swizzles: m components of v by constant index ($s<k>: the letter of
+    # argument k), and v with m components replaced by u's ($with: a select
+    # the device pass writes). See koi_xyz and koi_with_xyz below.
+    for m in (2, 3, 4):
+        I = "ijkl"[:m]
+        idx = ", ".join(f"int {i}" for i in I)
+        fns.append(Fn(vt(s, m), f"{T}_swizzle{m}", f"{T} v, {idx}", "$0." + "".join(f"$s{k + 1}" for k in range(m)),
+                      f"{{ const {C} p[{n}] = {{" + ", ".join(f"v.{c}" for c in cs) + f"}}; {vt(s, m)} r = {{" +
+                      ", ".join(f"p[{i}]" for i in I) + "}; return r; }"))
+        if m <= n:
+            fns.append(Fn(T, f"{T}_with{m}", f"{T} v, {vt(s, m)} u, {idx}", "$with",
+                          f"{{ {C} p[{n}] = {{" + ", ".join(f"v.{c}" for c in cs) + "}; " +
+                          " ".join(f"p[{i}] = u.{COMP[k]};" for k, i in enumerate(I)) +
+                          f" {T} r = {{" + ", ".join(f"p[{q}]" for q in range(n)) + "}; return r; }"))
     return fns
 
 
@@ -210,6 +224,17 @@ w("""/*
  *   dot                   dot product
  *   length normalize lerp(a, b, t) cross     float and half only
  *   mul(m, v) mul(m, m) transpose identity   matrices
+ *
+ * Swizzles are functions too, in host and device code alike:
+ *   koi_xyz(v), koi_wzyx(v), koi_xx(v), ...  every pattern of two to four of
+ *                         x y z w, as a vector of that many components
+ *   koi_with_xy(v, u), koi_with_zx(v, u), ...  v with those components set
+ *                         to u's, in order (each component at most once)
+ *   koi_swizzle2/3/4(v, i, j, ...)   the same by index (0-3), and
+ *   koi_with2/3/4(v, u, i, j, ...); also typed, koi_f32_4_swizzle3,
+ *                         koi_f32_4_with2. Device code needs constant indices.
+ * A pattern naming a component v lacks (koi_xyz of a koi_f32_2) doesn't
+ * compile. Single components are v.x, v.y, ... as usual.
  *
  * koi_f32_as_u32, koi_u32_as_f32, koi_f32_as_i32 and
  * koi_i32_as_f32 reinterpret the bits of a 32-bit value.
@@ -824,6 +849,37 @@ mats = ", ".join(f"koi_f32_{n}x{n}: _Generic(KOI__SECOND(__VA_ARGS__, 0, 0), koi
 w(f"#define koi_mul(...) _Generic(KOI__FIRST(__VA_ARGS__, 0), {gen('mul', ALL)}, {mats})(__VA_ARGS__)")
 w("#define koi_transpose(m) _Generic((m), " +
   ", ".join(f"koi_f32_{n}x{n}: koi_f32_{n}x{n}_transpose" for n in (2, 3, 4)) + ")(m)")
+# Swizzles by name: koi_xyz(v) reads, koi_with_xyz(v, u) replaces. A pattern
+# that names a component v doesn't have matches no type, so it doesn't compile.
+import itertools
+for m in (2, 3, 4):
+    for k in (2, 3, 4):  # KOI__SW<m>_<k>: v's swizzle<m> for v of k or more components
+        assoc = []
+        for s in ("float", "int", "uint", "half"):
+            for n in range(k, 5):
+                assoc.append(f"KOI__GH(swizzle{m}, {n})" if s == "half" else f"{vt(s, n)}: {vt(s, n)}_swizzle{m}")
+        plain = ", ".join(a for a in assoc if not a.startswith("KOI__GH"))
+        gh = " ".join(a for a in assoc if a.startswith("KOI__GH"))
+        w(f"#define KOI__SW{m}_{k}(v) _Generic((v), {plain} {gh})")
+        if m <= k:
+            assoc = []
+            for s in ("float", "int", "uint", "half"):
+                for n in range(k, 5):
+                    assoc.append(f"KOI__GH(with{m}, {n})" if s == "half" else f"{vt(s, n)}: {vt(s, n)}_with{m}")
+            plain = ", ".join(a for a in assoc if not a.startswith("KOI__GH"))
+            gh = " ".join(a for a in assoc if a.startswith("KOI__GH"))
+            w(f"#define KOI__WI{m}_{k}(v) _Generic((v), {plain} {gh})")
+    w(f"#define koi_swizzle{m}(v, " + ", ".join("ijkl"[:m]) + f") KOI__SW{m}_2(v)(v, " + ", ".join("ijkl"[:m]) + ")")
+    w(f"#define koi_with{m}(v, u, " + ", ".join("ijkl"[:m]) + f") KOI__WI{m}_{max(m, 2)}(v)(v, u, " +
+      ", ".join("ijkl"[:m]) + ")")
+for m in (2, 3, 4):
+    for pat in itertools.product(range(4), repeat=m):
+        name, args, k = "".join(COMP[c] for c in pat), ", ".join(map(str, pat)), max(max(pat) + 1, 2)
+        w(f"#define koi_{name}(v) KOI__SW{m}_{k}(v)(v, {args})")
+for m in (2, 3, 4):
+    for pat in itertools.permutations(range(4), m):
+        name, args, k = "".join(COMP[c] for c in pat), ", ".join(map(str, pat)), max(max(pat) + 1, m)
+        w(f"#define koi_with_{name}(v, u) KOI__WI{m}_{k}(v)(v, u, {args})")
 w("#define KOI__FIRST(a, ...) (a)")
 w("#define KOI__SECOND(a, b, ...) (b)")
 from region import write_region

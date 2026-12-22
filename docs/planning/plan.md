@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-22
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) has its main decisions but is not planned in detail; M30 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is planned and in progress; M30 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -985,7 +985,7 @@ Decided (User, from the questions at the start of the milestone):
 
 **Goal:** a program's users plug their own shader code into the program's kernels and shaders at run time, on every backend, with no compiler in the runtime but Koi's own (User: "I want a feature where users can include custom shader code into existing shaders at runtime").
 
-Not planned in detail yet. The decisions below come from the design discussion; the scope and pull requests are planned at the start of the milestone.
+The decisions below come from the design discussion; the scope is planned at the start of the milestone (Claude).
 
 ![A hook point: koicc emits each backend's code with the default hook in a marked slot, and the runtime compiles the user's hook and replaces it](diagrams/hooks.svg)
 
@@ -1076,6 +1076,15 @@ koi_hook_destroy(h);
 ```
 
 Child hooks work like texture slots: the hook point declares `koi_hook_children(pattern)`, the program binds a `koi_hook *` to it, and user code calls `pattern(uv)`.
+
+**Scope** (Claude, tentative), in six pull requests:
+
+1. **Swizzle functions.** `koi_xyz`, `koi_with_xy` and the rest, by index and typed, generated with the other vector functions; each device emitter writes its language's swizzle, and a select (`select`, `mix` with a `bvec`, or a helper on OpenGL ES 2.0) for `koi_with_*`.
+2. **Hook points in koicc.** `__hook__` with its attributes, checked like other device functions; the default body in a marked slot in the WGSL, MSL and GLSL ES; the SPIR-V template and its table; each hook point's signature, slots and uniform size in the generated and link files; the runtime's registry of hook points, with `koi_hook_bind(point, NULL)` and the default code everywhere.
+3. **The hook compiler, for the text backends.** `KOI_HOOKS`; the tokenizer, parser and type checker for the hook language, its limits and errors; `koi_hook_create`, uniforms, `koi_hook_bind`, the per-draw and per-launch override, `koi_hook_prepare` and the variant cache; WGSL, MSL and GLSL ES output into the slots.
+4. **Vulkan.** SPIR-V output for the hook language and the template swap ([I29.1](#m29-investigations)).
+5. **The CPU backend.** The bytecode, its interpreter, and the CPU backend's hook points calling it ([I29.3](#m29-investigations)).
+6. **Texture slots, child hooks and the done check.** Slots and children on every backend, the README section, an example, and the tests below.
 
 **Open questions:** none.
 

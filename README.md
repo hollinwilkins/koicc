@@ -75,7 +75,11 @@ What works:
   (x86 SSE2/SSE4.1, AArch64 NEON, WebAssembly SIMD128 with `-msimd128`;
   half vectors with x86 F16C or AArch64, natively with its FP16 extension)
   with the same results as plain C, which is the fallback elsewhere or with
-  `KOI_NO_SIMD`.
+  `KOI_NO_SIMD`. Swizzles are functions as well, in host and device code on
+  every backend: `koi_xyz(v)`, `koi_wzyx(v)` and every other pattern of two
+  to four components read them, and `koi_with_xz(v, u)` returns `v` with
+  those components replaced by `u`'s (also by index, `koi_swizzle3(v, 2, 1,
+  0)` and `koi_with2(v, u, 0, 2)`, with constant indices in device code).
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
 - Indirect launches: `koi_launch_indirect(kernel, counts, args...)` takes
