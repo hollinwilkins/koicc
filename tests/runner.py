@@ -470,6 +470,40 @@ def cmd_hostgl(a):
     print("PASS")
 
 
+def cmd_words(a):
+    """M30's done check: examples/basics/words.c (unsigned integers, bitwise
+    operators, switch and a pointer of 32-bit words indexed per pixel),
+    built with koicc's defaults, draws the same image on Vulkan, WebGPU and
+    OpenGL ES 3.0, and the host's copy of the shader's function agrees with
+    every pixel; built with gles20 named too, OpenGL ES 2.0 reports that it
+    can't run it."""
+    work = fresh(a.work)
+    koicc = os.path.join(a.bin, "koicc")
+    exe = os.path.join(work, "words")
+    sh([koicc, "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
+    hashes = {}
+    for backend, name in [("vulkan", "Vulkan"), ("webgpu", "WebGPU"), ("gles30", "OpenGL ES 3.0")]:
+        env = adapter_env(dict(os.environ), a.adapter)
+        env["KOI_BACKEND"] = backend
+        r = subprocess.run([exe], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        m = re.search(r"words: ok \((.*)\), hash ([0-9a-f]+)", r.stdout)
+        print("KOI_BACKEND=%s: %s" % (backend, m.group(0) if m else r.stdout.strip()))
+        if r.returncode != 0 or not m or m.group(1) != name:
+            sys.exit("expected 'words: ok (%s)':\n%s" % (name, r.stdout))
+        hashes[backend] = m.group(2)
+    if len(set(hashes.values())) != 1:
+        sys.exit("the backends' images differ: %s" % hashes)
+    exe2 = os.path.join(work, "words-gles20")
+    sh([koicc, "--koi-backends=default,gles20?", "-O2", "-Wall", a.src[0], "-o", exe2])  # (lenient: built, reported at run time)
+    env = adapter_env(dict(os.environ), a.adapter)
+    env["KOI_BACKEND"] = "gles20"
+    r = subprocess.run([exe2], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print("KOI_BACKEND=gles20: %s" % r.stdout.strip().splitlines()[-1])
+    if r.returncode != 0 or "words: skipped on OpenGL ES 2.0" not in r.stdout:
+        sys.exit("expected OpenGL ES 2.0 to skip it:\n" + r.stdout)
+    print("PASS")
+
+
 def cmd_backends(a):
     """M26's done check: one program, built with koicc's defaults, runs on
     each backend by KOI_BACKEND alone (and on the native one without it); on
@@ -1112,7 +1146,8 @@ def cmd_simd(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["run", "errors", "driver", "linkcheck", "example", "backends", "nowebgpu", "webgpulib", "simd",
-                                     "header", "emit", "emit-backends", "libs", "ship", "hostgl"])
+                                     "header", "emit", "emit-backends", "libs", "ship", "hostgl",
+                                     "words"])
     p.add_argument("--variant", choices=sorted(SIMD_VARIANTS), help="simd: what to build")
     p.add_argument("--llvm", default="", help="simd: the LLVM release directory")
     p.add_argument("--arm64", default="", help="simd: tools/fetch-deps.sh arm64's directory")
@@ -1165,6 +1200,8 @@ def main():
         cmd_backends(a)
     elif a.mode == "hostgl":
         cmd_hostgl(a)
+    elif a.mode == "words":
+        cmd_words(a)
     elif a.mode == "nowebgpu":
         cmd_nowebgpu(a)
     elif a.mode == "webgpulib":

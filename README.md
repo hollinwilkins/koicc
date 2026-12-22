@@ -3,15 +3,16 @@
 # Koi
 
 CUDA-style GPU programming in plain C11, running on Vulkan, Metal, WebGPU,
-OpenGL ES 2.0 and the CPU.
+OpenGL ES 3.0 and 2.0 and the CPU.
 
 Write device functions, kernels and shaders in ordinary C, mark them with
 `__device__`, `__compute__`, `__vertex__` or `__fragment__`, and build with
 `koicc`, a drop-in replacement for `cc`. Device code is translated to WGSL at compile time and runs through
 [Dawn](https://dawn.googlesource.com/dawn) on Vulkan, Metal or D3D12, and
 in the browser through WebAssembly. It is also translated to GLSL for
-Vulkan (with real pointers), to the Metal Shading Language on macOS, and to
-GLSL ES 1.00 for OpenGL ES 2.0 and WebGL 1, and compiled as C for the CPU.
+Vulkan (with real pointers), to the Metal Shading Language on macOS, to
+GLSL ES 3.00 for OpenGL ES 3.0 and WebGL 2 (and, for programs that ask, GLSL
+ES 1.00 for OpenGL ES 2.0 and WebGL 1), and compiled as C for the CPU.
 One program runs on whichever backend starts, or the one `KOI_BACKEND`
 names.
 
@@ -251,13 +252,13 @@ with `brew install cmake`, or `tools/fetch-deps.sh cmake` and then
 
 WebGPU is optional: `-DKOI_WEBGPU=OFF` builds Koi without Dawn (nothing of
 Dawn's is fetched or installed, and Dawn's node bindings aren't either).
-`koicc` then compiles for Vulkan (Linux), Metal (macOS), OpenGL ES 2.0 and
+`koicc` then compiles for Vulkan (Linux), Metal (macOS), OpenGL ES 3.0 and
 the CPU, and the test suite is the `nowebgpu` tests, since the rest need
 WebGPU.
 
 The install is self-contained (about 90 MB): `koicc`, `koi-device`,
 `koi.h`, Dawn (unless built without it), Clang's resource headers, the Vulkan headers on Linux and ANGLE on
-macOS, where programs `koicc` links find ANGLE for OpenGL ES 2.0 by an rpath
+macOS, where programs `koicc` links find ANGLE for OpenGL ES by an rpath
 to it (or `KOI_ANGLE_DIR`, or next to the program). `build/bin/koicc` also
 works straight from the build tree.
 
@@ -433,25 +434,30 @@ every file. GCC-only extensions such as nested functions are not supported.
 ## Backends
 
 The device pass compiles device code for each selected backend:
-`koicc --koi-backends=webgpu,vulkan,gles20,cpu` (the default on Linux;
-macOS has `webgpu,metal,gles20,cpu` and the web `webgpu,gles20,cpu`).
+`koicc --koi-backends=webgpu,vulkan,gles30,cpu` (the default on Linux;
+macOS has `webgpu,metal,gles30,cpu` and the web `webgpu,gles30,cpu`).
+OpenGL ES 2.0 and WebGL 1 (`gles20`) are opt-in: a program names them
+(`--koi-backends=default,gles20`; `default` is the platform's list, and a
+backend written `gles20?` is lenient: code it can't take is left out
+without an error, and its draws report why).
 `koi_init(order, &ctx)` makes a context on the first backend in `order`
 that starts; `order` NULL means native first: Vulkan, WebGPU, OpenGL ES
-2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 2.0, CPU on macOS; WebGPU,
-WebGL 1, CPU on the web. Backends the program wasn't compiled for are
-skipped, and `KOI_BACKEND=vulkan`, `metal`, `gles20`, `webgpu` or `cpu`
-picks one instead. `koi_context_get_backend` says which it is, and
+3.0, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 3.0, OpenGL ES
+2.0, CPU on macOS; WebGPU, WebGL 2, WebGL 1, CPU on the web. Backends the
+program wasn't compiled for are skipped, and `KOI_BACKEND=vulkan`,
+`metal`, `gles30`, `gles20`, `webgpu` or `cpu` picks one instead. `koi_context_get_backend` says which it is, and
 `koi_context_get_limits` gives the device's limits for choosing sizes at
 run time: the largest 2D texture, the workgroup size, invocations and
 memory, the range of subgroup sizes, and the largest allocation (the CPU
 runtime, which has no fixed limits, reports WebGPU's portable ones).
 `koiw_init`,
-`koiv_init`, `koim_init` and `koigles20_init` make one backend's context
+`koiv_init`, `koim_init`, `koigles30_init` and `koigles20_init` make one backend's context
 directly (`koiv_context_create` and `koim_context_create` wrap the
 program's own device).
 
 Each backend also has its own API: `koiw_` for WebGPU, `koiv_` for Vulkan
-`koim_` for Metal and `koigles20_` for OpenGL ES 2.0, each a
+`koim_` for Metal, `koigles30_` for OpenGL ES 3.0 and `koigles20_` for
+OpenGL ES 2.0, each a
 raw layer of native objects with a high-level layer over it. Code in a
 backend's namespace is compiled for that backend only, whenever the
 program is built for it, and may use everything the backend has:
@@ -465,7 +471,7 @@ __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p)
 
 Backends left out of `--koi-backends` are left out of `koi.h` too: `koicc`
 defines `KOI_NO_WEBGPU`, `KOI_NO_VULKAN`, `KOI_NO_METAL` or
-`KOI_NO_GLES20` for each, so their APIs aren't declared, their code isn't
+`KOI_NO_GLES30` or `KOI_NO_GLES20` for each, so their APIs aren't declared, their code isn't
 in the runtime and their libraries aren't linked; with `KOI_NO_CPU`,
 `koi_init` doesn't choose the CPU backend. `--koi-backends=cpu`
 builds a program with no GPU dependency; `vulkan,cpu` one without Dawn.
@@ -515,8 +521,8 @@ wgpu-native also has these limits of its own:
 The web build is unchanged: it always uses emdawnwebgpu.
 
 The keywords are `__koiw_compute__`, `__koiw_vertex__`, `__koiw_fragment__`
-and `__koiw_device__`, and the same with `__koiv_`, `__koim_` and
-`__koigles20_` (which has no compute). A function may carry
+and `__koiw_device__`, and the same with `__koiv_`, `__koim_`, `__koigles30_` and
+`__koigles20_` (the last two have no compute). A function may carry
 several backends' keywords; it is compiled for those the target has.
 Namespaced code has no CPU version, and calling another backend's device
 function is a compile error. `koiw_launch`, `koiv_launch`, `koiw_malloc`,
@@ -572,24 +578,28 @@ koi_sampler_destroy(lin);
 What a backend can't make returns `KOI_ERROR_UNSUPPORTED` with the reason,
 and `koi_format_supported(format)` checks first. WebGPU has every format
 and dimension; Vulkan and Metal have 2D textures and 2D arrays for now;
-OpenGL ES 2.0 has 2D and cube textures in `rgba8unorm`, `r8unorm`,
-`r16float`, `rgba16float`, `r32float` and `rgba32float` (the float formats
-with their extensions) and depth and stencil renderbuffers, samples the base
-level only, has no comparison samplers and reads back level 0 of
-`rgba8unorm` textures. The CPU runtime keeps textures in host memory, in
+OpenGL ES 3.0 has 2D, cube, 2D array and 3D textures in every format but
+the `bgra` ones, depth and stencil formats as renderbuffers, no comparison
+samplers, and reads back the unorm8, float (with `EXT_color_buffer_float`)
+and integer formats at any level. OpenGL ES 2.0 has 2D and cube textures in
+`rgba8unorm`, `r8unorm`, `r16float`, `rgba16float`, `r32float` and
+`rgba32float` (the float formats with their extensions) and depth and
+stencil renderbuffers, samples the base level only, has no comparison
+samplers and reads back level 0 of `rgba8unorm` textures. The CPU runtime keeps textures in host memory, in
 every dimension and in every format whose texels have a size of their own.
 
-Kernels that run on the host (the CPU runtime's, and OpenGL ES 2.0's) take
+Kernels that run on the host (the CPU runtime's, and OpenGL ES's) take
 `koi_texture`s and `koi_sampler`s like any other, and the texture functions
 work there as on a GPU: loads, stores, sizes, and sampling with nearest or
 linear filtering, every address mode, mip levels and comparisons (without
 derivatives the level of detail is 0). Texels are read and written in the
 texture's format. Out-of-range loads give 0 and out-of-range stores are
 dropped. So one kernel can fill, say, an `rgba32uint` storage texture on
-every backend. On OpenGL ES 2.0:
+every backend. On OpenGL ES 3.0 and 2.0:
 
-- A texture GL can't hold (a format GL lacks, such as `rgba32uint`, or an
-  array, 3D or 1D texture) is kept in host memory only. Kernels and copies
+- A texture GL can't hold (a format GL lacks, such as `rgba32uint` on 2.0,
+  or a 1D texture, or an array or 3D one on 2.0) is kept in host memory
+  only. Kernels and copies
   use it; draws can't.
 - A GL texture gets a copy in host memory when a kernel first uses it, or
   from the start with `KOI_TEXTURE_USAGE_STORAGE`; textures no kernel uses
@@ -597,13 +607,14 @@ every backend. On OpenGL ES 2.0:
   they changed), `koi_texture_read` reads the copy in any format, writes go
   to both, and a draw into the texture is read back before the next kernel
   uses it.
-- GL reads back only `rgba8unorm` textures of one level. Another texture
+- OpenGL ES 2.0 reads back only `rgba8unorm` textures of one level (3.0:
+  those it reads back, of one level). Another texture
   written or drawn to before any kernel used it can't get its copy: the
   launch returns `KOI_ERROR_UNSUPPORTED`, saying so. Make such textures with
   `KOI_TEXTURE_USAGE_STORAGE`.
 
 Native objects go both ways: `koi_texture_get_koiw` (`_koiv`, `_koim`,
-`_koigles20`) gives the backend's texture of a `koi_texture`, and
+`_koigles30`, `_koigles20`) gives the backend's texture of a `koi_texture`, and
 `koi_texture_from_koiw` (and the rest) wraps a backend texture of the
 current context for generic parameters without taking it over; likewise
 `koi_sampler_get_*` and `koi_sampler_from_*`.
@@ -636,9 +647,9 @@ and stencil target, which can be read-only; indexed, instanced and
 indirect draws; stencil state per face; viewport and scissor. What a
 backend can't do is `KOI_ERROR_UNSUPPORTED` with the reason: Vulkan draws
 to level 0 and layer 0 of its targets and has no `NEVER` depth compare for
-now; OpenGL ES 2.0 has no first instance or base vertex (also in indirect
+now; OpenGL ES 3.0 and 2.0 have no first instance or base vertex (also in indirect
 records, which it reads on the host), resolve targets, or min and max blending, at most 4 targets
-(`EXT_draw_buffers`) and one blend state and write mask for all of them.
+(`EXT_draw_buffers` on 2.0) and one blend state and write mask for all of them.
 The CPU runtime has no draws. [`examples/basics/triangle.c`](examples/basics/triangle.c)
 draws a textured triangle on any backend.
 
@@ -993,6 +1004,10 @@ still names the texture).
 
 ### OpenGL ES 2.0
 
+OpenGL ES 2.0 and WebGL 1 are opt-in (`--koi-backends=default,gles20`):
+programs that don't name them get no GLSL ES 1.00, and OpenGL ES 3.0 is
+the default GL backend (below).
+
 An OpenGL ES 2.0 context (`koigles20_init`, or `KOI_BACKEND=gles20`) is the
 CPU runtime plus OpenGL ES 2.0 for graphics: kernels run on the CPU (with
 `koi_texture`s through a copy in host memory, see above), device memory is
@@ -1054,6 +1069,88 @@ the top. GL errors are only checked with `KOI_DEBUG`. There are no compute
 shaders, 3D, array, multisampled or storage textures. Indirect draws
 (`.indirect`, `.draw_count`) read their records on the host as the draw is
 issued.
+
+### OpenGL ES 3.0 shaders
+
+An OpenGL ES 3.0 context (`koigles30_init`, or `KOI_BACKEND=gles30`) works
+like OpenGL ES 2.0's: kernels run on the CPU, device memory is host memory
+uploaded when a draw uses it, and draws use GL. It runs on the system's EGL
+and GLES on Linux, ANGLE on macOS, and WebGL 2 on the web, and it is in
+koicc's defaults. Shaders are compiled to GLSL ES 3.00, which takes much
+more device code than GLSL ES 1.00:
+
+- `unsigned` is `uint`, with `%`, bitwise operators and shifts; `while`,
+  `do`, `switch` and general `for` loops; local arrays indexed by anything.
+- Pointers a shader indexes (`cmds[i]`) are `RGBA32UI` data textures of the
+  allocation's 32-bit words, read with `texelFetch` and bit-cast: floats,
+  integers and packed data are exact, and structs keep the host's layout.
+  By-value parameters and pointers read at constant indices are uniforms.
+- `__vertex__` records take every vertex format but `unorm8x4_bgra`,
+  integer ones too (`glVertexAttribIPointer`); instancing is built in.
+- Varyings are `in` and `out`; integer ones must be `__flat__`
+  (`__linear__` and `__sample__` interpolation aren't available).
+  Fragment outputs may be integers, for integer targets, up to the
+  context's draw buffers (4 or more).
+- Textures are 2D, cube, 2D array and 3D, float and integer (`koi_utexture2d`
+  and so on), sampled, loaded (`texelFetch`) and sized; depth textures are
+  sampled as floats. `koi_vertex_index` and `koi_instance_index` are
+  `gl_VertexID` and `gl_InstanceID`.
+- Not available: compute shaders (kernels run on the CPU), writes through
+  pointers, storage, multisampled, 1D and cube array textures, comparison
+  samplers, and pointers passed to device functions and indexed there (the
+  shader indexes them, as in [`examples/basics/words.c`](examples/basics/words.c)).
+
+```c
+__host__ __device__ static unsigned step(unsigned v, unsigned w, unsigned x, unsigned y) {
+  unsigned x0 = (w >> 4) & 63u, y0 = (w >> 10) & 63u, x1 = (w >> 16) & 63u, y1 = (w >> 22) & 63u;
+  if (x < x0 || x > x1 || y < y0 || y > y1) return v;
+  switch (w & 15u) {
+  case 0: v ^= w; break;
+  case 1: v = (v << 3) | (v >> 29); break;
+  default: v = ~v;
+  }
+  return v * 16777619u;
+}
+__fragment__ Pixel words_fs(Out in, const unsigned *cmds, unsigned n) {   /* cmds: words */
+  Pixel p = {0x811c9dc5u};
+  for (unsigned i = 0; i < n; ++i) p.v = step(p.v, cmds[i], (unsigned)koi_frag_coord.x, (unsigned)koi_frag_coord.y);
+  return p;                                                                /* an r32uint target */
+}
+```
+
+`examples/basics/words.c` draws the same image on Vulkan, WebGPU and
+OpenGL ES 3.0 (WebGL 2 in the browser too), and the host checks every pixel
+with the same `step`.
+
+The `koigles30_` API is `koigles20_`'s (its functions and types under both
+names); on these contexts `koigles20_texture_create` also takes OpenGL ES
+3.0's sized formats (`GL_R32UI`, `GL_RGBA16F`, ...), `.layers` for 2D
+arrays and `.depth` for 3D textures, and reads and clears integer and float
+targets. `__koigles30_` shaders take raw GL texture names
+(`koigles30_texture2d`, `koigles30_texture2d_array`, ...). Code compiled
+only for `gles20` doesn't run on an OpenGL ES 3.0 context: a program that
+wants both compiles for both.
+
+**In a program's own GL context.** `koigles30_init(get_proc, &ctx)` with
+the program's GL loader (`glfwGetProcAddress`, `SDL_GL_GetProcAddress`,
+`eglGetProcAddress`) wraps the context current on the thread, loading GL
+through the loader and no EGL: OpenGL ES 3.0, WebGL 2, or desktop OpenGL
+3.3 core and later, whose shaders get `#version 330 core`. A draw goes into
+the program's current framebuffer, a framebuffer it names
+(`koigles30_draw_config(.framebuffer = fbo, .viewport = ...)`), or Koi's
+textures. GL state is shared with the program, so `koigles20_draw_config`
+lists what a draw changes; `.restore_state = 1` puts it back (at the cost
+of reading it first), and without it a draw leaves vertex array 0 and no
+buffers bound and the framebuffer binding as it was. Programs that cache GL
+state (Raylib's `rlgl`) reset their cache after Koi's draws, or restore.
+
+```c
+koi_context *kc;
+koigles30_init(glfwGetProcAddress, &kc);   /* the window's context, current */
+koigles30_draw(vs, fs, koigles30_draw_config(.framebuffer = fbo, .viewport = {0, 0, w, h},
+                                             .vertex_count = 3, .restore_state = 1),
+               (), (cmds, n));
+```
 
 ## Runtime shader hooks
 
@@ -1120,10 +1217,10 @@ koi_hook_bind(surface, NULL); /* the default again */
 - **Binding**: `koi_hook_bind(point, hook)` on the current context, or for
   one call: `koi_launch_hooks(kernel, groups, hooks, args...)` and
   `koi_draw_config`'s `.hooks`, NULL-terminated arrays of hooks.
-- **How it runs**: WebGPU, Metal and OpenGL ES 2.0 shaders get the hook
-  translated to WGSL, MSL and GLSL ES in place of the default. On Vulkan
-  Koi writes the hook's SPIR-V into the module koicc prepared. The CPU
-  backend (and OpenGL ES 2.0's kernels) run hooks in an interpreter, about
+- **How it runs**: WebGPU, Metal and OpenGL ES shaders get the hook
+  translated to WGSL, MSL and GLSL ES (3.00 or 1.00) in place of the
+  default. On Vulkan Koi writes the hook's SPIR-V into the module koicc
+  prepared. The CPU backend (and OpenGL ES's kernels) run hooks in an interpreter, about
   5 times slower than compiled code. A kernel or shader with a new hook is
   built the first time it runs with it (milliseconds; `koi_hook_prepare`
   builds it ahead). Setting a uniform or a texture never rebuilds.
@@ -1155,11 +1252,11 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
-| `KOI_BACKEND` | `webgpu`, `vulkan` (Linux), `metal` (macOS), `gles20` (Linux, macOS, the web) or `cpu`: the one backend `koi_init` uses (default: the first that starts, native first) |
-| `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe; llvmpipe on OpenGL ES 2.0), or `host` (the CPU runtime, `koi_init_host`) |
-| `KOI_ANGLE_DIR` | macOS: the directory with ANGLE's `libEGL.dylib` and `libGLESv2.dylib` for OpenGL ES 2.0 contexts |
+| `KOI_BACKEND` | `webgpu`, `vulkan` (Linux), `metal` (macOS), `gles30` or `gles20` (Linux, macOS, the web) or `cpu`: the one backend `koi_init` uses (default: the first that starts, native first) |
+| `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe; llvmpipe on OpenGL ES), or `host` (the CPU runtime, `koi_init_host`) |
+| `KOI_ANGLE_DIR` | macOS: the directory with ANGLE's `libEGL.dylib` and `libGLESv2.dylib` for OpenGL ES contexts |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
-| `KOI_DEBUG=1` | Print the selected adapter and memory tier (and on OpenGL ES 2.0, check GL errors after each draw) |
+| `KOI_DEBUG=1` | Print the selected adapter and memory tier (and on OpenGL ES, check GL errors after each draw) |
 | `KOI_MEMORY` | Force a memory tier: `copy`, `map` or `wrap` (see "Memory tiers" in `koi.h`) |
 | `KOI_NO_SUBGROUPS=1` | Act as if the device lacks subgroups |
 | `KOI_NO_COOPMAT=1` | Don't enable cooperative matrices on Vulkan devices Koi creates |

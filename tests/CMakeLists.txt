@@ -521,7 +521,7 @@ if(BROWSER_TOOLCHAINS)
   # OpenGL ES 3.0 contexts are WebGL 2 (Chrome only, likewise).
   koi_unity_test(run.gles30.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles30"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles30
-                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_hooks")
+                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_hooks,test_example_words")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.
@@ -649,6 +649,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.${adapter} ${aarg}
               ${PROJECT_SOURCE_DIR}/examples/basics/triangle.c)
     set_tests_properties(example.backends.${adapter} PROPERTIES LABELS "example;${adapter}")
+    # M30's done check: words.c draws the same on Vulkan, WebGPU and OpenGL
+    # ES 3.0, and OpenGL ES 2.0 says why it can't.
+    add_test(NAME example.words.${adapter}
+      COMMAND ${RUNNER} words --bin ${BIN} --work ${WORK}/example.words.${adapter} ${aarg}
+              ${PROJECT_SOURCE_DIR}/examples/basics/words.c)
+    set_tests_properties(example.words.${adapter} PROPERTIES LABELS "example;${adapter};gles30")
   endforeach()
 endif()
 # Each backend's own API: examples/<backend>, built with its Makefile and
