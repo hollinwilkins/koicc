@@ -41,7 +41,7 @@
 <text x="740.0" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">macOS</text>
 <rect x="825" y="340" width="145" height="70" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
 <text x="897.5" y="371.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">host's GL 3.3</text>
-<text x="897.5" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">(proposed)</text>
+<text x="897.5" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">loader</text>
 <path d="M 160.0 130 L 160.0 180" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 160.0 250 L 90.0 300" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 160.0 250 L 230.0 300" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>

@@ -284,7 +284,7 @@ s.box("drw", 680, 190, 290, 80, ["draws", "in/out · instancing", "several targe
 s.box("egl", 360, 340, 140, 70, ["EGL + GLES 3.0", "Linux"], kind="ext")
 s.box("web", 515, 340, 140, 70, ["WebGL 2", "Emscripten"], kind="ext")
 s.box("angle", 670, 340, 140, 70, ["ANGLE", "macOS"], kind="ext")
-s.box("host", 825, 340, 145, 70, ["host's GL 3.3", "(proposed)"], kind="ext")
+s.box("host", 825, 340, 145, 70, ["host's GL 3.3", "loader"], kind="ext")
 s.arrow("src", "b", "emit", "t")
 s.arrow("emit", "b", "g2", "t")
 s.arrow("emit", "b", "g3", "t")
