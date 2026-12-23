@@ -3988,7 +3988,19 @@ koi_result koi_event_record(koi_event **out);
 /* Like koi_memcpy, but a device-to-host copy does not wait: dst is filled in
  * by the time *out completes (koi_event_wait or koi_event_query returns
  * KOI_SUCCESS). dst must stay valid until then. Other directions behave as
- * in koi_memcpy and return an event that completes with the copy. */
+ * in koi_memcpy and return an event that completes with the copy.
+ * A device-to-host copy reads src at some point between the work queued
+ * before it finishing and the event completing, which differs by backend:
+ *   - Metal, and Vulkan with mapped memory (unified memory: Apple GPUs
+ *     through MoltenVK, integrated GPUs, lavapipe): the host copies from src
+ *     when koi_event_wait or koi_event_query finds the event complete;
+ *   - WebGPU, and Vulkan with staged memory (discrete GPUs, KOI_MEMORY=copy):
+ *     the GPU copies src at the copy's place in the queue;
+ *   - OpenGL ES and the CPU runtime: copied before koi_memcpy_async returns.
+ * So nothing may write src after the copy until the event completes: not
+ * work queued after it (launches, copies, draws) and not the host. To reuse
+ * src sooner, first copy it device to device (koi_memcpy) into a buffer
+ * nothing else writes until the event completes, and copy that one. */
 koi_result koi_memcpy_async(koi_dptr(void) dst, koi_dptr(const void) src, size_t n, koi_event **out);
 /* Blocks until the event completes; returns errors from the work before it. */
 koi_result koi_event_wait(koi_event *e);

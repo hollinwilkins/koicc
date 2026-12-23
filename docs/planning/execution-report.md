@@ -1738,3 +1738,10 @@ koivg's MoltenVK presenter makes its own instance and device and hands the devic
   - `test_gdraw3_layers_and_levels`: draws to each layer and level, on every drawing backend. `test_gdraw3_array_clear`'s layer-2 draw is no longer allowed to fail on Vulkan.
   - `test_structs_bool_locals` runs on every backend.
 
+## koi_memcpy_async: when a device-to-host copy reads its source
+
+koivg found that on Metal and Vulkan (MoltenVK), a device-to-host `koi_memcpy_async` reads its source when the event completes, so later work that writes the source changes the result. It asked for the contract to be documented, with no staging inside Koi. The user chose to document the rule and leave the backends as they are (User).
+
+- **The rule** (at `koi_memcpy_async`): nothing may write src after the copy until the event completes, neither later queued work nor the host. To reuse src sooner, copy it device to device into a buffer nothing else writes, then copy that one.
+- **Where the backends differ** (documented): Metal and mapped Vulkan copy on the host when `koi_event_wait` or `koi_event_query` finds the event complete. WebGPU and staged Vulkan copy on the GPU at the copy's place in the queue. OpenGL ES and the CPU runtime copy before returning.
+- Tests: `test_events_async_copy_reuse` covers the allowed pattern and the device-to-device reuse, on every backend (including Metal, MoltenVK and `KOI_MEMORY=copy`).
