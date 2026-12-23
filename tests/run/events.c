@@ -75,3 +75,37 @@ void test_events_async_copies(void) {
   OK(koi_free(d));
   OK(koi_free(d2));
 }
+
+/* koi_memcpy_async's contract for device-to-host copies: src isn't written
+ * by later work until the event completes. Reusing it sooner goes through a
+ * device-to-device copy into a buffer nothing else writes, whose async copy
+ * then gives the value as of its place in the queue on every backend. */
+__compute__ koi_workgroup_size(1, 1, 1)
+void ev_put(unsigned *p, unsigned v) { p[0] = v; }
+
+void test_events_async_copy_reuse(void) {
+  koi_dptr(unsigned) d, snap;
+  OK(koi_malloc(&d, sizeof(unsigned)));
+  OK(koi_malloc(&snap, sizeof(unsigned)));
+  /* Not written until the event completes. */
+  unsigned got = 0;
+  koi_event *e = NULL;
+  OK(koi_launch(ev_put, koi_dim3_make(1, 1, 1), d, 1u));
+  OK(koi_memcpy_async(&got, d, sizeof got, &e));
+  OK(koi_event_wait(e));
+  koi_event_destroy(e);
+  TEST_ASSERT_EQUAL_UINT32(1u, got);
+  /* Reused at once, through a copy nothing else writes. */
+  for (unsigned i = 2; i < 6; ++i) {
+    OK(koi_launch(ev_put, koi_dim3_make(1, 1, 1), d, i));
+    OK(koi_memcpy(snap, d, sizeof(unsigned)));
+    OK(koi_memcpy_async(&got, snap, sizeof got, &e));
+    OK(koi_launch(ev_put, koi_dim3_make(1, 1, 1), d, 100u + i)); /* after the copy */
+    OK(koi_submit());
+    OK(koi_event_wait(e));
+    koi_event_destroy(e);
+    TEST_ASSERT_EQUAL_UINT32(i, got);
+  }
+  OK(koi_free(d));
+  OK(koi_free(snap));
+}
