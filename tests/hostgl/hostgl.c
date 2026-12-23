@@ -7,7 +7,9 @@
  *     as the program left it, and Koi's triangle is in the framebuffer;
  *   - without it: the framebuffer binding is as it was, and vertex array
  *     0 and no buffers are bound;
- *   - the program's own draws work after Koi's, without GL errors.
+ *   - the program's own draws work after Koi's, without GL errors;
+ *   - the 2x16 packs (GLSL 3.30 has them with ARB_shading_language_packing,
+ *     else the shader's own), with the extension and with it hidden.
  * Prints "hostgl: ok" and exits 0. */
 #include <koi.h>
 #include <dlfcn.h>
@@ -30,6 +32,26 @@ __vertex__ HgOut hg_vs(void) {
 }
 __fragment__ koi_f32_4 hg_fs(HgOut in, koi_texture2d t, koi_sampler s) { return koi_texture2d_sample(t, s, in.uv); }
 
+/* The packs, the same code on the host (no ties: GLSL rounds them to even). */
+typedef struct {
+  unsigned v;
+} HgWord;
+__host__ __device__ static unsigned hg_packs(koi_float16x4 a, koi_unorm16x2 b, koi_snorm16x2 c, koi_f32_4 f) {
+  koi_f32_4 h = koi_float16x4_unpack(a);
+  koi_f32_2 un = koi_unorm16x2_unpack(b), sn = koi_snorm16x2_unpack(c), h2 = koi_float16x2_unpack((koi_float16x2){a.bits[1]});
+  unsigned r = koi_unorm16x2_pack(koi_f32_2_make(f.x, f.y)).bits ^ koi_snorm16x2_pack(koi_f32_2_make(f.z, f.w)).bits * 3u;
+  r += (unsigned)(h.x * 8.0f) + (unsigned)(h.w * 8.0f) * 256u + (unsigned)(h2.y * 4.0f) * 7u;
+  return r + (unsigned)(un.y * 65535.0f + 0.5f) + (unsigned)((sn.x + 1.0f) * 1000.0f + 0.5f);
+}
+__fragment__ HgWord hg_packs_fs(koi_f32_4 pos, koi_float16x4 a, koi_unorm16x2 b, koi_snorm16x2 c, koi_f32_4 f) {
+  HgWord w = {hg_packs(a, b, c, f)};
+  return w;
+}
+__vertex__ koi_f32_4 hg_full_vs(void) {
+  unsigned i = koi_vertex_index;
+  return koi_f32_4_make(i == 1u ? 3.0f : -1.0f, i == 2u ? 3.0f : -1.0f, 0.0f, 1.0f);
+}
+
 /* ------------------------------------------------------------- EGL and GL */
 #define EGL_NONE 0x3038
 #define EGL_RENDERABLE_TYPE 0x3040
@@ -42,7 +64,20 @@ __fragment__ koi_f32_4 hg_fs(HgOut in, koi_texture2d t, koi_sampler s) { return 
 #define EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT 0x1
 
 static void *(*egl_proc)(const char *);
-static void *hg_get_proc(const char *name) { return egl_proc(name); }
+/* (hide: glGetStringi doesn't list ARB_shading_language_packing) */
+static int hide;
+static const unsigned char *(*real_stringi)(unsigned, unsigned);
+static const unsigned char *hidden_stringi(unsigned n, unsigned i) {
+  const unsigned char *e = real_stringi(n, i);
+  return e && !strcmp((const char *)e, "GL_ARB_shading_language_packing") ? (const unsigned char *)"GL_KOI_hidden" : e;
+}
+static void *hg_get_proc(const char *name) {
+  if (hide && !strcmp(name, "glGetStringi")) {
+    *(void **)&real_stringi = egl_proc(name);
+    return (void *)hidden_stringi;
+  }
+  return egl_proc(name);
+}
 
 #define GLFNS(X)                                                                                                       \
   X(void, glGenTextures, (int, unsigned *))                                                                            \
@@ -124,6 +159,21 @@ static void same(const State *a, const State *b) {
     if (memcmp(a->f[k], b->f[k], sizeof a->f[k])) FAIL("state 0x%x changed", qf[k]);
   for (unsigned k = 0; k < sizeof qe / sizeof *qe; ++k)
     if (a->e[k] != b->e[k]) FAIL("enable 0x%x changed", qe[k]);
+}
+
+/* A draw through the packs into a texture of Koi's, against the host. */
+static void packs(const char *how) {
+  koi_texture *t;
+  KOI_OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_R32_UINT, .width = 1, .height = 1), &t));
+  koi_float16x4 a = koi_float16x4_pack(koi_f32_4_make(1.5f, -2.0f, 0.375f, 12.25f));
+  koi_unorm16x2 b = koi_unorm16x2_pack(koi_f32_2_make(0.1f, 0.7f));
+  koi_snorm16x2 c = koi_snorm16x2_pack(koi_f32_2_make(-0.3f, 0.9f));
+  koi_f32_4 f = koi_f32_4_make(0.25f, 0.81f, -0.42f, 0.66f);
+  KOI_OK(koi_draw(hg_full_vs, hg_packs_fs, koi_draw_config(.color = {{t}}, .vertex_count = 3), (), (a, b, c, f)));
+  unsigned got = 0, want = hg_packs(a, b, c, f);
+  KOI_OK(koi_texture_read(t, 0, 0, &got, 0));
+  if (got != want) FAIL("the packs (%s) give 0x%x, expected 0x%x", how, got, want);
+  koi_texture_destroy(t);
 }
 
 static unsigned shader(unsigned type, const char *src) {
@@ -256,8 +306,15 @@ int main(void) {
   unsigned e = glGetError();
   if (e) FAIL("GL error 0x%x after Koi's draws", e);
 
+  packs("ARB_shading_language_packing");
   koi_sampler_destroy(smp);
   koi_texture_destroy(green);
+  koi_context_destroy(kc);
+  /* again, on a context that doesn't list the extension: the shader's own */
+  hide = 1;
+  KOI_OK(koigles30_init(hg_get_proc, &kc));
+  koi_set_context(kc);
+  packs("the shader's own");
   koi_context_destroy(kc);
   printf("hostgl: ok (%s)\n", koi_backend_name(KOI_BACKEND_GLES30));
   return 0;

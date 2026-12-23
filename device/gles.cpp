@@ -1179,6 +1179,10 @@ public:
           return "0";
         }
       if (T.find("dFd") != std::string::npos || T.find("fwidth") != std::string::npos) CurFlags |= GDeriv | GFrag;
+      if (Es3) // (GLSL 3.30, for desktop OpenGL, lacks them: koi_pack330)
+        for (const char *P : {"packHalf2x16(", "unpackHalf2x16(", "packUnorm2x16(", "unpackUnorm2x16(", "packSnorm2x16(",
+                              "unpackSnorm2x16("})
+          if (T.find(P) != std::string::npos) dep("h:koi_pack330");
       for (const char *H : {"koi_rint", "koi_trunc", "koi_transpose", "koi_select", "koi_unpack4x8unorm",
                             "koi_pack4x8unorm", "koi_unpack4x8snorm", "koi_pack4x8snorm", "koi_unpack1010102",
                             "koi_pack1010102"})
@@ -1809,6 +1813,39 @@ public:
     if (N == "koi_fragcoord")
       return "uniform vec2 koi_fcy;\nvec4 koi_fragcoord() { return vec4(gl_FragCoord.x, koi_fcy.x * gl_FragCoord.y + "
              "koi_fcy.y, gl_FragCoord.z, gl_FragCoord.w); }\n";
+    if (N == "koi_pack330") // GLSL ES 3.00's 2x16 packs, for GLSL 3.30 without ARB_shading_language_packing
+      return "#if !defined(GL_ES) && !defined(KOI__GL_PACKING)\n"
+             "uint koi_f2h(float f) {\n"
+             "  uint u = floatBitsToUint(f), s = (u >> 16) & 0x8000u, e = (u >> 23) & 255u, m = u & 0x7fffffu;\n"
+             "  if (e == 255u) return s | 0x7c00u | (m != 0u ? 0x200u : 0u);\n"
+             "  int x = int(e) - 112;\n"
+             "  if (x >= 31) return s | 0x7c00u;\n"
+             "  if (x <= 0) {\n"
+             "    if (x < -10) return s;\n"
+             "    m |= 0x800000u;\n"
+             "    uint sh = uint(14 - x), r = m >> sh, rem = m & ((1u << sh) - 1u), hf = 1u << (sh - 1u);\n"
+             "    if (rem > hf || (rem == hf && (r & 1u) != 0u)) r += 1u;\n"
+             "    return s | r;\n"
+             "  }\n"
+             "  uint r = (uint(x) << 10) | (m >> 13), rem = m & 0x1fffu;\n"
+             "  if (rem > 0x1000u || (rem == 0x1000u && (r & 1u) != 0u)) r += 1u;\n"
+             "  return s | r;\n"
+             "}\n"
+             "float koi_h2f(uint h) {\n"
+             "  uint s = (h & 0x8000u) << 16, e = (h >> 10) & 31u, m = h & 1023u;\n"
+             "  if (e == 0u) return (s != 0u ? -1.0 : 1.0) * float(m) * 5.9604644775390625e-8;\n"
+             "  if (e == 31u) return uintBitsToFloat(s | 0x7f800000u | (m << 13));\n"
+             "  return uintBitsToFloat(s | ((e + 112u) << 23) | (m << 13));\n"
+             "}\n"
+             "uint packHalf2x16(vec2 v) { return koi_f2h(v.x) | (koi_f2h(v.y) << 16); }\n"
+             "vec2 unpackHalf2x16(uint p) { return vec2(koi_h2f(p & 0xffffu), koi_h2f(p >> 16)); }\n"
+             "uint packUnorm2x16(vec2 v) {\n  uvec2 u = uvec2(roundEven(clamp(v, 0.0, 1.0) * 65535.0));\n"
+             "  return u.x | (u.y << 16);\n}\n"
+             "vec2 unpackUnorm2x16(uint p) { return vec2(uvec2(p & 0xffffu, p >> 16)) / 65535.0; }\n"
+             "uint packSnorm2x16(vec2 v) {\n  uvec2 u = uvec2(ivec2(roundEven(clamp(v, -1.0, 1.0) * 32767.0))) & 0xffffu;\n"
+             "  return u.x | (u.y << 16);\n}\n"
+             "vec2 unpackSnorm2x16(uint p) { return clamp(vec2(ivec2(uvec2(p << 16, p)) >> 16) / 32767.0, -1.0, 1.0); }\n"
+             "#endif\n";
     if (N == "koi_unpack4x8unorm") return "vec4 koi_unpack4x8unorm(uint p) { return vec4(uvec4(p, p >> 8, p >> 16, p >> 24) & 255u) / 255.0; }\n";
     if (N == "koi_pack4x8unorm")
       return "uint koi_pack4x8unorm(vec4 v) {\n  uvec4 u = uvec4(floor(0.5 + clamp(v, 0.0, 1.0) * 255.0));\n"
