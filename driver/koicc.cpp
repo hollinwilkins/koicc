@@ -26,7 +26,7 @@
 // Options of its own:
 //   -Xkoi <arg>    pass <arg> to the device pass only
 //   --koi-backends=<list>  the backends to compile device code for, from
-//                  webgpu, vulkan (Linux), metal (macOS), gles30, gles20 and cpu (default: every backend
+//                  webgpu, vulkan (Linux; MoltenVK on macOS), metal (macOS), gles30, gles20 and cpu (default: every backend
 //                  the target supports but gles20, which is opt-in: GLSL ES
 //                  1.00 is emitted only when it is named; "default" in the
 //                  list is the defaults, as in default,gles20). A backend
@@ -612,7 +612,7 @@ std::string webgpuIncludeFor(const Config &cfg, const Invocation &inv) {
 bool hasBackend(const Args &b, const char *name);
 Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) {
 #ifdef __APPLE__
-  Args all = {"webgpu", "metal", "gles30", "gles20", "cpu"};
+  Args all = {"webgpu", "metal", "vulkan", "gles30", "gles20", "cpu"};
 #else
   Args all = {"webgpu", "vulkan", "gles30", "gles20", "cpu"};
 #endif

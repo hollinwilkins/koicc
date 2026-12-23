@@ -74,8 +74,10 @@
 #    define KOI__CB_WAIT WGPUCallbackMode_WaitAnyOnly
 #  endif
 #endif
-/* The Vulkan backend (Linux). */
-#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_VULKAN) && defined(__has_include)
+/* The Vulkan backend (Linux, and macOS through MoltenVK). The loader is
+ * loaded when a context is made, so programs need only the headers. */
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_VULKAN) && \
+    defined(__has_include)
 #  if __has_include(<vulkan/vulkan_core.h>)
 #    define KOI_VULKAN 1
 #    include <vulkan/vulkan_core.h>
@@ -3412,7 +3414,7 @@ typedef enum koi_backend {
  * KOI_BACKEND_NONE) that starts, makes it current on this thread, and
  * optionally returns it. order NULL is the default, native backends first:
  * Vulkan, WebGPU, OpenGL ES 3.0, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU,
- * OpenGL ES 3.0, OpenGL ES 2.0, CPU on macOS; WebGPU, OpenGL ES 3.0 (WebGL
+ * Vulkan (MoltenVK), OpenGL ES 3.0, OpenGL ES 2.0, CPU on macOS; WebGPU, OpenGL ES 3.0 (WebGL
  * 2), OpenGL ES 2.0 (WebGL 1), CPU on the web. Backends the program wasn't
  * compiled for (koicc --koi-backends; OpenGL ES 2.0 only when named) are
  * skipped. KOI_BACKEND=webgpu, vulkan, metal, gles30, gles20 or cpu picks one backend
@@ -3556,12 +3558,19 @@ koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_
 #endif
 
 #ifdef KOI_VULKAN
-/* Vulkan contexts (Linux). koiv_init creates a context on its own Vulkan 1.3
- * instance and device, chosen by KOI_ADAPTER as for WebGPU (lavapipe for
- * "cpu"); koi_init does too when KOI_BACKEND=vulkan.
+/* Vulkan contexts (Linux, and macOS through MoltenVK). koiv_init creates a
+ * context on its own Vulkan 1.3 instance and device, chosen by KOI_ADAPTER as
+ * for WebGPU (lavapipe for "cpu"); koi_init does too when KOI_BACKEND=vulkan.
+ * On macOS the loader is libvulkan.1.dylib (the library path, then
+ * /opt/homebrew/lib and /usr/local/lib), and the instance enumerates
+ * portability drivers.
  * koiv_context_create uses the program's device, which must have Vulkan 1.3
  * with bufferDeviceAddress, timelineSemaphore, scalarBlockLayout, shaderInt8,
- * shaderInt16, shaderInt64 and 8- and 16-bit storage buffer access enabled;
+ * shaderInt16, shaderInt64, 8- and 16-bit storage buffer access and
+ * shaderZeroInitializeWorkgroupMemory enabled (and, on MoltenVK, its
+ * instance VK_KHR_portability_enumeration and its device
+ * VK_KHR_portability_subset; other extensions, such as surfaces and
+ * swapchains, are the program's own);
  * Koi uses queue 0 of queue_family, and the program must not use that queue
  * from other threads while Koi does. Kernels run on Vulkan when they were
  * compiled for it (koicc --koi-backends). */
@@ -3687,9 +3696,10 @@ int koigles20_has_extension(const char *name);
  *   free(tmp);
  *
  * Where the host can reach the memory (CPU contexts, the wrap tier,
- * KOI_MALLOC_HOST allocations and Metal contexts), acquire waits for the GPU
- * work submitted so far and sets *out = src (on Metal, the memory's host
- * address) and *required = 0. Elsewhere it sets *required =
+ * KOI_MALLOC_HOST allocations, Metal contexts and Vulkan's mapped memory),
+ * acquire waits for the GPU work submitted so far and sets *out = src (on
+ * Metal and Vulkan, the memory's host address, which may differ) and
+ * *required = 0. Elsewhere it sets *required =
  * len and, if buf holds at least len bytes, copies the range into buf
  * (unless flags lacks KOI_HOST_READ) and sets *out = buf; if not (buf NULL
  * asks for the size), it fails with KOI_ERROR_BUFFER_TOO_SMALL. Release
@@ -6436,6 +6446,7 @@ enum koi__flags {
   KOI__ATOMIC_FLOAT = 4096,  /* Vulkan (linked): float atomic add (AtomicFloat32AddEXT) */
   KOI__ATTACHMENT_READ = 8192, /* fragment shader: koi_color_attachment_read (koi_limits.color_attachment_read) */
   KOI__PIXEL_LOCAL = 16384,  /* fragment shader: a __pixel_local__ parameter, of KOI__PLS_WORDS(flags) 32-bit words */
+  KOI__FLOAT64 = 32768,      /* Vulkan (linked): may use doubles (the Float64 capability; MoltenVK has none) */
   KOI__BROKEN = 1u << 30     /* GLSL item or kernel the device pass could not translate: its text is the reason */
 };
 /* A __pixel_local__ struct's size in 32-bit words (its C size on the
@@ -11879,7 +11890,7 @@ koi_result koi_init(const koi_backend *order, koi_context **out) {
 #ifdef __EMSCRIPTEN__
       KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
 #elif defined(__APPLE__)
-      KOI_BACKEND_METAL, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
+      KOI_BACKEND_METAL, KOI_BACKEND_WEBGPU, KOI_BACKEND_VULKAN, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
 #else
       KOI_BACKEND_VULKAN, KOI_BACKEND_WEBGPU, KOI_BACKEND_GLES30, KOI_BACKEND_GLES20,
 #endif
@@ -20792,12 +20803,23 @@ static koi_result koiv__load(void) {
   static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
   pthread_mutex_lock(&m);
   if (!koiv__lib) {
-    koiv__lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!koiv__lib) koiv__lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#ifdef __APPLE__
+    /* The loader (with MoltenVK): on the library path, else where Homebrew
+     * and the Vulkan SDK install it, which dlopen doesn't search. */
+    static const char *const names[] = {"libvulkan.1.dylib", "libvulkan.dylib", "/opt/homebrew/lib/libvulkan.1.dylib",
+                                        "/usr/local/lib/libvulkan.1.dylib", NULL};
+#else
+    static const char *const names[] = {"libvulkan.so.1", "libvulkan.so", NULL};
+#endif
+    for (int i = 0; names[i] && !koiv__lib; ++i) koiv__lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
     if (koiv__lib) koiv__gipa = (PFN_vkGetInstanceProcAddr)dlsym(koiv__lib, "vkGetInstanceProcAddr");
   }
   pthread_mutex_unlock(&m);
+#ifdef __APPLE__
+  if (!koiv__gipa) return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: cannot load libvulkan.1.dylib (the Vulkan loader, with MoltenVK)");
+#else
   if (!koiv__gipa) return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: cannot load libvulkan.so.1");
+#endif
   return KOI_SUCCESS;
 }
 
@@ -20870,6 +20892,7 @@ struct koiv__ctx {
   int push_descriptors; /* VK_KHR_push_descriptor is enabled */
   PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR;
   int local_read;       /* VK_KHR_dynamic_rendering_local_read is enabled (koi_color_attachment_read) */
+  int portability;      /* a portability implementation (VK_KHR_portability_subset: MoltenVK) */
   int raster_order;     /* VK_EXT_rasterization_order_attachment_access is enabled */
   PFN_vkCmdSetRenderingInputAttachmentIndicesKHR vkCmdSetRenderingInputAttachmentIndicesKHR;
   /* The rendering Koi left open in cb for the next draw to the same targets
@@ -21296,10 +21319,14 @@ static koi_result koiv__malloc(koi_context *c, void **dptr, size_t size) {
   size_t pg = (size_t)sysconf(_SC_PAGESIZE);
   if (b.addr % pg == 0) {
     size_t len = (b.size + 4 + pg - 1) / pg * pg;
-    void *m = mmap((void *)(uintptr_t)b.addr, len, PROT_NONE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+#ifdef MAP_FIXED_NOREPLACE
+    int fixed = MAP_FIXED_NOREPLACE;
+#else
+    int fixed = 0; /* (macOS: the address is a hint, given when it is free) */
+#endif
+    void *m = mmap((void *)(uintptr_t)b.addr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | fixed, -1, 0);
     if (m == (void *)(uintptr_t)b.addr) b.reserved = len;
-    else if (m != MAP_FAILED) munmap(m, len); /* (an old kernel ignoring the flag) */
+    else if (m != MAP_FAILED) munmap(m, len); /* (elsewhere: an old kernel ignoring the flag) */
   }
   size_t lo = 0, hi = v->nallocs;
   while (lo < hi) {
@@ -21777,7 +21804,12 @@ static koiv__pipe *koiv__pipeline(koi_context *c, const koi__kernel *k, koi_resu
     ci.stage.pSpecializationInfo = koiv__null_spec(v, &spec);
     ci.layout = p->layout;
     vr = v->f.vkCreateComputePipelines(v->dev, v->cache, 1, &ci, NULL, &p->pipe);
-    if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a compute pipeline");
+    /* (SPIR-V may declare Float64 without using doubles: a device without
+     * them, MoltenVK, fails only on a kernel that does) */
+    if (vr != VK_SUCCESS && (flags & KOI__FLOAT64) && !v->f64)
+      *r = koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s uses doubles, which the Vulkan device lacks (shaderFloat64)",
+                     k->name);
+    else if (vr != VK_SUCCESS) *r = koiv__error(vr, "creating a compute pipeline");
     else koiv__name(c, VK_OBJECT_TYPE_PIPELINE, (uint64_t)p->pipe, k->name);
   }
   v->f.vkDestroyShaderModule(v->dev, mod, NULL);
@@ -22257,6 +22289,7 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
                       VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
                  !getenv("KOI_NO_SUBGROUPS");
   v->f64 = f2.features.shaderFloat64;
+  v->portability = koiv__has_ext(v, "VK_KHR_portability_subset");
   v->multi_draw_indirect = f2.features.multiDrawIndirect;
   v->tessellation = f2.features.tessellationShader;
   v->geometry = f2.features.geometryShader;
@@ -22463,22 +22496,42 @@ static koi_result koiv__init_locked(koi_context **out) {
     ii.enabledLayerCount = 1;
     ii.ppEnabledLayerNames = &layer;
   }
-  /* VK_EXT_debug_utils, for GPU tools' names and labels, where the loader has it */
+  /* VK_EXT_debug_utils, for GPU tools' names and labels, where the loader
+   * has it; and VK_KHR_portability_enumeration, without which loaders since
+   * 1.3.216 hide portability drivers (MoltenVK). */
   PFN_vkEnumerateInstanceExtensionProperties iexts =
       (PFN_vkEnumerateInstanceExtensionProperties)koiv__gipa(NULL, "vkEnumerateInstanceExtensionProperties");
   uint32_t nie = 0;
+  int portability = 0, settings = 0;
   if (iexts && iexts(NULL, &nie, NULL) == VK_SUCCESS && nie) {
     VkExtensionProperties *ie = malloc(nie * sizeof *ie);
     if (ie && iexts(NULL, &nie, ie) == VK_SUCCESS)
-      for (uint32_t i = 0; i < nie && !v->debug_utils; ++i)
-        v->debug_utils = !strcmp(ie[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+      for (uint32_t i = 0; i < nie; ++i) {
+        if (!strcmp(ie[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) v->debug_utils = 1;
+        if (!strcmp(ie[i].extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) portability = 1;
+        if (!strcmp(ie[i].extensionName, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) settings = 1;
+      }
     free(ie);
   }
-  const char *iext = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
-  if (v->debug_utils) {
-    ii.enabledExtensionCount = 1;
-    ii.ppEnabledExtensionNames = &iext;
+  const char *iext[3];
+  if (v->debug_utils) iext[ii.enabledExtensionCount++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+  if (portability) {
+    iext[ii.enabledExtensionCount++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    ii.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
   }
+  /* MoltenVK: Metal command buffers encoded as Koi records its (one-time)
+   * command buffers. Encoded at submit, its default, two threads' contexts
+   * on the one device lose it (an invalid resource; MoltenVK 1.4.2). Asked
+   * for only with portability enumeration (MoltenVK's loaders). */
+  int32_t prefill = 1; /* MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS_STYLE_DEFERRED_ENCODING */
+  VkLayerSettingEXT setting = {"MoltenVK", "MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS", VK_LAYER_SETTING_TYPE_INT32_EXT, 1,
+                               &prefill};
+  VkLayerSettingsCreateInfoEXT lsi = {VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, NULL, 1, &setting};
+  if (settings && portability) {
+    iext[ii.enabledExtensionCount++] = VK_EXT_LAYER_SETTINGS_EXTENSION_NAME;
+    ii.pNext = &lsi;
+  }
+  ii.ppEnabledExtensionNames = iext;
   VkResult vr = create(&ii, NULL, &v->inst);
   if (vr != VK_SUCCESS) {
     koiv__free_context(c);
@@ -22632,9 +22685,13 @@ static koi_result koiv__init_locked(koi_context **out) {
     ero.pNext = e2.pNext;
     e2.pNext = &ero;
   }
-  const char *exts[8];
+  /* A portability implementation (MoltenVK) lists VK_KHR_portability_subset,
+   * which must then be enabled. */
+  int subset = koiv__has_ext(v, "VK_KHR_portability_subset");
+  const char *exts[9];
+  if (subset) exts[0] = "VK_KHR_portability_subset";
   VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &e2, .queueCreateInfoCount = 1,
-                           .pQueueCreateInfos = &qi};
+                           .pQueueCreateInfos = &qi, .enabledExtensionCount = (uint32_t)subset};
   if (coopmat) exts[di.enabledExtensionCount++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
   v->coopmat_ext = coopmat;
   if (mesh) exts[di.enabledExtensionCount++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
@@ -23935,8 +23992,11 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
     if (reads || key.pls)
       v->vkCmdSetRenderingInputAttachmentIndicesKHR(cb, &(VkRenderingInputAttachmentIndexInfoKHR){
           VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR, NULL, nca, koiv__identity, NULL, NULL});
-    if (v->pass.open && cb == v->cb) { /* (private writes: barriers within the pass, where Vulkan allows them) */
-      v->pass.hazard |= writes || (priv && !v->local_read);
+    /* (private writes: barriers within the pass, where Vulkan allows them;
+     * MoltenVK doesn't order a fragment's reads after them, so there the
+     * pass ends as without the promise) */
+    if (v->pass.open && cb == v->cb) {
+      v->pass.hazard |= writes || (priv && (!v->local_read || v->portability));
       if (priv) v->pass.private_writes = 1;
     }
   }

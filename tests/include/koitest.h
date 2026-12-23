@@ -24,6 +24,22 @@
 #define OK(call) EXPECT(KOI_SUCCESS, call)
 #define CHECK(cond) TEST_ASSERT_MESSAGE(cond, #cond)
 
+#ifdef KOI_VULKAN
+#  include <dlfcn.h>
+/* The Vulkan loader, where Koi finds it (NULL if none). */
+static inline void *koitest_vulkan_loader(void) {
+#  ifdef __APPLE__
+  static const char *const names[] = {"libvulkan.1.dylib", "/opt/homebrew/lib/libvulkan.1.dylib",
+                                      "/usr/local/lib/libvulkan.1.dylib", NULL};
+#  else
+  static const char *const names[] = {"libvulkan.so.1", NULL};
+#  endif
+  void *lib = NULL;
+  for (int i = 0; names[i] && !lib; ++i) lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+  return lib;
+}
+#endif
+
 /* The current context's backend. */
 static inline int koitest_webgpu(void) { return koiw_context_get_device(koi_get_context()) != NULL; }
 static inline int koitest_vulkan(void) {

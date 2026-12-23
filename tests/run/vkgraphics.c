@@ -681,7 +681,7 @@ void test_vkgraphics_attachments(void) {
 void test_vkgraphics_command_buffer(void) {
 #ifdef KOI_VULKAN
   VK_ONLY();
-  void *lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  void *lib = koitest_vulkan_loader();
   TEST_ASSERT_NOT_NULL(lib);
 #define VKF(name)                                    \
   PFN_##name name = (PFN_##name)dlsym(lib, #name); \
@@ -783,10 +783,17 @@ void test_vkgraphics_geometry(void) {
   OK(koi_malloc(&dh, sizeof half));
   OK(koi_memcpy(d, pts, sizeof pts));
   OK(koi_memcpy(dh, &half, sizeof half));
-  OK(koiv_draw_geometry(vkvs_pt, vkgs_square, VgGs, vkfs_gs,
-                        koiv_draw_config(.color = {{rt.view}}, .vertex_count = 2,
-                                         .topology = KOIV_TOPOLOGY_POINT_LIST),
-                        (d), (dh, koi_f32_4_make(1, 0, 0, 1)), ()));
+  koi_result r = koiv_draw_geometry(vkvs_pt, vkgs_square, VgGs, vkfs_gs,
+                                    koiv_draw_config(.color = {{rt.view}}, .vertex_count = 2,
+                                                     .topology = KOIV_TOPOLOGY_POINT_LIST),
+                                    (d), (dh, koi_f32_4_make(1, 0, 0, 1)), ());
+  if (r == KOI_ERROR_UNSUPPORTED && strstr(koi_get_error_string(), "no geometryShader")) { /* (MoltenVK: none in Metal) */
+    OK(koi_free(d));
+    OK(koi_free(dh));
+    koiv_texture_destroy(&rt);
+    TEST_IGNORE_MESSAGE("the Vulkan device has no geometryShader feature");
+  }
+  OK(r);
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 4, 4, 255, 0, 0, 255);   /* the first point's square, top left */
   VPX(img, 12, 12, 0, 255, 0, 255); /* the second's, bottom right */
@@ -819,9 +826,14 @@ void test_vkgraphics_tessellation(void) {
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 8, 8, 0, 0, 255, 255);
   vclear(&rt, 0, 0, 0, 1);
-  OK(koiv_draw_tess_geometry(vkvs_full, vktcs, vktes, vkgs_pass, VgVaryings, vkfs_color,
-                             koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f), (3.0f), (0.0f), (),
-                             (koi_f32_4_make(1, 1, 0, 1))));
+  koi_result r = koiv_draw_tess_geometry(vkvs_full, vktcs, vktes, vkgs_pass, VgVaryings, vkfs_color,
+                                         koiv_draw_config(.color = {{rt.view}}, .vertex_count = 3), (0.0f), (3.0f),
+                                         (0.0f), (), (koi_f32_4_make(1, 1, 0, 1)));
+  if (r == KOI_ERROR_UNSUPPORTED && strstr(koi_get_error_string(), "no geometryShader")) { /* (MoltenVK) */
+    koiv_texture_destroy(&rt);
+    return;
+  }
+  OK(r);
   OK(koiv_texture_read(&rt, 0, 0, img, 0));
   VPX(img, 3, 3, 255, 255, 0, 255);
   VPX(img, 12, 12, 255, 255, 0, 255);

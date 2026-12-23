@@ -84,10 +84,6 @@ endif()
 file(GLOB ERROR_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/errors/*.c)
 foreach(src ${ERROR_TESTS})
   get_filename_component(name ${src} NAME_WE)
-  # The koiv_ types come from the Vulkan headers, which only Linux has.
-  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND name MATCHES "^backendapis_(vulkan|handles)$")
-    continue()
-  endif()
   add_test(NAME errors.${name}
     COMMAND ${RUNNER} errors --bin ${BIN} --include ${CMAKE_BINARY_DIR}/include
             --webgpu-include ${KOI_DAWN_DIR}/include ${src})
@@ -400,6 +396,22 @@ if(APPLE)
     koi_unity_test(run.${i}of${SHARDS}.metal native runtime "run;metal" ${METAL_ENV} --args "--shard ${i}/${SHARDS}")
   endforeach()
   koi_unity_test(run.threads.metal native threads "run;metal" --env KOI_BACKEND=metal)
+endif()
+
+# Vulkan on macOS: MoltenVK, through the Vulkan loader where Homebrew or the
+# Vulkan SDK installs it. The same shards and threads test as on Linux.
+if(APPLE)
+  find_file(KOI_MACOS_VULKAN_LOADER libvulkan.1.dylib PATHS /opt/homebrew/lib /usr/local/lib NO_DEFAULT_PATH)
+endif()
+if(APPLE AND KOI_MACOS_VULKAN_LOADER)
+  set(MOLTENVK_ENV --env KOI_BACKEND=vulkan
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
+  foreach(i RANGE 1 ${SHARDS})
+    koi_unity_test(run.${i}of${SHARDS}.vulkan-moltenvk native runtime "run;vulkan" ${MOLTENVK_ENV}
+                  --args "--shard ${i}/${SHARDS}")
+  endforeach()
+  koi_unity_test(run.threads.vulkan-moltenvk native threads "run;vulkan" --env KOI_BACKEND=vulkan)
+  koi_unity_test(run.errors.vulkan-moltenvk native errors "run;vulkan" --env KOI_BACKEND=vulkan)
 endif()
 
 # OpenGL ES 2.0 on macOS: ANGLE (on Metal) from tools/fetch-deps.sh angle.

@@ -231,7 +231,8 @@ arithmetic on it needs `_Float16` (gcc 12+, Clang) or Emscripten.
 Requirements: CMake 3.20+, Python 3, `curl`, `git` and 10 to 15 GB of disk
 for the pinned dependencies (most of it LLVM). On Linux (x86_64), a Vulkan
 driver (a GPU's, or Mesa's lavapipe for CPU-only machines); on macOS (Apple
-Silicon), Xcode or its Command Line Tools.
+Silicon), Xcode or its Command Line Tools, and for Vulkan there, MoltenVK
+and the Vulkan loader (`brew install molten-vk vulkan-loader`; optional).
 
 ```sh
 cmake -S . -B build                  # fetches what's missing, then configures
@@ -243,8 +244,8 @@ export PATH="$HOME/.local/koi/bin:$PATH"
 Configuring runs `tools/fetch-deps.sh`, which downloads the pinned
 dependencies into `~/.cache/koi-deps` (`KOI_DEPS_DIR`, or the `KOI_DEPS`
 environment variable): LLVM 21.1.8, zstd, Dawn, emsdk, Dawn's node
-bindings, Unity and glslang; the Vulkan headers on Linux; CMake and ANGLE
-on macOS. The first run takes a while (about 3 GB of downloads); later ones
+bindings, Unity, glslang and the Vulkan headers; CMake and ANGLE on
+macOS. The first run takes a while (about 3 GB of downloads); later ones
 only check. `-DKOI_FETCH_DEPS=OFF` skips it, for dependencies fetched by
 hand (`tools/fetch-deps.sh [what...]`). A Mac without CMake can bootstrap
 with `brew install cmake`, or `tools/fetch-deps.sh cmake` and then
@@ -252,12 +253,12 @@ with `brew install cmake`, or `tools/fetch-deps.sh cmake` and then
 
 WebGPU is optional: `-DKOI_WEBGPU=OFF` builds Koi without Dawn (nothing of
 Dawn's is fetched or installed, and Dawn's node bindings aren't either).
-`koicc` then compiles for Vulkan (Linux), Metal (macOS), OpenGL ES 3.0 and
+`koicc` then compiles for Vulkan, Metal (macOS), OpenGL ES 3.0 and
 the CPU, and the test suite is the `nowebgpu` tests, since the rest need
 WebGPU.
 
 The install is self-contained (about 90 MB): `koicc`, `koi-device`,
-`koi.h`, Dawn (unless built without it), Clang's resource headers, the Vulkan headers on Linux and ANGLE on
+`koi.h`, Dawn (unless built without it), Clang's resource headers, the Vulkan headers and ANGLE on
 macOS, where programs `koicc` links find ANGLE for OpenGL ES by an rpath
 to it (or `KOI_ANGLE_DIR`, or next to the program). `build/bin/koicc` also
 works straight from the build tree.
@@ -435,15 +436,15 @@ every file. GCC-only extensions such as nested functions are not supported.
 
 The device pass compiles device code for each selected backend:
 `koicc --koi-backends=webgpu,vulkan,gles30,cpu` (the default on Linux;
-macOS has `webgpu,metal,gles30,cpu` and the web `webgpu,gles30,cpu`).
+macOS has `webgpu,metal,vulkan,gles30,cpu` and the web `webgpu,gles30,cpu`).
 OpenGL ES 2.0 and WebGL 1 (`gles20`) are opt-in: a program names them
 (`--koi-backends=default,gles20`; `default` is the platform's list, and a
 backend written `gles20?` is lenient: code it can't take is left out
 without an error, and its draws report why).
 `koi_init(order, &ctx)` makes a context on the first backend in `order`
 that starts; `order` NULL means native first: Vulkan, WebGPU, OpenGL ES
-3.0, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU, OpenGL ES 3.0, OpenGL ES
-2.0, CPU on macOS; WebGPU, WebGL 2, WebGL 1, CPU on the web. Backends the
+3.0, OpenGL ES 2.0, CPU on Linux; Metal, WebGPU, Vulkan (through MoltenVK,
+where it is installed), OpenGL ES 3.0, OpenGL ES 2.0, CPU on macOS; WebGPU, WebGL 2, WebGL 1, CPU on the web. Backends the
 program wasn't compiled for are skipped, and `KOI_BACKEND=vulkan`,
 `metal`, `gles30`, `gles20`, `webgpu` or `cpu` picks one instead. `koi_context_get_backend` says which it is, and
 `koi_context_get_limits` gives the device's limits for choosing sizes at
@@ -1265,7 +1266,7 @@ or a read-only storage buffer when they include structs or arrays; no
 
 | Variable | Meaning |
 |---|---|
-| `KOI_BACKEND` | `webgpu`, `vulkan` (Linux), `metal` (macOS), `gles30` or `gles20` (Linux, macOS, the web) or `cpu`: the one backend `koi_init` uses (default: the first that starts, native first) |
+| `KOI_BACKEND` | `webgpu`, `vulkan` (Linux; macOS through MoltenVK), `metal` (macOS), `gles30` or `gles20` (Linux, macOS, the web) or `cpu`: the one backend `koi_init` uses (default: the first that starts, native first) |
 | `KOI_ADAPTER` | `high-performance` (default), `low-power`, `cpu` (software rendering via lavapipe; llvmpipe on OpenGL ES), or `host` (the CPU runtime, `koi_init_host`) |
 | `KOI_ANGLE_DIR` | macOS: the directory with ANGLE's `libEGL.dylib` and `libGLESv2.dylib` for OpenGL ES contexts |
 | `KOI_HOST_THREADS` | Threads of a CPU-runtime context (default: one per CPU) |
