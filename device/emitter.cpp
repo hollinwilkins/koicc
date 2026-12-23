@@ -438,7 +438,8 @@ const char SubgroupsVars[] = "var<private> koi_subgroup_size: u32;\n"
                              "var<private> koi_subgroup_invocation_id: u32;\n";
 const char SubgroupsParams[] = ",\n           @builtin(subgroup_size) sgsize: u32,\n"
                                "           @builtin(subgroup_invocation_id) sginv: u32";
-const char SubgroupsSet[] = "  koi_subgroup_size = sgsize; koi_subgroup_invocation_id = sginv;\n";
+const char SubgroupsSet[] = "  koi_subgroup_size = sgsize; koi_subgroup_invocation_id = sginv;\n"
+                            "  let koi_subgroup_size = sgsize;\n";
 
 // The print buffer and its reservation function, for modules that use
 // printf or assert. Must match koi__print_decl (runtime/devlink.c).
@@ -911,6 +912,17 @@ public:
     StructLayout[WN] = SL;
     CurDeps.insert(WN);
     return WN;
+  }
+
+  // Whether T is or holds an _Atomic.
+  static bool hasAtomic(QualType T) {
+    T = T.getCanonicalType();
+    if (T->isAtomicType()) return true;
+    if (auto *AT = dyn_cast<ArrayType>(T.getTypePtr())) return hasAtomic(AT->getElementType());
+    if (auto *RT = T->getAs<RecordType>())
+      for (FieldDecl *F : RT->getDecl()->fields())
+        if (hasAtomic(F->getType())) return true;
+    return false;
   }
 
   // WGSL's uniform address space, without uniform_buffer_standard_layout:
@@ -4588,6 +4600,7 @@ public:
     // type for struct parameters (else null), for the uniform layout rules.
     std::vector<std::pair<uint64_t, QualType>> Members;
     std::vector<std::string> MemberNames;
+    std::string UniformParamWhy; // "// koi uniform param NAME: why" lines
     unsigned NBuf = 0, NHandle = 0, NSlot = 0, NLoc = 0, First = 0;
     unsigned HGroup = Stage == StageFragment ? 3 : 1;
     uint64_t End = 0, MaxA = 4;
@@ -4722,6 +4735,10 @@ public:
           err(PL, "arenas and arena allocators cannot have explicit bindings (remove koiw_binding)");
           continue;
         }
+        if (hasOwnAnnotation(P, NUniform)) {
+          err(PL, "arenas cannot be __uniform__ (point to a struct)");
+          continue;
+        }
         if (Stage != StageCompute) {
           err(PL, "arenas and arena allocators are supported in kernels only");
           continue;
@@ -4774,13 +4791,31 @@ public:
         if (Stage == StageVertex && !E.isConstQualified())
           err(PL, "vertex shaders cannot write memory: declare the parameter as a pointer to const");
         PI.Kind = PBuffer;
-        if (E.isConstQualified()) PI.Flags |= PFConst;
+        // Const binds read-only (var<storage, read>): an _Atomic element as
+        // its plain type there, its loads plain loads (the runtime). Structs
+        // holding atomics stay read_write, as WGSL has atomics only there.
+        if (E.isConstQualified() && (E->isAtomicType() || !hasAtomic(E))) PI.Flags |= PFConst;
         if (PixPriv) PI.Flags |= PFPixelPrivate;
         PI.WgslType = isSmall(E) ? "u32" : type(E, PL); // bytes and halfwords live in 32-bit words
         if (!isSmall(E) && !isSmall(atomicValue(E))) requireShareable(E, PL, "buffer element", true);
         PI.CType = "void *";
         PI.Size = (unsigned)Ctx.getTypeSizeInChars(E).getQuantity();
         PI.Align = (unsigned)Ctx.getTypeAlignInChars(E).getQuantity();
+        if (hasOwnAnnotation(P, NUniform)) {
+          // A uniform buffer on WebGPU (var<uniform>, array<T, 1>): *p or
+          // p[0]. Without uniform_buffer_standard_layout T must meet the
+          // uniform rules; why it doesn't is recorded for the runtime.
+          if (!E.isConstQualified()) err(PL, "__uniform__ parameters point to const (uniform buffers are read-only)");
+          else if (isSmall(E)) err(PL, "__uniform__ parameters point to types of 4 bytes or more");
+          else if (hasAtomic(E)) err(PL, "__uniform__ parameters cannot point to atomics");
+          else if (Bound) err(PL, "__uniform__ parameters cannot have koiw_binding");
+          PI.Flags |= PFUniform | PFConst;
+          Layout Lay = layout(E, PL);
+          std::string Why = uniformWhy(E, "'" + PI.Name + "'", PL);
+          if (Why.empty() && roundUp(Lay.Align, Lay.Size) % 16)
+            Why = "its type is " + std::to_string(roundUp(Lay.Align, Lay.Size)) + " bytes, not a multiple of 16";
+          if (!Why.empty()) UniformParamWhy += "// koi uniform param " + PI.Name + ": " + Why + "\n";
+        }
         if (Bound) { // its own binding, from the pointer to the end of the allocation
           std::string N = "b_" + PI.Name;
           bool RO = E.isConstQualified() || Stage == StageVertex;
@@ -4871,7 +4906,9 @@ public:
                      ")";
     }
     if (!UniformWhy.empty()) K.Flags |= FlagUniformStd;
-    if (End) K.ArgsDecl = (UniformWhy.empty() ? "" : "// koi uniform: " + UniformWhy + "\n") + "struct CwArgs {\n" + Fields + "}\n";
+    if (End)
+      K.ArgsDecl = (UniformWhy.empty() ? "" : "// koi uniform: " + UniformWhy + "\n") + UniformParamWhy +
+                   "struct CwArgs {\n" + Fields + "}\n";
     for (size_t I : BoundScalars) {
       ParamInfo &Q = K.Params[I];
       Q.Offset = (unsigned)roundUp(Q.Align, End);
@@ -5116,15 +5153,24 @@ public:
     if (Flags & FlagSubgroups) M += SubgroupsVars;
     for (auto *I : Set)
       if (!(I->Flags & FlagTemplate)) M += I->Wgsl + "\n";
+    // As the runtime binds them: const pointers read-only (atomics there as
+    // their plain type, loaded plainly), __uniform__ ones as uniforms.
     unsigned NB = 0;
     std::string G = K.Stage == StageFragment ? "2" : "0";
+    std::set<unsigned> Plain;
     for (auto &P : K.Params)
-      if (P.Kind == PBuffer)
-        M += "@group(" + G + ") @binding(" + std::to_string(NB) + ") var<storage, " +
-             (K.Stage == StageVertex ? "read" : "read_write") + "> koi_b" + std::to_string(NB) + ": array<" +
-             P.WgslType + ">;\n" +
-                 ((P.Flags & PFArena) ? "var<private> koi_b" + std::to_string(NB) + "_base: vec2<u32>;\n" : ""),
-            ++NB;
+      if (P.Kind == PBuffer) {
+        std::string B = "@group(" + G + ") @binding(" + std::to_string(NB) + ") ", N = "koi_b" + std::to_string(NB);
+        bool RO = K.Stage == StageVertex || (P.Flags & PFConst);
+        if (P.Flags & PFUniform) M += B + "var<uniform> " + N + ": array<" + P.WgslType + ", 1>;\n";
+        else if (RO && P.WgslType.compare(0, 7, "atomic<") == 0) {
+          M += B + "var<storage, read> " + N + ": array<" + P.WgslType.substr(7, P.WgslType.size() - 8) + ">;\n";
+          Plain.insert(NB);
+        } else
+          M += B + "var<storage, " + (RO ? "read" : "read_write") + "> " + N + ": array<" + P.WgslType + ">;\n";
+        if (P.Flags & PFArena) M += "var<private> " + N + "_base: vec2<u32>;\n";
+        ++NB;
+      }
     if (!K.ArgsDecl.empty())
       M += K.ArgsDecl + "@group(" + G + ") @binding(" + std::to_string(NB) + ") var<uniform> koi_args: CwArgs;\n";
     M += K.HandlesDecl;
@@ -5143,7 +5189,8 @@ public:
            std::string((Flags & FlagSubgroups) ? SubgroupsParams : "") +
            ") {\n"
            "  koi_global_id = gid; koi_local_id = lid; koi_workgroup_id = wid;\n"
-           "  koi_num_workgroups = nwg; koi_local_index = lidx;\n" +
+           "  koi_num_workgroups = nwg; koi_local_index = lidx;\n"
+           "  let koi_workgroup_id = wid; let koi_num_workgroups = nwg;\n" + // uniform, as privates are not
            std::string((Flags & FlagSubgroups) ? SubgroupsSet : "");
       M += K.Body + "}\n";
     }
@@ -5154,7 +5201,11 @@ public:
       if (B.compare(i, 2, "$b") == 0) {
         size_t E = B.find('$', i + 2);
         if (E != std::string::npos) {
-          M += "koi_b" + B.substr(i + 2, E - i - 2);
+          std::string Idx = B.substr(i + 2, E - i - 2);
+          if (!Idx.empty() && Idx.find_first_not_of("0123456789") == std::string::npos &&
+              Plain.count((unsigned)std::stoul(Idx)) && M.size() >= 12 && M.compare(M.size() - 12, 12, "atomicLoad(&") == 0)
+            M.replace(M.size() - 12, 12, "(");
+          M += "koi_b" + Idx;
           i = E;
           continue;
         }

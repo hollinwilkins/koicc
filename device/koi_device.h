@@ -33,7 +33,7 @@ extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[]
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
     NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
     NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[], NPixelLocal[], NPixelPrivate[], NHook[], NHookTextures[],
-    NHookUniforms[], NHookChildren[];
+    NHookUniforms[], NHookChildren[], NUniform[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval, KTask,
             KMesh, KTile };
@@ -63,7 +63,7 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
 enum : unsigned { PBuffer = 1, PScalar = 2, PTexture = 3, PStorageTexture = 4, PSampler = 5, PVertex = 6, PInstance = 7 };
 enum : unsigned { PFConst = 1, PFMultisampled = 2, PFComparison = 4, PFRead = 8, PFWrite = 16, PFArena = 32,
-                  PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256, PFPixelPrivate = 512 };
+                  PFExplicit = 64, PFFiltered = 128, PFNonFiltering = 256, PFPixelPrivate = 512, PFUniform = 1024 };
 // (Must match koi__stage in koi.h.) Tessellation and geometry are Vulkan's.
 enum : unsigned { StageCompute = 0, StageVertex = 1, StageFragment = 2, StageTessControl = 3, StageTessEval = 4,
                   StageGeometry = 5, StageTask = 6, StageMesh = 7, StageTile = 8 };

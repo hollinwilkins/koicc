@@ -2671,6 +2671,7 @@ extern "C" {
 #  define koi_storage_texture_type(dim, ...) __attribute__((koi_storage_texture_type(#dim "," #__VA_ARGS__)))
 #  define koi_sampler_type(kind) __attribute__((koi_sampler_type(#kind)))
 #  define __arena__    __attribute__((koi_arena))
+#  define __uniform__  __attribute__((koi_uniform))
 #else
 /* Host pass: device-only bodies compile as ordinary (dead) host code. All
  * host/device misuse is diagnosed by the device pass, which sees the whole
@@ -2707,6 +2708,7 @@ extern "C" {
 #  define koi_storage_texture_type(dim, ...)
 #  define koi_sampler_type(kind)
 #  define __arena__
+#  define __uniform__
 #endif
 
 /* Namespaced keywords: an entry or device function for one backend's API
@@ -3538,6 +3540,19 @@ koi_result koi_malloc(koi_dptr(void) *dptr, size_t size);
 enum { KOI_MALLOC_HOST = 1 };
 koi_result koi_malloc_flags(koi_dptr(void) *dptr, size_t size, unsigned flags);
 #define koi_malloc_flags(dptr, size, flags) koi_malloc_flags((koi_dptr(void) *)(dptr), (size), (flags))
+/* koi_malloc with options (NULL: koi_malloc's), zero-initialized so that
+ * later fields default off: koi_malloc2(&d, size, &(koi_malloc_options){
+ * .uniform = 1}).
+ *   host     KOI_MALLOC_HOST's hint.
+ *   uniform  the allocation may be bound by __uniform__ parameters (WebGPU
+ *            buffers need the Uniform usage for it; elsewhere it changes
+ *            nothing). Such an allocation isn't wrapped host memory. */
+typedef struct koi_malloc_options {
+  int host;
+  int uniform;
+} koi_malloc_options;
+koi_result koi_malloc2(koi_dptr(void) *dptr, size_t size, const koi_malloc_options *options);
+#define koi_malloc2(dptr, size, options) koi_malloc2((koi_dptr(void) *)(dptr), (size), (options))
 koi_result koi_free(koi_dptr(void) dptr);
 /* The size koi_malloc was asked for, of the allocation starting at dptr:
  * koi_get_size(d, &size). A NULL dptr has size 0, as koi_free(NULL) does
@@ -3710,6 +3725,33 @@ enum { KOI_HOST_READ = 1, KOI_HOST_WRITE = 2 };
 koi_result koi_host_acquire(koi_dptr(const void) src, size_t len, unsigned flags, void *buf, size_t buf_len, void **out,
                             size_t *required);
 koi_result koi_host_release(koi_dptr(void) src, const void *out, size_t len, unsigned flags);
+
+/* ------------------------------------------------------------- uniform parameters */
+/* A kernel's or shader's pointer parameters bind as storage buffers on
+ * WebGPU, which allows 8 per stage by default; read-only ones (every pointer
+ * into the allocation const) as var<storage, read>, whose loads WGSL's
+ * uniformity analysis counts as uniform, so a barrier may follow a branch on
+ * them. A __uniform__ pointer to const binds as a uniform buffer instead:
+ *
+ *   typedef struct { koi_f32_4 color; unsigned n, scale, bias, pad; } Info;
+ *   __compute__ koi_workgroup_size(64, 1, 1)
+ *   void k(__uniform__ const Info *info, unsigned *out) { ... info->n ... }
+ *
+ *   koi_dptr(Info) d;
+ *   koi_malloc2(&d, sizeof(Info), &(koi_malloc_options){.uniform = 1});
+ *
+ * On WebGPU it is var<uniform> array<T, 1> at the pointer (one T: read *p,
+ * p[0], p->field; pass it to device functions as any pointer), not counted
+ * against the storage buffers, its loads uniform. Elsewhere (Vulkan, Metal,
+ * OpenGL ES, the CPU) it is the ordinary pointer, which binds no buffer
+ * there. On WebGPU the launch or draw fails if the allocation wasn't made
+ * with .uniform, if the pointer isn't at a multiple of
+ * minUniformBufferOffsetAlignment (256) in it, if T is larger than
+ * maxUniformBufferBindingSize (64 KB), or if another argument of the same
+ * stage writes the allocation; and without uniform_buffer_standard_layout
+ * (Firefox), if T breaks WGSL's uniform rules (its size a multiple of 16,
+ * array strides multiples of 16, nested structs at multiples of 16), naming
+ * what breaks them (KOI_ERROR_UNSUPPORTED). */
 
 /* ------------------------------------------------------------- arenas */
 /* An arena is an ordinary device allocation (koi_malloc) that device code
@@ -6575,7 +6617,8 @@ enum koi__param_flags {
                              handle in its own entry (offset still indexes the handles) */
   KOI__P_FILTERED = 128,   /* float texture: binds as filterable float (else unfilterable) */
   KOI__P_NONFILTERING = 256, /* sampler: binds as non-filtering (else filtering, or comparison) */
-  KOI__P_PIXEL_PRIVATE = 512 /* fragment buffer: __pixel_private__ (its writes don't end the render pass) */
+  KOI__P_PIXEL_PRIVATE = 512, /* fragment buffer: __pixel_private__ (its writes don't end the render pass) */
+  KOI__P_UNIFORM = 1024       /* buffer: __uniform__, bound as a uniform buffer (WebGPU) */
 };
 
 /* Texture sample kinds (koi__param.sample). */
@@ -10813,6 +10856,7 @@ typedef struct koi__alloc {
   unsigned acquired; /* koi_host_acquire calls not yet released */
   unsigned gen;      /* OpenGL ES 2.0 contexts: when it was last written (koi_context.wgen) */
   struct koigles20__abuf *gl; /* ... and its GL buffers and data textures */
+  unsigned uniform;  /* koi_malloc2's .uniform: may bind __uniform__ parameters (WebGPU's Uniform usage) */
 } koi__alloc;
 
 /* The device limits Koi checks: WebGPU's, and CPU contexts' (set like
@@ -10825,6 +10869,8 @@ typedef struct koi__limits {
   uint64_t maxBufferSize, maxStorageBufferBindingSize;
   uint32_t maxStorageBuffersPerShaderStage, maxComputeWorkgroupsPerDimension, maxImmediateSize;
   uint32_t minStorageBufferOffsetAlignment;
+  uint32_t minUniformBufferOffsetAlignment, maxUniformBuffersPerShaderStage; /* (WebGPU's; unused without it) */
+  uint64_t maxUniformBufferBindingSize;
 } koi__limits;
 #endif
 
@@ -11124,6 +11170,8 @@ typedef struct koi__bound_stage {
   struct { WGPUBuffer buf; uint64_t off, size; } vb[KOI__MAX_VERTEX_BUFFERS];
   unsigned nxb;        /* explicitly bound buffers (KOI__P_EXPLICIT) */
   struct { const koi__param *p; WGPUBuffer buf; uint64_t off, size; } xb[KOI__MAX_BINDINGS];
+  unsigned nup;        /* __uniform__ parameters: koi_u<n>, at binding nbind + 1 + n */
+  struct { const koi__param *p; koi__alloc *a; uint64_t off; } up[KOI__MAX_BINDINGS];
   unsigned nub;        /* uniform buffers made by koi__make_groups */
   WGPUBuffer ub[KOI__MAX_BINDINGS + 1];
   unsigned char *args; /* k->args_size bytes */
@@ -11131,6 +11179,9 @@ typedef struct koi__bound_stage {
   int args_storage;    /* else in a read-only storage buffer, not a uniform one */
   char key[512];       /* binding pattern, handle types, immediates */
 } koi__bound_stage;
+
+/* binding_of: a __uniform__ parameter's (its index in up) */
+#define KOI__UBIND 0x8000u
 
 /* Resolves pointer and handle arguments and fills s (args: a buffer of
  * k->args_size bytes). Caller holds the lock. */
@@ -11220,7 +11271,7 @@ void koi__release_render(koi_context *c);
 int koi__in_draw(const koi__kernel *k);
 /* the cpu section: CPU contexts */
 koi_result koi__host_launch(koi_context *c, const koi__kernel *k, const void *frame, koi_dim3 g);
-koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size);
+koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size, unsigned flags);
 void koi__host_free_all(koi_context *c);
 void koi__host_destroy(koi_context *c);
 #ifdef __EMSCRIPTEN__
@@ -11702,6 +11753,16 @@ static koi_result koi__ctx_finish(koi_context *c, koi_context **out) {
   c->queue = wgpuDeviceGetQueue(c->device);
   c->limits = (WGPULimits)WGPU_LIMITS_INIT;
   wgpuDeviceGetLimits(c->device, &c->limits);
+  /* KOI_MAX_STORAGE_BUFFERS=N: at most N storage buffers per stage, as on a
+   * smaller device (WebGPU's default is 8), so tests catch kernels binding
+   * more. */
+  const char *msb = getenv("KOI_MAX_STORAGE_BUFFERS");
+  if (msb && *msb) {
+    char *end;
+    unsigned long n = strtoul(msb, &end, 10);
+    if (*end || !n) return koi__fail(KOI_ERROR_INVALID_VALUE, "KOI_MAX_STORAGE_BUFFERS=%s: expected a positive number", msb);
+    if (n < c->limits.maxStorageBuffersPerShaderStage) c->limits.maxStorageBuffersPerShaderStage = (uint32_t)n;
+  }
 #ifdef KOI__WGPU_NATIVE /* a native feature there */
   c->immediates = wgpuDeviceHasFeature(c->device, (WGPUFeatureName)WGPUNativeFeature_Immediates) &&
 #else
@@ -13128,7 +13189,7 @@ static koi_result koi__expand(const koi__kernel *k, koi__sbuf *out, const char *
   return r;
 }
 
-static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemset *set, const unsigned *binding_of);
+static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemset *set, const koi__bound_stage *s);
 
 /* Must match the device pass's prelude (device/emitter.cpp). */
 /* Subgroups (KOI__SUBGROUPS): the extension, the built-ins and how the
@@ -13140,7 +13201,8 @@ static const char koi__subgroups_vars[] = "var<private> koi_subgroup_size: u32;\
                                           "var<private> koi_subgroup_invocation_id: u32;\n";
 static const char koi__subgroups_params[] = ",\n           @builtin(subgroup_size) sgsize: u32,\n"
                                             "           @builtin(subgroup_invocation_id) sginv: u32";
-static const char koi__subgroups_set[] = "  koi_subgroup_size = sgsize; koi_subgroup_invocation_id = sginv;\n";
+static const char koi__subgroups_set[] = "  koi_subgroup_size = sgsize; koi_subgroup_invocation_id = sginv;\n"
+                                         "  let koi_subgroup_size = sgsize;\n";
 
 static const char koi__prelude[] =
     "// Generated by the Koi runtime.\n"
@@ -13170,6 +13232,27 @@ static const char koi__print_decl[] =
     "  return o + 4u;\n"
     "}\n";
 
+/* koicc's reason a __uniform__ parameter's type needs
+ * uniform_buffer_standard_layout ("// koi uniform param NAME: why" in the
+ * argument declaration), or NULL. */
+static const char *koi__uniform_param_why(const koi__kernel *k, const char *name, int *len) {
+  size_t nl = strlen(name);
+  for (const char *q = k->args_decl; (q = strstr(q, "// koi uniform param ")) != NULL; q += 21)
+    if (!strncmp(q + 21, name, nl) && q[21 + nl] == ':' && q[22 + nl] == ' ') {
+      const char *w = q + 23 + nl;
+      *len = (int)strcspn(w, "\n");
+      return w;
+    }
+  return NULL;
+}
+
+/* Binding j holds atomics but binds read-only (every pointer into it is
+ * const): WGSL has atomics in read_write storage only, so it is declared
+ * with their plain type, and atomicLoad through it is a plain load. */
+static int koi__plain_atomics(const koi__bound_stage *s, unsigned j) {
+  return s->readonly[j] && !strncmp(s->elem_of[j], "atomic<", 7);
+}
+
 char *koi__link_module(const koi__bound_stage *s) {
   const koi__kernel *k = s->k;
   koi__itemset set = {0};
@@ -13195,9 +13278,15 @@ char *koi__link_module(const koi__bound_stage *s) {
   }
 
   unsigned g = k->stage == KOI__STAGE_FRAGMENT ? 2 : 0;
-  for (unsigned j = 0; j < s->nbind; ++j)
-    koi__sb_printf(&b, "@group(%u) @binding(%u) var<storage, %s> koi_b%u: array<%s>;\n", g, j,
-              s->readonly[j] ? "read" : "read_write", j, s->elem_of[j]);
+  for (unsigned j = 0; j < s->nbind; ++j) {
+    const char *e = s->elem_of[j];
+    int plain = koi__plain_atomics(s, j); /* atomic<T>: T */
+    koi__sb_printf(&b, "@group(%u) @binding(%u) var<storage, %s> koi_b%u: array<%.*s>;\n", g, j,
+              s->readonly[j] ? "read" : "read_write", j, plain ? (int)strlen(e) - 8 : (int)strlen(e), plain ? e + 7 : e);
+  }
+  for (unsigned u = 0; u < s->nup; ++u)
+    koi__sb_printf(&b, "@group(%u) @binding(%u) var<uniform> koi_u%u: array<%s, 1>;\n", g, s->nbind + 1 + u, u,
+                   s->up[u].p->wgsl_type);
   for (unsigned j = 0; j < s->nbind; ++j) /* arenas: the allocation's address (KOI__P_ARENA) */
     if (!strcmp(s->elem_of[j], "u32")) koi__sb_printf(&b, "var<private> koi_b%u_base: vec2<u32>;\n", j);
   if (k->args_decl[0]) {
@@ -13217,7 +13306,11 @@ char *koi__link_module(const koi__bound_stage *s) {
               "           @builtin(num_workgroups) nwg: vec3<u32>,\n"
               "           @builtin(local_invocation_index) lidx: u32%s) {\n"
               "  koi_global_id = gid; koi_local_id = lid; koi_workgroup_id = wid;\n"
-              "  koi_num_workgroups = nwg; koi_local_index = lidx;\n%s",
+              "  koi_num_workgroups = nwg; koi_local_index = lidx;\n"
+              /* The kernel's body reads the built-ins themselves: uniform under
+               * WGSL's analysis (for barriers after branches on them), which
+               * the private copies device functions read are not. */
+              "  let koi_workgroup_id = wid; let koi_num_workgroups = nwg;\n%s",
               k->wg[0], k->wg[1], k->wg[2], (flags & KOI__SUBGROUPS) ? koi__subgroups_params : "",
               (flags & KOI__SUBGROUPS) ? koi__subgroups_set : "");
     koi__sb_puts(&b, k->body);
@@ -13232,14 +13325,14 @@ char *koi__link_module(const koi__bound_stage *s) {
     koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     return NULL;
   }
-  char *m = koi__finish_module(k, b.s, &set, s->binding_of);
+  char *m = koi__finish_module(k, b.s, &set, s);
   free(set.items);
   return m;
 }
 
 /* Expands the templates used by the module text m (items and kernel), then
  * replaces each $bK$ by the binding chosen for buffer param K. */
-static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemset *set, const unsigned *binding_of) {
+static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemset *set, const koi__bound_stage *s) {
   koi__sbuf x = {0}, insts = {0};
   koi__strset done = {0};
   koi_result r = koi__expand(k, &x, m, set, &done, &insts, 0);
@@ -13269,7 +13362,18 @@ static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemse
       p = d + 2;
       continue;
     }
-    koi__sb_printf(&b, "koi_b%u", binding_of[idx]);
+    unsigned j = s->binding_of[idx];
+    if (j & KOI__UBIND) {
+      koi__sb_printf(&b, "koi_u%u", j & ~KOI__UBIND);
+      p = end + 1;
+      continue;
+    }
+    /* A read-only binding of atomics holds their plain type: its loads are plain. */
+    if (koi__plain_atomics(s, j) && b.n >= 12 && !memcmp(b.s + b.n - 12, "atomicLoad(&", 12)) {
+      b.n -= 12;
+      koi__sb_puts(&b, "(");
+    }
+    koi__sb_printf(&b, "koi_b%u", j);
     p = end + 1;
   }
   free(x.s);
@@ -13372,6 +13476,13 @@ koi_result (koi_malloc_flags)(void **dptr, size_t size, unsigned flags) {
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_malloc_flags: unknown flags 0x%x", flags & ~(unsigned)KOI_MALLOC_HOST);
   return koi__malloc(dptr, size, flags, "koi_malloc_flags");
 }
+#define KOI__MALLOC_UNIFORM 0x10000u /* koi_malloc_options.uniform */
+koi_result (koi_malloc2)(void **dptr, size_t size, const koi_malloc_options *o) {
+  unsigned flags = 0;
+  if (o && o->host) flags |= KOI_MALLOC_HOST;
+  if (o && o->uniform) flags |= KOI__MALLOC_UNIFORM;
+  return koi__malloc(dptr, size, flags, "koi_malloc2");
+}
 
 static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const char *what) {
   koi_result r = KOI_SUCCESS;
@@ -13380,7 +13491,7 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
   koi_context *c = koi__current(&r);
   if (!c) return r;
   if (size == 0) size = 1;
-  if (c->host) return koi__host_malloc(c, dptr, size);
+  if (c->host) return koi__host_malloc(c, dptr, size, flags);
 #ifdef KOI_VULKAN
   if (c->vk) return koiv__malloc(c, dptr, size);
 #endif
@@ -13392,7 +13503,7 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
   return koi__fail(KOI_ERROR_INTERNAL, "%s: no backend for this context", what);
 #else
   uint64_t bytes = KOI__ROUND_UP((uint64_t)size, 4);
-  int wrap = c->can_wrap && (c->memory == KOI__MEM_WRAP || (flags & KOI_MALLOC_HOST));
+  int wrap = c->can_wrap && (c->memory == KOI__MEM_WRAP || (flags & KOI_MALLOC_HOST)) && !(flags & KOI__MALLOC_UNIFORM);
   if (wrap && KOI__ROUND_UP(bytes, (uint64_t)c->wrap_align) > c->limits.maxBufferSize) wrap = 0;
   if (bytes > c->limits.maxBufferSize)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_malloc: %zu bytes exceeds the device's maximum buffer size (%llu)",
@@ -13433,6 +13544,7 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
     d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex |
               WGPUBufferUsage_Index | WGPUBufferUsage_Indirect;
     if (c->memory == KOI__MEM_MAP) d.usage |= WGPUBufferUsage_MapRead; /* read backs map it directly */
+    if (flags & KOI__MALLOC_UNIFORM) d.usage |= WGPUBufferUsage_Uniform;
     koi__push_scope(c);
     b = wgpuDeviceCreateBuffer(c->device, &d);
     r = koi__pop_scope_now(c, KOI_ERROR_OUT_OF_MEMORY, what);
@@ -13442,7 +13554,7 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
       return r != KOI_SUCCESS ? r : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "%s: buffer creation failed", what);
     }
   }
-  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b, wlen, 0, 0, NULL};
+  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b, wlen, 0, 0, NULL, (flags & KOI__MALLOC_UNIFORM) != 0};
   c->va_next = next;
   pthread_mutex_unlock(&c->lock);
   *dptr = (void *)addr;
@@ -14344,7 +14456,6 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
   s->k = k;
   s->args = args;
   if (k->args_size) memcpy(args, args_in, k->args_size);
-  int graphics = k->stage != KOI__STAGE_COMPUTE;
   size_t keylen = 0;
   unsigned nbuf = 0, np = 0;
   for (unsigned i = 0; i < k->nparams; ++i) {
@@ -14409,6 +14520,35 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
     if (c->validate && a->acquired)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' points into memory acquired with koi_host_acquire and "
                                               "not released (a race)", koi__what(k), k->name, p->name);
+    if (p->flags & KOI__P_UNIFORM) { /* its own uniform binding, at the pointer: koi_u<n> */
+      int wl;
+      const char *why = koi__uniform_param_why(k, p->name, &wl);
+      if (why && !c->std_uniform && !c->host) /* (WebGPU's rule) */
+        return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s: __uniform__ parameter '%s': %.*s, which needs "
+                         "uniform_buffer_standard_layout, and the device lacks it", koi__what(k), k->name, p->name, wl, why);
+      if (!a->uniform)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is __uniform__, but its allocation wasn't made "
+                         "with koi_malloc2's .uniform option", koi__what(k), k->name, p->name);
+      if (!c->host && off % c->limits.minUniformBufferOffsetAlignment) /* (WebGPU's limits: not the CPU runtime's) */
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: __uniform__ argument '%s' is at byte %zu of its allocation; "
+                         "uniform bindings start at multiples of %u", koi__what(k), k->name, p->name, off,
+                         c->limits.minUniformBufferOffsetAlignment);
+      if (!c->host && p->size > c->limits.maxUniformBufferBindingSize)
+        return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: __uniform__ argument '%s' is %u bytes; the device binds at "
+                         "most %llu", koi__what(k), k->name, p->name, p->size,
+                         (unsigned long long)c->limits.maxUniformBufferBindingSize);
+      if (off + p->size > a->size)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: __uniform__ argument '%s' (%u bytes) runs past the end of its "
+                         "allocation", koi__what(k), k->name, p->name, p->size);
+      s->up[s->nup].p = p;
+      s->up[s->nup].a = a;
+      s->up[s->nup].off = off;
+      s->binding_of[nbuf] = KOI__UBIND | s->nup++;
+      memset(args + p->offset, 0, 4); /* its element offset: 0, in its own binding */
+      ++nbuf;
+      ++np;
+      continue;
+    }
     unsigned j = 0;
     while (j < s->nbind && s->bound[j] != a) ++j;
     if (j == s->nbind) {
@@ -14418,7 +14558,7 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
                        koi__what(k), k->name, p->name, a->size, (unsigned long long)c->limits.maxStorageBufferBindingSize);
       s->bound[j] = a;
       s->elem_of[j] = p->wgsl_type;
-      s->readonly[j] = graphics; /* cleared below by a pointer to non-const */
+      s->readonly[j] = 1; /* cleared below by a pointer to non-const */
       ++s->nbind;
     } else if (strcmp(s->elem_of[j], p->wgsl_type)) {
       return koi__fail(KOI_ERROR_INVALID_VALUE,
@@ -14441,9 +14581,20 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
   if (s->nbind + s->nxb > c->limits.maxStorageBuffersPerShaderStage)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers; the device allows %u per %s", koi__what(k),
                    k->name, s->nbind + s->nxb, c->limits.maxStorageBuffersPerShaderStage, k->stage ? "stage" : "kernel");
-  for (unsigned b = 0; b < nbuf; ++b)
-    keylen += snprintf(s->key + keylen, sizeof s->key - keylen, "%s%u%s", b ? "," : "", s->binding_of[b],
-                       s->readonly[s->binding_of[b]] ? "r" : "");
+  if (!c->host && s->nup + 1 > c->limits.maxUniformBuffersPerShaderStage) /* (and the argument block's) */
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s has %u __uniform__ parameters; the device allows %u uniform buffers "
+                     "per %s, one of them the arguments'", koi__what(k), k->name, s->nup,
+                     c->limits.maxUniformBuffersPerShaderStage, k->stage ? "stage" : "kernel");
+  for (unsigned u = 0; u < s->nup; ++u) /* WebGPU: no buffer both uniform and writable storage in one dispatch or draw */
+    for (unsigned j = 0; j < s->nbind; ++j)
+      if (s->bound[j] == s->up[u].a && !s->readonly[j])
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: __uniform__ argument '%s' points into an allocation another "
+                         "argument writes; WebGPU can't bind one buffer as both", koi__what(k), k->name, s->up[u].p->name);
+  for (unsigned b = 0; b < nbuf; ++b) {
+    unsigned j = s->binding_of[b];
+    if (j & KOI__UBIND) keylen += snprintf(s->key + keylen, sizeof s->key - keylen, "%su", b ? "," : "");
+    else keylen += snprintf(s->key + keylen, sizeof s->key - keylen, "%s%u%s", b ? "," : "", j, s->readonly[j] ? "r" : "");
+  }
   if (!nbuf) keylen = snprintf(s->key, sizeof s->key, "none");
 
   /* Handles. */
@@ -14678,6 +14829,13 @@ koi__compiled *koi__get_module(koi_context *c, koi__bound_stage *s, koi_result *
         x.buffer.type = s->readonly[j] ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
         e[ne++] = x;
       }
+      for (unsigned u = 0; u < s->nup; ++u) {
+        WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        x.binding = s->nbind + 1 + u;
+        x.visibility = vis;
+        x.buffer.type = WGPUBufferBindingType_Uniform;
+        e[ne++] = x;
+      }
       if (k->args_decl[0] && !s->imm) {
         WGPUBindGroupLayoutEntry x = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
         x.binding = s->nbind;
@@ -14799,6 +14957,14 @@ void koi__make_groups(koi_context *c, koi__bound_stage *s, koi__compiled *m, WGP
         x.binding = j;
         x.buffer = s->bound[j]->buf;
         x.size = WGPU_WHOLE_SIZE;
+        e[ne++] = x;
+      }
+      for (unsigned u = 0; u < s->nup; ++u) {
+        WGPUBindGroupEntry x = WGPU_BIND_GROUP_ENTRY_INIT;
+        x.binding = s->nbind + 1 + u;
+        x.buffer = s->up[u].a->buf;
+        x.offset = s->up[u].off;
+        x.size = s->up[u].p->size;
         e[ne++] = x;
       }
       if (k->args_decl[0] && !s->imm) {
@@ -20444,7 +20610,7 @@ void koi__host_destroy(koi_context *c) {
 /* Device memory is host memory, zeroed like WebGPU buffers. Allocations get
  * 256 bytes of slack, so a pointer one past the end never lands in the next
  * allocation. `allocs` is kept sorted by address. */
-koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size) {
+koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size, unsigned flags) {
   if (size > c->limits.maxBufferSize)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_malloc: %zu bytes exceeds the maximum buffer size", size);
   size_t bytes = (size + 256) / 256 * 256;
@@ -20466,7 +20632,7 @@ koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size) {
   size_t i = c->nallocs;
   while (i && c->allocs[i - 1].addr > (uintptr_t)p) --i;
   memmove(c->allocs + i + 1, c->allocs + i, (c->nallocs - i) * sizeof *c->allocs);
-  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL, 0, 0, 0, NULL};
+  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL, 0, 0, 0, NULL, (flags & KOI__MALLOC_UNIFORM) != 0};
   c->nallocs++;
   pthread_mutex_unlock(&c->lock);
   *dptr = p;

@@ -108,6 +108,13 @@ What works:
   out arena memory from device code (`koi_arena_alloc`). See "arenas" in
   `koi.h` and [R7](docs/research/r7-arenas.md): arena access costs the same as
   typed access on GPUs.
+- Uniform parameters: a `__uniform__ const T *` kernel or shader parameter
+  binds as a uniform buffer on WebGPU (allocated with
+  `koi_malloc2(&d, n, &(koi_malloc_options){.uniform = 1})`), so it doesn't
+  count against WebGPU's 8 storage buffers per stage; elsewhere it is the
+  ordinary pointer. Const pointers bind read-only there, so loads through
+  them, like the workgroup built-ins, are uniform under WGSL's analysis. See
+  "uniform parameters" in `koi.h`.
 - The CPU runtime: `koi_init_host` (or `KOI_ADAPTER=host`) makes a context
   whose kernels run on the host as their compiled C bodies, with workgroups
   in parallel on a thread pool natively and one at a time on wasm, and
@@ -1288,6 +1295,7 @@ size rounded up to 16 after it; `KOI_DEBUG=1` names it); no
 | `KOI_DEBUG_LABELS=1` | Make each launch, draw and copy a debug group named after it, for GPU tools (see "Debug labels and captures") |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init` and `koiv_init` make |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
+| `KOI_MAX_STORAGE_BUFFERS=N` | Cap WebGPU's storage buffers per stage at N (as on a device with WebGPU's default of 8), so kernels binding more fail at launch |
 | `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with a struct breaking WGSL's uniform layout rules go in a read-only storage buffer |
 
 Every runtime call that can fail returns a `koi_result`;
