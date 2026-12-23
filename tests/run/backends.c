@@ -55,7 +55,12 @@ void test_backends_wide(void) {
   int h[3] = {0}, want[3];
   koi_dptr(int) d;
   OK(koi_malloc(&d, sizeof h));
-  OK(koi_launch(k_wide, koi_dim3_make(1, 1, 1), d, 123457));
+  koi_result r = koi_launch(k_wide, koi_dim3_make(1, 1, 1), d, 123457);
+  if (r == KOI_ERROR_UNSUPPORTED && koitest_vulkan() && strstr(koi_get_error_string(), "uses doubles")) {
+    OK(koi_free(d)); /* (MoltenVK: no shaderFloat64) */
+    TEST_IGNORE_MESSAGE("the Vulkan device has no doubles (shaderFloat64)");
+  }
+  OK(r);
   OK(koi_memcpy(h, d, sizeof h));
   OK(koi_free(d));
   wide(want, 123457);

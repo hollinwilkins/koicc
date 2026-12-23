@@ -1,0 +1,159 @@
+/* koiv_context_create on the program's own Vulkan instance and device, made
+ * as a windowing program makes them: the instance with VK_KHR_surface (and
+ * VK_EXT_metal_surface or the platform's, where listed) and, on MoltenVK,
+ * portability enumeration; the device with VK_KHR_swapchain where listed,
+ * VK_KHR_portability_subset where listed, and only the features
+ * koiv_context_create documents. A kernel runs on it. (Vulkan suites only.) */
+#include "koitest.h"
+#include <stdlib.h>
+#include <string.h>
+
+__compute__ koi_workgroup_size(64, 1, 1)
+void vkc_scale(float *y, const float *x, float a, int n) {
+  int i = koi_global_id.x;
+  if (i < n) y[i] = a * x[i] + 1.0f;
+}
+
+#ifdef KOI_VULKAN
+static int vkc_listed(const VkExtensionProperties *e, uint32_t n, const char *name) {
+  for (uint32_t i = 0; i < n; ++i)
+    if (!strcmp(e[i].extensionName, name)) return 1;
+  return 0;
+}
+#endif
+
+void test_vkcontext_program_device(void) {
+#ifndef KOI_VULKAN
+  TEST_IGNORE_MESSAGE("no Vulkan in this build");
+#else
+  if (!koitest_vulkan()) TEST_IGNORE_MESSAGE("Vulkan suites only");
+  void *lib = koitest_vulkan_loader();
+  TEST_ASSERT_NOT_NULL_MESSAGE(lib, "the Vulkan loader");
+  PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
+  TEST_ASSERT_NOT_NULL(gipa);
+#  define VKC_I(inst, name) PFN_##name name = (PFN_##name)gipa(inst, #name)
+  VKC_I(NULL, vkCreateInstance);
+  VKC_I(NULL, vkEnumerateInstanceExtensionProperties);
+
+  /* The instance: surfaces (as a windowing program has) and portability. */
+  uint32_t n = 0;
+  CHECK(vkEnumerateInstanceExtensionProperties(NULL, &n, NULL) == VK_SUCCESS);
+  VkExtensionProperties *ie = malloc((n ? n : 1) * sizeof *ie);
+  CHECK(vkEnumerateInstanceExtensionProperties(NULL, &n, ie) == VK_SUCCESS);
+  const char *iexts[4];
+  uint32_t ni = 0;
+  VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  if (vkc_listed(ie, n, "VK_KHR_surface")) iexts[ni++] = "VK_KHR_surface";
+  if (vkc_listed(ie, n, "VK_EXT_metal_surface")) iexts[ni++] = "VK_EXT_metal_surface";
+  if (vkc_listed(ie, n, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+    iexts[ni++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    ii.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
+  free(ie);
+  VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "vkcontext", 1, NULL, 0, VK_API_VERSION_1_3};
+  ii.pApplicationInfo = &app;
+  ii.enabledExtensionCount = ni;
+  ii.ppEnabledExtensionNames = iexts;
+  VkInstance inst;
+  CHECK(vkCreateInstance(&ii, NULL, &inst) == VK_SUCCESS);
+  VKC_I(inst, vkDestroyInstance);
+  VKC_I(inst, vkEnumeratePhysicalDevices);
+  VKC_I(inst, vkGetPhysicalDeviceProperties);
+  VKC_I(inst, vkGetPhysicalDeviceQueueFamilyProperties);
+  VKC_I(inst, vkEnumerateDeviceExtensionProperties);
+  VKC_I(inst, vkCreateDevice);
+  VKC_I(inst, vkDestroyDevice);
+  VKC_I(inst, vkDeviceWaitIdle);
+
+  /* A Vulkan 1.3 device: the CPU one in the cpu suites (KOI_ADAPTER=cpu). */
+  const char *sel = getenv("KOI_ADAPTER");
+  int want_cpu = sel && !strcmp(sel, "cpu");
+  VkPhysicalDevice pds[16], pd = VK_NULL_HANDLE;
+  uint32_t np = 16;
+  vkEnumeratePhysicalDevices(inst, &np, pds);
+  for (uint32_t i = 0; i < np; ++i) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(pds[i], &p);
+    if (p.apiVersion < VK_API_VERSION_1_3) continue;
+    int cpu = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    if (cpu == want_cpu) {
+      pd = pds[i];
+      break;
+    }
+    if (!pd) pd = pds[i];
+  }
+  TEST_ASSERT_NOT_NULL_MESSAGE(pd, "a Vulkan 1.3 device");
+  VkQueueFamilyProperties qp[16];
+  uint32_t nq = 16, qf = ~0u;
+  vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, qp);
+  for (uint32_t i = 0; i < nq && qf == ~0u; ++i)
+    if ((qp[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+      qf = i;
+  CHECK(qf != ~0u);
+
+  /* The device: a swapchain and the portability subset where listed, and
+   * the features koiv_context_create needs. */
+  uint32_t nd = 0;
+  CHECK(vkEnumerateDeviceExtensionProperties(pd, NULL, &nd, NULL) == VK_SUCCESS);
+  VkExtensionProperties *de = malloc((nd ? nd : 1) * sizeof *de);
+  CHECK(vkEnumerateDeviceExtensionProperties(pd, NULL, &nd, de) == VK_SUCCESS);
+  const char *dexts[2];
+  uint32_t ndx = 0;
+  if (vkc_listed(de, nd, "VK_KHR_swapchain")) dexts[ndx++] = "VK_KHR_swapchain";
+  if (vkc_listed(de, nd, "VK_KHR_portability_subset")) dexts[ndx++] = "VK_KHR_portability_subset";
+  free(de);
+  VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                          .shaderZeroInitializeWorkgroupMemory = VK_TRUE};
+  VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                          .pNext = &f13,
+                                          .bufferDeviceAddress = VK_TRUE,
+                                          .timelineSemaphore = VK_TRUE,
+                                          .scalarBlockLayout = VK_TRUE,
+                                          .shaderInt8 = VK_TRUE,
+                                          .storageBuffer8BitAccess = VK_TRUE};
+  VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+                                          .pNext = &f12,
+                                          .storageBuffer16BitAccess = VK_TRUE};
+  VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
+  f2.features.shaderInt16 = VK_TRUE;
+  f2.features.shaderInt64 = VK_TRUE;
+  float prio = 1.0f;
+  VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, qf, 1, &prio};
+  VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                           .pNext = &f2,
+                           .queueCreateInfoCount = 1,
+                           .pQueueCreateInfos = &qi,
+                           .enabledExtensionCount = ndx,
+                           .ppEnabledExtensionNames = dexts};
+  VkDevice dev;
+  CHECK(vkCreateDevice(pd, &di, NULL, &dev) == VK_SUCCESS);
+
+  /* Koi on it: a kernel, and the context's device and queue. */
+  koi_context *shared = koi_get_context(), *c = NULL;
+  OK(koiv_context_create(inst, pd, dev, qf, &c));
+  koi_set_context(c);
+  CHECK(koiv_context_get_device(c) == dev);
+  uint32_t fam = ~0u;
+  OK(koiv_context_get_queue(c, NULL, &fam));
+  CHECK(fam == qf);
+  enum { N = 300 };
+  static float hx[N], hy[N];
+  for (int i = 0; i < N; ++i) hx[i] = (float)i;
+  koi_dptr(float) dx, dy;
+  OK(koi_malloc(&dx, sizeof hx));
+  OK(koi_malloc(&dy, sizeof hy));
+  OK(koi_memcpy(dx, hx, sizeof hx));
+  OK(koi_launch(vkc_scale, koi_dim3_make((N + 63) / 64, 1, 1), dy, dx, 2.0f, N));
+  OK(koi_memcpy(hy, dy, sizeof hy));
+  for (int i = 0; i < N; ++i) CHECK(hy[i] == 2.0f * i + 1.0f);
+  OK(koi_free(dx));
+  OK(koi_free(dy));
+  OK(koi_device_synchronize());
+  koi_context_destroy(c);
+  koi_set_context(shared);
+  vkDeviceWaitIdle(dev);
+  vkDestroyDevice(dev, NULL);
+  vkDestroyInstance(inst, NULL);
+#  undef VKC_I
+#endif
+}

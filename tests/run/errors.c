@@ -56,16 +56,14 @@ void test_errors_backend_choice(void) {
   CHECK(koi_context_get_backend(c) == KOI_BACKEND_CPU && koi_context_get_backend(NULL) == KOI_BACKEND_CPU);
   CHECK(!strcmp(koi_backend_name(KOI_BACKEND_CPU), "CPU"));
   koi_context_destroy(c);
-  /* a backend this build lacks is skipped */
-#ifdef __APPLE__
-  koi_backend missing = KOI_BACKEND_VULKAN;
-#else
+  /* a backend this build lacks is skipped (macOS builds have them all) */
+#ifndef __APPLE__
   koi_backend missing = KOI_BACKEND_METAL;
-#endif
   OK(koi_init((const koi_backend[]){missing, KOI_BACKEND_CPU, KOI_BACKEND_NONE}, &c));
   CHECK(koi_context_get_backend(c) == KOI_BACKEND_CPU);
   koi_context_destroy(c);
   EXPECT(KOI_ERROR_UNSUPPORTED, koi_init((const koi_backend[]){missing, KOI_BACKEND_NONE}, &c));
+#endif
   /* the default: some backend starts, natively the native one when it can */
   OK(koi_init(NULL, &c));
   koi_backend b = koi_context_get_backend(c);

@@ -1674,3 +1674,23 @@ The user asked why some tests fail now and then, and for the suite to run faster
   - Firefox's "Not enough memory left" and "device lost: Out of memory" (run 424) and two of the `test_profile_scale` failures (run 425) happened while the runner ran two jobs at once on the one GPU (runs 424 and 425 overlapped). No runs have overlapped since, and those failures haven't recurred.
   - A `wasm-host` shard timed out once (run 239); it hasn't recurred.
 
+
+## Vulkan on macOS (MoltenVK)
+
+A program on macOS (koivg) asked for Koi's Vulkan backend there, through MoltenVK: `KOI_BACKEND=vulkan` starting a context, Koi's tests passing on it (or the failures listed as MoltenVK's gaps), koicc's default build holding Metal and Vulkan code, and `koiv_context_create` taking a device the program made for its own surfaces. The user approved it (User). Decisions are Claude's.
+
+### Decisions
+
+- **Built in by default**: `KOI_VULKAN` is defined on macOS as on Linux (unless `KOI_NO_VULKAN`), the Vulkan headers are fetched and installed there too, and koicc's macOS default is `webgpu,metal,vulkan,gles30,cpu`. Nothing links to Vulkan: the loader is opened at run time (`libvulkan.1.dylib` from the library path, then Homebrew's `/opt/homebrew/lib` and `/usr/local/lib`), so a Mac without MoltenVK skips the backend.
+- **Order**: `koi_init(NULL, ...)` on macOS tries Metal, WebGPU, Vulkan, OpenGL ES 3.0, OpenGL ES 2.0, CPU. Metal stays first, as MoltenVK translates to it.
+- **Portability**: Koi's instance enables `VK_KHR_portability_enumeration` (loaders since 1.3.216 hide MoltenVK without it) and its device `VK_KHR_portability_subset`, where listed. A program's device given to `koiv_context_create` needs the same and the documented features (`shaderZeroInitializeWorkgroupMemory` is now listed); its surfaces and swapchains stay its own.
+- **Doubles**: MoltenVK has no `shaderFloat64`. A kernel whose SPIR-V declares `Float64` and that fails to make a pipeline reports `KOI_ERROR_UNSUPPORTED` ("uses doubles"). Kernels that declare it but use no doubles (the hook tests' do) still run, so this isn't checked before trying.
+- **Workgroup memory zero-initialized**: SPIRV-Cross's MSL zero-initialization of `shared` variables names `gl_WorkGroupSize`, which glslang no longer emits for SPIR-V 1.6. The device linker adds the `WorkgroupSize` built-in constant to compute modules that zero-initialize workgroup memory, from the module's `LocalSize`.
+- **Pixel-private memory**: MoltenVK doesn't order a fragment's reads of the color attachment it writes, so on portability devices a draw reading pixel-private memory ends the render pass, as without `VK_KHR_dynamic_rendering_local_read`.
+- **Command buffers encoded as they are recorded**: with MoltenVK's default (Metal command buffers encoded at submit), two threads' contexts on the one device lost it within a few rounds (`kIOGPUCommandBufferCallbackErrorInvalidResource`; MoltenVK 1.4.2; one thread was fine, and so was one context shared by threads). Koi's instance asks MoltenVK, through `VK_EXT_layer_settings`, for `MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS` = 1 (encoded at `vkEndCommandBuffer`; Koi's command buffers are one-time submits). Turning off Metal argument buffers didn't fix it. A program's own instance gets MoltenVK's default.
+- **Host access**: `koi_host_access` and the in-place tiers give the mapped address on Vulkan, which may differ from the device pointer, as on Metal; the tests check that.
+
+### Investigations
+
+- **MoltenVK's gaps** (Finding; MoltenVK 1.4.2, Homebrew's loader 1.4.357, an M2 Max): no geometry or tessellation-geometry shaders (the tests skip them), no doubles, no cooperative matrices, no mesh shaders. The runtime shards, `threads`, `errors` and `vkcontext` pass on MoltenVK (`ctest -L vulkan`). The graphics and texture tests aren't run there (`test_graphics`, `test_textures`, `test_example_triangle_raw`, `test_vformats` are excluded); they are left for a later pass.
+- **A program's device** (Finding): `test_vkcontext_program_device` makes an instance with `VK_KHR_surface`, `VK_EXT_metal_surface` and portability enumeration, a device with `VK_KHR_swapchain` and `VK_KHR_portability_subset` and only the documented features, gives it to `koiv_context_create` and runs a kernel. It passes on MoltenVK, and on Linux (with the extensions there).

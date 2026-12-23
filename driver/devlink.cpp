@@ -35,7 +35,7 @@ namespace {
 
 // Must match enum koi__flags in koi.h.
 enum : unsigned { FTemplate = 8, FSubgroups = 128, FMemoryModel = 256, FCoopmat = 512, FAtomic64 = 2048,
-                  FAtomicFloat = 4096, FBroken = 1u << 30 };
+                  FAtomicFloat = 4096, FFloat64 = 32768, FBroken = 1u << 30 };
 
 std::string unesc(const std::string &S) {
   std::string O;
@@ -432,6 +432,48 @@ std::string compileSpirv(const std::string &Src, unsigned Stage, const std::stri
 #endif
 }
 
+// A compute module with zero-initialized workgroup variables (Koi's
+// `shared ... = {}`) gets a WorkgroupSize built-in constant equal to its
+// LocalSize, as glslang wrote before SPIR-V 1.6 (still valid there, though
+// deprecated). MoltenVK's SPIRV-Cross clears such variables in a loop over
+// gl_WorkGroupSize and declares it only from that built-in; without it the
+// Metal source doesn't compile.
+void addWorkgroupSize(std::vector<uint32_t> &W) {
+  enum { OpEntryPoint = 15, OpExecutionMode = 16, OpTypeInt = 21, OpTypeVector = 23, OpConstant = 43,
+         OpConstantComposite = 44, OpFunction = 54, OpVariable = 59, OpDecorate = 71 };
+  if (W.size() < 5) return;
+  bool Compute = false, ZeroWg = false;
+  uint32_t Size[3] = {0, 0, 0}, U = 0, V3 = 0;
+  size_t FirstDecorate = 0, FirstFunction = 0;
+  for (size_t i = 5; i < W.size();) {
+    unsigned N = W[i] >> 16, Op = W[i] & 0xffff;
+    if (N == 0 || i + N > W.size()) return;
+    if (Op == OpEntryPoint && N >= 2 && W[i + 1] == 5 /* GLCompute */) Compute = true;
+    if (Op == OpExecutionMode && N == 6 && W[i + 2] == 17 /* LocalSize */) Size[0] = W[i + 3], Size[1] = W[i + 4], Size[2] = W[i + 5];
+    if (Op == OpDecorate && N >= 4 && W[i + 2] == 11 /* BuiltIn */ && W[i + 3] == 25 /* WorkgroupSize */) return;
+    if (Op == OpDecorate && !FirstDecorate) FirstDecorate = i;
+    if (Op == OpTypeInt && N == 4 && W[i + 2] == 32 && W[i + 3] == 0) U = W[i + 1];
+    if (Op == OpTypeVector && N == 4 && U && W[i + 2] == U && W[i + 3] == 3) V3 = W[i + 1];
+    if (Op == OpVariable && N == 5 && W[i + 3] == 4 /* Workgroup */) ZeroWg = true;
+    if (Op == OpFunction) {
+      FirstFunction = i;
+      break;
+    }
+    i += N;
+  }
+  if (!Compute || !ZeroWg || !Size[0] || !FirstDecorate || !FirstFunction) return;
+  uint32_t &Bound = W[3];
+  std::vector<uint32_t> Defs;
+  if (!U) U = Bound++, Defs.insert(Defs.end(), {4u << 16 | OpTypeInt, U, 32, 0});
+  if (!V3) V3 = Bound++, Defs.insert(Defs.end(), {4u << 16 | OpTypeVector, V3, U, 3});
+  uint32_t C[3];
+  for (int k = 0; k < 3; ++k) C[k] = Bound++, Defs.insert(Defs.end(), {4u << 16 | OpConstant, U, C[k], Size[k]});
+  uint32_t Wgs = Bound++;
+  Defs.insert(Defs.end(), {6u << 16 | OpConstantComposite, V3, Wgs, C[0], C[1], C[2]});
+  W.insert(W.begin() + FirstFunction, Defs.begin(), Defs.end()); // (the later position first)
+  W.insert(W.begin() + FirstDecorate, {4u << 16 | OpDecorate, Wgs, 11, 25});
+}
+
 // Capabilities the device must have that the SPIR-V declares (OpCapability).
 unsigned spirvNeeds(const std::vector<uint32_t> &W) {
   unsigned F = 0;
@@ -442,6 +484,7 @@ unsigned spirvNeeds(const std::vector<uint32_t> &W) {
       unsigned C = W[i + 1];
       if (C == 12) F |= FAtomic64;                                   // Int64Atomics
       if (C == 6033) F |= FAtomicFloat;                              // AtomicFloat32AddEXT
+      if (C == 10) F |= FFloat64;                                    // Float64
     }
     if (Op == 54) break; // OpFunction: capabilities come first
     i += N;
@@ -536,6 +579,7 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
           fprintf(stderr, "%s: error: kernel %s: %s\n", K.Source.c_str(), K.Name.c_str(), Err.c_str());
           ++Errors;
         }
+        if (K.Stage == 0) addWorkgroupSize(R[k].Spv);
         R[k].G.Flags |= spirvNeeds(R[k].Spv);
       }
     }

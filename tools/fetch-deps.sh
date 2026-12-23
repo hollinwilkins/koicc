@@ -115,14 +115,14 @@ for w in "${what[@]}"; do
     done_ "$d"; echo "dawn:  $d" ;;
   vulkan)
     d="$DEPS/vulkan-headers-$VULKAN_HEADERS_VERSION"
-    if [ "$OS" = linux ] && ! have "$d"; then
+    if ! have "$d"; then
       echo "fetching the Vulkan headers $VULKAN_HEADERS_VERSION"
       tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
       curl -fsSL "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$VULKAN_HEADERS_VERSION.tar.gz" \
         | tar xz -C "$tmp" --strip-components=1
       rm -rf "$d"; mkdir -p "$d"; mv "$tmp/include" "$d/include"; cp "$tmp/LICENSE.md" "$d/"; rm -rf "$tmp"; done_ "$d"
     fi
-    [ "$OS" = linux ] && echo "vulkan headers: $d"
+    echo "vulkan headers: $d"
     d="$DEPS/glslang-$GLSLANG_VERSION"
     if ! have "$d"; then
       echo "fetching glslang $GLSLANG_VERSION"

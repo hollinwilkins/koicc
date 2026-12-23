@@ -12,7 +12,7 @@
  * context is destroyed, and the next test gets a fresh one. Exits non-zero
  * if any test failed. KOI_TEST_TIMES=1 prints each test's time, to find
  * the slow ones. */
-#define _POSIX_C_SOURCE 199309L /* clock_gettime */
+#define _POSIX_C_SOURCE 200809L /* clock_gettime (and, on macOS, snprintf) */
 #include "cases.h"
 #include <koi.h>
 #include <stdio.h>
