@@ -3609,6 +3609,53 @@ koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_
 koi_result koiv_init(koi_context **out);
 koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
                                uint32_t queue_family, koi_context **out);
+/* What the program enabled on its device, for koiv_context_create2: Koi
+ * uses the optional extensions among enabled_extensions (VK_KHR_push_descriptor,
+ * which texture and sampler parameters need; VK_KHR_dynamic_rendering_local_read
+ * and VK_EXT_rasterization_order_attachment_access, for color attachment
+ * reads; VK_EXT_mesh_shader; VK_KHR_cooperative_matrix). enabled_features is
+ * the pNext chain given to vkCreateDevice (VkPhysicalDeviceFeatures2, the
+ * Vulkan 1.1, 1.2 and 1.3 structs, the extensions' feature structs): Koi
+ * uses only the features in it; without a struct, or with enabled_features
+ * NULL, it takes what the physical device has. debug_utils: the instance
+ * enabled VK_EXT_debug_utils (names and labels for GPU tools). */
+typedef struct koiv_context_options {
+  uint32_t enabled_extension_count;
+  const char *const *enabled_extensions;
+  const void *enabled_features;
+  int debug_utils;
+} koiv_context_options;
+/* koiv_context_create, told what the device enabled (options may be NULL:
+ * koiv_context_create, which assumes none of the optional extensions). */
+koi_result koiv_context_create2(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+                                uint32_t queue_family, const koiv_context_options *options, koi_context **out);
+/* What Koi would enable on physical_device, as koiv_init does: the device
+ * extensions (the required ones and the optional ones the device has), the
+ * features in a chain from .features (pass &config.features as
+ * VkDeviceCreateInfo's pNext, appending the program's own structs to the
+ * chain's end, or merge them into the program's), and a compute queue family.
+ * The chain points into *config, so config must not be moved or copied once
+ * filled. KOI_ERROR_NO_DEVICE when the device lacks what Koi needs.
+ * Then koiv_context_create2 with the same extensions and &config.features.
+ * MoltenVK: koiv_init's instance asks for
+ * MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=1 (VK_EXT_layer_settings);
+ * a program's instance should too when contexts on its device are used
+ * from more than one thread. */
+typedef struct koiv_device_config {
+  uint32_t extension_count;
+  const char *extensions[12];
+  VkPhysicalDeviceFeatures2 features;
+  VkPhysicalDeviceVulkan11Features vulkan11;
+  VkPhysicalDeviceVulkan12Features vulkan12;
+  VkPhysicalDeviceVulkan13Features vulkan13;
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic_float;
+  VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader;
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix;
+  VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR local_read;
+  VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT rasterization_order;
+  uint32_t queue_family;
+} koiv_device_config;
+koi_result koiv_device_config_get(VkInstance instance, VkPhysicalDevice physical_device, koiv_device_config *config);
 /* The VkBuffer holding device pointer ptr and ptr's offset in it. The buffer
  * stays Koi's. KOI_ERROR_UNSUPPORTED on other contexts. */
 koi_result koiv_get_buffer(koi_dptr(const void) ptr, VkBuffer *buffer, VkDeviceSize *offset);
@@ -21057,8 +21104,8 @@ struct koiv__ctx {
   int f64, i64_atomics, f32_atomics, multi_draw_indirect, memory_model, tessellation, geometry, mesh_shader, task_shader;
   PFN_vkCmdDrawMeshTasksEXT vkCmdDrawMeshTasksEXT;
   PFN_vkCmdDrawMeshTasksIndirectEXT vkCmdDrawMeshTasksIndirectEXT;
-  int mesh_ext; /* VK_EXT_mesh_shader is enabled (Koi's own devices) */
-  int coopmat_ext; /* VK_KHR_cooperative_matrix is enabled (Koi's own devices) */
+  int mesh_ext; /* VK_EXT_mesh_shader is enabled */
+  int coopmat_ext; /* VK_KHR_cooperative_matrix is enabled */
   koiv_coopmat_shape *coopmat_shapes; /* the device's subgroup-scope shapes */
   uint32_t ncoopmat;
   VkCommandPool pool;
@@ -21079,6 +21126,16 @@ struct koiv__ctx {
   koiv__buf args; /* argument blocks (koi__kcode.args_block), filled from args_used */
   size_t args_used;
   int koi_device;       /* made by koiv_init (Koi chose its extensions) */
+  int push_ext;         /* VK_KHR_push_descriptor is enabled */
+  int af_ext;           /* VK_EXT_shader_atomic_float is enabled, with shaderBufferFloat32AtomicAdd */
+  /* The program's enabled features (koiv_context_create2), where it gave
+   * their structs (en_known: 1 Features, 2 Vulkan11, 4 Vulkan12, 16 mesh
+   * shader). */
+  unsigned en_known;
+  VkPhysicalDeviceFeatures en10;
+  VkPhysicalDeviceVulkan11Features en11;
+  VkPhysicalDeviceVulkan12Features en12;
+  VkPhysicalDeviceMeshShaderFeaturesEXT enmf;
   int push_descriptors; /* VK_KHR_push_descriptor is enabled */
   PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR;
   int local_read;       /* VK_KHR_dynamic_rendering_local_read is enabled (koi_color_attachment_read) */
@@ -22464,6 +22521,19 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
   VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
   VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
   v->f.vkGetPhysicalDeviceFeatures2(v->pd, &f2);
+  if (v->en_known & 1) {
+    f2.features.shaderFloat64 &= v->en10.shaderFloat64;
+    f2.features.multiDrawIndirect &= v->en10.multiDrawIndirect;
+    f2.features.tessellationShader &= v->en10.tessellationShader;
+    f2.features.geometryShader &= v->en10.geometryShader;
+  }
+  if (v->en_known & 2) f11.storageBuffer16BitAccess &= v->en11.storageBuffer16BitAccess;
+  if (v->en_known & 4) {
+    f12.shaderFloat16 &= v->en12.shaderFloat16;
+    f12.vulkanMemoryModel &= v->en12.vulkanMemoryModel;
+    f12.shaderBufferInt64Atomics &= v->en12.shaderBufferInt64Atomics;
+  }
+  af.shaderBufferFloat32AtomicAdd &= v->af_ext;
   VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
   VkPhysicalDeviceSubgroupProperties sp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
                                            .pNext = v->props.apiVersion >= VK_API_VERSION_1_3 ? &p13 : NULL};
@@ -22511,8 +22581,8 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
     VkPhysicalDeviceMeshShaderFeaturesEXT mf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 m2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &mf};
     v->f.vkGetPhysicalDeviceFeatures2(v->pd, &m2);
-    v->mesh_shader = mf.meshShader;
-    v->task_shader = mf.taskShader;
+    v->mesh_shader = mf.meshShader && (!(v->en_known & 16) || v->enmf.meshShader);
+    v->task_shader = mf.taskShader && (!(v->en_known & 16) || v->enmf.taskShader);
   }
   v->memory_model = f12.vulkanMemoryModel;
   v->i64_atomics = f12.shaderBufferInt64Atomics;
@@ -22569,7 +22639,7 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
     if (!v->label_begin || !v->label_end) v->label_begin = NULL, v->label_end = NULL;
   }
   koiv__cache_create(v);
-  if (v->koi_device && koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+  if (v->push_ext) {
     v->vkCmdPushDescriptorSetKHR =
         (PFN_vkCmdPushDescriptorSetKHR)v->f.vkGetDeviceProcAddr(v->dev, "vkCmdPushDescriptorSetKHR");
     v->push_descriptors = v->vkCmdPushDescriptorSetKHR != NULL;
@@ -22579,7 +22649,7 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
         v->dev, "vkCmdSetRenderingInputAttachmentIndicesKHR");
   v->local_read = v->push_descriptors && v->vkCmdSetRenderingInputAttachmentIndicesKHR;
   v->raster_order &= v->local_read;
-  if (getenv("KOI_DEBUG") && v->koi_device)
+  if (getenv("KOI_DEBUG"))
     fprintf(stderr, "koi: color attachment reads: %s\n",
             v->local_read ? v->raster_order ? "yes, in rasterization order" : "yes" : "no");
   if (v->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && v->props.vendorID == 0x10005 /* Mesa */) {
@@ -22615,6 +22685,205 @@ static void koiv__free_context(koi_context *c) {
   free(c);
 }
 
+static int koiv__in(uint32_t n, const char *const *names, const char *name) {
+  for (uint32_t i = 0; i < n; ++i)
+    if (names[i] && !strcmp(names[i], name)) return 1;
+  return 0;
+}
+
+/* Records what v's device enabled of Koi's optional extensions and the
+ * features they need: from names and, where given, the vkCreateDevice
+ * feature chain (an extension's features count only with its struct in
+ * it; core features only where their struct is). */
+static void koiv__enabled(struct koiv__ctx *v, uint32_t n, const char *const *names, const void *chain) {
+  int push = koiv__in(n, names, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+  int af = koiv__in(n, names, "VK_EXT_shader_atomic_float");
+  int lr = push && koiv__in(n, names, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+  int ro = lr && koiv__in(n, names, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+  int mesh = koiv__in(n, names, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+  int cm = koiv__in(n, names, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+  v->en_known = 0;
+  if (chain) {
+    int haf = 0, hlr = 0, hro = 0, hmesh = 0, hcm = 0;
+    for (const VkBaseInStructure *b = chain; b; b = b->pNext) switch (b->sType) {
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2:
+        v->en10 = ((const VkPhysicalDeviceFeatures2 *)b)->features, v->en_known |= 1;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
+        v->en11 = *(const VkPhysicalDeviceVulkan11Features *)b, v->en_known |= 2;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
+        v->en12 = *(const VkPhysicalDeviceVulkan12Features *)b, v->en_known |= 4;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT:
+        haf = ((const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT *)b)->shaderBufferFloat32AtomicAdd;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT:
+        v->enmf = *(const VkPhysicalDeviceMeshShaderFeaturesEXT *)b, v->en_known |= 16;
+        hmesh = v->enmf.meshShader;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR:
+        hcm = ((const VkPhysicalDeviceCooperativeMatrixFeaturesKHR *)b)->cooperativeMatrix;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR:
+        hlr = ((const VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR *)b)->dynamicRenderingLocalRead;
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT:
+        hro = ((const VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT *)b)
+                  ->rasterizationOrderColorAttachmentAccess;
+        break;
+      default: break;
+      }
+    af &= haf, lr &= hlr, ro &= lr && hro, mesh &= hmesh, cm &= hcm;
+  } else {
+    /* (what the device has) */
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT faf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &faf};
+    if (af) v->f.vkGetPhysicalDeviceFeatures2(v->pd, &f2), af = faf.shaderBufferFloat32AtomicAdd;
+  }
+  v->push_ext = push, v->af_ext = af, v->local_read = lr, v->raster_order = ro, v->mesh_ext = mesh, v->coopmat_ext = cm;
+}
+
+/* What Koi enables on v->pd (koiv_device_config_get): v's instance
+ * functions are loaded. */
+static koi_result koiv__device_config(struct koiv__ctx *v, koiv_device_config *cfg) {
+  memset(cfg, 0, sizeof *cfg);
+  uint32_t nq = 0;
+  v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, NULL);
+  VkQueueFamilyProperties qp[32];
+  if (nq > 32) nq = 32;
+  v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, qp);
+  cfg->queue_family = ~0u;
+  for (uint32_t i = 0; i < nq && cfg->queue_family == ~0u; ++i)
+    if (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) cfg->queue_family = i;
+  /* Features: what the device has of what Koi uses. */
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT haf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceVulkan13Features h13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &haf};
+  VkPhysicalDeviceVulkan12Features h12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &h13};
+  VkPhysicalDeviceVulkan11Features h11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &h12};
+  VkPhysicalDeviceFeatures2 h2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h11};
+  v->f.vkGetPhysicalDeviceFeatures2(v->pd, &h2);
+  VkPhysicalDeviceProperties props;
+  v->f.vkGetPhysicalDeviceProperties(v->pd, &props);
+  if (props.apiVersion < VK_API_VERSION_1_3 || cfg->queue_family == ~0u || !h12.bufferDeviceAddress ||
+      !h12.timelineSemaphore || !h2.features.shaderInt64 || !h12.storageBuffer8BitAccess ||
+      !h11.storageBuffer16BitAccess || !h12.shaderInt8 || !h2.features.shaderInt16 || !h12.scalarBlockLayout ||
+      !h13.shaderZeroInitializeWorkgroupMemory)
+    return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: the device lacks features Koi needs (Vulkan 1.3, buffer device "
+                     "addresses, timeline semaphores, 8-, 16- and 64-bit integers)");
+  void **tail = &cfg->vulkan13.pNext; /* the chain's end */
+#define KOIV__LINK(st) (*tail = &(st), tail = &(st).pNext)
+  cfg->features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+  cfg->features.pNext = &cfg->vulkan11;
+  cfg->vulkan11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+  cfg->vulkan11.pNext = &cfg->vulkan12;
+  cfg->vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+  cfg->vulkan12.pNext = &cfg->vulkan13;
+  cfg->vulkan13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+  VkPhysicalDeviceVulkan13Features *e13 = &cfg->vulkan13;
+  e13->synchronization2 = h13.synchronization2;
+  e13->dynamicRendering = h13.dynamicRendering;
+  e13->maintenance4 = h13.maintenance4;
+  e13->shaderZeroInitializeWorkgroupMemory = 1;
+  VkPhysicalDeviceVulkan12Features *e12 = &cfg->vulkan12;
+  e12->bufferDeviceAddress = 1;
+  e12->timelineSemaphore = 1;
+  e12->storageBuffer8BitAccess = 1;
+  e12->uniformAndStorageBuffer8BitAccess = h12.uniformAndStorageBuffer8BitAccess;
+  e12->storagePushConstant8 = h12.storagePushConstant8;
+  e12->shaderInt8 = 1;
+  e12->shaderFloat16 = h12.shaderFloat16;
+  e12->shaderBufferInt64Atomics = h12.shaderBufferInt64Atomics;
+  e12->shaderSharedInt64Atomics = h12.shaderSharedInt64Atomics;
+  e12->scalarBlockLayout = 1;
+  e12->vulkanMemoryModel = h12.vulkanMemoryModel;
+  e12->vulkanMemoryModelDeviceScope = h12.vulkanMemoryModelDeviceScope;
+  e12->hostQueryReset = h12.hostQueryReset;
+  VkPhysicalDeviceVulkan11Features *e11 = &cfg->vulkan11;
+  e11->storageBuffer16BitAccess = 1;
+  e11->uniformAndStorageBuffer16BitAccess = h11.uniformAndStorageBuffer16BitAccess;
+  e11->storagePushConstant16 = h11.storagePushConstant16;
+  VkPhysicalDeviceFeatures *e1 = &cfg->features.features;
+  e1->shaderInt64 = 1;
+  e1->shaderInt16 = 1;
+  e1->shaderFloat64 = h2.features.shaderFloat64;
+  e1->fragmentStoresAndAtomics = h2.features.fragmentStoresAndAtomics;
+  e1->independentBlend = h2.features.independentBlend;
+  e1->samplerAnisotropy = h2.features.samplerAnisotropy;
+  e1->imageCubeArray = h2.features.imageCubeArray;
+  e1->shaderImageGatherExtended = h2.features.shaderImageGatherExtended;
+  e1->sampleRateShading = h2.features.sampleRateShading;
+  e1->multiDrawIndirect = h2.features.multiDrawIndirect;
+  e1->tessellationShader = h2.features.tessellationShader;
+  e1->geometryShader = h2.features.geometryShader;
+  const char **exts = cfg->extensions;
+  uint32_t *ne = &cfg->extension_count;
+  /* A portability implementation (MoltenVK) lists VK_KHR_portability_subset,
+   * which must then be enabled. */
+  if (koiv__has_ext(v, "VK_KHR_portability_subset")) exts[(*ne)++] = "VK_KHR_portability_subset";
+  if (haf.shaderBufferFloat32AtomicAdd && koiv__has_ext(v, "VK_EXT_shader_atomic_float")) {
+    cfg->atomic_float.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT;
+    cfg->atomic_float.shaderBufferFloat32AtomicAdd = 1;
+    cfg->atomic_float.shaderBufferFloat32Atomics = haf.shaderBufferFloat32Atomics;
+    KOIV__LINK(cfg->atomic_float);
+    exts[(*ne)++] = "VK_EXT_shader_atomic_float";
+  }
+  if (koiv__has_ext(v, VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+    VkPhysicalDeviceMeshShaderFeaturesEXT hmf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hmf};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
+    if (hmf.meshShader) { /* (its multiview and primitive-shading-rate features stay off) */
+      cfg->mesh_shader.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+      cfg->mesh_shader.meshShader = 1;
+      cfg->mesh_shader.taskShader = hmf.taskShader;
+      KOIV__LINK(cfg->mesh_shader);
+      exts[(*ne)++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
+    }
+  }
+  if (koiv__has_ext(v, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) && !getenv("KOI_NO_COOPMAT")) {
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR hcm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hcm};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
+    if (hcm.cooperativeMatrix) {
+      cfg->cooperative_matrix.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+      cfg->cooperative_matrix.cooperativeMatrix = 1;
+      KOIV__LINK(cfg->cooperative_matrix);
+      exts[(*ne)++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
+    }
+  }
+  /* Push descriptors (texture and sampler parameters); color attachment
+   * reads (koi_color_attachment_read): input attachments in dynamic
+   * rendering, which needs push descriptors to bind them; and reads in
+   * rasterization order within a draw, if the device has them. */
+  int push = koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+  if (push) exts[(*ne)++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+  if (push && h13.dynamicRendering && koiv__has_ext(v, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) &&
+      !getenv("KOI_NO_ATTACHMENT_READ")) {
+    VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR hlr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
+    VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT hro = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
+    int ro = koiv__has_ext(v, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+    if (ro) hlr.pNext = &hro;
+    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hlr};
+    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
+    if (hlr.dynamicRenderingLocalRead) {
+      cfg->local_read.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR;
+      cfg->local_read.dynamicRenderingLocalRead = 1;
+      KOIV__LINK(cfg->local_read);
+      exts[(*ne)++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
+      if (ro && hro.rasterizationOrderColorAttachmentAccess) {
+        cfg->rasterization_order.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT;
+        cfg->rasterization_order.rasterizationOrderColorAttachmentAccess = 1;
+        KOIV__LINK(cfg->rasterization_order);
+        exts[(*ne)++] = VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME;
+      }
+    }
+  }
+#undef KOIV__LINK
+  return KOI_SUCCESS;
+}
+
 /* The devices koiv_init made, one per adapter choice, shared by its contexts
  * and kept until the process exits: destroying a device while another thread
  * exits deadlocks NVIDIA's driver (620), and a device is costly to make. */
@@ -22624,8 +22893,8 @@ static struct koiv__shared {
   VkPhysicalDevice pd;
   VkDevice dev;
   uint32_t qf;
-  int local_read, raster_order; /* the extensions enabled */
-  int debug_utils;              /* (the instance's) */
+  int push_ext, af_ext, local_read, raster_order, mesh_ext, coopmat_ext; /* the extensions enabled */
+  int debug_utils;                                                       /* (the instance's) */
 } koiv__shared[8];
 static int koiv__nshared;
 static pthread_mutex_t koiv__shared_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -22661,8 +22930,12 @@ static koi_result koiv__init_locked(koi_context **out) {
       v->pd = koiv__shared[i].pd;
       v->dev = koiv__shared[i].dev;
       v->qf = koiv__shared[i].qf;
+      v->push_ext = koiv__shared[i].push_ext;
+      v->af_ext = koiv__shared[i].af_ext;
       v->local_read = koiv__shared[i].local_read;
       v->raster_order = koiv__shared[i].raster_order;
+      v->mesh_ext = koiv__shared[i].mesh_ext;
+      v->coopmat_ext = koiv__shared[i].coopmat_ext;
       v->debug_utils = koiv__shared[i].debug_utils;
       v->koi_device = 1;
       koiv__load_fns(v);
@@ -22752,156 +23025,34 @@ static koi_result koiv__init_locked(koi_context **out) {
     return koi__fail(KOI_ERROR_NO_DEVICE, want_cpu ? "Vulkan: no CPU device (lavapipe)" : "Vulkan: no Vulkan 1.3 device");
   }
   v->pd = pds[best];
-  uint32_t nq = 0;
-  v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, NULL);
-  VkQueueFamilyProperties qp[32];
-  if (nq > 32) nq = 32;
-  v->f.vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, qp);
-  v->qf = ~0u;
-  for (uint32_t i = 0; i < nq && v->qf == ~0u; ++i)
-    if (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) v->qf = i;
-  /* Features: what the device has of what Koi uses. */
-  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT haf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-  VkPhysicalDeviceVulkan13Features h13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &haf};
-  VkPhysicalDeviceVulkan12Features h12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &h13};
-  VkPhysicalDeviceVulkan11Features h11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &h12};
-  VkPhysicalDeviceFeatures2 h2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h11};
-  v->f.vkGetPhysicalDeviceFeatures2(v->pd, &h2);
-  if (v->qf == ~0u || !h12.bufferDeviceAddress || !h12.timelineSemaphore || !h2.features.shaderInt64 ||
-      !h12.storageBuffer8BitAccess || !h11.storageBuffer16BitAccess || !h12.shaderInt8 || !h2.features.shaderInt16 ||
-      !h12.scalarBlockLayout || !h13.shaderZeroInitializeWorkgroupMemory) {
+  koiv_device_config *cfg = malloc(sizeof *cfg);
+  if (!cfg) {
     koiv__free_context(c);
-    return koi__fail(KOI_ERROR_NO_DEVICE, "Vulkan: the device lacks features Koi needs (buffer device addresses, "
-                     "timeline semaphores, 8-, 16- and 64-bit integers)");
+    return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   }
-  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT eaf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-  eaf.shaderBufferFloat32AtomicAdd = haf.shaderBufferFloat32AtomicAdd;
-  eaf.shaderBufferFloat32Atomics = haf.shaderBufferFloat32Atomics;
-  VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = NULL};
-  e13.synchronization2 = h13.synchronization2;
-  e13.dynamicRendering = h13.dynamicRendering;
-  e13.maintenance4 = h13.maintenance4;
-  e13.shaderZeroInitializeWorkgroupMemory = 1;
-  VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13};
-  e12.bufferDeviceAddress = 1;
-  e12.timelineSemaphore = 1;
-  e12.storageBuffer8BitAccess = 1;
-  e12.uniformAndStorageBuffer8BitAccess = h12.uniformAndStorageBuffer8BitAccess;
-  e12.storagePushConstant8 = h12.storagePushConstant8;
-  e12.shaderInt8 = 1;
-  e12.shaderFloat16 = h12.shaderFloat16;
-  e12.shaderBufferInt64Atomics = h12.shaderBufferInt64Atomics;
-  e12.shaderSharedInt64Atomics = h12.shaderSharedInt64Atomics;
-  e12.scalarBlockLayout = 1;
-  e12.vulkanMemoryModel = h12.vulkanMemoryModel;
-  e12.vulkanMemoryModelDeviceScope = h12.vulkanMemoryModelDeviceScope;
-  e12.hostQueryReset = h12.hostQueryReset;
-  VkPhysicalDeviceVulkan11Features e11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &e12};
-  e11.storageBuffer16BitAccess = 1;
-  e11.uniformAndStorageBuffer16BitAccess = h11.uniformAndStorageBuffer16BitAccess;
-  e11.storagePushConstant16 = h11.storagePushConstant16;
-  if (haf.shaderBufferFloat32AtomicAdd) eaf.pNext = NULL, e13.pNext = &eaf; /* (e2, e11, e12, e13, eaf) */
-  VkPhysicalDeviceFeatures2 e2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e11};
-  e2.features.shaderInt64 = 1;
-  e2.features.shaderInt16 = 1;
-  e2.features.shaderFloat64 = h2.features.shaderFloat64;
+  if ((r = koiv__device_config(v, cfg)) != KOI_SUCCESS) {
+    free(cfg);
+    koiv__free_context(c);
+    return r;
+  }
+  v->qf = cfg->queue_family;
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qf, 1, &prio};
-  e2.features.fragmentStoresAndAtomics = h2.features.fragmentStoresAndAtomics;
-  e2.features.independentBlend = h2.features.independentBlend;
-  e2.features.samplerAnisotropy = h2.features.samplerAnisotropy;
-  e2.features.imageCubeArray = h2.features.imageCubeArray;
-  e2.features.shaderImageGatherExtended = h2.features.shaderImageGatherExtended;
-  e2.features.sampleRateShading = h2.features.sampleRateShading;
-  e2.features.multiDrawIndirect = h2.features.multiDrawIndirect;
-  e2.features.tessellationShader = h2.features.tessellationShader;
-  e2.features.geometryShader = h2.features.geometryShader;
-  VkPhysicalDeviceMeshShaderFeaturesEXT hmf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-  VkPhysicalDeviceMeshShaderFeaturesEXT emf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-  int mesh = koiv__has_ext(v, VK_EXT_MESH_SHADER_EXTENSION_NAME);
-  if (mesh) {
-    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hmf};
-    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
-    mesh = hmf.meshShader;
-  }
-  if (mesh) { /* (its multiview and primitive-shading-rate features stay off) */
-    emf.meshShader = 1;
-    emf.taskShader = hmf.taskShader;
-    emf.pNext = e2.pNext;
-    e2.pNext = &emf;
-  }
-  VkPhysicalDeviceCooperativeMatrixFeaturesKHR hcm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-  VkPhysicalDeviceCooperativeMatrixFeaturesKHR ecm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-  int coopmat = koiv__has_ext(v, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) && !getenv("KOI_NO_COOPMAT");
-  if (coopmat) {
-    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hcm};
-    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
-    coopmat = hcm.cooperativeMatrix;
-  }
-  if (coopmat) {
-    ecm.cooperativeMatrix = 1;
-    ecm.pNext = e2.pNext;
-    e2.pNext = &ecm;
-  }
-  /* Color attachment reads (koi_color_attachment_read): input attachments
-   * in dynamic rendering, which needs push descriptors to bind them; and
-   * reads in rasterization order within a draw, if the device has them. */
-  int push = koiv__has_ext(v, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-  VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR hlr = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
-  VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR elr = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
-  VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT hro = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
-  VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT ero = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT};
-  int local_read = push && h13.dynamicRendering && koiv__has_ext(v, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) &&
-                   !getenv("KOI_NO_ATTACHMENT_READ");
-  int raster_order = local_read && koiv__has_ext(v, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
-  if (local_read) {
-    if (raster_order) hlr.pNext = &hro;
-    VkPhysicalDeviceFeatures2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hlr};
-    v->f.vkGetPhysicalDeviceFeatures2(v->pd, &q2);
-    local_read = hlr.dynamicRenderingLocalRead;
-    raster_order = local_read && raster_order && hro.rasterizationOrderColorAttachmentAccess;
-  }
-  if (local_read) {
-    elr.dynamicRenderingLocalRead = 1;
-    elr.pNext = e2.pNext;
-    e2.pNext = &elr;
-  }
-  if (raster_order) {
-    ero.rasterizationOrderColorAttachmentAccess = 1;
-    ero.pNext = e2.pNext;
-    e2.pNext = &ero;
-  }
-  /* A portability implementation (MoltenVK) lists VK_KHR_portability_subset,
-   * which must then be enabled. */
-  int subset = koiv__has_ext(v, "VK_KHR_portability_subset");
-  const char *exts[9];
-  if (subset) exts[0] = "VK_KHR_portability_subset";
-  VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &e2, .queueCreateInfoCount = 1,
-                           .pQueueCreateInfos = &qi, .enabledExtensionCount = (uint32_t)subset};
-  if (coopmat) exts[di.enabledExtensionCount++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
-  v->coopmat_ext = coopmat;
-  if (mesh) exts[di.enabledExtensionCount++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
-  v->mesh_ext = mesh;
-  if (haf.shaderBufferFloat32AtomicAdd) exts[di.enabledExtensionCount++] = "VK_EXT_shader_atomic_float";
-  if (push) exts[di.enabledExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
-  if (local_read) exts[di.enabledExtensionCount++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
-  if (raster_order) exts[di.enabledExtensionCount++] = VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME;
-  v->local_read = local_read;
-  v->raster_order = raster_order;
-  di.ppEnabledExtensionNames = exts;
+  VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &cfg->features,
+                           .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
+                           .enabledExtensionCount = cfg->extension_count, .ppEnabledExtensionNames = cfg->extensions};
+  koiv__enabled(v, cfg->extension_count, cfg->extensions, NULL);
   v->koi_device = 1;
   vr = v->f.vkCreateDevice(v->pd, &di, NULL, &v->dev);
+  free(cfg);
   if (vr != VK_SUCCESS) {
     koiv__free_context(c);
     return koiv__error(vr, "vkCreateDevice");
   }
   if (koiv__nshared < (int)(sizeof koiv__shared / sizeof *koiv__shared)) {
-    koiv__shared[koiv__nshared++] =
-        (struct koiv__shared){key, v->inst, v->pd, v->dev, v->qf, local_read, raster_order, v->debug_utils};
+    koiv__shared[koiv__nshared++] = (struct koiv__shared){key,         v->inst,       v->pd,        v->dev,
+                                                          v->qf,       v->push_ext,   v->af_ext,    v->local_read,
+                                                          v->raster_order, v->mesh_ext, v->coopmat_ext, v->debug_utils};
     v->owns = 0;
   }
   if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
@@ -22910,10 +23061,33 @@ static koi_result koiv__init_locked(koi_context **out) {
 
 koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
                                uint32_t queue_family, koi_context **out) {
+  return koiv_context_create2(instance, physical_device, device, queue_family, NULL, out);
+}
+
+koi_result koiv_device_config_get(VkInstance instance, VkPhysicalDevice physical_device, koiv_device_config *config) {
+  if (!config) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_device_config_get: config is NULL");
+  if (!instance || !physical_device)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_device_config_get: instance and physical_device are needed");
+  koi_result r = koiv__load();
+  if (r != KOI_SUCCESS) return r;
+  struct koiv__ctx *v = calloc(1, sizeof *v);
+  if (!v) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  v->inst = instance;
+  v->pd = physical_device;
+  koiv__load_fns(v);
+  r = koiv__device_config(v, config);
+  free(v);
+  return r;
+}
+
+koi_result koiv_context_create2(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+                                uint32_t queue_family, const koiv_context_options *options, koi_context **out) {
   if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_create: out is NULL");
   *out = NULL;
   if (!instance || !physical_device || !device)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_create: instance, physical_device and device are needed");
+  if (options && options->enabled_extension_count && !options->enabled_extensions)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koiv_context_create2: enabled_extensions is NULL");
   koi_result r = koiv__load();
   if (r != KOI_SUCCESS) return r;
   koi_context *c = koiv__new_context();
@@ -22924,6 +23098,10 @@ koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_de
   v->dev = device;
   v->qf = queue_family;
   koiv__load_fns(v);
+  if (options) {
+    koiv__enabled(v, options->enabled_extension_count, options->enabled_extensions, options->enabled_features);
+    v->debug_utils = options->debug_utils;
+  }
   if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
   return r;
 }
@@ -23035,6 +23213,8 @@ struct koiv__tex {
   VkImageAspectFlags aspect;
   uint32_t width, height, layers, levels;
   VkSampleCountFlagBits samples;
+  struct { uint32_t level, layer; VkImageView view; } *subs; /* attachment views of one level and layer */
+  uint32_t nsubs;
   struct koiv__tex *next;
 };
 struct koiv__smp { /* a sampler koiv_sampler_create made */
@@ -23079,6 +23259,8 @@ static VkImageAspectFlags koiv__aspect(VkFormat f) {
 static void koiv__tex_free(struct koiv__ctx *v, struct koiv__tex *t) {
   if (t->view) v->f.vkDestroyImageView(v->dev, t->view, NULL);
   if (t->other) v->f.vkDestroyImageView(v->dev, t->other, NULL);
+  for (uint32_t i = 0; i < t->nsubs; ++i) v->f.vkDestroyImageView(v->dev, t->subs[i].view, NULL);
+  free(t->subs);
   if (t->image) v->f.vkDestroyImage(v->dev, t->image, NULL);
   if (t->mem) v->f.vkFreeMemory(v->dev, t->mem, NULL);
   t->magic = 0;
@@ -23239,6 +23421,49 @@ static koi_result koiv__param_view(const koiv_texture *texture, int array, void 
   pthread_mutex_unlock(&koi__gview_lock);
   if (vr != VK_SUCCESS) return koiv__error(vr, "binding a texture");
   *h = (void *)x;
+  return KOI_SUCCESS;
+}
+
+/* The view koi_draw renders to for level and layer of texture: its own
+ * view where that is level 0, layer 0 and the texture has one level, else a
+ * 2D view of that level and layer (made once, under koi__gview_lock, freed
+ * with the texture). Images Koi didn't make have only the view given. */
+static koi_result koiv__target_view(const koiv_texture *texture, uint32_t level, uint32_t layer, VkImageView *out) {
+  struct koiv__tex *t = koiv__tex_of(texture->koi_internal);
+  uint32_t levels = texture->mip_levels ? texture->mip_levels : 1, layers = texture->layers ? texture->layers : 1;
+  if (level >= levels || layer >= layers)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: level %u, layer %u of a texture of %u levels and %u layers",
+                     level, layer, levels, layers);
+  *out = texture->view;
+  if (!level && !layer && levels == 1) return KOI_SUCCESS;
+  if (!t)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan draws to level %u, layer %u only of textures Koi made "
+                     "(for a texture from koi_texture_from_koiv, wrap a view of that level and layer)", level, layer);
+  struct koiv__ctx *v = t->ctx->vk;
+  VkResult vr = VK_SUCCESS;
+  pthread_mutex_lock(&koi__gview_lock);
+  uint32_t i = 0;
+  while (i < t->nsubs && (t->subs[i].level != level || t->subs[i].layer != layer)) ++i;
+  if (i == t->nsubs) {
+    void *grown = realloc(t->subs, (t->nsubs + 1) * sizeof *t->subs);
+    if (!grown) {
+      pthread_mutex_unlock(&koi__gview_lock);
+      return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    }
+    t->subs = grown;
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = t->image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = t->format;
+    vi.subresourceRange = (VkImageSubresourceRange){t->aspect, level, 1, layer, 1};
+    VkImageView x = VK_NULL_HANDLE;
+    vr = v->f.vkCreateImageView(v->dev, &vi, NULL, &x);
+    if (vr == VK_SUCCESS) t->subs[t->nsubs++] = (__typeof__(*t->subs)){level, layer, x};
+  }
+  VkImageView x = vr == VK_SUCCESS ? t->subs[i].view : VK_NULL_HANDLE;
+  pthread_mutex_unlock(&koi__gview_lock);
+  if (vr != VK_SUCCESS) return koiv__error(vr, "making a texture's attachment view");
+  *out = x;
   return KOI_SUCCESS;
 }
 
@@ -23765,10 +23990,14 @@ static void koiv__group(koi_context *c, const char *name) {
 /* RenderDoc's device pointer for the instance (RENDERDOC_DEVICEPOINTER_FROM_VKINSTANCE). */
 static void *koiv__rdoc_device(koi_context *c) { return c->vk->inst ? *(void **)c->vk->inst : NULL; }
 
-/* The Koi texture whose view is `view`, if any. */
+/* The Koi texture whose view (or attachment view of a level and layer) is
+ * `view`, if any. */
 static struct koiv__tex *koiv__tex_by_view(struct koiv__ctx *v, VkImageView view) {
-  for (struct koiv__tex *t = v->texs; t; t = t->next)
+  for (struct koiv__tex *t = v->texs; t; t = t->next) {
     if (t->view == view) return t;
+    for (uint32_t i = 0; i < t->nsubs; ++i)
+      if (t->subs[i].view == view) return t;
+  }
   return NULL;
 }
 
@@ -30657,9 +30886,14 @@ static koi_result koi__gdraw_vulkan(const koi_draw_config *d) {
   for (unsigned i = 0; i < n; ++i) {
     const koi_color_target *c = &d->color[i];
     koiv_color_attachment *a = &v->color[i];
-    if (c->level || c->layer)
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan draws to level 0, layer 0 of a texture for now");
-    a->view = c->texture->v.view;
+    const koiv_texture *tv = &c->texture->v;
+    if ((r = koiv__target_view(tv, c->level, c->layer, &a->view)) != KOI_SUCCESS) return r;
+    a->format = tv->format; /* (views Koi didn't make have no koiv__tex) */
+    a->samples = tv->samples ? tv->samples : VK_SAMPLE_COUNT_1_BIT;
+    if (!v->extent.width) {
+      v->extent.width = tv->width >> c->level ? tv->width >> c->level : 1;
+      v->extent.height = tv->height >> c->level ? tv->height >> c->level : 1;
+    }
     int transient = (c->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT) != 0;
     a->load_op = c->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : transient ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
     a->store_op = c->discard || transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
@@ -30669,7 +30903,7 @@ static koi_result koi__gdraw_vulkan(const koi_draw_config *d) {
       else if (kind == 's') a->clear_value.color.int32[j] = (int32_t)c->clear_color[j];
       else a->clear_value.color.float32[j] = (float)c->clear_color[j];
     }
-    if (c->resolve) a->resolve_view = c->resolve->v.view;
+    if (c->resolve && (r = koiv__target_view(&c->resolve->v, 0, 0, &a->resolve_view)) != KOI_SUCCESS) return r;
     const koi_blend *b = koi__gdraw_blend(d, i);
     if (b || c->write_mask) {
       VkPipelineColorBlendAttachmentState *s = &koi__gd.vb[i];
@@ -30688,11 +30922,15 @@ static koi_result koi__gdraw_vulkan(const koi_draw_config *d) {
   }
   if (d->depth.texture) {
     const koi_depth_target *t = &d->depth;
-    if (t->level || t->layer)
-      return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan draws to level 0, layer 0 of a texture for now");
     if (d->depth_compare == KOI_COMPARE_NEVER)
       return koi__fail(KOI_ERROR_UNSUPPORTED, "koi_draw: Vulkan's depth test can't be \"never\" through koi_draw");
-    v->depth.view = t->texture->v.view;
+    const koiv_texture *tv = &t->texture->v;
+    if ((r = koiv__target_view(tv, t->level, t->layer, &v->depth.view)) != KOI_SUCCESS) return r;
+    v->depth.format = tv->format;
+    if (!v->extent.width) {
+      v->extent.width = tv->width >> t->level ? tv->width >> t->level : 1;
+      v->extent.height = tv->height >> t->level ? tv->height >> t->level : 1;
+    }
     int transient = (t->texture->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT) != 0;
     v->depth.load_op = v->depth.stencil_load_op = t->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
                                                   : transient ? VK_ATTACHMENT_LOAD_OP_DONT_CARE

@@ -277,6 +277,20 @@ public:
     if (T->isBooleanType()) Size = Align = 4;
   }
 
+  // T holds a _Bool (a field, or an element): GLSL's bool has no C layout,
+  // so such structs are for local values only, not GPU memory.
+  bool hasBool(QualType T) {
+    T = T.getCanonicalType();
+    if (T->isBooleanType()) return true;
+    if (auto *AT = dyn_cast<ArrayType>(T.getTypePtr())) return hasBool(AT->getElementType());
+    if (auto *RT = T->getAs<RecordType>())
+      if (const RecordDecl *D = RT->getDecl()->getDefinition(); D && !D->isUnion())
+        for (FieldDecl *F : D->fields())
+          if (hasBool(F->getType())) return true;
+    return false;
+  }
+  static constexpr const char *BoolMemMsg = "'_Bool' fields cannot be stored in GPU memory (use int)";
+
   std::string structType(const RecordDecl *RD, SourceLocation L) {
     auto It = StructNames.find(RD);
     if (It != StructNames.end()) {
@@ -303,12 +317,19 @@ public:
     std::string SavedErr;
     SavedErr.swap(CurErr);
     std::string Body = " {\n"; // "struct NAME" is added once the name is known
+    // With a _Bool, the struct is for locals only (kp and parameters reject
+    // it): its fields, without C's layout.
+    bool Local = hasBool(Ctx.getRecordType(Def));
     uint64_t At = 0;
     unsigned Pad = 0, I = 0;
     for (FieldDecl *F : Def->fields()) {
       if (F->isBitField()) err(F->getLocation(), "bit fields are not supported in device code");
       QualType FT = F->getType();
-      if (FT->isBooleanType()) err(F->getLocation(), "'_Bool' fields cannot be stored in GPU memory (use int)");
+      if (Local) {
+        Body += "  " + decl(FT, ident("m_" + F->getName().str()), F->getLocation()) + ";\n";
+        ++I;
+        continue;
+      }
       uint64_t Off = RL.getFieldOffset(I++) / 8, S, A;
       std430(FT, S, A);
       uint64_t Next = roundUp(A, At);
@@ -330,7 +351,7 @@ public:
       std430(F->getType(), S, A);
       SA = std::max(SA, A);
     }
-    if (roundUp(SA, At) < Size) Body += "  uint8_t _p" + std::to_string(Pad++) + "[" + std::to_string(Size - At) + "];\n";
+    if (!Local && roundUp(SA, At) < Size) Body += "  uint8_t _p" + std::to_string(Pad++) + "[" + std::to_string(Size - At) + "];\n";
     if (I == 0) Body += "  uint _empty;\n";
     Body += "};\n";
     // Files may define different structs of the same name: the name has a
@@ -351,6 +372,7 @@ public:
   std::string kp(QualType T, SourceLocation L) {
     QualType U = T.getCanonicalType().getUnqualifiedType();
     if (U->isVoidType() || U->isIncompleteType()) U = Ctx.UnsignedCharTy;
+    if (hasBool(U) && !U->isBooleanType()) err(L, BoolMemMsg);
     std::string GT = type(U, L);
     std::string N = "KP_" + mangle(GT);
     CurDeps.insert(N);
@@ -3282,6 +3304,10 @@ public:
       }
       if (T->isBooleanType()) {
         err(PL, "_Bool parameters of kernels are not supported (use int)");
+        continue;
+      }
+      if (hasBool(T)) {
+        err(PL, BoolMemMsg);
         continue;
       }
       uint64_t S, A;

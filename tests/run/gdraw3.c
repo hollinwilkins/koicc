@@ -318,10 +318,7 @@ void test_gdraw3_array_clear(void) {
       for (int i = 0; i < AW * AH; ++i) fill[i] = 40u + l;
       OK(koi_texture_write(a, 0, l, fill, 0));
     }
-    /* (Vulkan draws to layer 0 only for now) */
-    koi_result dr = koi_draw(g3_full_vs, g3_const_fs, koi_draw_config(.color = {{a, .layer = 2}}, .vertex_count = 3), (),
-                             (55u));
-    if (dr != KOI_ERROR_UNSUPPORTED) OK(dr);
+    OK(koi_draw(g3_full_vs, g3_const_fs, koi_draw_config(.color = {{a, .layer = 2}}, .vertex_count = 3), (), (55u)));
     koi_clear_value v = {{7, 0, 0, 0}, 0, 0};
     OK(koi_texture_clear(a, &v));
     unsigned px[AW * AH];
@@ -335,4 +332,41 @@ void test_gdraw3_array_clear(void) {
     koi_texture_destroy(t);
     koi_texture_destroy(a);
   }
+}
+
+/* Draws to each layer of a 2D array and to each level of a mipmapped
+ * texture (Vulkan: a view of that level and layer), each read back alone. */
+void test_gdraw3_layers_and_levels(void) {
+  G3_ONLY();
+  enum { L = 3, AW = 8, AH = 4, LV = 3 };
+  koi_texture *a, *m;
+  OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_R32_UINT, .width = AW, .height = AH,
+                                         .depth_or_layers = L,
+                                         .usage = KOI_TEXTURE_USAGE_SAMPLED | KOI_TEXTURE_USAGE_RENDER_TARGET),
+                        &a));
+  OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_R32_UINT, .width = AW, .height = AH, .mip_levels = LV,
+                                         .usage = KOI_TEXTURE_USAGE_SAMPLED | KOI_TEXTURE_USAGE_RENDER_TARGET),
+                        &m));
+  for (uint32_t l = 0; l < L; ++l)
+    OK(koi_draw(g3_full_vs, g3_const_fs, koi_draw_config(.color = {{a, .layer = l}}, .vertex_count = 3), (),
+                (10u + l)));
+  for (uint32_t l = 0; l < LV; ++l)
+    OK(koi_draw(g3_full_vs, g3_const_fs, koi_draw_config(.color = {{m, .level = l}}, .vertex_count = 3), (),
+                (20u + l)));
+  unsigned px[AW * AH];
+  char msg[32];
+  for (uint32_t l = 0; l < L; ++l) {
+    memset(px, 0, sizeof px);
+    OK(koi_texture_read(a, 0, l, px, 0));
+    snprintf(msg, sizeof msg, "layer %u", l);
+    for (int i = 0; i < AW * AH; ++i) TEST_ASSERT_EQUAL_UINT32_MESSAGE(10u + l, px[i], msg);
+  }
+  for (uint32_t l = 0; l < LV; ++l) {
+    memset(px, 0, sizeof px);
+    OK(koi_texture_read(m, l, 0, px, 0));
+    snprintf(msg, sizeof msg, "level %u", l);
+    for (int i = 0; i < (AW >> l) * (AH >> l); ++i) TEST_ASSERT_EQUAL_UINT32_MESSAGE(20u + l, px[i], msg);
+  }
+  koi_texture_destroy(m);
+  koi_texture_destroy(a);
 }
