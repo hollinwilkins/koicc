@@ -1708,6 +1708,7 @@ public:
     // A few built-ins have no direct WGSL spelling in GLSL.
     static const std::map<std::string, std::string> Over = {
         {"koi_workgroup_barrier", "memoryBarrierShared(), barrier()"},
+        {"__koi_workgroup_uniform_barrier", "memoryBarrierShared(), barrier()"},
         {"koi_storage_barrier", "memoryBarrier(), barrier()"},
         {"koi_f32_as_u32", "floatBitsToUint($0)"}, {"koi_f32_as_i32", "floatBitsToInt($0)"},
         {"koi_u32_as_f32", "uintBitsToFloat($0)"}, {"koi_i32_as_f32", "intBitsToFloat($0)"},

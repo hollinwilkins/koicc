@@ -2520,6 +2520,18 @@ public:
     if (auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->isAssignmentOp()) return assignment(BO, true);
       if (BO->getOpcode() == BO_Comma) {
+        // koi_workgroup_uniform_load(p): (__koi_workgroup_uniform_barrier(), *(p)).
+        auto *UC = dyn_cast<CallExpr>(BO->getLHS()->IgnoreParenImpCasts());
+        auto *UF = UC ? UC->getDirectCallee() : nullptr;
+        if (UF && UF->getName() == "__koi_workgroup_uniform_barrier") {
+          const Expr *LV = BO->getRHS()->IgnoreParenImpCasts();
+          if (isSmall(LV->getType())) {
+            err(L, "koi_workgroup_uniform_load needs a type of 32 bits or more");
+            return "0u";
+          }
+          FnBarrier.insert(CurFn);
+          return "workgroupUniformLoad(&" + accessRef(LV) + ")";
+        }
         effect(BO->getLHS());
         return expr(BO->getRHS());
       }
@@ -2900,7 +2912,8 @@ public:
     }
     if (!isSmall(C->getType())) type(C->getType(), L);
     if (IsIntr && fragmentOnly(FD->getName())) CurBuiltins.insert("!" + FD->getName().str());
-    if (IsIntr && (FD->getName() == "koi_workgroup_barrier" || FD->getName() == "koi_storage_barrier"))
+    if (IsIntr && (FD->getName() == "koi_workgroup_barrier" || FD->getName() == "koi_storage_barrier" ||
+                   FD->getName() == "__koi_workgroup_uniform_barrier"))
       FnBarrier.insert(CurFn);
     if (IsIntr && FD->getName().starts_with("koi_color_attachment_read")) {
       // WebGPU can't read attachments: a placeholder, and the flag makes

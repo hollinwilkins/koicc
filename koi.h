@@ -2800,15 +2800,32 @@ KOI__BUILTIN unsigned __koi_builtin_sample_mask;
  * workgroup has reached it, and makes their __workgroup__ writes visible.
  * koi_storage_barrier() orders buffer accesses within the workgroup. Both
  * must be reached by all invocations of a workgroup (uniform control flow);
- * the compiler reports an error otherwise. */
+ * the compiler reports an error otherwise.
+ *
+ * koi_workgroup_uniform_load(p), p pointing to __workgroup__ memory (a
+ * variable, an array element, a struct's field; 32-bit types or larger), is
+ * a workgroup barrier and then *p: the value one invocation stored there,
+ * read by all, and uniform under WGSL's uniformity analysis (WebGPU's
+ * workgroupUniformLoad), so branches on it may be followed by barriers:
+ *
+ *   __workgroup__ unsigned failed;
+ *   if (koi_local_index == 0) failed = flags[0];
+ *   if (koi_workgroup_uniform_load(&failed)) return;
+ *   ... koi_workgroup_barrier(); ...
+ *
+ * Like a barrier, it must be reached in uniform control flow. Elsewhere it is
+ * koi_workgroup_barrier() and the load. */
 #ifdef __KOI_DEVICE__
 __attribute__((koi_device, annotate("koi_intrinsic:workgroupBarrier()"))) void koi_workgroup_barrier(void);
 __attribute__((koi_device, annotate("koi_intrinsic:storageBarrier()"))) void koi_storage_barrier(void);
+__attribute__((koi_device, annotate("koi_intrinsic:workgroupBarrier()"))) void __koi_workgroup_uniform_barrier(void);
+#  define koi_workgroup_uniform_load(p) (__koi_workgroup_uniform_barrier(), *(p))
 #else
 /* The CPU runtime: switches to the workgroup's next invocation. */
 void koi__host_barrier(void);
 static inline void koi_workgroup_barrier(void) { koi__host_barrier(); }
 static inline void koi_storage_barrier(void) { koi__host_barrier(); }
+#  define koi_workgroup_uniform_load(p) (koi__host_barrier(), *(p))
 #endif
 
 /* ------------------------------------------------------------- subgroups */
@@ -24830,6 +24847,7 @@ static const char koim__prelude[] =
     "inline ulong koi_paddr(ulong p) { return p; }\n"
     /* atomics on plain memory (relaxed) */
     "template <class T> device atomic<T> *koi_at(device T *p) { return (device atomic<T> *)p; }\n"
+    "template <class T> const device atomic<T> *koi_at(const device T *p) { return (const device atomic<T> *)p; }\n"
     "template <class T> threadgroup atomic<T> *koi_at(threadgroup T *p) { return (threadgroup atomic<T> *)p; }\n"
     "#define KOI_RLX memory_order_relaxed\n"
     "template <class P> auto koi_atomic_load(P p) { return atomic_load_explicit(koi_at(p), KOI_RLX); }\n"

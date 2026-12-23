@@ -115,6 +115,11 @@ What works:
   ordinary pointer. Const pointers bind read-only there, so loads through
   them, like the workgroup built-ins, are uniform under WGSL's analysis. See
   "uniform parameters" in `koi.h`.
+- `koi_workgroup_uniform_load(&x)`: a workgroup barrier, then a load of a
+  workgroup variable, whose value is uniform. On WebGPU it is WGSL's
+  `workgroupUniformLoad`, so code can branch on a value one invocation
+  stored (an early return before a later barrier) and pass Tint's
+  uniformity analysis; elsewhere it is a barrier and a load.
 - The CPU runtime: `koi_init_host` (or `KOI_ADAPTER=host`) makes a context
   whose kernels run on the host as their compiled C bodies, with workgroups
   in parallel on a thread pool natively and one at a time on wasm, and
