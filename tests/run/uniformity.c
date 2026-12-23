@@ -256,3 +256,53 @@ void test_uniformity_max_storage_buffers(void) {
   koi_context_destroy(c);
 #endif
 }
+
+/* koi_workgroup_uniform_load: one invocation stores, all read it uniformly,
+ * an early return on it, barriers after (koivg's kvg__coarse). */
+typedef struct {
+  unsigned base, step;
+} UniPair;
+__compute__ koi_workgroup_size(UWG, 1, 1)
+void k_uni_wload(const unsigned *flags, unsigned *out) {
+  __workgroup__ unsigned sh_failed;
+  __workgroup__ unsigned sh_arr[4];
+  __workgroup__ UniPair sh_pair;
+  __workgroup__ unsigned w[UWG];
+  const unsigned l = koi_local_index, t = koi_workgroup_id.x;
+  if (l == 0u) {
+    sh_failed = flags[t] & 1u;
+    sh_arr[2] = t * 10u;
+    sh_pair.base = t * 100u;
+    sh_pair.step = 3u;
+  }
+  koi_workgroup_barrier();
+  const unsigned failed = koi_workgroup_uniform_load(&sh_failed);
+  if (failed != 0u) {
+    if (l == 0u) out[t * UWG] = 0xdeadu;
+    return;
+  }
+  const unsigned a = koi_workgroup_uniform_load(&sh_arr[2]);
+  const UniPair p = koi_workgroup_uniform_load(&sh_pair);
+  w[l] = a + p.base + l * p.step;
+  koi_workgroup_barrier();
+  out[t * UWG + l] = w[UWG - 1u - l];
+}
+
+void test_uniformity_workgroup_uniform_load(void) {
+  enum { G = 4 };
+  unsigned flags[G] = {0, 1, 0, 1}, out[G * UWG];
+  koi_dptr(unsigned) df, dout;
+  OK(koi_malloc(&df, sizeof flags));
+  OK(koi_malloc(&dout, sizeof out));
+  OK(koi_memcpy(df, flags, sizeof flags));
+  OK(koi_memset(dout, 0, sizeof out));
+  OK(koi_launch(k_uni_wload, koi_dim3_make(G, 1, 1), df, dout));
+  OK(koi_memcpy(out, dout, sizeof out));
+  for (unsigned t = 0; t < G; ++t)
+    for (unsigned l = 0; l < UWG; ++l) {
+      unsigned want = flags[t] ? (l == 0 ? 0xdeadu : 0u) : t * 10u + t * 100u + (UWG - 1u - l) * 3u;
+      TEST_ASSERT_EQUAL_UINT(want, out[t * UWG + l]);
+    }
+  OK(koi_free(df));
+  OK(koi_free(dout));
+}

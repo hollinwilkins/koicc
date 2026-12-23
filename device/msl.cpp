@@ -1018,6 +1018,7 @@ public:
   std::string translateTemplate(const std::string &FnName, std::string T) {
     static const std::map<std::string, std::string> Over = {
         {"koi_workgroup_barrier", "threadgroup_barrier(mem_flags::mem_threadgroup)"},
+        {"__koi_workgroup_uniform_barrier", "threadgroup_barrier(mem_flags::mem_threadgroup)"},
         {"koim_set_mesh_outputs", "(koi_c.mo[0] = $0, koi_c.mo[1] = $1)"},
         {"koim_color_attachment_read", "as_type<float4>(koi_c.ca[$0])"},
         {"koim_color_attachment_read_u", "koi_c.ca[$0]"},

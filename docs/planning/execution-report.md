@@ -1714,3 +1714,12 @@ koivg, running its WebGPU path in Chrome, found Tint rejecting two kernels for u
 - **`koi_malloc2(&d, n, &(koi_malloc_options){...})`**: `.host` (KOI_MALLOC_HOST's hint) and `.uniform` (WebGPU's Uniform usage; such allocations aren't wrapped host memory). `koi_malloc_flags` stays.
 - **`KOI_MAX_STORAGE_BUFFERS=N`** caps a WebGPU context's `maxStorageBuffersPerShaderStage` as it is made; a kernel binding more fails with the usual "uses 9 distinct buffers; the device allows 8". Vulkan and Metal pass pointers as addresses, so they have no such count.
 - Tests: `tests/run/uniformity.c`, on every backend: a barrier in a loop bounded by a const load, an early return on the workgroup built-ins, const atomics in a kernel and a device function, a `__uniform__` struct in a kernel (and a device function) and a fragment shader, the launch errors (WebGPU), a 24-byte uniform type (fails without standard layout, under `KOI_NO_STD_UNIFORM=1` in `run.storage-args`), and `KOI_MAX_STORAGE_BUFFERS=8` with nine buffers.
+
+## koi_workgroup_uniform_load
+
+koivg asked for `koi_workgroup_uniform_load(p)`: in Chrome, Tint rejects a barrier after a branch on a workgroup variable's value (one invocation stores a flag, the workgroup returns early on it), as workgroup loads are non-uniform. The user approved it (User). Other decisions are Claude's.
+
+- **The intrinsic**: `koi_workgroup_uniform_load(p)` is `(__koi_workgroup_uniform_barrier(), *(p))`. koicc emits `workgroupUniformLoad(&x)` for the pair on WebGPU (and records the barrier, as for `koi_workgroup_barrier`); MSL emits `threadgroup_barrier(mem_flags::mem_threadgroup)` then the load, GLSL `memoryBarrierShared(), barrier()` then the load, and the CPU runtime its fiber barrier then the load. `p` points at a workgroup scalar, array element or struct; types under 32 bits are an error (WGSL's workgroup variables of them are emulated in u32 words).
+- **Metal fix**: `test_uniformity_const_atomics` (#99) failed on Metal, where `koi_atomic_load` on a `const device` pointer found no `atomic_load_explicit`; the MSL prelude's `koi_at` gained a `const device` overload. #99 wasn't run on the Mac.
+- Tests: `test_uniformity_workgroup_uniform_load`, koivg's pattern (invocation 0 stores a flag, a uniform load, an early return on it, a barrier after), plus uniform loads of an array element and a struct, on every backend; Tint rejects the module when the flag is read plainly.
+
