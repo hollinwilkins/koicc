@@ -466,7 +466,12 @@ runtime, which has no fixed limits, reports WebGPU's portable ones).
 `koiw_init`,
 `koiv_init`, `koim_init`, `koigles30_init` and `koigles20_init` make one backend's context
 directly (`koiv_context_create` and `koim_context_create` wrap the
-program's own device).
+program's own device). On Vulkan, `koiv_device_config_get` gives the
+extensions and features Koi would enable on a physical device, for the
+program's `vkCreateDevice`, and `koiv_context_create2` is told what the
+device enabled, so Koi uses its optional extensions (push descriptors for
+texture parameters, color attachment reads, mesh shaders, cooperative
+matrices).
 
 Each backend also has its own API: `koiw_` for WebGPU, `koiv_` for Vulkan
 `koim_` for Metal, `koigles30_` for OpenGL ES 3.0 and `koigles20_` for

@@ -220,3 +220,56 @@ void test_structs_uniform_args(void) {
   TEST_ASSERT_EQUAL_FLOAT(3.0f + 5.0f, out[3]);
   OK(koi_free(d));
 }
+
+/* ------------------------------------------------------------- _Bool fields in locals */
+/* A struct with _Bool fields (and a nested one) lives only in locals,
+ * passed by value and by pointer to device functions, never in GPU memory:
+ * every backend takes it. */
+typedef struct {
+  _Bool closed;
+  int tag;
+  float len;
+} StSub;
+typedef struct {
+  StSub sub;
+  _Bool flags[2];
+  int n;
+} StPath;
+__device__ static float st_path_len(StPath p) { return p.sub.closed ? p.sub.len * 2.0f : p.sub.len; }
+__device__ static void st_path_close(StPath *p, _Bool c) {
+  p->sub.closed = c;
+  p->flags[1] = !c;
+}
+__compute__ koi_workgroup_size(32, 1, 1)
+void st_bool_locals(float *out, const int *in, int n) {
+  int i = koi_global_id.x;
+  if (i >= n) return;
+  StPath p;
+  p.sub.len = (float)in[i];
+  p.sub.tag = i;
+  p.flags[0] = in[i] > 2;
+  p.n = i;
+  st_path_close(&p, (in[i] & 1) != 0);
+  out[i] = st_path_len(p) + (p.flags[0] ? 100.0f : 0.0f) + (p.flags[1] ? 1000.0f : 0.0f) + (float)p.sub.tag;
+}
+
+void test_structs_bool_locals(void) {
+  enum { N = 40 };
+  int hin[N];
+  float hout[N];
+  for (int i = 0; i < N; ++i) hin[i] = i % 7;
+  koi_dptr(int) din;
+  koi_dptr(float) dout;
+  OK(koi_malloc(&din, sizeof hin));
+  OK(koi_malloc(&dout, sizeof hout));
+  OK(koi_memcpy(din, hin, sizeof hin));
+  OK(koi_launch(st_bool_locals, koi_dim3_make((N + 31) / 32, 1, 1), dout, din, N));
+  OK(koi_memcpy(hout, dout, sizeof hout));
+  for (int i = 0; i < N; ++i) {
+    int odd = hin[i] & 1;
+    float want = (odd ? hin[i] * 2.0f : (float)hin[i]) + (hin[i] > 2 ? 100.0f : 0.0f) + (odd ? 0.0f : 1000.0f) + (float)i;
+    TEST_ASSERT_EQUAL_FLOAT(want, hout[i]);
+  }
+  OK(koi_free(din));
+  OK(koi_free(dout));
+}
