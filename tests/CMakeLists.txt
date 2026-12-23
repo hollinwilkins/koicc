@@ -502,7 +502,9 @@ if(BROWSER_TOOLCHAINS)
   set(BROWSER_SHARDS 3)
   koi_unity_suite(browser-chrome web-jspi ${BROWSER_SHARDS} "run;browser;browser-chrome"
                  --browser chrome --browser-bin ${KOI_CHROME})
-  koi_unity_suite(browser-firefox web-jspi ${BROWSER_SHARDS} "run;browser;browser-firefox"
+  # Firefox: more shards, since it reports finished GPU work 100 ms at a
+  # time (about 70 s of the suite's waits); they start first (COST below).
+  koi_unity_suite(browser-firefox web-jspi 4 "run;browser;browser-firefox"
                  --browser firefox --browser-bin ${KOI_FIREFOX})
   koi_unity_suite(browser-chrome-asyncify web-asyncify ${BROWSER_SHARDS} "run;browser;browser-chrome-asyncify"
                  --browser chrome --browser-bin ${KOI_CHROME})
@@ -692,6 +694,21 @@ endif()
 
 # Default per-test timeout so a hang fails CI instead of blocking it.
 get_property(all_tests DIRECTORY PROPERTY TESTS)
+# Rough run times (seconds, CI under load) of the longest tests: ctest
+# starts the costliest first. Without them a fresh build directory (CI's)
+# has no CTestCostData and starts tests in the order above, the long ones
+# last, which decide when the suite ends.
+foreach(t ${all_tests})
+  if(t MATCHES "browser-firefox")
+    set_tests_properties(${t} PROPERTIES COST 40)
+  elseif(t MATCHES "^driver\\.ship$")
+    set_tests_properties(${t} PROPERTIES COST 30)
+  elseif(t MATCHES "^(simd|driver)\\.")
+    set_tests_properties(${t} PROPERTIES COST 15)
+  elseif(t MATCHES "^(nowebgpu|webgpulib|example)\\.|wasm-host|^run\\.threads\\.")
+    set_tests_properties(${t} PROPERTIES COST 8)
+  endif()
+endforeach()
 foreach(t ${all_tests})
   get_test_property(${t} TIMEOUT tmo)
   if(NOT tmo)

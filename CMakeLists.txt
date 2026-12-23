@@ -61,6 +61,24 @@ if(NOT CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX} AND EXISTS "${KOI_LLVM_DIR}/b
 endif()
 
 project(koi VERSION 0.1.0 LANGUAGES C CXX)
+
+# Build caches, on by default: ccache for the C and C++ compiles (when it is
+# installed), and lld's ThinLTO cache for koi-device's link (device/), which
+# otherwise optimizes all of LLVM's bitcode again, about a minute, on every
+# link. Both live outside the build tree, so a fresh build directory (as in
+# CI) reuses them. ccache's base_dir is the source tree, so checkouts in
+# different directories share its entries.
+find_program(KOI_CCACHE ccache)
+if(KOI_CCACHE AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+  set(CMAKE_C_COMPILER_LAUNCHER ${KOI_CCACHE} base_dir=${CMAKE_SOURCE_DIR})
+  set(CMAKE_CXX_COMPILER_LAUNCHER ${KOI_CCACHE} base_dir=${CMAKE_SOURCE_DIR})
+endif()
+if(DEFINED ENV{XDG_CACHE_HOME})
+  set(koi_user_cache "$ENV{XDG_CACHE_HOME}")
+else()
+  set(koi_user_cache "$ENV{HOME}/.cache")
+endif()
+set(KOI_THINLTO_CACHE "${koi_user_cache}/koi/thinlto" CACHE PATH "lld's ThinLTO cache for koi-device (empty: none)")
 set(KOI_DAWN_DIR "${KOI_DEPS_DIR}/dawn-v20261105.214757" CACHE PATH "Dawn release")
 option(KOI_BUILD_DEVICE "Build koi-device (needs LLVM)" ON)
 option(KOI_BUILD_PLUGIN "Also build koi-device as a Clang plugin" ON)

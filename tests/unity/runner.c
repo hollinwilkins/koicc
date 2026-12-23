@@ -10,12 +10,15 @@
  * driver serializes it. After a test, the runner synchronizes, so
  * asynchronous errors fail the test that caused them. A failed test's
  * context is destroyed, and the next test gets a fresh one. Exits non-zero
- * if any test failed. */
+ * if any test failed. KOI_TEST_TIMES=1 prints each test's time, to find
+ * the slow ones. */
+#define _POSIX_C_SOURCE 199309L /* clock_gettime */
 #include "cases.h"
 #include <koi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "unity.h"
 
 static koi_context *shared;
@@ -51,6 +54,12 @@ void tearDown(void) {
   if (r != KOI_SUCCESS) TEST_FAIL_MESSAGE(m);
 }
 
+static double now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
 static int selected(const char *name, const char *filter) {
   if (!filter) return 1;
   for (const char *p = filter; *p;) {
@@ -84,12 +93,16 @@ int main(int argc, char **argv) {
   }
   if (!exclude) exclude = getenv("KOI_TEST_EXCLUDE"); /* set by test variants (runner.py --env) */
   if (exclude && !*exclude) exclude = NULL;
+  const char *times = getenv("KOI_TEST_TIMES");
+  int timed = times && *times && strcmp(times, "0");
   UNITY_BEGIN();
   for (int k = 0, n = 0; k < cwt_ncases; ++k) {
     if (!selected(cwt_cases[k].name, filter) || (exclude && selected(cwt_cases[k].name, exclude))) continue;
     if (n++ % shards != shard - 1) continue;
     UnitySetTestFile(cwt_cases[k].file);
+    double t0 = timed ? now_ms() : 0;
     UnityDefaultTestRun(cwt_cases[k].fn, cwt_cases[k].name, cwt_cases[k].line);
+    if (timed) printf("time %s %.1f ms\n", cwt_cases[k].name, now_ms() - t0);
   }
   if (shared) koi_context_destroy(shared);
   return UNITY_END() ? 1 : 0;

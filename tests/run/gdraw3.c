@@ -83,7 +83,14 @@ void test_gdraw3_strips(void) {
   OK(koi_memcpy(firsts, firsts_host, sizeof firsts_host));
   OK(koi_malloc(&args, 4 * sizeof(unsigned)));
   static unsigned short px[SW * SH * 4];
+#ifdef __EMSCRIPTEN__
+  /* A readback per mode, 100 ms each in Firefox: 32 modes, the high five
+   * bits in every combination and the low two bits varying with them. */
+  for (unsigned k = 0; k < 32; ++k) {
+    const unsigned mode = k * 4u + (k & 3u);
+#else
   for (unsigned mode = 0; mode < 128; ++mode) {
+#endif
     koi_texture *paints, *target;
     OK(koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_RGBA32_UINT, .width = N, .height = 1,
                                            .usage = KOI_TEXTURE_USAGE_SAMPLED | KOI_TEXTURE_USAGE_STORAGE),
