@@ -27342,8 +27342,14 @@ static unsigned koigles20__shader(const struct koigles20__ctx *gl, unsigned type
   unsigned s = g->glCreateShader(type);
   const char *parts[2] = {src, NULL};
   int np = 1;
-  if (gl->core && !strncmp(src, "#version 300 es\n", 16)) /* desktop OpenGL: GLSL 3.30 takes GLSL ES 3.00's code */
-    parts[0] = "#version 330 core\n", parts[1] = src + 16, np = 2;
+  /* desktop OpenGL: GLSL 3.30 takes GLSL ES 3.00's code, but for the 2x16
+   * packs, from ARB_shading_language_packing (else the shader's own, which
+   * koicc adds without GL_ES or KOI__GL_PACKING) */
+  if (gl->core && !strncmp(src, "#version 300 es\n", 16))
+    parts[0] = koigles20__ext(gl, "GL_ARB_shading_language_packing")
+                   ? "#version 330 core\n#extension GL_ARB_shading_language_packing : enable\n#define KOI__GL_PACKING 1\n"
+                   : "#version 330 core\n",
+    parts[1] = src + 16, np = 2;
   g->glShaderSource(s, np, parts, NULL);
   g->glCompileShader(s);
   int ok = 0;

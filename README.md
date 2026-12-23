@@ -1093,7 +1093,8 @@ more device code than GLSL ES 1.00:
   with them gets its own copy of the function, which reads them as the
   shader does.
 - The packed formats (`koi_unorm8x4`, `koi_float16x4`, ...) are their words
-  (`uint`, `uvec2`), with their pack and unpack functions.
+  (`uint`, `uvec2`), with their pack and unpack functions (on desktop
+  OpenGL, from `ARB_shading_language_packing` or Koi's own).
 - `__vertex__` records take every vertex format but `unorm8x4_bgra`,
   integer ones too (`glVertexAttribIPointer`); instancing is built in.
 - Varyings are `in` and `out`; integer ones must be `__flat__`
