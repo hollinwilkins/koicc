@@ -435,7 +435,7 @@ endif()
 # uniform_buffer_standard_layout (Firefox).
 koi_adapter_arg(storage_adapter uniform) # lavapipe, or Metal on macOS
 koi_unity_test(run.storage-args native runtime "run;uniform" ${storage_adapter}
-              --env KOI_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers")
+              --env KOI_NO_STD_UNIFORM=1 --args "--filter test_structs,test_pointers,test_uniformity")
 
 # The memory tiers other than each adapter's own: wrap on the RTX 2080
 # (which has HostMappedPointer) and map on lavapipe; on the Mac, whose GPU
