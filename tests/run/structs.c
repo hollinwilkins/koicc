@@ -1,8 +1,14 @@
 /* Struct layout shared between host and device: vec3 fields, nested structs,
  * arrays, _Alignas, and structs passed to kernels by value (arrays force the
  * uniform-buffer path). */
+#define _POSIX_C_SOURCE 200809L /* setenv, dup, fileno */
 #include "koitest.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#ifndef __EMSCRIPTEN__
+#include <unistd.h>
+#endif
 
 typedef struct {
   koi_f32_3 pos; /* 16-byte aligned, 12 bytes of data: next field at 16 on the host */
@@ -129,4 +135,88 @@ void test_structs_local_by_pointer(void) {
   for (int g = 0; g < 32; ++g) TEST_ASSERT_EQUAL_FLOAT(area[g & 15] + cover[g & 3] + (float)N, out[g]);
   OK(koi_free(ds));
   OK(koi_free(dout));
+}
+
+/* Structs passed by value and WGSL's uniform layout rules: without
+ * uniform_buffer_standard_layout (Firefox; KOI_NO_STD_UNIFORM=1 natively,
+ * run.storage-args) only a block breaking them goes in a read-only storage
+ * buffer, and KOI_DEBUG names why. Each is computed right either way. */
+typedef struct { koi_f32_4 a; koi_i32_4 b; float s; int n; } UOk; /* meets the rules */
+typedef struct { koi_f32_4 a; float w[2]; } UStride;               /* an array of stride 4 */
+typedef struct { float x; } UInner;
+typedef struct { float a; UInner in; } UNest;                      /* a struct at offset 4 */
+
+__compute__ koi_workgroup_size(1, 1, 1)
+void k_uargs_ok(float *out, float t, UOk u, int k) {
+  out[0] = u.a.x + u.a.w + (float)u.b.y + (float)u.b.w + u.s * t + (float)(u.n + k);
+}
+__compute__ koi_workgroup_size(1, 1, 1)
+void k_uargs_stride(float *out, UStride u) { out[0] = u.a.z + u.w[0] * 10.0f + u.w[1] * 100.0f; }
+__compute__ koi_workgroup_size(1, 1, 1)
+void k_uargs_nest(UNest u, float *out) { out[0] = u.a + u.in.x * 10.0f; }
+__compute__ koi_workgroup_size(1, 1, 1)
+void k_uargs_soon(UInner u, float t, float *out) { out[0] = u.x + t * 10.0f; } /* t 4 bytes after u */
+
+void test_structs_uniform_args(void) {
+  koi_dptr(float) d;
+  OK(koi_malloc(&d, 4 * sizeof(float)));
+  UOk ok = {{1, 2, 3, 4}, {5, 6, 7, 8}, 0.5f, 9};
+  UStride st = {{1, 2, 3, 4}, {5, 6}};
+  UNest ne = {1.5f, {2.5f}};
+  UInner in = {3.0f};
+#ifndef __EMSCRIPTEN__
+  /* Native WebGPU: KOI_DEBUG's notes, made as each kernel's module is. */
+  int note = koitest_webgpu();
+  char path[] = "/tmp/koi-uargs-XXXXXX";
+  int fd = -1, saved = -1;
+  char *old = getenv("KOI_DEBUG") ? strdup(getenv("KOI_DEBUG")) : NULL;
+  if (note) {
+    CHECK((fd = mkstemp(path)) >= 0);
+    fflush(stderr);
+    saved = dup(fileno(stderr));
+    CHECK(saved >= 0 && dup2(fd, fileno(stderr)) >= 0);
+    setenv("KOI_DEBUG", "1", 1);
+  }
+#endif
+  float out[4];
+  koi_dptr(float) d1 = d + 1, d2 = d + 2, d3 = d + 3;
+  OK(koi_launch(k_uargs_ok, koi_dim3_make(1, 1, 1), d, 2.0f, ok, 10));
+  OK(koi_launch(k_uargs_stride, koi_dim3_make(1, 1, 1), d1, st));
+  OK(koi_launch(k_uargs_nest, koi_dim3_make(1, 1, 1), ne, d2));
+  OK(koi_launch(k_uargs_soon, koi_dim3_make(1, 1, 1), in, 0.5f, d3));
+  OK(koi_memcpy(out, d, sizeof out));
+#ifndef __EMSCRIPTEN__
+  if (note) {
+    fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+    if (old) setenv("KOI_DEBUG", old, 1);
+    else unsetenv("KOI_DEBUG");
+    static char log[16384];
+    FILE *f = fdopen(fd, "r");
+    CHECK(f != NULL);
+    rewind(f);
+    size_t n = fread(log, 1, sizeof log - 1, f);
+    log[n] = 0;
+    fclose(f);
+    remove(path);
+    TEST_ASSERT_NULL_MESSAGE(strstr(log, "k_uargs_ok: arguments in a read-only storage"), log);
+    if (getenv("KOI_NO_STD_UNIFORM") && getenv("KOI_NO_IMMEDIATES")) {
+      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, "k_uargs_stride: arguments in a read-only storage buffer (no "
+                                               "uniform_buffer_standard_layout): argument 'u'.w is an array with a "
+                                               "stride of 4 bytes"), log);
+      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, "k_uargs_nest: arguments in a read-only storage buffer (no "
+                                               "uniform_buffer_standard_layout): argument 'u'.in is at offset 4"), log);
+      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, "k_uargs_soon: arguments in a read-only storage buffer (no "
+                                               "uniform_buffer_standard_layout): argument 'u' is followed by 't' 4 bytes"),
+                                   log);
+    }
+  }
+  free(old);
+#endif
+  TEST_ASSERT_EQUAL_FLOAT(1 + 4 + 6 + 8 + 1.0f + 19, out[0]);
+  TEST_ASSERT_EQUAL_FLOAT(3 + 50 + 600, out[1]);
+  TEST_ASSERT_EQUAL_FLOAT(1.5f + 25.0f, out[2]);
+  TEST_ASSERT_EQUAL_FLOAT(3.0f + 5.0f, out[3]);
+  OK(koi_free(d));
 }

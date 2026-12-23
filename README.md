@@ -1258,7 +1258,10 @@ created it.
 
 Tested in Chrome and Firefox. Known gaps in Firefox: no immediates or
 `uniform_buffer_standard_layout`, so arguments travel in a uniform buffer,
-or a read-only storage buffer when they include structs or arrays; no
+or a read-only storage buffer when a struct among them breaks WGSL's
+uniform layout rules (an array whose stride isn't a multiple of 16, a
+nested struct not at a multiple of 16, a member less than the struct's
+size rounded up to 16 after it; `KOI_DEBUG=1` names it); no
 `snorm10-10-10-2` vertex format (`koiw_draw` returns
 `KOI_ERROR_UNSUPPORTED`). Safari is untested.
 
@@ -1285,7 +1288,7 @@ or a read-only storage buffer when they include structs or arrays; no
 | `KOI_DEBUG_LABELS=1` | Make each launch, draw and copy a debug group named after it, for GPU tools (see "Debug labels and captures") |
 | `KOI_VULKAN_VALIDATION=1` | Enable the Khronos validation layer on Vulkan contexts `koi_init` and `koiv_init` make |
 | `KOI_NO_IMMEDIATES=1` | Pass kernel arguments in a uniform buffer even where immediates are supported |
-| `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with structs or arrays go in a read-only storage buffer |
+| `KOI_NO_STD_UNIFORM=1` | Act as if WGSL `uniform_buffer_standard_layout` is missing: arguments with a struct breaking WGSL's uniform layout rules go in a read-only storage buffer |
 
 Every runtime call that can fail returns a `koi_result`;
 `koi_get_error_string()` describes the most recent failure on the calling

@@ -6433,7 +6433,7 @@ extern "C" {
 enum koi__flags {
   KOI__F16 = 1,              /* uses f16: needs `enable f16;` and the shader-f16 feature */
   KOI__NO_IMMEDIATES = 2,    /* kernel: the argument block cannot be immediates (it has arrays) */
-  KOI__UNIFORM_STD = 4,      /* the argument block needs storage layout: immediates, uniform_buffer_standard_layout or a storage buffer */
+  KOI__UNIFORM_STD = 4,      /* the argument block breaks WGSL's uniform layout rules: immediates, uniform_buffer_standard_layout or a storage buffer */
   KOI__TEMPLATE = 8,         /* item: a function with pointer parameters, instantiated per call (below) */
   KOI__BARRIER = 16,         /* kernel: may reach a barrier (the CPU runtime runs its invocations as fibers) */
   KOI__PRINT = 32,           /* uses device printf or assert: the print buffer (below) */
@@ -14483,10 +14483,12 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
     ++nh;
   }
   /* Argument block: immediates when supported and it fits, else a uniform
-   * buffer. A struct or array passed by value needs the uniform buffer to
+   * buffer. A struct passed by value whose layout breaks WGSL's uniform
+   * rules (an array stride not a multiple of 16, a nested struct not at a
+   * multiple of 16, a member too soon after one) needs the uniform buffer to
    * have storage layout; without uniform_buffer_standard_layout (Firefox)
-   * the block goes in a read-only storage buffer instead. Each needs its
-   * own module. */
+   * that block goes in a read-only storage buffer instead, and KOI_DEBUG
+   * says why. Each needs its own module. */
   s->imm = allow_imm && k->args_decl[0] && c->immediates && k->args_size <= c->limits.maxImmediateSize &&
            !(k->flags & KOI__NO_IMMEDIATES);
 #ifdef KOI__WGPU_NATIVE /* Naga allows no f16 in immediates */
@@ -14638,6 +14640,11 @@ koi__compiled *koi__get_module(koi_context *c, koi__bound_stage *s, koi_result *
     return NULL;
   }
   koi__dump_wgsl(k, s->key, wgsl);
+  if (s->args_storage && getenv("KOI_DEBUG")) { /* koicc's reason: a comment heading the declaration */
+    const char *why = strncmp(k->args_decl, "// koi uniform: ", 16) ? NULL : k->args_decl + 16;
+    fprintf(stderr, "koi: %s %s: arguments in a read-only storage buffer (no uniform_buffer_standard_layout): %.*s\n",
+            koi__what(k), k->name, why ? (int)strcspn(why, "\n") : 4, why ? why : "(no reason recorded)");
+  }
   koi__compiled *m = calloc(1, sizeof *m);
   if (!m) {
     free(wgsl);

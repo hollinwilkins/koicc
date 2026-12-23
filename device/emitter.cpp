@@ -913,6 +913,56 @@ public:
     return WN;
   }
 
+  // WGSL's uniform address space, without uniform_buffer_standard_layout:
+  // the alignment a member of type T needs there (structs and arrays round
+  // up to 16).
+  uint64_t uniformAlign(QualType T, SourceLocation L) {
+    T = T.getCanonicalType().getUnqualifiedType();
+    if (auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr())) return roundUp(16, layout(AT->getElementType(), L).Align);
+    uint64_t A = layout(T, L).Align;
+    return isStruct(T) ? roundUp(16, A) : A;
+  }
+  static bool isStruct(QualType T) {
+    auto *RT = T.getCanonicalType()->getAs<RecordType>();
+    return RT && !vecInfo(RT->getDecl());
+  }
+  // Why a value of type T (named What) breaks the uniform layout rules
+  // inside it, or "": array strides a multiple of 16, members at multiples
+  // of their uniform alignment, and a member after a struct at least the
+  // struct's size rounded up to 16 after its start.
+  std::string uniformWhy(QualType T, const std::string &What, SourceLocation L) {
+    T = T.getCanonicalType().getUnqualifiedType();
+    if (auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr())) {
+      Layout E = layout(AT->getElementType(), L);
+      uint64_t Stride = roundUp(E.Align, E.Size);
+      if (Stride % 16)
+        return What + " is an array with a stride of " + std::to_string(Stride) + " bytes (uniform buffers need a "
+               "multiple of 16)";
+      return uniformWhy(AT->getElementType(), What + "[]", L);
+    }
+    if (!isStruct(T)) return "";
+    RecordDecl *RD = T->getAs<RecordType>()->getDecl();
+    const ASTRecordLayout &RL = Ctx.getASTRecordLayout(RD);
+    std::vector<FieldDecl *> Fs;
+    for (FieldDecl *F : RD->fields()) Fs.push_back(F);
+    for (size_t i = 0; i < Fs.size(); ++i) {
+      QualType FT = Fs[i]->getType();
+      std::string N = What + "." + Fs[i]->getName().str();
+      uint64_t Off = RL.getFieldOffset(i) / 8, A = uniformAlign(FT, L);
+      if (Off % A)
+        return N + " is at offset " + std::to_string(Off) + ", not a multiple of " + std::to_string(A);
+      if (isStruct(FT) && i + 1 < Fs.size()) {
+        uint64_t Need = roundUp(16, layout(FT, L).Size), Next = RL.getFieldOffset(i + 1) / 8;
+        if (Next - Off < Need)
+          return N + " is followed by a member " + std::to_string(Next - Off) + " bytes after its start (uniform "
+                 "buffers need " + std::to_string(Need) + ")";
+      }
+      std::string W = uniformWhy(FT, N, L);
+      if (!W.empty()) return W;
+    }
+    return "";
+  }
+
   // Reports an error if T cannot be shared with the host as described.
   void requireShareable(QualType T, SourceLocation L, const std::string &What, bool InBuffer) {
     Layout Lay = layout(T, L);
@@ -4534,6 +4584,10 @@ public:
     // Argument block (struct CwArgs, WGSL layout): pointer parameters hold
     // their element offset (u32), by-value parameters their value.
     std::string Fields, Prologue, InParam;
+    // The argument block's members in order: offset, and the parameter's
+    // type for struct parameters (else null), for the uniform layout rules.
+    std::vector<std::pair<uint64_t, QualType>> Members;
+    std::vector<std::string> MemberNames;
     unsigned NBuf = 0, NHandle = 0, NSlot = 0, NLoc = 0, First = 0;
     unsigned HGroup = Stage == StageFragment ? 3 : 1;
     uint64_t End = 0, MaxA = 4;
@@ -4683,6 +4737,7 @@ public:
         if (Alloc) PI.PtrExpr = PI.Name + ".arena";
         std::string Kn = std::to_string(NBuf++);
         Fields += "  o" + Kn + ": u32,\n  l" + Kn + ": u32,\n  h" + Kn + ": u32,\n";
+        Members.push_back({PI.Offset, QualType()}), MemberNames.push_back(PI.Name);
         Ptr AP{"$b" + Kn + "$", "$b" + Kn + "$", E};
         AP.Arena = true;
         CurArenas.push_back(AP);
@@ -4705,6 +4760,7 @@ public:
         SI.NoSig = true;
         std::string Ks = std::to_string(NBuf++);
         Fields += "  o" + Ks + ": u32,\n";
+        Members.push_back({SI.Offset, QualType()}), MemberNames.push_back(SI.Name);
         Allocators[P] = {AP, "$b" + Ks + "$", "koi_args.o" + Ks};
         K.Params.push_back(SI);
         continue;
@@ -4740,6 +4796,7 @@ public:
         End = PI.Offset + 4;
         std::string Kn = std::to_string(NBuf++);
         Fields += "  o" + Kn + ": u32,\n";
+        Members.push_back({PI.Offset, QualType()}), MemberNames.push_back(PI.Name);
         PtrVars[P] = {"$b" + Kn + "$", "$b" + Kn + "$", E};
         Prologue += "  var v_" + PI.Name + ": u32 = koi_args.o" + Kn + ";\n";
       } else {
@@ -4769,8 +4826,8 @@ public:
         End = PI.Offset + Lay.Size;
         MaxA = std::max<uint64_t>(MaxA, Lay.Align);
         if (Lay.HasArray) K.Flags |= FlagNoImmediates;
-        if (T->getAs<RecordType>() && !vecInfo(T->getAs<RecordType>()->getDecl())) K.Flags |= FlagUniformStd;
         Fields += "  s_" + PI.Name + ": " + PI.WgslType + ",\n";
+        Members.push_back({PI.Offset, isStruct(T) ? T : QualType()}), MemberNames.push_back(PI.Name);
         if (AddrTaken.count(P))
           Prologue += "  var v_" + PI.Name + " = array<" + PI.WgslType + ", 1>(koi_args.s_" + PI.Name + ");\n";
         else
@@ -4785,6 +4842,7 @@ public:
       for (auto &P : HP) {
         if (P.Kind == PScalar) {
           Fields += "  s_" + P.Name + ": " + P.WgslType + ",\n";
+          Members.push_back({P.Offset, QualType()}), MemberNames.push_back(P.Name);
           MaxA = std::max<uint64_t>(MaxA, 16);
           K.Flags |= FlagNoImmediates;
         } else
@@ -4793,7 +4851,27 @@ public:
         K.Params.push_back(P);
       }
     }
-    if (End) K.ArgsDecl = "struct CwArgs {\n" + Fields + "}\n";
+    // Struct parameters need a uniform buffer with storage layout (immediates,
+    // uniform_buffer_standard_layout or a read-only storage buffer) only if
+    // they break the uniform rules. The first reason is a comment in the
+    // declaration, which KOI_DEBUG prints when the fallback is taken.
+    std::string UniformWhy;
+    for (size_t i = 0; i < Members.size() && UniformWhy.empty(); ++i) {
+      QualType ST = Members[i].second;
+      if (ST.isNull()) continue;
+      std::string N = "argument '" + MemberNames[i] + "'";
+      uint64_t Off = Members[i].first, A = uniformAlign(ST, L);
+      UniformWhy = uniformWhy(ST, N, L);
+      if (!UniformWhy.empty()) break;
+      if (Off % A)
+        UniformWhy = N + " is at offset " + std::to_string(Off) + " of the block, not a multiple of " + std::to_string(A);
+      else if (i + 1 < Members.size() && Members[i + 1].first - Off < roundUp(16, layout(ST, L).Size))
+        UniformWhy = N + " is followed by '" + MemberNames[i + 1] + "' " + std::to_string(Members[i + 1].first - Off) +
+                     " bytes after its start (uniform buffers need " + std::to_string(roundUp(16, layout(ST, L).Size)) +
+                     ")";
+    }
+    if (!UniformWhy.empty()) K.Flags |= FlagUniformStd;
+    if (End) K.ArgsDecl = (UniformWhy.empty() ? "" : "// koi uniform: " + UniformWhy + "\n") + "struct CwArgs {\n" + Fields + "}\n";
     for (size_t I : BoundScalars) {
       ParamInfo &Q = K.Params[I];
       Q.Offset = (unsigned)roundUp(Q.Align, End);
