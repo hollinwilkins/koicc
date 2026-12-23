@@ -37,6 +37,13 @@ if(APPLE)
   target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld64.lld")
 else()
   target_link_options(koi-device PRIVATE "--ld-path=${KOI_LLVM_DIR}/bin/ld.lld")
+  # The ThinLTO cache (see the top-level CMakeLists.txt): a link whose
+  # bitcode is unchanged, LLVM's, takes seconds. Entries unused for a week
+  # go, and it is kept under 2 GB.
+  if(KOI_THINLTO_CACHE)
+    target_link_options(koi-device PRIVATE "LINKER:--thinlto-cache-dir=${KOI_THINLTO_CACHE}"
+                        "LINKER:--thinlto-cache-policy=prune_after=168h:cache_size_bytes=2g")
+  endif()
 endif()
 target_link_libraries(koi-device PRIVATE clangFrontend clangDriver clangSerialization
   clangParse clangSema clangAnalysis clangEdit clangAST clangLex clangBasic Threads::Threads)

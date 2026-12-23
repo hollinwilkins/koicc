@@ -125,7 +125,14 @@ void test_memory_tiers(void) {
   enum { N = 4096 };
   static unsigned char a[N], b[N];
   for (unsigned i = 0; i < N; ++i) a[i] = (unsigned char)(i * 7 + 1);
-  for (int round = 0; round < 32; ++round) {
+#ifdef __EMSCRIPTEN__
+  /* (No wrapped memory in a browser or node; and each round waits for the
+   * GPU about nine times, which in Firefox is 100 ms a wait.) */
+  const int rounds = 4;
+#else
+  const int rounds = 32;
+#endif
+  for (int round = 0; round < rounds; ++round) {
     koi_dptr(unsigned char) x, y;
     OK(koi_malloc(&x, N + round));
     OK(koi_malloc(&y, N));

@@ -38,6 +38,17 @@ def sh(cmd, env=None, cwd=None, check=True, capture=False):
     return r
 
 
+def sh_all(cmds):
+    """Runs the commands at once (each as sh, its output kept together) and
+    fails if any fails, after they have all finished."""
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(cmds), os.cpu_count() or 4)) as pool:
+        runs = [pool.submit(sh, c, check=False, capture=True) for c in cmds]
+    for c, r in zip(cmds, runs):
+        if r.result().returncode != 0:
+            sys.exit(f"FAILED (exit {r.result().returncode}): {' '.join(c)}")
+
+
 def fresh(path):
     shutil.rmtree(path, ignore_errors=True)
     os.makedirs(path)
@@ -987,7 +998,7 @@ def cmd_ship(a):
             "-DKOI_KOICC=" + koicc, "-DAPP_LIBS=" + libs])
 
     def build(b):
-        return sh(["cmake", "--build", b], capture=True).stdout
+        return sh(["cmake", "--build", b, "--parallel"], capture=True).stdout
 
     def run_all(b, fill):
         for backend in backends:
@@ -1077,22 +1088,29 @@ def cmd_header(a):
     lang = ["-x", "objective-c"] if mac else []
     native_impl = [x if x != "c" else ("objective-c" if mac else "c") for x in impl]
     compilers = [clang] + (["gcc"] if shutil.which("gcc") and not mac else [])
+    # Every compile at once, each to its own object (about 30 compiles of
+    # the whole runtime: one after another, they were the suite's longest
+    # test).
+    cmds = []
+    def out(name):
+        return ["-o", os.path.join(work, "%d-%s" % (len(cmds), name))]
     for cc in compilers:
         for std in ("-std=c11", "-std=gnu17"):
-            sh([cc, std, "-Wall", "-Wextra", "-Werror"] + inc + ["-c", user, "-o", os.path.join(work, "u.o")])
+            cmds.append([cc, std, "-Wall", "-Wextra", "-Werror"] + inc + ["-c", user] + out("u.o"))
         for std in ("-std=c11", "-std=gnu17"):
-            sh([cc, std] + inc + native_impl + ["-o", os.path.join(work, "impl.o")])
+            cmds.append([cc, std] + inc + native_impl + out("impl.o"))
         for s in sets:
-            sh([cc, "-std=c11"] + s + inc + native_impl + ["-o", os.path.join(work, "impl.o")])
-        sh([cc, "-std=c11", "-Werror"] + inc + lang + ["-c", twice, "-o", os.path.join(work, "twice.o")])
+            cmds.append([cc, "-std=c11"] + s + inc + native_impl + out("impl.o"))
+        cmds.append([cc, "-std=c11", "-Werror"] + inc + lang + ["-c", twice] + out("twice.o"))
         # The installed runtime file, as a build without koicc compiles it.
         rt = os.path.join(a.include, "runtime", "koi.m" if mac else "koi.c")
-        sh([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + a.include] + inc + ["-c", rt, "-o", os.path.join(work, "rt.o")])
+        cmds.append([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + a.include] + inc + ["-c", rt] + out("rt.o"))
     if a.emsdk:
         emcc = os.path.join(a.emsdk, "upstream", "emscripten", "emcc")
         for s in ([], ["-DKOI_NO_WEBGPU"]):
-            sh([emcc, "-std=c11", "--use-port=emdawnwebgpu", "-I" + a.include] + s + impl +
-               ["-o", os.path.join(work, "impl-wasm.o")])
+            cmds.append([emcc, "-std=c11", "--use-port=emdawnwebgpu", "-I" + a.include] + s + impl +
+                        out("impl-wasm.o"))
+    sh_all(cmds)
     print("PASS")
 
 
