@@ -732,11 +732,12 @@ unsigned dxilNeeds(const std::vector<unsigned char> &B) {
 // compiled with them needs the device's native 16-bit operations.
 std::string compileDxil(const std::string &Src, unsigned Stage, bool Int16, const std::string &Dxc,
                         const std::string &Cache, std::vector<unsigned char> &Out) {
-  // the profile by koi__stage: kernels, vertex, pixel, hull, domain and
-  // geometry shaders
-  static const wchar_t *const Profiles[] = {L"cs_6_6", L"vs_6_6", L"ps_6_6", L"hs_6_6", L"ds_6_6", L"gs_6_6"};
-  static const char *const Short[] = {"cs", "vs", "ps", "hs", "ds", "gs"};
-  if (Stage > 5) Stage = 0;
+  // the profile by koi__stage: kernels, vertex, pixel, hull, domain,
+  // geometry, amplification and mesh shaders
+  static const wchar_t *const Profiles[] = {L"cs_6_6", L"vs_6_6", L"ps_6_6", L"hs_6_6",
+                                             L"ds_6_6", L"gs_6_6", L"as_6_6", L"ms_6_6"};
+  static const char *const Short[] = {"cs", "vs", "ps", "hs", "ds", "gs", "as", "ms"};
+  if (Stage > 7) Stage = 0;
   const wchar_t *Profile = Profiles[Stage];
   const wchar_t *Args[] = {L"-T", Profile, L"-E", L"main", L"-HV", L"2021", L"-Qstrip_debug",
                            L"-Qstrip_reflect", L"-enable-16bit-types"};

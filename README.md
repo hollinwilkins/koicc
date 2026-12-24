@@ -487,11 +487,11 @@ __koiw_compute__ koi_workgroup_size(1, 1, 1) void tex(koiw_texture2d t, float *o
 __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p) { p[koi_global_id.x] = 1; }
 ```
 
-Direct3D 12 (`d3d12`, the `koid12_` API) is being built (M31). On Linux it
+Direct3D 12 (`d3d12`, the `koid12_` API) is built on Linux (M31), where it
 runs through vkd3d-proton (`tools/fetch-deps.sh d3d12`, built with CMake),
 needs shader model 6.6 and resource binding tier 3, and is opt-in: a program
-names it (`--koi-backends=default,d3d12`) and `KOI_BACKEND=d3d12` picks it. So
-far it has memory, copies, events, `koid12_context_create` for a program's
+names it (`--koi-backends=default,d3d12`) and `KOI_BACKEND=d3d12` picks it
+(Windows itself waits for a Windows milestone). It has memory, copies, events, `koid12_context_create` for a program's
 own `ID3D12Device`, and kernels: the device pass translates them to HLSL
 (`__koid12_compute__` code may use inline HLSL, `koid12_hlsl`, as `koiw_wgsl`
 works for WGSL), and `koicc`'s link step compiles that to DXIL with DXC.
@@ -507,7 +507,9 @@ shader-visible heaps for each launch and draw; `koid12_texture` and
 tessellation and geometry shaders with D3D12's names, drawn with
 `koid12_draw_tess`, `koid12_draw_geometry` and `koid12_draw_tess_geometry`;
 the tessellation layout (`koid12_tess_layout`) goes on the hull shader, where
-D3D12 takes it. Generic code runs there as on the other
+D3D12 takes it. Mesh and amplification shaders (`__koid12_mesh__`,
+`__koid12_amplification__`) are Vulkan's mesh and task shaders, drawn with
+`koid12_draw_mesh` and `koid12_draw_mesh_amplified`. Generic code runs there as on the other
 backends: `koi_texture`, `koi_sampler` and `koi_draw` are Direct3D 12 ones
 on a D3D12 context (`koi_texture_get_koid12`, `koi_texture_from_koid12` and
 `koi_sampler_from_koid12` convert them), and hooks compile kernels and

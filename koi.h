@@ -2768,6 +2768,10 @@ extern "C" {
 #define __koid12_hull__     KOI__BK_ATTR(koi_tess_control, "d3d12")
 #define __koid12_domain__   KOI__BK_ATTR(koi_tess_eval, "d3d12")
 #define __koid12_geometry__ KOI__BK_ATTR(koi_geometry, "d3d12")
+/* ... and its mesh and amplification shaders, drawn with koid12_draw_mesh
+ * and koid12_draw_mesh_amplified (see "Mesh and amplification shaders"). */
+#define __koid12_amplification__ KOI__BK_ATTR(koi_task, "d3d12")
+#define __koid12_mesh__          KOI__BK_ATTR(koi_mesh, "d3d12")
 #define __koid12_device__   KOI__BK_ATTR(koi_device, "d3d12")
 
 /* ------------------------------------------------------------- sizes */
@@ -2929,6 +2933,25 @@ KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
  * koid12_primitive_id is the input primitive's (or patch's) index, in hull,
  * domain, geometry and pixel shaders. Their arguments are in an argument
  * block in memory, whatever their size. */
+/* Mesh and amplification shaders (Direct3D 12) are Vulkan's mesh and task
+ * shaders with D3D12's names:
+ *
+ *   __koid12_mesh__ koi_workgroup_size(32, 1, 1) koid12_mesh_output(64, 32)
+ *   void ms(vout *verts, koi_u32_3 *tris, const float *data)
+ *     as Vulkan's, after koid12_set_mesh_outputs(nverts, ntris) (in the
+ *     shader's own body); indices of koi_u32_2 make lines (D3D12's mesh
+ *     shaders don't make points). Every invocation must reach the end, where
+ *     Koi copies the vertices and indices out.
+ *   __koid12_amplification__ koi_workgroup_size(32, 1, 1)
+ *   void as(Payload *payload, ...)
+ *     fills the payload and calls koid12_dispatch_mesh(x, y, z) (in its own
+ *     body) with the grid of mesh workgroups to run, which Koi dispatches at
+ *     the end (none if it isn't called); the mesh shader takes
+ *     __koid12_payload__ const Payload *payload before its outputs.
+ *
+ * Drawing needs the device's mesh shader tier (D3D12_OPTIONS7), else
+ * KOI_ERROR_UNSUPPORTED. A mesh shader's arguments are root constants, as a
+ * vertex shader's; an amplification shader's are in an argument block. */
 /* Task and mesh shaders (Vulkan, VK_EXT_mesh_shader) run in workgroups, as
  * kernels do (koi_workgroup_size, koi_local_index, __workgroup__ memory,
  * barriers), drawn over a grid with koiv_draw_mesh or koiv_draw_mesh_tasks.
@@ -3205,6 +3228,10 @@ __attribute__((koi_device, koi_host)) void __koid12_emit_vertex(int, ...);
 #  define koid12_emit_vertex(v) __koid12_emit_vertex(0, v)
 KOI__INTRINSIC("koi_stream.RestartStrip()") void koid12_end_primitive(void);
 KOI__INTRINSIC("koi_set_tess_levels($0, $1)") void koid12_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner);
+#  define koid12_mesh_output(max_vertices, max_primitives) koiv_mesh_output(max_vertices, max_primitives)
+#  define __koid12_payload__ __attribute__((koiv_payload))
+KOI__INTRINSIC("koi_set_mesh_outputs($0, $1)") void koid12_set_mesh_outputs(unsigned vertices, unsigned primitives);
+KOI__INTRINSIC("koi_dispatch_mesh($0, $1, $2)") void koid12_dispatch_mesh(unsigned x, unsigned y, unsigned z);
 #  define koiv_mesh_output(max_vertices, max_primitives) \
     __attribute__((koiv_mesh_output(KOI__ATTR_STR(max_vertices) "," KOI__ATTR_STR(max_primitives))))
 #  define __koiv_payload__ __attribute__((koiv_payload))
@@ -3225,6 +3252,10 @@ static inline void koiv_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner) { (voi
 #  define koid12_emit_vertex(v) ((void)(v))
 static inline void koid12_end_primitive(void) {}
 static inline void koid12_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner) { (void)outer; (void)inner; }
+#  define koid12_mesh_output(max_vertices, max_primitives)
+#  define __koid12_payload__
+static inline void koid12_set_mesh_outputs(unsigned vertices, unsigned primitives) { (void)vertices; (void)primitives; }
+static inline void koid12_dispatch_mesh(unsigned x, unsigned y, unsigned z) { (void)x; (void)y; (void)z; }
 #endif
 
 #ifdef __KOI_DEVICE__
@@ -5044,6 +5075,40 @@ void koid12__draw_start(const koid12_draw_config *config, int mode);
     KOID12__MID(hs, hargs);                                       \
     KOID12__MID(ds, dargs);                                       \
     KOID12__MID(gs, gargs);                                       \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+/* Mesh shading over a grid of mesh workgroups (a koi_dim3), or of
+ * amplification workgroups that choose the mesh grids. vout is the mesh
+ * shader's vertex type, which the pixel shader takes; the config's targets
+ * and pipeline state apply, its vertex and index fields don't. A config
+ * indirect replaces groups with draw_count (0 means 1) packed
+ * D3D12_DISPATCH_MESH_ARGUMENTS records (three uint32_t, the grid of the
+ * first shader), each its own draw. See "Mesh and amplification shaders". */
+void koid12__draw_mesh_start(const koid12_draw_config *config, koi_dim3 groups);
+#define KOID12__LEAD2(f, args) KOID12__LEAD2_(f, KOI__UNPAREN args)
+#define KOID12__LEAD2_(f, ...) f(0, 0 __VA_OPT__(,) __VA_ARGS__)
+#define KOID12__LEAD3(f, args) KOID12__LEAD3_(f, KOI__UNPAREN args)
+#define KOID12__LEAD3_(f, ...) f(0, 0, 0 __VA_OPT__(,) __VA_ARGS__)
+#define koid12_draw_mesh(ms, vout, fs, groups, config, margs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(ms) __koi_stub_##ms;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static vout koi_vout_;                                        \
+    koid12__draw_mesh_start((config), (groups));                  \
+    KOID12__LEAD2(__koi_stub_##ms, margs);                        \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koid12_draw_mesh_amplified(as, ms, vout, fs, groups, config, aargs, margs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(as) __koi_stub_##as;                        \
+    extern __typeof__(ms) __koi_stub_##ms;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static vout koi_vout_;                                        \
+    koid12__draw_mesh_start((config), (groups));                  \
+    KOID12__MID(as, aargs);                                       \
+    KOID12__LEAD3(__koi_stub_##ms, margs);                        \
     KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
     koi__draw_finish();                                           \
   }))
@@ -27739,8 +27804,8 @@ static uint64_t koid12__fnv(const void *p, size_t n, uint64_t h) {
  * with *r. Caller may hold any lock but koid12__dxc_lock. */
 static unsigned char *koid12__dxc(const char *src, unsigned stage, int int16, unsigned *n, const char *what,
                                   koi_result *r) {
-  static const char *const profs[] = {"cs_6_6", "vs_6_6", "ps_6_6", "hs_6_6", "ds_6_6", "gs_6_6"};
-  const char *prof = profs[stage <= KOI__STAGE_GEOMETRY ? stage : 0];
+  static const char *const profs[] = {"cs_6_6", "vs_6_6", "ps_6_6", "hs_6_6", "ds_6_6", "gs_6_6", "as_6_6", "ms_6_6"};
+  const char *prof = profs[stage <= KOI__STAGE_MESH ? stage : 0];
   char key[64];
   snprintf(key, sizeof key, "dxc-1.10/koi-hook-1/%s%s", prof, int16 ? "/16" : "");
   uint64_t h = koid12__fnv(src, strlen(src), koid12__fnv(key, strlen(key), 0xcbf29ce484222325ull));
@@ -27955,6 +28020,8 @@ struct koid12__ctx {
   struct koid12__tex *texs; /* koid12_textures */
   struct koid12__gpipe *gpipes;
   ID3D12CommandSignature *draw_sig[2]; /* indirect draws: plain, indexed */
+  ID3D12CommandSignature *mesh_sig;    /* indirect mesh draws */
+  int mesh_checked, mesh_ok;           /* the device's mesh shader tier, once asked */
   ID3D12GraphicsCommandList *prog;     /* the program's command list (koid12_set_command_list), or NULL */
   int prt_on;                          /* the program's render targets are set (koid12_set_render_targets) */
   koid12_render_targets prt;
@@ -28781,9 +28848,9 @@ static koi_result koid12__check(koi_context *c, const koi__kernel *k, unsigned *
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Direct3D 12 (see koicc --koi-backends)",
                      koi__what(k), k->name);
   }
-  if (k->stage > KOI__STAGE_GEOMETRY)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 12 draws only vertex, hull, domain, geometry and "
-                     "pixel shaders yet", k->name);
+  if (k->stage > KOI__STAGE_MESH)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 12 has no %s shaders", k->name,
+                     k->stage == KOI__STAGE_TILE ? "tile" : "such");
   const koi__linked *l = koi__linked_of(k);
   if (!l)
     return koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s has no DXIL: no link step linked it (link the program with "
@@ -29566,6 +29633,8 @@ void koid12_sampler_destroy(koid12_sampler sampler) {
 
 typedef struct koid12__gkey {
   const koi__kernel *vs, *fs, *hs, *ds, *gs; /* (hull, domain and geometry: or NULL) */
+  const koi__kernel *as; /* a mesh draw's amplification shader, or NULL */
+  int mesh;              /* vs is a mesh shader */
   unsigned color[KOID12_MAX_COLOR_ATTACHMENTS], ncolor, depth, samples;
   koid12_blend blend[KOID12_MAX_COLOR_ATTACHMENTS];
   unsigned char blending[KOID12_MAX_COLOR_ATTACHMENTS];
@@ -29621,6 +29690,51 @@ static D3D12_DEPTH_STENCILOP_DESC koid12__stencil_op(const koid12_stencil *s) {
   return o;
 }
 
+/* A mesh pipeline state from pd's state, its VS as the mesh shader and as
+ * (or NULL) the amplification shader: a pipeline state stream, through
+ * ID3D12Device2. Each subobject is its type, then its value at the value's
+ * alignment, every subobject aligned as a pointer (d3dx12.h's layout). */
+static const GUID koid12__iid_device2 = {0x30baa41e, 0xb15b, 0x475c, {0xa0, 0xbb, 0x1a, 0xf5, 0xc5, 0xb6, 0x43, 0x28}};
+static const GUID koid12__iid_list6 = {0xc3827890, 0xe548, 0x4cfa, {0x96, 0xcf, 0x56, 0x89, 0xa9, 0x37, 0x0f, 0x80}};
+static HRESULT koid12__mesh_pso(struct koid12__ctx *d, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pd, const koi__linked *as,
+                                ID3D12PipelineState **out) {
+  _Alignas(8) unsigned char buf[1024];
+  size_t n = 0;
+#define KOID12__SUB(type, T, v)                                                                                         \
+  do {                                                                                                                 \
+    n = (n + 7) & ~(size_t)7;                                                                                          \
+    *(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE *)(buf + n) = (type);                                                        \
+    n = (n + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) + _Alignof(T) - 1) & ~(size_t)(_Alignof(T) - 1);              \
+    memcpy(buf + n, &(v), sizeof(T));                                                                                  \
+    n += sizeof(T);                                                                                                    \
+  } while (0)
+  D3D12_SHADER_BYTECODE asb = {as ? as->dxil : NULL, as ? as->ndxil : 0};
+  D3D12_RT_FORMAT_ARRAY rts;
+  memset(&rts, 0, sizeof rts);
+  rts.NumRenderTargets = pd->NumRenderTargets;
+  for (unsigned i = 0; i < 8; ++i) rts.RTFormats[i] = pd->RTVFormats[i];
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, ID3D12RootSignature *, pd->pRootSignature);
+  if (as) KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS, D3D12_SHADER_BYTECODE, asb);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, D3D12_SHADER_BYTECODE, pd->VS);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE, pd->PS);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC, pd->BlendState);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT, pd->SampleMask);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC, pd->RasterizerState);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, D3D12_DEPTH_STENCIL_DESC, pd->DepthStencilState);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT, pd->DSVFormat);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, D3D12_RT_FORMAT_ARRAY, rts);
+  KOID12__SUB(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, DXGI_SAMPLE_DESC, pd->SampleDesc);
+#undef KOID12__SUB
+  n = (n + 7) & ~(size_t)7;
+  ID3D12Device2 *d2 = NULL;
+  HRESULT hr = KOID12__CALL(d->dev, QueryInterface, &koid12__iid_device2, (void **)&d2);
+  if (FAILED(hr)) return hr;
+  D3D12_PIPELINE_STATE_STREAM_DESC sd = {n, buf};
+  hr = KOID12__CALL(d2, CreatePipelineState, &sd, &koid12__iid_pso, (void **)out);
+  KOID12__RELEASE(d2);
+  return hr;
+}
+
 static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key, koi_result *r) {
   struct koid12__ctx *d = c->dx;
   for (koid12__gpipe *p = d->gpipes; p; p = p->next)
@@ -29629,9 +29743,9 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
   const koi__linked *vl = NULL, *fl = NULL;
   if ((*r = koid12__check(c, key->vs, &vf, (void *)&vl)) != KOI_SUCCESS) return NULL;
   if (key->fs && (*r = koid12__check(c, key->fs, &ff, (void *)&fl)) != KOI_SUCCESS) return NULL;
-  const koi__kernel *mk[3] = {key->hs, key->ds, key->gs};
-  const koi__linked *ml[3] = {NULL, NULL, NULL};
-  for (int i = 0; i < 3; ++i) {
+  const koi__kernel *mk[4] = {key->hs, key->ds, key->gs, key->as};
+  const koi__linked *ml[4] = {NULL, NULL, NULL, NULL};
+  for (int i = 0; i < 4; ++i) {
     unsigned mf = 0;
     if (mk[i] && (*r = koid12__check(c, mk[i], &mf, (void *)&ml[i])) != KOI_SUCCESS) return NULL;
     ff |= mf;
@@ -29721,7 +29835,9 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
     *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     return NULL;
   }
-  if (FAILED(hr = KOID12__CALL(d->dev, CreateGraphicsPipelineState, &pd, &koid12__iid_pso, (void **)&p->pso))) {
+  if (key->mesh) hr = koid12__mesh_pso(d, &pd, ml[3], &p->pso);
+  else hr = KOID12__CALL(d->dev, CreateGraphicsPipelineState, &pd, &koid12__iid_pso, (void **)&p->pso);
+  if (FAILED(hr)) {
     free(p);
     *r = hr == E_INVALIDARG ? koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: Direct3D 12 refused the pipeline state "
                                         "(shaders %s%s%s%s%s%s%s and %s, the targets' formats and the draw's state%s)",
@@ -29739,10 +29855,20 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
   return p;
 }
 
+static _Thread_local struct {
+  int on; /* the draw is koid12_draw_mesh's */
+  koi_dim3 groups;
+} koid12__tls_mesh;
 void koid12__draw_start(const koid12_draw_config *config, int mode) {
   koi__draw_begin(NULL, mode);
   koi__tls_draw.dx = 1;
   koi__tls_draw.vcfg = config;
+  koid12__tls_mesh.on = 0;
+}
+void koid12__draw_mesh_start(const koid12_draw_config *config, koi_dim3 groups) {
+  koid12__draw_start(config, 0);
+  koid12__tls_mesh.on = 1;
+  koid12__tls_mesh.groups = groups;
 }
 
 const koid12_blend koid12_blend_alpha_state = {D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
@@ -29758,15 +29884,16 @@ const koid12_blend koid12_blend_premultiplied_state = {D3D12_BLEND_ONE, D3D12_BL
   (D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER |                              \
    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
 
-/* The hull, domain and geometry shaders' arguments (m[0] to m[2], or NULL):
+/* The hull, domain, geometry and amplification shaders' arguments (m[0] to
+ * m[3], or NULL):
  * each in its argument block, with the print buffer's address (print) after
  * them, and a table of the blocks' addresses before them, whose address
  * goes at the vertex shader's root constants 120 to 127 (device/hlsl.cpp). */
 static koi_result koid12__mid_args(koi_context *c, koi__shader_call *const *m, unsigned (*hidx)[KOI__MAX_HANDLES],
-                                   uint64_t print, unsigned char *pc) {
+                                   uint64_t print, koi_dim3 groups, unsigned char *pc) {
   struct koid12__ctx *d = c->dx;
-  size_t n = 32, off[3] = {0, 0, 0};
-  for (int i = 0; i < 3; ++i)
+  size_t n = 32, off[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 4; ++i)
     if (m[i]) off[i] = n, n += (m[i]->k->hlsl->args_block + 15) & ~(size_t)15;
   koi_result r;
   if (!d->args || d->args_used + n > d->args->size) {
@@ -29778,11 +29905,12 @@ static koi_result koid12__mid_args(koi_context *c, koi__shader_call *const *m, u
   if (!blk) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
   uint64_t base = koid12__slot_addr(d->args->slot) + d->args_used;
   r = KOI_SUCCESS;
-  for (int i = 0; i < 3 && r == KOI_SUCCESS; ++i) {
+  for (int i = 0; i < 4 && r == KOI_SUCCESS; ++i) {
     if (!m[i]) continue;
     const koi__kernel *k = m[i]->k;
     r = koid12__push(c, k, m[i]->ptrs, m[i]->args, hidx[i], blk + off[i]);
     memcpy(blk + off[i] + k->hlsl->print_offset, &print, 8);
+    if (i == 3) memcpy(blk + off[i] + k->hlsl->print_offset + 8, &groups, 12); /* (its koi_num_workgroups) */
     uint64_t a = base + off[i];
     memcpy(blk + 8 * i, &a, 8);
   }
@@ -29803,20 +29931,38 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   memset(&zero, 0, sizeof zero);
   const koid12_draw_config *cfg = cfg_ ? cfg_ : &zero;
   /* The stages, in order: vertex, hull, domain, geometry, pixel. */
-  koi__shader_call *sts[5] = {NULL, NULL, NULL, NULL, NULL};
+  /* (a mesh draw's: amplification, mesh (as vs), pixel) */
+  const int mesh = koid12__tls_mesh.on;
+  koi__shader_call *sts[5] = {NULL, NULL, NULL, NULL, NULL}, *amp = NULL;
   int bad = 0, at = -1;
   for (int i = 0; i < koi__tls_draw.n; ++i) {
     koi__shader_call *s = &koi__tls_draw.call[i];
     unsigned g = s->k->stage;
-    int x = g == KOI__STAGE_VERTEX ? 0 : g == KOI__STAGE_TESS_CONTROL ? 1 : g == KOI__STAGE_TESS_EVAL ? 2
-            : g == KOI__STAGE_GEOMETRY ? 3 : g == KOI__STAGE_FRAGMENT ? 4 : -1;
+    int x = mesh ? (g == KOI__STAGE_TASK ? 1 : g == KOI__STAGE_MESH ? 2 : g == KOI__STAGE_FRAGMENT ? 4 : -1)
+                 : g == KOI__STAGE_VERTEX ? 0 : g == KOI__STAGE_TESS_CONTROL ? 1 : g == KOI__STAGE_TESS_EVAL ? 2
+                 : g == KOI__STAGE_GEOMETRY ? 3 : g == KOI__STAGE_FRAGMENT ? 4 : -1;
     if (x <= at) bad = 1;
-    else sts[x] = s, at = x;
+    else if (mesh && x == 1) amp = s, at = x;
+    else sts[mesh && x == 2 ? 0 : x] = s, at = x;
   }
-  koi__shader_call *vs = sts[0], *fs = sts[4], *mid[3] = {sts[1], sts[2], sts[3]};
+  koi__shader_call *vs = sts[0], *fs = sts[4], *mid[4] = {sts[1], sts[2], sts[3], amp};
+  if (mesh && (bad || !vs || !fs))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw_mesh: expected [an amplification shader,] a mesh shader and "
+                     "a fragment shader");
   if (bad || !vs || (!fs && mode != 2) || !sts[1] != !sts[2])
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: expected a vertex shader, a hull and domain shader or "
                      "neither, a geometry shader or none, and a fragment shader");
+  if (mesh && !d->mesh_checked) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7;
+    memset(&o7, 0, sizeof o7);
+    d->mesh_ok = SUCCEEDED(KOID12__CALL(d->dev, CheckFeatureSupport, D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof o7)) &&
+                 o7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
+    d->mesh_checked = 1;
+  }
+  if (mesh && !d->mesh_ok)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_draw_mesh: the Direct3D 12 device has no mesh shaders "
+                     "(D3D12_OPTIONS7.MeshShaderTier)");
+  if (mesh && cfg->indices) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw_mesh: mesh draws take no indices");
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   koid12__gkey key;
@@ -29826,6 +29972,8 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   key.hs = mid[0] ? mid[0]->k : NULL;
   key.ds = mid[1] ? mid[1]->k : NULL;
   key.gs = mid[2] ? mid[2]->k : NULL;
+  key.as = amp ? amp->k : NULL;
+  key.mesh = mesh;
   key.samples = 1;
   uint32_t w = cfg->width, h = cfg->height;
   int own = cfg->color[0].rtv || cfg->depth.dsv; /* else the program's render targets */
@@ -29896,8 +30044,8 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
     key.stencil_read_mask = cfg->stencil_read_mask ? cfg->stencil_read_mask : 0xff;
     key.stencil_write_mask = cfg->stencil_write_mask ? cfg->stencil_write_mask : 0xff;
   }
-  D3D_PRIMITIVE_TOPOLOGY topo = cfg->topology ? (D3D_PRIMITIVE_TOPOLOGY)cfg->topology
-                                              : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+  D3D_PRIMITIVE_TOPOLOGY topo = cfg->topology && !mesh ? (D3D_PRIMITIVE_TOPOLOGY)cfg->topology
+                                                       : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
   switch (topo) {
   case D3D_PRIMITIVE_TOPOLOGY_POINTLIST: key.topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; break;
   case D3D_PRIMITIVE_TOPOLOGY_LINELIST:
@@ -29958,18 +30106,20 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
     if (!(indb = koid12__lookup(d, (const void *)cfg->indirect, &indoff)))
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indirect is not a device pointer");
     if (indoff % 4) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indirect is not 4-byte aligned");
-    size_t rec = ib ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) : sizeof(D3D12_DRAW_ARGUMENTS);
+    size_t rec = mesh ? sizeof(D3D12_DISPATCH_MESH_ARGUMENTS)
+                 : ib ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) : sizeof(D3D12_DRAW_ARGUMENTS);
     if (indoff + nd * rec > indb->size)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indirect holds fewer than %u records", nd);
     rd[nrd++] = indb;
     HRESULT hr;
-    if (!d->draw_sig[ib != NULL]) {
+    ID3D12CommandSignature **sig = mesh ? &d->mesh_sig : &d->draw_sig[ib != NULL];
+    if (!*sig) {
       D3D12_INDIRECT_ARGUMENT_DESC a;
       memset(&a, 0, sizeof a);
-      a.Type = ib ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+      a.Type = mesh ? D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH
+               : ib ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
       D3D12_COMMAND_SIGNATURE_DESC sd = {(UINT)rec, 1, &a, 0};
-      if (FAILED(hr = KOID12__CALL(d->dev, CreateCommandSignature, &sd, NULL, &koid12__iid_cmdsig,
-                                   (void **)&d->draw_sig[ib != NULL])))
+      if (FAILED(hr = KOID12__CALL(d->dev, CreateCommandSignature, &sd, NULL, &koid12__iid_cmdsig, (void **)sig)))
         return koid12__hr(c, hr, "CreateCommandSignature");
     }
   }
@@ -29979,15 +30129,15 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   unsigned nv = 0, ns = 0;
   koid12__handle_count(vs->k, &nv, &ns);
   if (fs) koid12__handle_count(fs->k, &nv, &ns);
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 4; ++i)
     if (mid[i]) koid12__handle_count(mid[i]->k, &nv, &ns);
   if ((r = koid12__ring_room(c, nv, ns)) != KOI_SUCCESS) return r;
   ID3D12GraphicsCommandList *l;
   if ((r = koid12__cmd(c, &l)) != KOI_SUCCESS) return r;
-  unsigned vh[KOI__MAX_HANDLES], fh[KOI__MAX_HANDLES], mh[3][KOI__MAX_HANDLES];
+  unsigned vh[KOI__MAX_HANDLES], fh[KOI__MAX_HANDLES], mh[4][KOI__MAX_HANDLES];
   if ((r = koid12__handles(c, vs->k, vs->handles, vh, l)) != KOI_SUCCESS) return r;
   if (fs && (r = koid12__handles(c, fs->k, fs->handles, fh, l)) != KOI_SUCCESS) return r;
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 4; ++i)
     if (mid[i] && (r = koid12__handles(c, mid[i]->k, mid[i]->handles, mh[i], l)) != KOI_SUCCESS) return r;
   unsigned char pc[256] = {0};
   if ((r = koid12__push_args(c, vs->k, vs->ptrs, vs->args, vh, pc)) != KOI_SUCCESS) return r;
@@ -30000,11 +30150,13 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
     if (fs) memcpy(pc + fs->k->hlsl->print_offset, &pa, 8);
     c->print_dirty = 1;
   }
-  if ((mid[0] || mid[2]) && (r = koid12__mid_args(c, mid, mh, pa, pc)) != KOI_SUCCESS) return r;
+  koi_dim3 groups = mesh ? koid12__tls_mesh.groups : koi_dim3_make(0, 0, 0);
+  if ((mid[0] || mid[2] || mid[3]) && (r = koid12__mid_args(c, mid, mh, pa, groups, pc)) != KOI_SUCCESS) return r;
   uint32_t base[2] = {indb ? 0 : ib ? (KOID12__SV_BASE_VERTEX ? 0 : (uint32_t)cfg->base_vertex)
                                      : (KOID12__SV_FIRST_VERTEX ? 0 : cfg->first_vertex),
                        indb || KOID12__SV_FIRST_INSTANCE ? 0 : cfg->first_instance};
-  memcpy(pc + vs->k->hlsl->print_offset + 8, base, 8);
+  if (!mesh) memcpy(pc + vs->k->hlsl->print_offset + 8, base, 8);
+  else if (!amp) memcpy(pc + vs->k->hlsl->print_offset + 8, &groups, 12); /* (the mesh shader's koi_num_workgroups) */
   /* (koid12__push_args may have begun a list: the one in use now) */
   if ((r = koid12__cmd(c, &l)) != KOI_SUCCESS) return r;
   koid12__all_uav(d);
@@ -30062,7 +30214,15 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   KOID12__CALL(l, OMSetBlendFactor, cfg->blend_constant);
   KOID12__CALL(l, OMSetStencilRef, cfg->stencil_reference);
   uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
-  if (indb) KOID12__CALL(l, ExecuteIndirect, d->draw_sig[ib != NULL], nd, indb->res, indoff, NULL, 0);
+  if (mesh) {
+    ID3D12GraphicsCommandList6 *l6 = NULL;
+    if (FAILED(KOID12__CALL(l, QueryInterface, &koid12__iid_list6, (void **)&l6)))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_draw_mesh: the command list has no DispatchMesh "
+                       "(ID3D12GraphicsCommandList6)");
+    if (indb) KOID12__CALL(l, ExecuteIndirect, d->mesh_sig, nd, indb->res, indoff, NULL, 0);
+    else if (groups.x && groups.y && groups.z) KOID12__CALL(l6, DispatchMesh, groups.x, groups.y, groups.z);
+    KOID12__RELEASE(l6);
+  } else if (indb) KOID12__CALL(l, ExecuteIndirect, d->draw_sig[ib != NULL], nd, indb->res, indoff, NULL, 0);
   else if (ib) KOID12__CALL(l, DrawIndexedInstanced, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
   else KOID12__CALL(l, DrawInstanced, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
   for (unsigned i = 0; i < nrd; ++i) {
@@ -30186,6 +30346,7 @@ static void koid12__destroy(koi_context *c) {
   }
   KOID12__RELEASE(d->draw_sig[0]);
   KOID12__RELEASE(d->draw_sig[1]);
+  KOID12__RELEASE(d->mesh_sig);
   struct koid12__cpuheap *hs[4] = {&d->views, &d->rtvs, &d->dsvs, &d->samplers};
   for (int i = 0; i < 4; ++i) {
     KOID12__RELEASE(hs[i]->heap);

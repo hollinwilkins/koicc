@@ -3,7 +3,8 @@
  * their argument block, the primitive index and printf), hull and domain
  * shaders (a triangle patch, tessellation levels from a pointer, a level of 0
  * culling the patch, a quad patch, the winding against culling), and both
- * together. Drawn into koid12_textures, read back and checked. */
+ * together; mesh shaders, with amplification shaders and their payload, and
+ * indirect. Drawn into koid12_textures, read back and checked. */
 #define _GNU_SOURCE
 #include "koitest.h"
 #include <stdint.h>
@@ -117,6 +118,44 @@ __koid12_domain__ koid12_tess_layout(quads, fractional_odd_spacing, ccw) D12sVar
 __koid12_geometry__ koid12_geometry_output(triangle_strip, 3) void d12s_gs_pass(const D12sVaryings in[3]) {
   for (int i = 0; i < 3; ++i) koid12_emit_vertex(in[i]);
 }
+
+/* Mesh shading: each mesh workgroup writes a quad (4 vertices, 2
+ * triangles), one vertex per invocation, colored from a buffer; with
+ * amplification shaders, each amplification workgroup fills a payload for
+ * one mesh workgroup. */
+typedef struct {
+  koi_f32_4 pos __position__;
+  koi_f32_4 color;
+} D12sMesh;
+typedef struct {
+  koi_f32_4 color;
+  float x0;
+} D12sPayload;
+__koid12_mesh__ koi_workgroup_size(4, 1, 1) koid12_mesh_output(4, 2) void d12s_ms_quad(D12sMesh *verts, koi_u32_3 *tris,
+                                                                                       const koi_f32_4 *colors) {
+  unsigned i = koi_local_index, g = koi_workgroup_id.x;
+  koid12_set_mesh_outputs(4u, 2u);
+  float x0 = g == 0u ? -1.0f : 0.0f;
+  verts[i].pos = koi_f32_4_make(x0 + (float)(i & 1u), (i & 2u) ? 0.0f : 1.0f, 0.0f, 1.0f);
+  verts[i].color = colors[g];
+  if (i < 2u) tris[i] = i == 0u ? koi_u32_3_make(0u, 1u, 2u) : koi_u32_3_make(2u, 1u, 3u);
+}
+__koid12_amplification__ koi_workgroup_size(1, 1, 1) void d12s_as(D12sPayload *pl, float shade) {
+  unsigned g = koi_workgroup_id.x;
+  pl->color = koi_f32_4_make(g == 0u ? shade : 0.0f, g == 1u ? shade : 0.0f, 0.0f, 1.0f);
+  pl->x0 = g == 0u ? -1.0f : 0.0f;
+  if (g == 1u && koi_num_workgroups.x == 2u) printf("as %u of %u\n", g, koi_num_workgroups.x);
+  koid12_dispatch_mesh(1u, 1u, 1u);
+}
+__koid12_mesh__ koi_workgroup_size(4, 1, 1) koid12_mesh_output(4, 2) void d12s_ms_payload(__koid12_payload__ const D12sPayload *pl,
+                                                                                          D12sMesh *verts, koi_u32_3 *tris) {
+  unsigned i = koi_local_index;
+  koid12_set_mesh_outputs(4u, 2u);
+  verts[i].pos = koi_f32_4_make(pl->x0 + (float)(i & 1u), (i & 2u) ? -1.0f : 0.0f, 0.0f, 1.0f);
+  verts[i].color = pl->color;
+  if (i < 2u) tris[i] = i == 0u ? koi_u32_3_make(0u, 1u, 2u) : koi_u32_3_make(2u, 1u, 3u);
+}
+__koid12_fragment__ koi_f32_4 d12s_fs_mesh(D12sMesh in) { return in.color; }
 
 /* ------------------------------------------------------------- helpers */
 #ifndef __KOI_DEVICE__
@@ -267,5 +306,65 @@ void test_d3d12_stages_errors(void) {
   TEST_ASSERT_EQUAL_INT(KOI_SUCCESS, koi_kernel_supported(d12s_gs_square));
   TEST_ASSERT_EQUAL_INT(KOI_SUCCESS, koi_kernel_supported(d12s_hs));
   TEST_ASSERT_EQUAL_INT(KOI_SUCCESS, koi_kernel_supported(d12s_ds));
+}
+/* Mesh shading: two mesh workgroups draw the top half; two amplification
+ * workgroups, each dispatching one mesh workgroup with its payload, the
+ * bottom half; then indirect. */
+void test_d3d12_stages_mesh(void) {
+  D12_ONLY();
+  unsigned char img[W * H * 4];
+  koid12_texture rt = starget();
+  sclear(&rt, 0, 0, 0, 1);
+  koi_f32_4 colors[2] = {{1, 0, 1, 1}, {0, 1, 1, 1}};
+  koi_dptr(koi_f32_4) dc;
+  OK(koi_malloc(&dc, sizeof colors));
+  OK(koi_memcpy(dc, colors, sizeof colors));
+  koi_result r = koid12_draw_mesh(d12s_ms_quad, D12sMesh, d12s_fs_mesh, ((koi_dim3){2, 1, 1}),
+                                  koid12_draw_config(.color = {{rt.rtv}}), (dc), ());
+  if (r == KOI_ERROR_UNSUPPORTED && strstr(koi_get_error_string(), "no mesh shaders")) {
+    koi_get_last_error();
+    OK(koi_free(dc));
+    koid12_texture_destroy(&rt);
+    TEST_IGNORE_MESSAGE("no mesh shaders");
+  }
+  OK(r);
+  char *out = NULL;
+  size_t len = 0;
+  FILE *f = open_memstream(&out, &len);
+  koi__set_print_streams(f, NULL);
+  OK(koid12_draw_mesh_amplified(d12s_as, d12s_ms_payload, D12sMesh, d12s_fs_mesh, ((koi_dim3){2, 1, 1}),
+                                koid12_draw_config(.color = {{rt.rtv}}), (0.5f), (), ()));
+  OK(koid12_texture_read(&rt, 0, 0, img, 0));
+  koi__set_print_streams(NULL, NULL);
+  fclose(f);
+  TEST_ASSERT_NOT_NULL(strstr(out, "as 1 of 2\n"));
+  free(out);
+  SPX(img, 4, 4, 255, 0, 255, 255);
+  SPX(img, 12, 4, 0, 255, 255, 255);
+  SPX(img, 4, 12, 128, 0, 0, 255);
+  SPX(img, 12, 12, 0, 128, 0, 255);
+  /* indirect: the grids come from device memory, one draw per record */
+  uint32_t recs[3][3] = {{2, 1, 1}, {0, 1, 1}, {1, 1, 1}};
+  koi_dptr(uint32_t) dr;
+  OK(koi_malloc(&dr, sizeof recs));
+  OK(koi_memcpy(dr, recs, sizeof recs));
+  sclear(&rt, 0, 0, 0, 1);
+  OK(koid12_draw_mesh(d12s_ms_quad, D12sMesh, d12s_fs_mesh, ((koi_dim3){0, 0, 0}),
+                      koid12_draw_config(.color = {{rt.rtv}}, .indirect = dr, .draw_count = 2), (dc), ()));
+  OK(koid12_draw_mesh_amplified(d12s_as, d12s_ms_payload, D12sMesh, d12s_fs_mesh, ((koi_dim3){0, 0, 0}),
+                                koid12_draw_config(.color = {{rt.rtv}}, .indirect = dr + 6), (0.5f), (), ()));
+  OK(koid12_texture_read(&rt, 0, 0, img, 0));
+  SPX(img, 4, 4, 255, 0, 255, 255);
+  SPX(img, 12, 4, 0, 255, 255, 255);
+  SPX(img, 4, 12, 128, 0, 0, 255);
+  SPX(img, 12, 12, 0, 0, 0, 255);
+  TEST_ASSERT_EQUAL(KOI_ERROR_INVALID_VALUE,
+                    koid12_draw_mesh(d12s_ms_quad, D12sMesh, d12s_fs_mesh, ((koi_dim3){0, 0, 0}),
+                                     koid12_draw_config(.color = {{rt.rtv}}, .indirect = dr + 6, .draw_count = 2), (dc),
+                                     ()));
+  koi_get_last_error();
+  OK(koi_free(dr));
+  OK(koi_free(dc));
+  koid12_texture_destroy(&rt);
 }
 #endif

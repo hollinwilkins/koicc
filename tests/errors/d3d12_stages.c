@@ -25,3 +25,12 @@ __koid12_vertex__ GtD dv_strip(void) {
   koid12_end_primitive(); // expected-error {{koid12_end_primitive is for the body of a __koid12_geometry__ shader (Direct3D 12)}}
   return o;
 }
+// Mesh and amplification shaders.
+__koid12_mesh__ koi_workgroup_size(1, 1, 1) void dm_no_output(GtD *v, koi_u32_3 *t) {} // expected-error {{a mesh shader needs koid12_mesh_output(max_vertices, max_primitives) (Direct3D 12)}}
+__koid12_mesh__ koi_workgroup_size(1, 1, 1) koid12_mesh_output(1, 1) void dm_points(GtD *v, unsigned *t) {} // expected-error {{a mesh shader's indices are koi_u32_2 (lines) or koi_u32_3 (triangles): Direct3D 12's mesh shaders don't output points (Direct3D 12)}}
+__koid12_mesh__ koi_workgroup_size(1, 1, 1) koid12_mesh_output(1, 1) void dm_no_outputs(float x) {} // expected-error {{a mesh shader's parameters start with its outputs: a pointer to its vertex type and one to its indices (koi_u32_2 or koi_u32_3), after the payload if any (Direct3D 12)}}
+__koid12_amplification__ koi_workgroup_size(1, 1, 1) void da_no_payload(float x) {} // expected-error {{an amplification shader's first parameter is its payload, a pointer to a struct the mesh shaders read (__koid12_payload__ const Payload *) (Direct3D 12)}}
+__koid12_compute__ koi_workgroup_size(1, 1, 1) void dk_mesh_calls(int *p) {
+  koid12_set_mesh_outputs(1u, 1u); // expected-error {{koid12_set_mesh_outputs is for the body of a __koid12_mesh__ shader (Direct3D 12)}}
+  koid12_dispatch_mesh(1u, 1u, 1u); // expected-error {{koid12_dispatch_mesh is for the body of a __koid12_amplification__ shader (Direct3D 12)}}
+}

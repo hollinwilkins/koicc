@@ -2021,6 +2021,14 @@ public:
       }
       return "koi_emit(koi_stream, " + expr(A) + ")";
     }
+    if (N == "koid12_set_mesh_outputs" && (CurStage != StageMesh || CurFn != CurEntry)) {
+      err(L, "koid12_set_mesh_outputs is for the body of a __koid12_mesh__ shader");
+      return "0";
+    }
+    if (N == "koid12_dispatch_mesh" && (CurStage != StageTask || CurFn != CurEntry)) {
+      err(L, "koid12_dispatch_mesh is for the body of a __koid12_amplification__ shader");
+      return "0";
+    }
     if (N == "koid12_set_tess_levels" && CurStage != StageTessControl) {
       err(L, "koid12_set_tess_levels is for __koid12_hull__ shaders");
       return "0";
@@ -3088,8 +3096,12 @@ public:
     // address is in a table at the vertex shader's root constants 120-127
     // (hull, domain, geometry), since the root constants are the vertex and
     // pixel shaders'.
+    // An amplification shader's are in the fourth block of the table; a
+    // mesh shader's root constants are a vertex shader's.
     const bool Mid = Stage == StageTessControl || Stage == StageTessEval || Stage == StageGeometry;
-    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment && !Mid)
+    const bool Amp = Stage == StageTask, Mesh = Stage == StageMesh, Blk = Mid || Amp;
+    const unsigned TabIdx = Amp ? 3 : Stage - StageTessControl;
+    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment && !Mid && !Amp && !Mesh)
       return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 12 yet");
     beginFn(FD);
     CurKernel = FD->getName().str();
@@ -3113,7 +3125,7 @@ public:
     std::vector<Arg> Args;
     std::string Prologue, Globals, MainIn, MainSet;
     const unsigned Base = Stage == StageFragment ? 128 : 0,
-                   Limit = Stage == StageCompute ? RootBytes : Stage == StageVertex ? 120 : Base + 128;
+                   Limit = Stage == StageCompute ? RootBytes : Stage == StageVertex || Mesh ? 120 : Base + 128;
     uint64_t End = Base, ArgsEnd = 0, MaxA = 4;
     unsigned NSlot = 0, NLoc = 0, NHandle = 0, First = 0;
     int PosIn = -1; // a fragment shader's input's SV_Position field
@@ -3138,6 +3150,87 @@ public:
         err(FD->getParamDecl(1)->getLocation(), "pixel-local storage (__pixel_local__) is not supported on Direct3D 12");
         First = 2;
       }
+    }
+    // Mesh and amplification shaders' leading parameters: the payload (an
+    // amplification shader's first; a mesh shader's when marked
+    // __koid12_payload__), then a mesh shader's vertex and index arrays. The
+    // stub ignores them; here they are groupshared arrays (the payload a
+    // mesh shader reads is main's), copied to the mesh outputs at the end.
+    std::string MeshOut, MeshCopy, MeshPayload, MeshTopo;
+    unsigned MeshMaxV = 0, MeshMaxP = 0;
+    if (Amp || Mesh) {
+      auto lead = [&](unsigned i, const char *What) -> QualType {
+        const ParmVarDecl *P = i < FD->getNumParams() ? FD->getParamDecl(i) : nullptr;
+        if (!P || !P->getType()->isPointerType()) {
+          err(P ? P->getLocation() : FD->getLocation(), std::string(What));
+          return QualType();
+        }
+        return P->getType()->getPointeeType().getUnqualifiedType();
+      };
+      auto bind = [&](unsigned i, const std::string &Base, QualType E, HPtr::Space Sp) {
+        HPtr G;
+        G.S = Sp;
+        G.Base = Base;
+        G.Off = "0";
+        G.Elem = E;
+        G.ArrType = type(E, FD->getLocation()) + "[1]";
+        PtrVars[FD->getParamDecl(i)] = G;
+        ++K.NLead;
+      };
+      unsigned i0 = 0;
+      bool Payload = Amp || (FD->getNumParams() && hasOwnAnnotation(FD->getParamDecl(0), NPayload));
+      if (Payload) {
+        QualType E = lead(0, "an amplification shader's first parameter is its payload, a pointer to a struct the "
+                             "mesh shaders read (__koid12_payload__ const Payload *)");
+        if (!E.isNull()) {
+          std::string PT = type(E, FD->getLocation());
+          // (an amplification shader's body writes koi_payload_a; DispatchMesh
+          // takes a groupshared struct, koi_payload, copied from it)
+          if (Amp) Globals += "groupshared " + PT + " koi_payload_a[1];\ngroupshared " + PT + " koi_payload;\n";
+          else Globals += "static " + PT + " koi_payload[1];\n", MeshPayload = ", in payload " + PT + " koi_pl0";
+          bind(0, Amp ? "koi_payload_a" : "koi_payload", E, Amp ? HPtr::Shared : HPtr::Local);
+        }
+        i0 = 1;
+      }
+      if (Mesh) {
+        const char *Need = "a mesh shader's parameters start with its outputs: a pointer to its vertex type and one "
+                           "to its indices (koi_u32_2 or koi_u32_3), after the payload if any";
+        QualType VT = lead(i0, Need), IT = VT.isNull() ? QualType() : lead(i0 + 1, Need);
+        std::string MO, IG = IT.isNull() ? "" : type(IT, FD->getLocation());
+        if (!annotationArg(FD, NMeshOutput, &MO))
+          err(FD->getLocation(), "a mesh shader needs koid12_mesh_output(max_vertices, max_primitives)");
+        else if (sscanf(MO.c_str(), "%u,%u", &MeshMaxV, &MeshMaxP) != 2 || !MeshMaxV || !MeshMaxP)
+          err(FD->getLocation(), "koid12_mesh_output takes positive integer literals");
+        MeshTopo = IG == "uint2" ? "line" : IG == "uint3" ? "triangle" : "";
+        if (!IT.isNull() && MeshTopo.empty())
+          err(FD->getParamDecl(i0 + 1)->getLocation(), "a mesh shader's indices are koi_u32_2 (lines) or koi_u32_3 "
+                                                         "(triangles): Direct3D 12's mesh shaders don't output points");
+        if (!VT.isNull() && !MeshTopo.empty() && MeshMaxV && MeshMaxP) {
+          std::string VS = std::to_string(MeshMaxV), PS = std::to_string(MeshMaxP);
+          auto OV = ioVars(VT, false, FD->getLocation());
+          Globals += "groupshared " + type(VT, FD->getLocation()) + " koi_verts[" + VS + "];\ngroupshared " + IG +
+                     " koi_prims[" + PS + "];\ngroupshared uint koi_nv, koi_np;\n"
+                     "void koi_set_mesh_outputs(uint v, uint p) { koi_nv = v; koi_np = p; }\n" +
+                     ioStruct("koi_vout", OV, false);
+          MeshOut = ", out vertices koi_vout koi_ov[" + VS + "], out indices " + IG + " koi_oi[" + PS + "]";
+          unsigned WG = K.Wg[0] * K.Wg[1] * K.Wg[2];
+          std::string Step = "; koi_i += " + std::to_string(WG ? WG : 1) + "u) {\n";
+          MeshCopy = "  for (uint koi_i = koi_li0; koi_i < min(koi_nv, " + VS + "u)" + Step + "    koi_vout o;\n";
+          for (size_t j = 0; j < OV.size(); ++j)
+            MeshCopy += "    o.f" + std::to_string(j) + " = " +
+                        (OV[j].F ? member("koi_verts[koi_i]", VT, OV[j].F) : std::string("koi_verts[koi_i]")) + ";\n";
+          MeshCopy += "    koi_ov[koi_i] = o;\n  }\n  for (uint koi_i = koi_li0; koi_i < min(koi_np, " + PS + "u)" + Step +
+                      "    koi_oi[koi_i] = koi_prims[koi_i];\n  }\n";
+          HPtr G;
+          G.S = HPtr::Shared, G.Base = "koi_verts", G.Off = "0", G.Elem = VT;
+          PtrVars[FD->getParamDecl(i0)] = G;
+          G.Base = "koi_prims", G.Elem = IT;
+          PtrVars[FD->getParamDecl(i0 + 1)] = G;
+          K.NLead += 2;
+        }
+        i0 += 2;
+      }
+      First = std::min<unsigned>(i0, FD->getNumParams());
     }
     unsigned MidN = 0;    // a middle stage's input vertices (or control points)
     std::string MidElem;  // their HLSL type
@@ -3402,17 +3495,17 @@ public:
     // they don't all fit
     uint64_t PrintOff = roundUp(8, End);
     const unsigned Tail = Stage == StageFragment || Mid ? 0 : Stage == StageVertex ? 8 : 12;
-    bool Block = Mid || PrintOff + 8 + Tail > Limit;
-    if (Mid) // (the print buffer's address is in the block, after the arguments)
-      KC.ArgsBlock = (unsigned)roundUp(16, PrintOff + 8);
+    bool Block = Blk || PrintOff + 8 + Tail > Limit;
+    if (Blk) // (the print buffer's address is in the block, after the arguments, and an amplification shader's grid)
+      KC.ArgsBlock = (unsigned)roundUp(16, PrintOff + 8 + Tail);
     else if (Block) {
       KC.ArgsBlock = (unsigned)roundUp(16, End);
       PrintOff = Base + 8;
     }
     unsigned NwgOff = (unsigned)PrintOff + 8;
-    KC.PushSize = Mid ? 0 : NwgOff + Tail;
+    KC.PushSize = Blk ? 0 : NwgOff + Tail;
     KC.PrintOffset = (unsigned)PrintOff;
-    const std::string BlockAddr = Mid ? std::string("koi_mid") : "koi_c64(" + std::to_string(Base) + "u)";
+    const std::string BlockAddr = Blk ? std::string("koi_mid") : "koi_c64(" + std::to_string(Base) + "u)";
     // The prologue reads each argument from the root constants, or from
     // the block (its address at byte 0).
     std::string Pro;
@@ -3474,7 +3567,7 @@ public:
           Writes += "  o.f" + std::to_string(j) + " = " + (OV[j].F ? member("r", OT, OV[j].F) : "r") + ";\n";
       }
       std::string SysSet = "  koi_mid = koi_gload<uint64_t>(koi_c64(120u) + " +
-                           std::to_string(8 * (Stage - StageTessControl)) + "ull);\n  koi_print_addr = "
+                           std::to_string(8 * TabIdx) + "ull);\n  koi_print_addr = "
                            "koi_gload<uint64_t>(koi_mid + " + std::to_string(PrintOff) + "ull);\n  koi_pid = koi_pid0;\n"
                            "  for (uint koi_j = 0u; koi_j < " + NS + "u; ++koi_j) koi_in[koi_j] = koi_ip[koi_j];\n";
       std::string Ret;
@@ -3561,6 +3654,49 @@ public:
                     (GT == "void" ? "  koi_entry();\n  koi_vout o = (koi_vout)0;\n" : "  " + GT + " r = koi_entry();\n" + Writes) +
                     "  return o;\n}\n";
         }
+      }
+    } else if (Amp || Mesh) {
+      // The body is koi_entry, between barriers: a mesh shader's main then
+      // sets the output counts koid12_set_mesh_outputs gave and copies the
+      // groupshared vertices and indices out; an amplification shader's
+      // copies its payload and dispatches the grid koid12_dispatch_mesh gave.
+      SourceLocation FL = FD->getLocation();
+      if (!FD->getReturnType()->isVoidType()) err(FL, "mesh and amplification shaders return void");
+      std::string WG = std::to_string(K.Wg[0] * K.Wg[1] * K.Wg[2]) + "u";
+      std::string Set = "  koi_gid = koi_gid0;\n  koi_lid = koi_lid0;\n  koi_wid = koi_wid0;\n  koi_li = koi_li0;\n";
+      if (Amp) {
+        std::string N = std::to_string(PrintOff + 8);
+        Set += "  koi_mid = koi_gload<uint64_t>(koi_c64(120u) + 24ull);\n  koi_print_addr = koi_gload<uint64_t>(koi_mid + " +
+               std::to_string(PrintOff) + "ull);\n  koi_nwg = uint3(koi_gload<uint>(koi_mid + " + N +
+               "ull), koi_gload<uint>(koi_mid + " + std::to_string(PrintOff + 12) + "ull), koi_gload<uint>(koi_mid + " +
+               std::to_string(PrintOff + 16) + "ull));\n";
+      } else {
+        Set += "  koi_print_addr = koi_c64(" + std::to_string(PrintOff) + "u);\n  koi_nwg = uint3(koi_c32(" +
+               std::to_string(NwgOff) + "u), koi_c32(" + std::to_string(NwgOff + 4) + "u), koi_c32(" +
+               std::to_string(NwgOff + 8) + "u));\n";
+        if (!MeshPayload.empty()) Set += "  koi_payload[0] = koi_pl0;\n";
+      }
+      Set += "  KOI_WG_ZERO(koi_li0, " + WG + ")\n";
+      const std::string Sys = "uint3 koi_gid0 : SV_DispatchThreadID, uint3 koi_lid0 : SV_GroupThreadID, uint3 koi_wid0 : "
+                              "SV_GroupID, uint koi_li0 : SV_GroupIndex";
+      const std::string Threads = "[numthreads(" + std::to_string(K.Wg[0]) + ", " + std::to_string(K.Wg[1]) + ", " +
+                                  std::to_string(K.Wg[2]) + ")]\n";
+      std::string Entry = "void koi_entry() {\n" + Pro + join(B) + "}\n[RootSignature(KOI_ROOT_SIGNATURE)]\n";
+      if (Amp) {
+        KC.Decls = Globals + "groupshared uint3 koi_dm;\n"
+                             "void koi_dispatch_mesh(uint x, uint y, uint z) { koi_dm = uint3(x, y, z); }\n";
+        KC.Body = Entry + Threads + "void main(" + Sys + ") {\n" + Set +
+                  "  if (koi_li0 == 0u) koi_dm = uint3(0u, 0u, 0u);\n  GroupMemoryBarrierWithGroupSync();\n"
+                  "  koi_entry();\n  GroupMemoryBarrierWithGroupSync();\n"
+                  "  if (koi_li0 == 0u) koi_payload = koi_payload_a[0];\n  GroupMemoryBarrierWithGroupSync();\n"
+                  "  DispatchMesh(koi_dm.x, koi_dm.y, koi_dm.z, koi_payload);\n}\n";
+      } else {
+        KC.Decls = Globals;
+        KC.Body = Entry + "[outputtopology(\"" + (MeshTopo.empty() ? "triangle" : MeshTopo) + "\")]\n" + Threads +
+                  "void main(" + Sys + MeshOut + MeshPayload + ") {\n" + Set +
+                  "  if (koi_li0 == 0u) { koi_nv = 0u; koi_np = 0u; }\n  GroupMemoryBarrierWithGroupSync();\n"
+                  "  koi_entry();\n  GroupMemoryBarrierWithGroupSync();\n  SetMeshOutputCounts(min(koi_nv, " +
+                  std::to_string(MeshMaxV) + "u), min(koi_np, " + std::to_string(MeshMaxP) + "u));\n" + MeshCopy + "}\n";
       }
     } else if (Stage != StageCompute) {
       // The body becomes koi_entry, which main calls before writing the
