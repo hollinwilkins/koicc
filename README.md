@@ -502,8 +502,13 @@ Launches go through `koi_launch` or `koid12_launch` and
 texture and sampler parameters are CPU descriptor handles
 (`koid12_texture2d`, `koid12_sampler`), which Koi copies into its
 shader-visible heaps for each launch and draw; `koid12_texture` and
-`koid12_sampler_create` make them. The generic `koi_draw` and
-`koi_texture`, and hooks, come next. On lavapipe
+`koid12_sampler_create` make them. Generic code runs there as on the other
+backends: `koi_texture`, `koi_sampler` and `koi_draw` are Direct3D 12 ones
+on a D3D12 context (`koi_texture_get_koid12`, `koi_texture_from_koid12` and
+`koi_sampler_from_koid12` convert them), and hooks compile kernels and
+shaders again with DXC, which the program loads when it first draws or
+launches with one (`libdxcompiler.so`, beside vkd3d-proton in Koi's
+dependencies; `KOI_DXC_LIBRARY` names another) and whose DXIL it caches. On lavapipe
 (`KOI_ADAPTER=cpu`), vkd3d-proton reports shader model 6.0 though 6.6's
 shaders run there, and `KOI_D3D12_SHADER_MODEL=6.6` takes Koi past that check
 (without 16-bit types or doubles).
@@ -578,7 +583,10 @@ multisampling, `webgpu.h` on the context's device),
 [`examples/vulkan`](examples/vulkan/vulkan.c) (a list of doubles walked
 through real pointers, a geometry shader, a cooperative matrix),
 [`examples/metal`](examples/metal/metal.c) (a SIMD-group matrix, a mesh
-shader, tile memory), [`examples/gles`](examples/gles/offscreen.c)
+shader, tile memory), [`examples/d3d12`](examples/d3d12/d3d12.c) (a list
+the host links walked through real pointers, a generic kernel's texture
+drawn with `koid12_draw`; Linux, through vkd3d-proton),
+[`examples/gles`](examples/gles/offscreen.c)
 (kernels on the CPU feeding GLES draws, offscreen and in an X11 window) and
 [`examples/cpu`](examples/cpu/cpu.c) (a kernel on the CPU runtime, debugged
 as C, checked against a GPU).

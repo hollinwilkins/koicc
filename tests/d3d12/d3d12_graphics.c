@@ -611,7 +611,7 @@ void test_d3d12_graphics_errors(void) {
                         koid12_draw(d12vs_full, d12fs_color, koid12_draw_config(.vertex_count = 3), (0.0f),
                                     (koi_f32_4_make(1, 1, 1, 1))));
   TEST_ASSERT_NOT_NULL(strstr(koi_get_error_string(), "koid12_set_render_targets"));
-  TEST_ASSERT_EQUAL_INT(KOI_ERROR_UNSUPPORTED, koi_kernel_supported(d12fs_color));
+  TEST_ASSERT_EQUAL_INT(KOI_SUCCESS, koi_kernel_supported(d12fs_color)); /* (koi_draw draws it too) */
   koid12_texture_destroy(&rt);
 }
 

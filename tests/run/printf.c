@@ -200,7 +200,7 @@ void test_printf_assert(void) {
 }
 
 void test_printf_fragment(void) {
-  if (koitest_vulkan() || koitest_metal()) TEST_IGNORE_MESSAGE("koiw_ shaders need WebGPU");
+  if (koitest_vulkan() || koitest_metal() || koitest_d3d12()) TEST_IGNORE_MESSAGE("koiw_ shaders need WebGPU");
   if (on_host()) TEST_IGNORE_MESSAGE("no graphics on a CPU context");
   koiw_texture rt;
   OK(koiw_texture_create(&(koiw_texture_desc){.width = 8, .height = 8, .format = WGPUTextureFormat_RGBA8Unorm}, &rt));

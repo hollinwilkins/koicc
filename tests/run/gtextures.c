@@ -123,7 +123,7 @@ __compute__ koi_workgroup_size(16, 1, 1) void gt_red_row(__texture_format__(rgba
 
 /* ------------------------------------------------------------- helpers */
 /* GPU backends: kernels on the device (and draws that take texture arrays). */
-static int gt_gpu(void) { return koitest_webgpu() || koitest_vulkan() || koitest_metal(); }
+static int gt_gpu(void) { return koitest_webgpu() || koitest_vulkan() || koitest_metal() || koitest_d3d12(); }
 /* Kernels run on the host: the CPU runtime and OpenGL ES 2.0. */
 static int gt_host(void) { return !gt_gpu(); }
 static int gt_cpu(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_CPU; }

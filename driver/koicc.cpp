@@ -1308,8 +1308,12 @@ int main(int argc, char **argv) {
     if ((hasBackend(backends, "gles20") || hasBackend(backends, "gles30")) && !cfg.angleDir.empty())
       link.push_back("-Wl,-rpath," + cfg.angleDir);
 #endif
-    // vkd3d-proton (Linux), which the D3D12 runtime loads.
-    if (hasBackend(backends, "d3d12")) link.push_back("-Wl,-rpath," + cfg.d3d12Dir + "/lib");
+    // vkd3d-proton (Linux), which the D3D12 runtime loads, and DXC, which
+    // it loads to compile kernels with hooks in them.
+    if (hasBackend(backends, "d3d12")) {
+      link.push_back("-Wl,-rpath," + cfg.d3d12Dir + "/lib");
+      if (!cfg.dxc.empty()) link.push_back("-Wl,-rpath," + dirName(cfg.dxc));
+    }
     link.push_back("-L" + cfg.libdir);
     if (dawn) link.insert(link.end(), cfg.webgpuLibs.begin(), cfg.webgpuLibs.end());
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());
