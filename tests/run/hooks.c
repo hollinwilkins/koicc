@@ -1,7 +1,7 @@
 /* Runtime shader hooks (M29): hook points in a kernel and a fragment
  * shader, run with their default bodies and with hooks compiled from source
- * at run time (uniforms, a child hook, a texture slot), bound on the
- * context, per launch and per draw. The shaders keep to what GLSL ES 1.00
+ * at run time (uniforms, a child hook, a texture slot, buffer slots), bound
+ * on the context, per launch and per draw. The shaders keep to what GLSL ES 1.00
  * allows, so every backend runs every test. */
 #include "koitest.h"
 #include <math.h>
@@ -48,6 +48,26 @@ __vertex__ HkVaryings hk_vs(float z) {
   return o;
 }
 __fragment__ koi_f32_4 hk_fs(HkVaryings in, koi_f32_4 color) { return hk_surface(in.uv, color); }
+
+/* Buffer slots: a kernel's hook point and a fragment shader's, whose
+ * draws each pass the index of their parameters. */
+__hook__ koi_hook_buffers(params, outs)
+float hk_words(float x, int i) {
+  return x;
+}
+__compute__ koi_workgroup_size(64, 1, 1)
+void hk_words_kernel(float *out, int n) {
+  int i = koi_global_id.x;
+  if (i >= n) return;
+  out[i] = hk_words((float)i, i);
+}
+__hook__ koi_hook_buffers(params, outs)
+koi_f32_4 hk_paint(koi_f32_2 uv, koi_f32_4 base, int index) {
+  return base;
+}
+__fragment__ koi_f32_4 hk_paint_fs(HkVaryings in, koi_f32_4 color, int index) {
+  return hk_paint(in.uv, color, index);
+}
 
 /* ------------------------------------------------------------- helpers */
 #define HW 16
@@ -346,4 +366,171 @@ void test_hooks_draw(void) {
   koi_sampler_destroy(smp);
   koi_texture_destroy(tex);
   koi_texture_destroy(rt);
+}
+
+/* Buffer slots in a kernel: loads of each kind, stores, the length, and
+ * what's past the end (no load reaches it, no store changes it). */
+void test_hooks_buffers_kernel(void) {
+  static const char src[] =
+      "static void put(int i, float v) { koi_hook_store(outs, i, v); }\n"
+      "float hk_words(float x, int i) {\n"
+      "  float p = koi_hook_load(params, i % 4);\n"
+      "  koi_f32_4 v = koi_hook_load_f32_4(params, 1);\n"
+      "  int k = koi_hook_load_i32(params, 8);\n"
+      "  unsigned u = koi_hook_load_u32(params, 9);\n"
+      "  float past = koi_hook_load(params, 100) + koi_hook_load(params, -1);\n"
+      "  put(i, x * p);\n"
+      "  if (i == 0) {\n"
+      "    koi_hook_store_i32(outs, 64, -7);\n"
+      "    koi_hook_store_u32(outs, 65, 4000000000u);\n"
+      "    koi_hook_store_f32_4(outs, 17, koi_f32_4_make(1.0f, 2.0f, 3.0f, 4.0f));\n"
+      "    koi_hook_store(outs, 72, 9.0f);\n"
+      "    koi_hook_store(outs, -1, 9.0f);\n"
+      "  }\n"
+      "  return p + v.w + (float)k + (float)(u / 1000000u) + past + (float)koi_hook_length(outs);\n"
+      "}\n";
+  int bk = koi_context_get_backend(NULL);
+  koi_hook *h;
+  koi_hook_error e;
+  if (koi_hook_create(hk_words, src, &h, &e) != KOI_SUCCESS) {
+    char m[320];
+    snprintf(m, sizeof m, "%d:%d: %s", e.line, e.column, e.message);
+    TEST_FAIL_MESSAGE(m);
+  }
+  uint32_t params[10], outs[73];
+  float pf[8] = {1.0f, 2.0f, 3.0f, 4.0f, 10.0f, 20.0f, 30.0f, 40.0f};
+  memcpy(params, pf, sizeof pf);
+  params[8] = (uint32_t)-3;
+  params[9] = 3000000000u;
+  for (int i = 0; i < 73; ++i) outs[i] = 0x7fc00001u; /* (a NaN's bits: untouched words) */
+  koi_dptr(void) dp, dq;
+  koi_dptr(float) dout;
+  OK(koi_malloc(&dp, sizeof params));
+  OK(koi_malloc(&dq, sizeof outs));
+  OK(koi_malloc(&dout, 64 * sizeof(float)));
+  OK(koi_memcpy(dp, params, sizeof params));
+  OK(koi_memcpy(dq, outs, sizeof outs));
+  OK(koi_hook_set_buffer(h, "params", dp, sizeof params));
+  OK(koi_hook_set_buffer(h, "outs", dq, 72 * 4)); /* (the last word past the end) */
+  koi_hook *const hooks[] = {h, NULL};
+  OK(koi_launch_hooks(hk_words_kernel, koi_dim3_make(1, 1, 1), hooks, dout, 64));
+  float out[64];
+  OK(koi_memcpy(out, dout, sizeof out));
+  OK(koi_memcpy(outs, dq, sizeof outs));
+  for (int i = 0; i < 64; ++i) {
+    float want = pf[i % 4] + 40.0f - 3.0f + 3000.0f + 72.0f, o;
+    memcpy(&o, &outs[i], 4);
+    if (out[i] != want || (i < 17 || i > 20 ? o != (float)i * pf[i % 4] : 0)) {
+      char m[128];
+      snprintf(m, sizeof m, "%d: returned %g (expected %g), stored %g", i, out[i], want, o);
+      TEST_FAIL_MESSAGE(m);
+    }
+  }
+  float v[4];
+  memcpy(v, &outs[68], 16); /* (koi_hook_store_f32_4's 17: words 68 to 71) */
+  CHECK(v[0] == 1.0f && v[1] == 2.0f && v[2] == 3.0f && v[3] == 4.0f);
+  CHECK((int32_t)outs[64] == -7);
+  CHECK(outs[65] == 4000000000u);
+  CHECK(outs[72] == 0x7fc00001u);
+  /* an empty slot: length 0, loads 0, stores nothing */
+  OK(koi_hook_set_buffer(h, "params", NULL, 0));
+  OK(koi_launch_hooks(hk_words_kernel, koi_dim3_make(1, 1, 1), hooks, dout, 64));
+  OK(koi_memcpy(out, dout, sizeof out));
+  CHECK(out[5] == 72.0f);
+  OK(koi_free(dp));
+  OK(koi_free(dq));
+  OK(koi_free(dout));
+  koi_hook_destroy(h);
+  (void)bk;
+}
+
+/* One hook, many draws: each draw passes an index into a buffer of
+ * parameters (here a color each), which uniforms (one set per hook)
+ * can't give. Fragment shaders store, except on OpenGL ES. */
+void test_hooks_buffers_draw(void) {
+  int bk = koi_context_get_backend(NULL);
+  if (bk == KOI_BACKEND_CPU) TEST_IGNORE_MESSAGE("no draws on the CPU runtime");
+  int es = bk == KOI_BACKEND_GLES20 || bk == KOI_BACKEND_GLES30;
+  koi_texture *rt;
+  OK(koi_texture_create(koi_texture_desc(.width = HW, .height = HH), &rt));
+  static const char src[] =
+      "koi_f32_4 hk_paint(koi_f32_2 uv, koi_f32_4 base, int index) {\n"
+      "  if (index >= (int)koi_hook_length(params) / 4) return base;\n"
+      "  return koi_mul(base, koi_hook_load_f32_4(params, index));\n"
+      "}\n";
+  koi_hook *h;
+  OK(koi_hook_create(hk_paint, src, &h, NULL));
+  float colors[8] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.5f, 1.0f, 1.0f};
+  koi_dptr(void) dp;
+  OK(koi_malloc(&dp, sizeof colors));
+  OK(koi_memcpy(dp, colors, sizeof colors));
+  OK(koi_hook_set_buffer(h, "params", dp, sizeof colors));
+  koi_hook *const hooks[] = {h, NULL};
+  unsigned char img[HW * HH * 4];
+  koi_f32_4 white = koi_f32_4_make(1.0f, 1.0f, 1.0f, 1.0f);
+  for (int index = 0; index < 3; ++index) {
+    OK(koi_draw(hk_vs, hk_paint_fs, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3, .hooks = hooks),
+                (0.5f), (white, index)));
+    OK(koi_texture_read(rt, 0, 0, img, 0));
+    if (index == 0) HPX(img, 4, 4, 255, 0, 0, 255);
+    if (index == 1) HPX(img, 4, 4, 0, 128, 255, 255);
+    if (index == 2) HPX(img, 4, 4, 255, 255, 255, 255); /* (past the parameters: base) */
+  }
+  /* a fragment shader's stores: the pixels' count, each its own word */
+  static const char store[] =
+      "koi_f32_4 hk_paint(koi_f32_2 uv, koi_f32_4 base, int index) {\n"
+      "  int x = (int)(uv.x * 16.0f), y = (int)(uv.y * 16.0f);\n"
+      "  koi_hook_store_u32(outs, y * 16 + x, 1u + (unsigned)index);\n"
+      "  return base;\n"
+      "}\n";
+  koi_hook *s;
+  OK(koi_hook_create(hk_paint, store, &s, NULL));
+  koi_dptr(uint32_t) dq;
+  uint32_t words[HW * HH];
+  memset(words, 0, sizeof words);
+  OK(koi_malloc(&dq, sizeof words));
+  OK(koi_memcpy(dq, words, sizeof words));
+  OK(koi_hook_set_buffer(s, "outs", dq, sizeof words));
+  koi_hook *const sh[] = {s, NULL};
+  koi_result r = koi_draw(hk_vs, hk_paint_fs, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3, .hooks = sh),
+                          (0.5f), (white, 4));
+  if (es) EXPECT(KOI_ERROR_UNSUPPORTED, r);
+  else {
+    OK(r);
+    OK(koi_memcpy(words, dq, sizeof words));
+    for (int i = 0; i < HW * HH; ++i)
+      if (words[i] != 5u) {
+        char m[64];
+        snprintf(m, sizeof m, "word %d is %u", i, words[i]);
+        TEST_FAIL_MESSAGE(m);
+      }
+  }
+  OK(koi_free(dq));
+  OK(koi_free(dp));
+  koi_hook_destroy(s);
+  koi_hook_destroy(h);
+  koi_texture_destroy(rt);
+}
+
+/* Buffer slots' errors: their names, alignment, and where stores may be. */
+void test_hooks_buffers_errors(void) {
+  koi_hook *h = NULL;
+  koi_hook_error e;
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_create(hk_words, "static float f(int i) { koi_hook_store(outs, i, 1.0f); "
+                                                  "return 0.0f; } float hk_words(float x, int i) { return f(i); }", &h, &e));
+  CHECK(strstr(e.message, "void helper") != NULL);
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_create(hk_words, "float hk_words(float x, int i) { return koi_hook_load(x, i); "
+                                                  "}", &h, &e));
+  CHECK(strstr(e.message, "buffer slot") != NULL);
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_create(hk_map, "float hk_map(float x, int i) { return koi_hook_load(params, "
+                                                  "i); }", &h, &e)); /* hk_map has no buffer slots */
+  OK(koi_hook_create(hk_words, "float hk_words(float x, int i) { return x; }", &h, &e));
+  koi_dptr(char) p;
+  OK(koi_malloc(&p, 64));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_set_buffer(h, "nope", p, 16));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_set_buffer(h, "params", p, 6));
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_set_buffer(h, "params", p + 2, 16));
+  OK(koi_hook_set_buffer(h, "params", p, 64));
+  OK(koi_free(p));
+  koi_hook_destroy(h);
 }

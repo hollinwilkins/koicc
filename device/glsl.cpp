@@ -3338,10 +3338,17 @@ public:
     std::vector<ParamInfo> HookP;
     hookParams(Out, FD, ArgsEnd, NHandle, HookP, K.Hooks);
     for (auto &P : HookP) {
-      if (P.Kind == PScalar) {
+      if (P.Kind == PBuffer) { // a buffer slot's address
+        uint64_t O = roundUp(8, End);
+        Members += "  layout(offset = " + std::to_string(O) + ") uint64_t " + P.Name + ";\n";
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + 8;
+        MaxA = std::max<uint64_t>(MaxA, 8);
+      } else if (P.Kind == PScalar) {
         uint64_t O = roundUp(16, End);
-        Members += "  layout(offset = " + std::to_string(O) + ") vec4 " + P.Name + "[" + std::to_string(P.Size / 16) +
-                   "];\n";
+        bool Len = P.Name.compare(0, 7, "koi_hn_") == 0; // the buffer slots' lengths
+        Members += "  layout(offset = " + std::to_string(O) + ") " + (Len ? "uvec4 " : "vec4 ") + P.Name + "[" +
+                   std::to_string(P.Size / 16) + "];\n";
         KC.Push.push_back({P.Name, (unsigned)O});
         End = O + P.Size;
         MaxA = std::max<uint64_t>(MaxA, 16);
@@ -3378,6 +3385,21 @@ public:
                     N = U.Point + "_" + std::to_string(j);
         Globals += "vec4 koi_hkh_l_" + N + "(vec2 uv, float l) { return textureLod(" + S + ", uv, l); }\n";
         if (Stage == StageFragment) Globals += "vec4 koi_hkh_i_" + N + "(vec2 uv) { return texture(" + S + ", uv); }\n";
+      }
+      // koi_hkh_bn_<point>_<slot>(), a buffer slot's words; koi_hkh_bl_ and
+      // koi_hkh_bs_, a word loaded and stored (nothing past the end).
+      if (!H.Buffers.empty() && Globals.find("KoiHookWord") == std::string::npos)
+        Globals += "layout(buffer_reference, std430, buffer_reference_align = 4) buffer KoiHookWord { uint v; };\n";
+      std::string PC = std::string("koi_pc.") + (KC.ArgsBlock ? "koi_args." : "");
+      for (size_t j = 0; j < H.Buffers.size(); ++j) {
+        std::string N = U.Point + "_" + std::to_string(j);
+        std::string At = "KoiHookWord(" + PC + "koi_hb_" + U.Point + "_" + H.Buffers[j] + " + uint64_t(uint(i)) * 4ul).v";
+        Globals += "uint koi_hkh_bn_" + N + "() { return " + PC + "koi_hn_" + U.Point + "[" + std::to_string(j / 4) + "][" +
+                   std::to_string(j % 4) + "]; }\n";
+        Globals += "uint koi_hkh_bl_" + N + "(int i) { if (uint(i) >= koi_hkh_bn_" + N + "()) return 0u; return " + At +
+                   "; }\n";
+        if (Stage != StageVertex) // (vertex shaders don't store: as on WebGPU)
+          Globals += "void koi_hkh_bs_" + N + "(int i, uint x) { if (uint(i) < koi_hkh_bn_" + N + "()) " + At + " = x; }\n";
       }
     }
     // the print buffer's address, after the arguments
