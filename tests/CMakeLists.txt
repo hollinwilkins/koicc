@@ -261,6 +261,16 @@ koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLC
                TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
 koi_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
 
+# Direct3D 12 (Linux, through vkd3d-proton; M31): its own binary, compiled
+# for d3d12 and cpu only (d3d12 isn't a default backend), until kernels run
+# there.
+file(GLOB D3D12_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3d12/*.c)
+if(KOI_D3D12 AND D3D12_TESTS)
+  set(TEST_BACKENDS --koi-backends=d3d12,cpu)
+  koi_test_binary(d3d12 TOOLCHAINS native TESTS ${D3D12_TESTS})
+  set(TEST_BACKENDS --koi-backends=default,gles20?)
+endif()
+
 # koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
 # test binary through runner.py, which validates the WGSL it generated.
 function(koi_unity_test test tc binary labels)
@@ -356,6 +366,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
     koi_unity_test(run.threads.gles20-${adapter} native threads "run;gles20" ${aarg} --env KOI_BACKEND=gles20)
   endforeach()
+endif()
+
+# Direct3D 12 on each adapter: the RTX 2080, lavapipe (which vkd3d-proton
+# gives shader model 6.0: I31.1), and staged memory.
+if(KOI_D3D12 AND D3D12_TESTS)
+  koi_unity_test(run.d3d12.gpu native d3d12 "run;d3d12" --env KOI_BACKEND=d3d12)
+  koi_unity_test(run.d3d12.cpu native d3d12 "run;d3d12" --adapter cpu --env KOI_BACKEND=d3d12
+                 --env KOI_D3D12_SHADER_MODEL=6.6)
+  koi_unity_test(run.d3d12.cpu-copy native d3d12 "run;d3d12" --adapter cpu --env KOI_BACKEND=d3d12
+                 --env KOI_D3D12_SHADER_MODEL=6.6 --env KOI_MEMORY=copy)
 endif()
 
 # OpenGL ES 3.0 (Linux, headless EGL): the same, with KOI_BACKEND=gles30

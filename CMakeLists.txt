@@ -15,7 +15,8 @@ option(KOI_FETCH_DEPS "Run tools/fetch-deps.sh when configuring (only what's mis
 option(KOI_WEBGPU "Build with the WebGPU backend (Dawn)" ON)
 if(KOI_FETCH_DEPS)
   # The script's default set (LLVM, zstd, Dawn, emsdk, node, Unity; Vulkan
-  # headers and glslang on Linux; CMake and ANGLE on macOS), and the
+  # headers, glslang, DXC and vkd3d-proton on Linux; CMake and ANGLE on
+  # macOS), and the
   # browsers for browser tests.
   set(KOI_FETCH_WHAT "")
   if(NOT KOI_WEBGPU)
@@ -23,13 +24,13 @@ if(KOI_FETCH_DEPS)
     if(APPLE)
       set(KOI_FETCH_WHAT llvm zstd emsdk unity cmake angle)
     else()
-      set(KOI_FETCH_WHAT llvm zstd emsdk unity vulkan)
+      set(KOI_FETCH_WHAT llvm zstd emsdk unity vulkan d3d12)
     endif()
   elseif(KOI_BROWSER_TESTS)
     if(APPLE)
       set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity cmake angle)
     else()
-      set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity vulkan wgpu)
+      set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity vulkan d3d12 wgpu)
       # (the browsers are the current stable ones: checked online, so only fetched once here)
       if(NOT EXISTS "${KOI_DEPS_DIR}/chrome-stable" OR NOT EXISTS "${KOI_DEPS_DIR}/firefox-stable")
         list(APPEND KOI_FETCH_WHAT browsers)
@@ -137,6 +138,21 @@ endif()
 set(KOI_GLSLANG_LIBS "${KOI_GLSLANG_DIR}/lib/libglslang.a"
     "${KOI_GLSLANG_DIR}/lib/libglslang-default-resource-limits.a")
 set(KOI_SPIRV_TOOLS_LIBS "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools-opt.a" "${KOI_GLSLANG_DIR}/lib/libSPIRV-Tools.a")
+
+# Direct3D 12 (Linux, M31): vkd3d-proton built as Linux libraries (D3D12 on
+# Vulkan), whose C headers programs compile against and whose libraries
+# they load at run time, and DXC, which koicc's link step compiles HLSL
+# with. Optional: without them koicc has no d3d12 backend.
+set(KOI_VKD3D_PROTON_DIR "${KOI_DEPS_DIR}/vkd3d-proton-3.2" CACHE PATH "vkd3d-proton (tools/fetch-deps.sh d3d12)")
+set(KOI_DXC_DIR "${KOI_DEPS_DIR}/dxc-1.10.2611" CACHE PATH "DXC (tools/fetch-deps.sh d3d12)")
+if(NOT APPLE AND EXISTS "${KOI_VKD3D_PROTON_DIR}/include/vkd3d_d3d12.h" AND EXISTS "${KOI_DXC_DIR}/lib/libdxcompiler.so")
+  set(KOI_D3D12 ON)
+  message(STATUS "D3D12: ${KOI_VKD3D_PROTON_DIR}")
+else()
+  set(KOI_D3D12 OFF)
+  set(KOI_VKD3D_PROTON_DIR "")
+  message(STATUS "D3D12: off (tools/fetch-deps.sh d3d12)")
+endif()
 
 # koi.h is the whole C side: API, definitions and (with KOI_IMPLEMENTATION)
 # the runtime, which koicc compiles itself. The build tree's include/ holds

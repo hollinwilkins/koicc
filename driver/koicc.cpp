@@ -237,6 +237,9 @@ std::string runCapture(const Args &cmd) {
 struct Config {
   std::string device, plugin, resourceDir, include, webgpuInclude, libdir, wasmLibdir;
   std::string angleDir; // macOS: ANGLE's libEGL and libGLESv2, found by programs through an rpath
+  // Linux: vkd3d-proton (D3D12 on Vulkan): include/ for koi.h, and lib/,
+  // which programs find through an rpath. Empty: no d3d12 backend.
+  std::string d3d12Dir;
   // linkLibs: always; webgpuLibs: with WebGPU (Dawn). webgpuInclude is
   // empty in a Koi built without WebGPU.
   Args linkLibs, webgpuLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
@@ -284,6 +287,7 @@ Config loadConfig() {
   c.libdir = pathOf("libdir");
   if (!kv["wasm_libdir"].empty()) c.wasmLibdir = pathOf("wasm_libdir");
   if (!kv["angle_dir"].empty()) c.angleDir = pathOf("angle_dir");
+  if (!kv["d3d12_dir"].empty()) c.d3d12Dir = pathOf("d3d12_dir");
   c.linkLibs = splitWords(kv["link_libs"]);
   c.webgpuLibs = splitWords(kv["webgpu_libs"]);
   for (auto &p : splitWords(kv["extra_include"])) c.extraInclude.push_back(p[0] == '/' ? p : dir + "/" + p);
@@ -616,6 +620,9 @@ Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) 
 #else
   Args all = {"webgpu", "vulkan", "gles30", "gles20", "cpu"};
 #endif
+  // Direct3D 12 on Linux (through vkd3d-proton) when Koi has it; never a
+  // default there: it runs on Vulkan, which Koi uses directly.
+  if (!cfg.d3d12Dir.empty()) all.insert(all.end() - 1, "d3d12");
   if (tc.emcc) all = {"webgpu", "gles30", "gles20", "cpu"};
   // Generated files hold every backend, on Linux and macOS alike: Metal's
   // MSL is source, and Vulkan's SPIR-V comes from the glslang koicc links.
@@ -626,9 +633,9 @@ Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) 
       die("--koi-backends: this Koi was built without WebGPU (-DKOI_WEBGPU=OFF); give --koi-webgpu-include "
           "for another WebGPU library");
   }
-  Args def; // the defaults: all but gles20 (OpenGL ES 2.0 is opt-in)
+  Args def; // the defaults: all but gles20 (OpenGL ES 2.0 is opt-in) and d3d12
   for (auto &a : all)
-    if (a != "gles20") def.push_back(a);
+    if (a != "gles20" && a != "d3d12") def.push_back(a);
   if (inv.backends.empty()) return def;
   Args got;
   std::stringstream ss(inv.backends);
@@ -692,8 +699,9 @@ void addBackendFlags(Args &cmd, const Config &cfg, const Toolchain &tc, const In
     if (webgpu && !inv.webgpuInclude.empty()) cmd.insert(cmd.end(), {"-isystem", inv.webgpuInclude});
     else if (webgpu) cmd.insert(cmd.end(), {"-idirafter", cfg.webgpuInclude});
     for (auto &d : cfg.extraInclude) cmd.insert(cmd.end(), {"-idirafter", d});
+    if (hasBackend(backends, "d3d12")) cmd.insert(cmd.end(), {"-idirafter", cfg.d3d12Dir + "/include"});
   }
-  for (const char *b : {"webgpu", "vulkan", "metal", "gles30", "gles20", "cpu"})
+  for (const char *b : {"webgpu", "vulkan", "metal", "d3d12", "gles30", "gles20", "cpu"})
     if (!hasBackend(backends, b)) {
       std::string m = "-DKOI_NO_";
       for (const char *ch = b; *ch; ++ch) m += (char)toupper((unsigned char)*ch);
@@ -790,6 +798,7 @@ std::string compileOne(const Config &cfg, const Toolchain &tc, const Invocation 
   // so neither is their namespaced code (__koiv_compute__, ...).
   std::string blist, first;
   for (auto &b : backends) {
+    if (b == "d3d12") continue; // (the device pass has no HLSL yet: M31's second pull request)
     blist += (blist.empty() ? "" : ",") + b + (lenientBackend(inv, b) ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
@@ -968,7 +977,7 @@ std::string runtimeObject(const Config &cfg, const Toolchain &tc, const Invocati
     unsigned mask = 0; // koi_backend's bits
     for (auto &b : backends)
       mask |= b == "webgpu" ? 1u : b == "vulkan" ? 2u : b == "cpu" ? 4u : b == "metal" ? 8u : b == "gles20" ? 16u
-             : b == "gles30" ? 32u : 0u;
+             : b == "gles30" ? 32u : b == "d3d12" ? 64u : 0u;
     cmd.push_back("-DKOI__PROGRAM_BACKENDS=" + std::to_string(mask));
   }
   addBackendFlags(cmd, cfg, tc, inv, backends);
@@ -1294,6 +1303,8 @@ int main(int argc, char **argv) {
     if ((hasBackend(backends, "gles20") || hasBackend(backends, "gles30")) && !cfg.angleDir.empty())
       link.push_back("-Wl,-rpath," + cfg.angleDir);
 #endif
+    // vkd3d-proton (Linux), which the D3D12 runtime loads.
+    if (hasBackend(backends, "d3d12")) link.push_back("-Wl,-rpath," + cfg.d3d12Dir + "/lib");
     link.push_back("-L" + cfg.libdir);
     if (dawn) link.insert(link.end(), cfg.webgpuLibs.begin(), cfg.webgpuLibs.end());
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());

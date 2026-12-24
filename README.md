@@ -487,6 +487,15 @@ __koiw_compute__ koi_workgroup_size(1, 1, 1) void tex(koiw_texture2d t, float *o
 __koiw_compute__ __koiv_compute__ koi_workgroup_size(64, 1, 1) void both(int *p) { p[koi_global_id.x] = 1; }
 ```
 
+Direct3D 12 (`d3d12`, the `koid12_` API) is being built (M31). On Linux it
+runs through vkd3d-proton (`tools/fetch-deps.sh d3d12`, built with CMake),
+needs shader model 6.6 and resource binding tier 3, and is opt-in: a program
+names it (`--koi-backends=default,d3d12`) and `KOI_BACKEND=d3d12` picks it. So
+far it has memory, copies, events and `koid12_context_create` for a program's
+own `ID3D12Device`; kernels and shaders come next. On lavapipe
+(`KOI_ADAPTER=cpu`), vkd3d-proton reports shader model 6.0 though 6.6's
+shaders run there, and `KOI_D3D12_SHADER_MODEL=6.6` takes Koi past that check.
+
 Backends left out of `--koi-backends` are left out of `koi.h` too: `koicc`
 defines `KOI_NO_WEBGPU`, `KOI_NO_VULKAN`, `KOI_NO_METAL` or
 `KOI_NO_GLES30` or `KOI_NO_GLES20` for each, so their APIs aren't declared, their code isn't

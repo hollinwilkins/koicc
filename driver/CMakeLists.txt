@@ -41,6 +41,10 @@ set(CFG_ANGLE_DIR "")
 if(APPLE AND EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")
   set(CFG_ANGLE_DIR "${KOI_ANGLE_DIR}")
 endif()
+# Direct3D 12 (Linux): vkd3d-proton's headers and libraries; programs that
+# name d3d12 compile against the headers and find the libraries through an
+# rpath koicc adds.
+set(CFG_D3D12_DIR "${KOI_VKD3D_PROTON_DIR}")
 configure_file(koicc.cfg.in "${CMAKE_BINARY_DIR}/bin/koicc.cfg" @ONLY)
 
 # Install configuration: paths relative to the directory holding koicc.
@@ -51,6 +55,12 @@ set(CFG_INCLUDE "../include")
 set(CFG_EXTRA_INCLUDE "../include/koi/vulkan")
 install(DIRECTORY "${KOI_VULKAN_HEADERS_DIR}/include/vulkan" "${KOI_VULKAN_HEADERS_DIR}/include/vk_video"
         DESTINATION include/koi/vulkan)
+if(KOI_D3D12)
+  set(CFG_D3D12_DIR "../lib/koi/vkd3d-proton")
+  install(DIRECTORY "${KOI_VKD3D_PROTON_DIR}/include" "${KOI_VKD3D_PROTON_DIR}/lib"
+          DESTINATION lib/koi/vkd3d-proton)
+  install(FILES "${KOI_VKD3D_PROTON_DIR}/LICENSE" DESTINATION lib/koi/vkd3d-proton)
+endif()
 if(KOI_WEBGPU)
   set(CFG_WEBGPU_INCLUDE "../include/koi/webgpu")
   set(CFG_WEBGPU_LIBS "-lwebgpu_dawn ${KOI_DAWN_SYSLIBS_LINK}")
