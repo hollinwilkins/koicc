@@ -98,7 +98,7 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m25", "M25", "OpenGL ES 2.0", "backend"), ("m26", "M26", "Unified API"),
       ("m27", "M27", "Optional WebGPU"), ("m28", "M28", "Builds without", "koicc"),
       ("m29", "M29", "Runtime shader", "hooks"), ("m30", "M30", "OpenGL ES 3.0,", "WebGL 2"),
-      ("m31", "M31", "Release + docs")]
+      ("m31", "M31", "Direct3D 12", "backend"), ("m32", "M32", "Release + docs")]
 s = Svg(980, 30 + (len(ms) + 3) // 4 * 120)  # one 120-pixel row per four milestones
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
@@ -294,3 +294,26 @@ s.arrow("ctx", "b", "drw", "t")
 for k, x in (("egl", 430), ("web", 585), ("angle", 740), ("host", 897)):
     s.line([(665, 270), (665, 305), (x, 305), (x, 340)])
 s.save("gles30.svg")
+
+# ---------------------------------------------------------------- Direct3D 12 backend (M31)
+s = Svg(1000, 520)
+s.group(10, 10, 300, 500, "build time (koicc)")
+s.box("src", 30, 50, 260, 80, ["device code", "__koid12_ and generic", "kernels and shaders"], kind="file")
+s.box("emit", 30, 190, 260, 70, ["HLSL emitter", "device/hlsl.cpp"], kind="tool")
+s.box("frag", 30, 330, 260, 70, ["HLSL fragments", "registered by object files"], kind="file")
+s.group(340, 10, 650, 500, "run time (koi.h)")
+s.box("ctx", 360, 50, 290, 80, ["koid12_ context", "one root signature", "pointers: heap index + offset"], kind="rt")
+s.box("dxc", 680, 50, 290, 80, ["DXC (libdxcompiler)", "HLSL → DXIL", "cached on disk"], kind="ext")
+s.box("api", 360, 200, 290, 70, ["Direct3D 12 API", "ID3D12Device, command lists"], kind="rt")
+s.box("vkd", 360, 340, 290, 70, ["vkd3d-proton (Linux library)", "D3D12 on Vulkan"], kind="ext")
+s.box("win", 680, 340, 290, 70, ["d3d12.dll on Windows", "a later milestone"], kind="later", dashed=True)
+s.box("gpu", 360, 440, 290, 55, ["Vulkan: RTX 2080, lavapipe"], kind="ext")
+s.arrow("src", "b", "emit", "t")
+s.arrow("emit", "b", "frag", "t")
+s.arrow("frag", "r", "ctx", "l", via=[(325, 365), (325, 90)], dashed=True)
+s.arrow("ctx", "r", "dxc", "l")
+s.arrow("ctx", "b", "api", "t")
+s.arrow("api", "b", "vkd", "t")
+s.line([(505, 305), (825, 305), (825, 340)], dashed=True)
+s.arrow("vkd", "b", "gpu", "t")
+s.save("d3d12.svg")

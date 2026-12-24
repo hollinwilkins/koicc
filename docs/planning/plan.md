@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-22
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (an OpenGL ES 3.0 and WebGL 2 backend) is built (with its Metal and ANGLE runs on the Mac); M31 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (an OpenGL ES 3.0 and WebGL 2 backend) is built (with its Metal and ANGLE runs on the Mac); M31 (a Direct3D 12 backend, developed on Linux) is planned; M32 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -43,7 +43,8 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M28: Builds without koicc](#m28-builds-without-koicc)
   - [M29: Runtime shader hooks](#m29-runtime-shader-hooks)
   - [M30: OpenGL ES 3.0 and WebGL 2 backend](#m30-opengl-es-30-and-webgl-2-backend)
-  - [M31: Release packaging and public documentation](#m31-release-packaging-and-public-documentation)
+  - [M31: Direct3D 12 backend](#m31-direct3d-12-backend)
+  - [M32: Release packaging and public documentation](#m32-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -183,9 +184,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M31 in order](diagrams/phases.svg)
+![Milestones M1 to M32 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M31 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). M29 lets a program's users plug their own shader code into its kernels and shaders at run time (User: before the release). M30 adds OpenGL ES 3.0 and WebGL 2 beside OpenGL ES 2.0 (Claude → User: before the release, from koivg's request). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M32 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). M29 lets a program's users plug their own shader code into its kernels and shaders at run time (User: before the release). M30 adds OpenGL ES 3.0 and WebGL 2 beside OpenGL ES 2.0 (Claude → User: before the release, from koivg's request). M31 adds Direct3D 12, built and tested on Linux through vkd3d-proton until a Windows milestone ports Koi to Windows (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -1166,7 +1167,69 @@ Decided while building (Claude):
 
 **Depends on:** M25, M26, M29.
 
-### M31: Release packaging and public documentation
+### M31: Direct3D 12 backend
+
+**Goal:** device code runs on Direct3D 12, as HLSL compiled to DXIL, with its own `koid12_` API like Vulkan's and Metal's, developed and tested on Linux before Koi runs on Windows (User: "Would you be able to develop a D3D12 backend on this Linux computer somehow?", then "Go for it").
+
+**Background** (Claude, from a spike on 2026-12-23): D3D12 can be developed on Linux. vkd3d-proton (D3D12 on Vulkan, the layer Proton uses) also builds as a Linux library, `libvkd3d-proton-d3d12.so`, which takes D3D12 calls from a Linux program with no Wine. A C program through it ran a DXC-compiled compute shader at shader model 6.6 on the RTX 2080, and on lavapipe at feature level 11_0 (where vkd3d-proton reports shader model 6.0, though the 6.6 shader ran; I31.1). The same program built for Windows with llvm-mingw ran under Wine 11 with vkd3d-proton's DLLs (with Xvfb, since Wine's DXGI needs a display). A pointer made of a descriptor index and a byte offset, read through SM 6.6's `ResourceDescriptorHeap`, worked on both devices, with 16-bit stores. Koi doesn't build for Windows yet (`koi.h` uses pthreads, `mmap` and `dlopen`, and koicc targets Linux, macOS and wasm), so D3D12 on Windows waits for a Windows milestone.
+
+![The Direct3D 12 backend: koicc emits HLSL, and the runtime compiles it with DXC and runs it through D3D12, on Linux through vkd3d-proton](diagrams/d3d12.svg)
+
+Decided (User, from the design questions; Claude's suggestions):
+- **Its own milestone, M31, before the release**, which becomes M32.
+- **Linux only in this milestone**, through a pinned vkd3d-proton built as a Linux library, and **opt-in there**: a program asks for it with `KOI_BACKEND=d3d12` or the `koid12_` API, and it isn't in Linux's default backend order, since it runs on Vulkan, which Koi uses directly.
+- **Windows is its own milestone after this one**, planned in its own plan pull request: koicc building for Windows, the runtime ported, the tests under Wine, and D3D12 first in Windows' default order. It supports both ABIs (User: "use llvm-mingw and MSVC ABI", "It means support both"): the mingw ABI through llvm-mingw, and the MSVC ABI. Where it falls against the release is settled in that plan.
+- **Done on vkd3d-proton**: M31 is done when its tests pass through vkd3d-proton; the first run on Windows itself (a machine or a CI runner) belongs to the Windows milestone.
+- **The prefix `koid12_`** (User). Shaders and kernels are `__koid12_compute__`, `__koid12_vertex__`, `__koid12_fragment__` and `__koid12_device__`, inline HLSL is `koid12_hlsl`, the backend is `d3d12` in `--koi-backends` and `KOI_BACKEND`, its macro `__KOI_BACKEND_D3D12__`, and `KOI_NO_D3D12` leaves it out (Claude).
+- **HLSL output**, from a new `device/hlsl.cpp` beside `msl.cpp` and `glsl.cpp` on the shared analysis, compiled to DXIL by DXC.
+- **Compiled at run time**, as Vulkan's GLSL is: object files register HLSL fragments, a kernel's module is assembled on its first launch and compiled by DXC's library, loaded at run time (`libdxcompiler.so`, `dxcompiler.dll`), and the DXIL is cached on disk. Hooks ([M29](#m29-runtime-shader-hooks)) are HLSL compiled the same way.
+- **Feature level 11_0 and shader model 6.6** at least: SM 6.6's dynamic resources (`ResourceDescriptorHeap`, `SamplerDescriptorHeap`) are what pointers and texture parameters stand on.
+- **Pointers are a descriptor index and an offset.** Every allocation has a raw buffer view (`RWByteAddressBuffer`) in Koi's shader-visible heap, and a slot in a range of host addresses Koi reserves, as on Vulkan ([I23.4](#m23-vulkan-backend)), so a device pointer is an ordinary-looking address that `koi_memcpy` can tell from host memory. A shader takes the slot's number as the descriptor's index and the rest as the byte offset (`ResourceDescriptorHeap[NonUniformResourceIndex(i)].Load<T>(off)`). The restrictions Vulkan lifts are lifted ([M23](#m23-vulkan-backend)): stored pointers, NULL checks, comparison, subtraction and casts, byte and 16-bit stores, `long`, and `double` where the device has it (`DoublePrecisionFloatShaderOps`). Slot size and count are I31.2.
+- **What HLSL lacks is emulated**, as on WebGPU: byte stores and float atomics are compare-and-swap loops on 32-bit words; 64-bit atomics are taken where the device reports them (`D3D12_FEATURE_DATA_D3D12_OPTIONS9` and 11); subgroups are wave operations (SM 6.0).
+- **Raw layer**: `koid12_init`, `koid12_context_create(ID3D12Device *, ID3D12CommandQueue *)`, `koid12_get_buffer` (`ID3D12Resource *` and offset), `koid12_set_command_list` (the program's own `ID3D12GraphicsCommandList`), texture and sampler parameters as the program's CPU descriptor handles (`koid12_texture2d`, `koid12_sampler`, D3D12's counterpart of `VkImageView` and `VkSampler`), which Koi copies into its shader-visible heaps (`CopyDescriptorsSimple`), and `koid12_draw` with a `koid12_draw_config` whose targets are RTV and DSV handles with their resources.
+- **High-level layer**: `koid12_texture` and `koid12_sampler` (create, read, write, clear), `koid12_launch`, `koid12_malloc`, `koid12_memcpy` and the other per-backend calls, on the one `koi_context`.
+- **Memory**: default-heap (GPU-local) memory with upload and readback staging by default; on devices with unified memory (`D3D12_FEATURE_DATA_ARCHITECTURE1.UMA`) or GPU upload heaps (resizable BAR, `D3D12_FEATURE_DATA_D3D12_OPTIONS16.GPUUploadHeapSupported`), memory the host maps, and copies become one `memcpy`, as on Vulkan.
+- **Graphics in two feature sets.** Set 1: compute, vertex and pixel shaders, vertex input, textures and samplers, blending, depth and stencil, and render passes. Set 2, in later pull requests in the milestone: mesh and amplification, geometry, and hull and domain (tessellation) shaders. Cooperative matrices (wave matrices) and ray tracing come after the release.
+- **The generic API** ([M26](#m26-unified-api)): D3D12 is one of its backends. Generic `__compute__`, `__vertex__` and `__fragment__` code is compiled for it when `--koi-backends` names `d3d12`, and `koi_texture_from_koid12` and `koi_sampler_from_koid12` convert handles.
+- **Dependencies, built with CMake** (User: "Use cmake if possible"): `tools/fetch-deps.sh d3d12` fetches the pinned DXC Linux release (`libdxcompiler.so`, `libdxil.so`, `dxc`), vkd3d-proton's source at a pinned tag with its submodules, and llvm-mingw (for `widl`, which turns D3D12's IDL into C headers; the Windows milestone builds with it). vkd3d-proton has only a Meson build, so Koi has its own CMake file for it (`cmake/vkd3d-proton.cmake`: its libraries, the C headers from `widl`, its internal shaders through glslang, and dxil-spirv, which has a CMake build); if that proves impractical, Meson from its release tarball, recorded in the execution report.
+- **CI** runs the runtime and graphics suites on D3D12 on the RTX 2080 and on lavapipe (as I31.1 allows).
+
+**Also proposed** (Claude, tentative):
+- **One root signature for every kernel and shader**: up to 64 32-bit root constants (256 bytes, as Vulkan's push constants) for arguments, a root CBV for the [argument block](#argument-block) when the arguments don't fit, and `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED` and `SAMPLER_HEAP_DIRECTLY_INDEXED`, so there are no descriptor tables to build per launch. Pipeline states are cached as Vulkan's pipelines.
+- **Loading D3D12 at run time**: Koi loads `libvkd3d-proton-d3d12.so` (Linux) with `dlopen`, as `libvulkan`, from `KOI_D3D12_LIBRARY` or Koi's dependencies, so programs start without it and fail only when a D3D12 context is asked for (`KOI_ERROR_NO_DEVICE`).
+- **Headers**: on Linux, `koi.h` takes the C headers that vkd3d-proton's IDL gives (`vkd3d_d3d12.h`); on Windows, the SDK's or mingw's `d3d12.h`. Both come from the same IDL, but methods returning a struct (`GetCPUDescriptorHandleForHeapStart`, `GetDesc`) have different C macros in the two, so Koi calls them through the vtable with an out parameter, which both ABIs take. On Linux the D3D12 runtime is in `koi.h` only when the program names `d3d12` in `--koi-backends`.
+- **Resource states**: Koi's own buffers and textures are tracked by Koi (`UNORDERED_ACCESS`, `COPY_*`, `RENDER_TARGET`, `PIXEL_SHADER_RESOURCE`), with barriers between launches and draws as Vulkan's; the program's resources (raw targets and parameters) take a `.state` (default `COMMON`), and Koi leaves them in it, as Vulkan's `.layout` (Claude).
+- **Synchronization**: one direct queue and one fence per context; `koi_event`s are fence values. C11 memory orders other than relaxed in `koid12_` code are fences around atomics (`DeviceMemoryBarrier`), as Vulkan's (I31.5).
+- **Shaders in set 2** take Vulkan's design with D3D12's names: `__koid12_geometry__` with `koid12_emit_vertex` and `koid12_end_primitive`, `__koid12_hull__` and `__koid12_domain__` with `koid12_set_tess_levels`, and `__koid12_amplification__` and `__koid12_mesh__` with `koid12_set_mesh_outputs`, `koid12_dispatch_mesh` and `koid12_draw_mesh`.
+- **Not available**: `double` on devices without it, float atomics as hardware operations (they are loops), and pointers into allocations above a slot's size.
+
+**Open questions:** none.
+
+**Scope** (Claude, tentative), in six pull requests:
+
+1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d12`, vkd3d-proton's CMake build, DXC; the `koid12_` context on a D3D12 device through `dlopen`, memory and staging, the host address slots and descriptors, and DXC at run time with its cache; a test with a hand-written HLSL kernel.
+2. **The HLSL emitter and compute.** `device/hlsl.cpp`, `d3d12` in koicc, `__koid12_` keywords and `koid12_hlsl`, pointers, 64-bit types, byte and 16-bit stores, atomics and their emulation, wave operations, workgroup memory; the runtime suite on D3D12; the device error tests.
+3. **Graphics, set 1.** Vertex and pixel shaders, pipeline states, render passes, textures, samplers and their raw and high-level layers, and `koid12_draw`; the graphics suite on D3D12.
+4. **The generic API, hooks and the done check.** D3D12 in the generic API, `KOI_BACKEND=d3d12`, hooks in HLSL, CI jobs, README, an example and the done check.
+5. **Geometry and tessellation shaders.**
+6. **Mesh and amplification shaders.**
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I31.1 | lavapipe under vkd3d-proton: why it reports shader model 6.0, and whether SM 6.6's dynamic resources work there reliably; if not, D3D12 runs on the RTX 2080 only in CI, recorded |
+| I31.2 | Pointer slots: their size (the largest allocation) against their number, the descriptor heap's size, and the cost of `NonUniformResourceIndex` loads against bound buffers |
+| I31.3 | DXC at run time: compile time per kernel, the libraries' size, and the DXIL cache's effect on first launches |
+| I31.4 | Launch overhead and small-kernel throughput on D3D12 through vkd3d-proton against Vulkan directly |
+| I31.5 | C11 memory orders in HLSL: `DeviceMemoryBarrier` around atomics against SM 6.8's `Barrier` with semantics |
+| I31.6 | Where vkd3d-proton is more lenient than Windows drivers (resource states, validation, DXIL signing), as a list for the Windows milestone to check |
+
+**Done when** (Claude, tentative): the runtime and graphics suites pass on D3D12 through vkd3d-proton on the RTX 2080 (and on lavapipe as I31.1 allows), in CI; `koid12_` has its raw and high-level layers, with namespaced code compiled for `d3d12` only; a program compiled for Vulkan and D3D12 runs on either; a host-built linked list is walked by a D3D12 kernel; generic code runs on D3D12; set 2's tests pass on the RTX 2080; and the existing suites pass as before.
+
+**Depends on:** M23 (the pointer model and address reservation), M26, M29.
+
+### M32: Release packaging and public documentation
 
 **Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
 
