@@ -503,10 +503,35 @@ unsigned spirvNeeds(const std::vector<uint32_t> &W) {
 // through each allocation's raw view (koi.h, "Direct3D 12": a pointer's high
 // word names the view, its low word is the offset), and the helpers the
 // emitter's code calls (device/hlsl.cpp).
-const char HlslPrelude[] = R"KOIHLSL(#define KOI_ROOT_SIGNATURE "RootFlags(CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED), RootConstants(num32BitConstants=64, b0)"
+const char HlslPrelude[] = R"KOIHLSL(#define KOI_ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED), RootConstants(num32BitConstants=64, b0)"
 cbuffer KoiRoot : register(b0) { uint4 koi_pc[16]; }
 static uint3 koi_gid, koi_lid, koi_wid, koi_nwg;
-static uint koi_li;
+static uint koi_li, koi_vid, koi_iid, koi_sid, koi_smi;
+static float4 koi_fc;
+static bool koi_ff;
+// Texture sizes, levels, layers and samples; gathers by component.
+template<typename T> uint koi_dims_1D(T t, uint l) { uint w, n; t.GetDimensions(l, w, n); return w; }
+template<typename T> uint2 koi_dims_2D(T t, uint l) { uint w, h, n; t.GetDimensions(l, w, h, n); return uint2(w, h); }
+template<typename T> uint2 koi_dims_Cube(T t, uint l) { uint w, h, n; t.GetDimensions(l, w, h, n); return uint2(w, h); }
+template<typename T> uint2 koi_dims_2DArray(T t, uint l) { uint w, h, e, n; t.GetDimensions(l, w, h, e, n); return uint2(w, h); }
+template<typename T> uint2 koi_dims_CubeArray(T t, uint l) { uint w, h, e, n; t.GetDimensions(l, w, h, e, n); return uint2(w, h); }
+template<typename T> uint3 koi_dims_3D(T t, uint l) { uint w, h, d, n; t.GetDimensions(l, w, h, d, n); return uint3(w, h, d); }
+template<typename T> uint koi_levels_1D(T t) { uint w, n; t.GetDimensions(0u, w, n); return n; }
+template<typename T> uint koi_levels_2D(T t) { uint w, h, n; t.GetDimensions(0u, w, h, n); return n; }
+template<typename T> uint koi_levels_Cube(T t) { uint w, h, n; t.GetDimensions(0u, w, h, n); return n; }
+template<typename T> uint koi_levels_2DArray(T t) { uint w, h, e, n; t.GetDimensions(0u, w, h, e, n); return n; }
+template<typename T> uint koi_levels_CubeArray(T t) { uint w, h, e, n; t.GetDimensions(0u, w, h, e, n); return n; }
+template<typename T> uint koi_levels_3D(T t) { uint w, h, d, n; t.GetDimensions(0u, w, h, d, n); return n; }
+template<typename T> uint koi_layers_2DArray(T t) { uint w, h, e, n; t.GetDimensions(0u, w, h, e, n); return e; }
+template<typename T> uint koi_layers_CubeArray(T t) { uint w, h, e, n; t.GetDimensions(0u, w, h, e, n); return e; }
+template<typename T> uint2 koi_dims_2DMS(T t) { uint w, h, n; t.GetDimensions(w, h, n); return uint2(w, h); }
+template<typename T> uint koi_samples_2DMS(T t) { uint w, h, n; t.GetDimensions(w, h, n); return n; }
+template<typename T> uint koi_dims_rw1D(T t) { uint w; t.GetDimensions(w); return w; }
+template<typename T> uint2 koi_dims_rw2D(T t) { uint w, h; t.GetDimensions(w, h); return uint2(w, h); }
+template<typename T> uint2 koi_dims_rw2DArray(T t) { uint w, h, e; t.GetDimensions(w, h, e); return uint2(w, h); }
+template<typename T> uint koi_layers_rw2DArray(T t) { uint w, h, e; t.GetDimensions(w, h, e); return e; }
+template<typename T> uint3 koi_dims_rw3D(T t) { uint w, h, d; t.GetDimensions(w, h, d); return uint3(w, h, d); }
+#define koi_gather(t, s, c, i) ((i) == 0 ? (t).GatherRed(s, c) : (i) == 1 ? (t).GatherGreen(s, c) : (i) == 2 ? (t).GatherBlue(s, c) : (t).GatherAlpha(s, c))
 static uint64_t koi_print_addr;
 uint koi_c32(uint o) { return koi_pc[o >> 4u][(o >> 2u) & 3u]; }
 uint64_t koi_c64(uint o) { return uint64_t(koi_c32(o)) | (uint64_t(koi_c32(o + 4u)) << 32); }
@@ -703,12 +728,15 @@ unsigned dxilNeeds(const std::vector<unsigned char> &B) {
 // HLSL to DXIL (from Cache when there), or an error message.
 // Native 16-bit types only for a kernel using them: the DXIL of one
 // compiled with them needs the device's native 16-bit operations.
-std::string compileDxil(const std::string &Src, bool Int16, const std::string &Dxc, const std::string &Cache,
-                        std::vector<unsigned char> &Out) {
-  static const wchar_t *const Args[] = {L"-T", L"cs_6_6", L"-E", L"main", L"-HV", L"2021", L"-Qstrip_debug",
-                                        L"-Qstrip_reflect", L"-enable-16bit-types"};
+std::string compileDxil(const std::string &Src, unsigned Stage, bool Int16, const std::string &Dxc,
+                        const std::string &Cache, std::vector<unsigned char> &Out) {
+  // the profile by koi__stage: kernels, vertex and pixel shaders
+  const wchar_t *Profile = Stage == 1 ? L"vs_6_6" : Stage == 2 ? L"ps_6_6" : L"cs_6_6";
+  const wchar_t *Args[] = {L"-T", Profile, L"-E", L"main", L"-HV", L"2021", L"-Qstrip_debug",
+                           L"-Qstrip_reflect", L"-enable-16bit-types"};
   const unsigned NArgs = sizeof Args / sizeof *Args - (Int16 ? 0 : 1);
-  uint64_t H = fnv(Src, fnv(std::string("dxc-1.10.2611/koi-link-1/cs_6_6") + (Int16 ? "/16" : "")));
+  uint64_t H = fnv(Src, fnv(std::string("dxc-1.10.2611/koi-link-1/") + (Stage == 1 ? "vs" : Stage == 2 ? "ps" : "cs") +
+                                "_6_6" + (Int16 ? "/16" : "")));
   char Name[64];
   snprintf(Name, sizeof Name, "/dxil-%016llx.dxil", (unsigned long long)H);
   if (!Cache.empty()) {
@@ -878,7 +906,7 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
           std::ofstream D(O.DumpHlsl + "/" + K.Name + ".hlsl", std::ios::binary);
           D << Src;
         }
-        std::string Err = compileDxil(Src, ((K.HFlags | R[k].H.Flags) & FInt16) != 0, O.Dxc, O.Cache, R[k].Dxil);
+        std::string Err = compileDxil(Src, K.Stage, ((K.HFlags | R[k].H.Flags) & FInt16) != 0, O.Dxc, O.Cache, R[k].Dxil);
         if (!Err.empty()) {
           fprintf(stderr, "%s: error: kernel %s: %s\n", K.Source.c_str(), K.Name.c_str(), Err.c_str());
           ++Errors;

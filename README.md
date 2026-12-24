@@ -496,7 +496,14 @@ own `ID3D12Device`, and kernels: the device pass translates them to HLSL
 (`__koid12_compute__` code may use inline HLSL, `koid12_hlsl`, as `koiw_wgsl`
 works for WGSL), and `koicc`'s link step compiles that to DXIL with DXC.
 Launches go through `koi_launch` or `koid12_launch` and
-`koid12_launch_indirect`. Shaders, textures and hooks come next. On lavapipe
+`koid12_launch_indirect`. Vertex and fragment shaders draw with
+`koid12_draw` into render target and depth stencil views (a
+`koid12_texture`'s, or the program's resources with their states), and
+texture and sampler parameters are CPU descriptor handles
+(`koid12_texture2d`, `koid12_sampler`), which Koi copies into its
+shader-visible heaps for each launch and draw; `koid12_texture` and
+`koid12_sampler_create` make them. The generic `koi_draw` and
+`koi_texture`, and hooks, come next. On lavapipe
 (`KOI_ADAPTER=cpu`), vkd3d-proton reports shader model 6.0 though 6.6's
 shaders run there, and `KOI_D3D12_SHADER_MODEL=6.6` takes Koi past that check
 (without 16-bit types or doubles).
