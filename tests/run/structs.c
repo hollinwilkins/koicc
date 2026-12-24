@@ -79,7 +79,7 @@ void test_structs(void) {
   OK(koi_malloc(&db, sizeof bs));
   OK(koi_memcpy(dp, ps, sizeof ps));
   OK(koi_memcpy(db, bs, sizeof bs));
-  OK(koi_launch(k_structs, koi_dim3_make((N + 31) / 32, 1, 1), dp, db, q, 0.125f, N));
+  KOITEST_OK_UNLESS_D3D12_LACKS(koi_launch(k_structs, koi_dim3_make((N + 31) / 32, 1, 1), dp, db, q, 0.125f, N));
   OK(koi_memcpy(ps, dp, sizeof ps));
   OK(koi_memcpy(bs, db, sizeof bs));
   for (int i = 0; i < N; ++i) {

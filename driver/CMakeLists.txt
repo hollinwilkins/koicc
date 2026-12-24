@@ -45,6 +45,13 @@ endif()
 # name d3d12 compile against the headers and find the libraries through an
 # rpath koicc adds.
 set(CFG_D3D12_DIR "${KOI_VKD3D_PROTON_DIR}")
+# DXC's libdxcompiler, which the link step loads to compile HLSL to DXIL.
+set(CFG_DXC "")
+if(KOI_D3D12)
+  set(CFG_DXC "${KOI_DXC_DIR}/lib/libdxcompiler.so")
+  target_include_directories(koicc SYSTEM PRIVATE "${KOI_DXC_DIR}/include/dxc")
+  target_compile_definitions(koicc PRIVATE KOI_LINK_DXC)
+endif()
 configure_file(koicc.cfg.in "${CMAKE_BINARY_DIR}/bin/koicc.cfg" @ONLY)
 
 # Install configuration: paths relative to the directory holding koicc.
@@ -60,6 +67,9 @@ if(KOI_D3D12)
   install(DIRECTORY "${KOI_VKD3D_PROTON_DIR}/include" "${KOI_VKD3D_PROTON_DIR}/lib"
           DESTINATION lib/koi/vkd3d-proton)
   install(FILES "${KOI_VKD3D_PROTON_DIR}/LICENSE" DESTINATION lib/koi/vkd3d-proton)
+  set(CFG_DXC "../lib/koi/dxc/libdxcompiler.so")
+  install(FILES "${KOI_DXC_DIR}/lib/libdxcompiler.so" "${KOI_DXC_DIR}/lib/libdxil.so" DESTINATION lib/koi/dxc)
+  install(FILES "${KOI_DXC_DIR}/LICENSE-LLVM.txt" "${KOI_DXC_DIR}/LICENSE-MS.txt" DESTINATION lib/koi/dxc)
 endif()
 if(KOI_WEBGPU)
   set(CFG_WEBGPU_INCLUDE "../include/koi/webgpu")

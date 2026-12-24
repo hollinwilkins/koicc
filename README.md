@@ -491,10 +491,15 @@ Direct3D 12 (`d3d12`, the `koid12_` API) is being built (M31). On Linux it
 runs through vkd3d-proton (`tools/fetch-deps.sh d3d12`, built with CMake),
 needs shader model 6.6 and resource binding tier 3, and is opt-in: a program
 names it (`--koi-backends=default,d3d12`) and `KOI_BACKEND=d3d12` picks it. So
-far it has memory, copies, events and `koid12_context_create` for a program's
-own `ID3D12Device`; kernels and shaders come next. On lavapipe
+far it has memory, copies, events, `koid12_context_create` for a program's
+own `ID3D12Device`, and kernels: the device pass translates them to HLSL
+(`__koid12_compute__` code may use inline HLSL, `koid12_hlsl`, as `koiw_wgsl`
+works for WGSL), and `koicc`'s link step compiles that to DXIL with DXC.
+Launches go through `koi_launch` or `koid12_launch` and
+`koid12_launch_indirect`. Shaders, textures and hooks come next. On lavapipe
 (`KOI_ADAPTER=cpu`), vkd3d-proton reports shader model 6.0 though 6.6's
-shaders run there, and `KOI_D3D12_SHADER_MODEL=6.6` takes Koi past that check.
+shaders run there, and `KOI_D3D12_SHADER_MODEL=6.6` takes Koi past that check
+(without 16-bit types or doubles).
 
 Backends left out of `--koi-backends` are left out of `koi.h` too: `koicc`
 defines `KOI_NO_WEBGPU`, `KOI_NO_VULKAN`, `KOI_NO_METAL` or

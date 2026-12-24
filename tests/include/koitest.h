@@ -8,6 +8,7 @@
 #define CWTEST_H
 #include <koi.h>
 #include <stdio.h>
+#include <string.h>
 #include "unity.h"
 
 /* Fails the test if a Koi call does not return the expected result. */
@@ -70,6 +71,16 @@ static inline int koitest_gles20(void) {
 static inline int koitest_gles30(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_GLES30; }
 static inline int koitest_d3d12(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_D3D12; }
 static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal() && !koitest_d3d12(); }
+/* CALL, a launch, succeeds, or the test is skipped when a Direct3D 12 device
+ * lacks a feature of the kernel's (vkd3d-proton on lavapipe has shader
+ * model 6.0: no 16-bit types or doubles). */
+#define KOITEST_OK_UNLESS_D3D12_LACKS(call)                                                        \
+  do {                                                                                             \
+    koi_result koitest_r_ = (call);                                                                \
+    if (koitest_r_ == KOI_ERROR_UNSUPPORTED && koitest_d3d12() && strstr(koi_get_error_string(), "lacks")) \
+      TEST_IGNORE_MESSAGE(koi_get_error_string());                                                 \
+    OK(koitest_r_);                                                                                \
+  } while (0)
 /* Skips the test unless the context is a WebGPU one. */
 #define KOITEST_WEBGPU_ONLY(what)                                                                  \
   do {                                                                                             \

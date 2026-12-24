@@ -63,7 +63,7 @@ void test_bytes(void) {
     OK(koi_malloc(&d[i], sz[i]));
     OK(koi_memcpy(d[i], h[i], sz[i]));
   }
-  OK(koi_launch(k_bytes, koi_dim3_make(1, 1, 1), d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]));
+  KOITEST_OK_UNLESS_D3D12_LACKS(koi_launch(k_bytes, koi_dim3_make(1, 1, 1), d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]));
   for (int i = 4; i < 8; ++i) OK(koi_memcpy(h[i], d[i], sz[i]));
   for (int g = 0; g < N; ++g) {
     unsigned char ub0[N + 3];
