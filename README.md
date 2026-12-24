@@ -502,7 +502,12 @@ Launches go through `koi_launch` or `koid12_launch` and
 texture and sampler parameters are CPU descriptor handles
 (`koid12_texture2d`, `koid12_sampler`), which Koi copies into its
 shader-visible heaps for each launch and draw; `koid12_texture` and
-`koid12_sampler_create` make them. Generic code runs there as on the other
+`koid12_sampler_create` make them. Hull, domain and geometry shaders
+(`__koid12_hull__`, `__koid12_domain__`, `__koid12_geometry__`) are Vulkan's
+tessellation and geometry shaders with D3D12's names, drawn with
+`koid12_draw_tess`, `koid12_draw_geometry` and `koid12_draw_tess_geometry`;
+the tessellation layout (`koid12_tess_layout`) goes on the hull shader, where
+D3D12 takes it. Generic code runs there as on the other
 backends: `koi_texture`, `koi_sampler` and `koi_draw` are Direct3D 12 ones
 on a D3D12 context (`koi_texture_get_koid12`, `koi_texture_from_koid12` and
 `koi_sampler_from_koid12` convert them), and hooks compile kernels and
