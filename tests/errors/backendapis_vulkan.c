@@ -13,6 +13,11 @@ void kv_wgsl(int *p) {
   koiw_wgsl("$p[0] = 1;"); // expected-error {{koiw_wgsl is WebGPU-only: use it in __koiw_ code or under #ifdef __KOI_BACKEND_WEBGPU__ (Vulkan)}}
 }
 
+__koiv_compute__ koi_workgroup_size(1, 1, 1)
+void kv_hlsl(int *p) {
+  koid12_hlsl("$p[0] = 1;"); // expected-error {{koid12_hlsl is Direct3D 12-only: use it in __koid12_ code or under #ifdef __KOI_BACKEND_D3D12__ (Vulkan)}}
+}
+
 __compute__ koi_workgroup_size(1, 1, 1)
 void kg_wgsl(int *p) { koiw_wgsl("$p[0] = 1;"); } /* left out of Vulkan: no error */
 

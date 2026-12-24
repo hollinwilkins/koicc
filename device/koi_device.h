@@ -58,6 +58,8 @@ enum : unsigned { FlagF16 = 1, FlagNoImmediates = 2, FlagUniformStd = 4, FlagTem
                   FlagAtomic64 = 2048 /* MSL: 64-bit atomics */,
                   FlagAttachmentRead = 8192 /* koi_color_attachment_read */,
                   FlagPixelLocal = 16384 /* a __pixel_local__ parameter: its size in 32-bit words in bits 16-23 */,
+                  FlagWgZero = 1u << 24 /* HLSL item: a groupshared variable the kernel zeroes as it starts */,
+                  FlagInt16 = 1u << 25 /* HLSL: 16-bit types (native: -enable-16bit-types) */,
                   FlagBroken = 1u << 30 /* GLSL: not translatable; the text is the reason */ };
 
 // Must match enum koi__param_kind and koi__param_flags in koi.h (internal section).
@@ -99,7 +101,7 @@ struct KernelCode {
 };
 
 // Must match koi__backend in koi.h (internal section).
-enum : unsigned { BkWebgpu = 1, BkVulkan = 2, BkCpu = 4, BkMetal = 8, BkGles20 = 16, BkGles30 = 32 };
+enum : unsigned { BkWebgpu = 1, BkVulkan = 2, BkCpu = 4, BkMetal = 8, BkGles20 = 16, BkGles30 = 32, BkD3d12 = 64 };
 // The backends a namespaced function (__koiv_compute__, __koiw_device__, ...)
 // is for; 0 for a generic one (__compute__, __device__).
 unsigned entryBackends(const clang::FunctionDecl *FD);
@@ -141,8 +143,8 @@ struct KernelInfo {
   const clang::FunctionDecl *FD = nullptr;
   unsigned Backends = 0; // BkWebgpu etc.: the backends this kernel was compiled for
   unsigned Only = 0;     // namespaced (__koiv_compute__, ...): its backends; no CPU version
-  bool HasWgsl = false, HasGlsl = false, HasMsl = false, HasGles = false, HasGles3 = false;
-  KernelCode Glsl, Msl, Gles, Gles3; // Gles: GLSL ES 1.00 (gles20), Gles3: GLSL ES 3.00 (gles30)
+  bool HasWgsl = false, HasGlsl = false, HasMsl = false, HasGles = false, HasGles3 = false, HasHlsl = false;
+  KernelCode Glsl, Msl, Gles, Gles3, Hlsl; // Gles: GLSL ES 1.00 (gles20), Gles3: GLSL ES 3.00 (gles30), Hlsl: Direct3D 12
   std::vector<HookUse> Hooks; // the hook points it reaches
 };
 
@@ -184,6 +186,8 @@ struct TuOutput {
   std::vector<Item> GlslItems;
   std::map<std::string, Item> MslStructs; // MSL
   std::vector<Item> MslItems;
+  std::map<std::string, Item> HlslStructs; // HLSL (Direct3D 12)
+  std::vector<Item> HlslItems;
   std::map<std::string, HookPoint> Hooks; // hook points declared in the file
 };
 
@@ -205,6 +209,9 @@ void emitGlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput 
 
 // Translates the translation unit to MSL into T (msl.cpp).
 void emitMsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
+
+// Translates the translation unit to HLSL (shader model 6.6) into T (hlsl.cpp).
+void emitHlsl(clang::ASTContext &Ctx, clang::DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic);
 
 // Translates the translation unit's shaders to GLSL ES 1.00 (OpenGL ES 2.0)
 // or GLSL ES 3.00 (OpenGL ES 3.0, WebGL 2) into T (gles.cpp).

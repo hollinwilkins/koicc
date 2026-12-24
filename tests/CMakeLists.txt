@@ -130,6 +130,12 @@ set(WGPU_INCLUDE --koi-webgpu-include=${KOI_WGPU_NATIVE_DIR}/include)
 # The test binaries have koicc's default backends and OpenGL ES 2.0, which
 # is opt-in (M30), so its suites run too.
 set(TEST_BACKENDS --koi-backends=default,gles20?)
+# Natively, Direct3D 12 too (Linux, M31), where Koi has it: its suites run
+# the same binaries.
+set(TEST_BACKENDS_NATIVE ${TEST_BACKENDS})
+if(KOI_D3D12)
+  set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
+endif()
 
 # koi_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
 # koicc for <kind> (native or wasm) into obj/<kind>/<name>.o.
@@ -140,7 +146,7 @@ function(koi_test_obj var kind name src)
   elseif(kind STREQUAL "wgpu")
     set(cc ${KOICC} ${TEST_BACKENDS} ${WGPU_INCLUDE})
   else()
-    set(cc ${KOICC} ${TEST_BACKENDS})
+    set(cc ${KOICC} ${TEST_BACKENDS_NATIVE})
   endif()
   add_custom_command(OUTPUT ${obj}
     COMMAND ${cc} -std=c11 -O2 ${UNITY_INCLUDES} ${ARGN} -MD -MF ${obj}.d -c ${src} -o ${obj}
@@ -196,7 +202,7 @@ function(koi_test_binary name)
   foreach(tc ${T_TOOLCHAINS})
     if(tc STREQUAL "native")
       set(out ${TBIN}/native/${name})
-      set(link ${KOICC} ${TEST_BACKENDS} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
+      set(link ${KOICC} ${TEST_BACKENDS_NATIVE} ${objs_native} ${NATIVE_LINK} ${T_LINK} -lm -o ${out})
       set(deps ${objs_native} ${KOI_HEADER})
     elseif(tc STREQUAL "wgpu")
       set(out ${TBIN}/wgpu/${name})
@@ -261,14 +267,13 @@ koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLC
                TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/errors.c)
 koi_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOURCE_DIR}/run/threads.c)
 
-# Direct3D 12 (Linux, through vkd3d-proton; M31): its own binary, compiled
-# for d3d12 and cpu only (d3d12 isn't a default backend), until kernels run
-# there.
+# Direct3D 12 (Linux, through vkd3d-proton; M31): its own tests (the D3D12
+# API), in a binary compiled for d3d12 and cpu only.
 file(GLOB D3D12_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3d12/*.c)
 if(KOI_D3D12 AND D3D12_TESTS)
-  set(TEST_BACKENDS --koi-backends=d3d12,cpu)
+  set(TEST_BACKENDS_NATIVE --koi-backends=d3d12,cpu)
   koi_test_binary(d3d12 TOOLCHAINS native TESTS ${D3D12_TESTS})
-  set(TEST_BACKENDS --koi-backends=default,gles20?)
+  set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
 endif()
 
 # koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
@@ -376,6 +381,21 @@ if(KOI_D3D12 AND D3D12_TESTS)
                  --env KOI_D3D12_SHADER_MODEL=6.6)
   koi_unity_test(run.d3d12.cpu-copy native d3d12 "run;d3d12" --adapter cpu --env KOI_BACKEND=d3d12
                  --env KOI_D3D12_SHADER_MODEL=6.6 --env KOI_MEMORY=copy)
+  # The runtime binary's shards and the threads test, without what needs
+  # textures and graphics (the third pull request) or hooks (the fourth).
+  set(D3D12_ENV --env KOI_BACKEND=d3d12
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats,test_gdraw,test_gtextures,test_attachread,test_debug_textures,test_hooks,test_example_hooks,test_pixellocal_limits,test_pixel_private,test_printf_fragment,test_transient_forbidden,test_uniformity_uniform_fragment)
+  foreach(adapter gpu cpu)
+    set(aenv)
+    if(adapter STREQUAL "cpu")
+      set(aenv --adapter cpu --env KOI_D3D12_SHADER_MODEL=6.6)
+    endif()
+    foreach(i RANGE 1 ${SHARDS})
+      koi_unity_test(run.${i}of${SHARDS}.d3d12-${adapter} native runtime "run;d3d12" ${aenv} ${D3D12_ENV}
+                    --args "--shard ${i}/${SHARDS}")
+    endforeach()
+    koi_unity_test(run.threads.d3d12-${adapter} native threads "run;d3d12" ${aenv} --env KOI_BACKEND=d3d12)
+  endforeach()
 endif()
 
 # OpenGL ES 3.0 (Linux, headless EGL): the same, with KOI_BACKEND=gles30

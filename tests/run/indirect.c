@@ -1,5 +1,5 @@
 /* Indirect launches: koi_launch_indirect with workgroup counts a kernel
- * wrote, zero counts, the backend's own koiw_/koiv_/koim_launch_indirect,
+ * wrote, zero counts, the backend's own koiw_/koiv_/koim_/koid12_launch_indirect,
  * the program's own command recording, and errors. On the CPU runtime and
  * OpenGL ES 2.0 the counts are read on the host at the call. */
 #include "koitest.h"
@@ -90,6 +90,11 @@ void test_indirect_backend_api(void) {
   koi_result m = koim_launch_indirect(ind_mark, args, out, 64u, grid);
   TEST_ASSERT_EQUAL_INT(koitest_metal() ? KOI_SUCCESS : KOI_ERROR_INVALID_VALUE, m);
   if (m != KOI_SUCCESS) koi_get_last_error();
+#endif
+#ifdef KOI_D3D12
+  koi_result d = koid12_launch_indirect(ind_mark, args, out, 64u, grid);
+  TEST_ASSERT_EQUAL_INT(koitest_d3d12() ? KOI_SUCCESS : KOI_ERROR_INVALID_VALUE, d);
+  if (d != KOI_SUCCESS) koi_get_last_error();
 #endif
   unsigned h[64];
   OK(koi_memcpy(h, out, sizeof h));

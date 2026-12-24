@@ -240,6 +240,7 @@ struct Config {
   // Linux: vkd3d-proton (D3D12 on Vulkan): include/ for koi.h, and lib/,
   // which programs find through an rpath. Empty: no d3d12 backend.
   std::string d3d12Dir;
+  std::string dxc; // DXC's libdxcompiler, for the link step (d3d12)
   // linkLibs: always; webgpuLibs: with WebGPU (Dawn). webgpuInclude is
   // empty in a Koi built without WebGPU.
   Args linkLibs, webgpuLibs, extraInclude; // extraInclude: native headers beside WebGPU's (Vulkan)
@@ -288,6 +289,7 @@ Config loadConfig() {
   if (!kv["wasm_libdir"].empty()) c.wasmLibdir = pathOf("wasm_libdir");
   if (!kv["angle_dir"].empty()) c.angleDir = pathOf("angle_dir");
   if (!kv["d3d12_dir"].empty()) c.d3d12Dir = pathOf("d3d12_dir");
+  if (!kv["dxc"].empty()) c.dxc = pathOf("dxc");
   c.linkLibs = splitWords(kv["link_libs"]);
   c.webgpuLibs = splitWords(kv["webgpu_libs"]);
   for (auto &p : splitWords(kv["extra_include"])) c.extraInclude.push_back(p[0] == '/' ? p : dir + "/" + p);
@@ -798,7 +800,6 @@ std::string compileOne(const Config &cfg, const Toolchain &tc, const Invocation 
   // so neither is their namespaced code (__koiv_compute__, ...).
   std::string blist, first;
   for (auto &b : backends) {
-    if (b == "d3d12") continue; // (the device pass has no HLSL yet: M31's second pull request)
     blist += (blist.empty() ? "" : ",") + b + (lenientBackend(inv, b) ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
@@ -1011,8 +1012,10 @@ std::string linkObject(const Config &cfg, const Toolchain &tc, const Invocation 
                        const std::string &tmp, const Args &backends, const Args &inputs) {
   koi::DevLinkOptions o;
   o.Spirv = hasBackend(backends, "vulkan") && !tc.emcc;
+  if (hasBackend(backends, "d3d12") && !tc.emcc) o.Dxc = cfg.dxc;
   o.Cache = cacheDir(tmp);
   o.DumpGlsl = env("KOI_DUMP_GLSL");
+  o.DumpHlsl = env("KOI_DUMP_HLSL");
   std::string src = tmp + "/koi-link.c";
   unsigned n = 0;
   o.Kernels = &n;
@@ -1143,8 +1146,10 @@ int emitFiles(const Config &cfg, const Toolchain &tc, const Invocation &inv, con
   std::string dir = realPath(inv.emit);
   koi::DevLinkOptions o;
   o.Spirv = hasBackend(backends, "vulkan");
+  if (hasBackend(backends, "d3d12")) o.Dxc = cfg.dxc;
   o.Cache = cacheDir(tmp);
   o.DumpGlsl = env("KOI_DUMP_GLSL");
+  o.DumpHlsl = env("KOI_DUMP_HLSL");
   o.Complete = true;
   o.Header = generatedHeader("the device code of these files' kernels and shaders, linked together, for any C "
                              "compiler (KOI_NO_<NAME> leaves a backend out).", srcs, dir);

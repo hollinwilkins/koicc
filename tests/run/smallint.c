@@ -49,7 +49,7 @@ void test_smallint(void) {
   OK(koi_malloc(&dout, sizeof out));
   OK(koi_memcpy(dx, x, sizeof x));
   OK(koi_memcpy(df, f, sizeof f));
-  OK(koi_launch(k_mix, koi_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));
+  KOITEST_OK_UNLESS_D3D12_LACKS(koi_launch(k_mix, koi_dim3_make(N / 64, 1, 1), dx, df, dout, (unsigned)N));
   OK(koi_memcpy(out, dout, sizeof out));
   for (int i = 0; i < N; ++i) {
     int want = mix(x[i], f[i]);

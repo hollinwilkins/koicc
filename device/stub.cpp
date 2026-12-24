@@ -65,7 +65,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   // (Only kernels with GPU code are linked: see the note's K lines below.)
   bool Linked = false;
   for (auto &K : T.Kernels)
-    Linked |= K.HasWgsl || (K.HasGlsl && !(K.Glsl.Flags & FlagBroken)) || (K.HasMsl && !(K.Msl.Flags & FlagBroken));
+    Linked |= K.HasWgsl || (K.HasGlsl && !(K.Glsl.Flags & FlagBroken)) || (K.HasMsl && !(K.Msl.Flags & FlagBroken)) ||
+              (K.HasHlsl && !(K.Hlsl.Flags & FlagBroken));
   if (Linked)
     OS << "extern const char koi__link_file_" << T.TuHash << ";\n"
        << "__attribute__((used)) static const char *const koi__link_file = &koi__link_file_" << T.TuHash << ";\n";
@@ -79,8 +80,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
 
   // The link-time note: bytes koicc finds in the object file. After the
   // checks' lines (TuOutput::Note), the device code (driver/devlink.cpp):
-  //   X backend name flags deps text   an item (w WGSL, g GLSL, m MSL)
-  //   K name tu source wdeps gflags gdeps gdecls gbody stage mdeps has
+  //   X backend name flags deps text   an item (w WGSL, g GLSL, m MSL, h HLSL)
+  //   K name tu source wdeps gflags gdeps gdecls gbody stage mdeps has hflags hdeps hdecls hbody
   std::vector<std::string> Note = T.Note;
   auto items = [&](const char *B, const std::map<std::string, Item> &Structs, const std::vector<Item> &Items) {
     auto one = [&](const Item &I) {
@@ -93,14 +94,17 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
   items("w", T.Structs, T.Items);
   items("g", T.GlslStructs, T.GlslItems);
   items("m", T.MslStructs, T.MslItems);
+  items("h", T.HlslStructs, T.HlslItems);
   for (auto &K : T.Kernels) {
-    bool G = K.HasGlsl && !(K.Glsl.Flags & FlagBroken), M = K.HasMsl && !(K.Msl.Flags & FlagBroken);
-    std::string Has = std::string(K.HasWgsl ? "w" : "") + (G ? "g" : "") + (M ? "m" : "");
+    bool G = K.HasGlsl && !(K.Glsl.Flags & FlagBroken), M = K.HasMsl && !(K.Msl.Flags & FlagBroken),
+         H = K.HasHlsl && !(K.Hlsl.Flags & FlagBroken);
+    std::string Has = std::string(K.HasWgsl ? "w" : "") + (G ? "g" : "") + (M ? "m" : "") + (H ? "h" : "");
     if (Has.empty()) continue;
     Note.push_back("K\t" + K.Name + "\t" + T.TuHash + "\t" + esc(T.Source) + "\t" + K.Deps + "\t" +
                    std::to_string(G ? K.Glsl.Flags : 0) + "\t" + (G ? K.Glsl.Deps : "") + "\t" +
                    (G ? esc(K.Glsl.Decls) : "") + "\t" + (G ? esc(K.Glsl.Body) : "") + "\t" + std::to_string(K.Stage) +
-                   "\t" + (M ? K.Msl.Deps : "") + "\t" + Has);
+                   "\t" + (M ? K.Msl.Deps : "") + "\t" + Has + "\t" + std::to_string(H ? K.Hlsl.Flags : 0) + "\t" +
+                   (H ? K.Hlsl.Deps : "") + "\t" + (H ? esc(K.Hlsl.Decls) : "") + "\t" + (H ? esc(K.Hlsl.Body) : ""));
   }
   if (!Note.empty()) {
     std::string N = "\001KOI-NOTE-1\n";
@@ -280,6 +284,25 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
          << "  " << cstr(G.Decls) << ",\n"
          << "  " << G.Flags << "u, 0, 0, 0, 0};\n#endif\n";
     }
+    if (K.HasHlsl) {
+      auto &G = K.Hlsl;
+      OS << "#ifdef KOI_D3D12\nstatic const unsigned koi__dp_" << K.Name << "[] = {";
+      for (auto &Q : K.Params) {
+        unsigned O = ~0u;
+        for (auto &X : G.Push)
+          if (X.first == Q.Name) O = X.second;
+        OS << O << "u, ";
+      }
+      // (The code is in the note, for the link step, as Vulkan's.)
+      bool Broken = G.Flags & FlagBroken;
+      OS << "0};\n"
+         << "static const koi__kcode koi__d_" << K.Name << " = {\n"
+         << "  \"\",\n"
+         << "  " << cstr(Broken ? G.Body : "") << ",\n"
+         << "  \"\",\n"
+         << "  " << G.Flags << "u, " << G.PushSize << ", " << G.PrintOffset << ", koi__dp_" << K.Name << ", "
+         << G.ArgsBlock << "};\n#endif\n";
+    }
     if (!K.Hooks.empty()) {
       OS << "static const koi__hookuse koi__hu_" << K.Name << "[] = {";
       for (auto &U : K.Hooks) OS << "{&__koi_hpt_" << U.Point << ", " << U.UOff << ", " << U.Handle << "}, ";
@@ -295,6 +318,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     bk(K.HasMsl && !(K.Msl.Flags & FlagBroken), "KOI__IF_METAL", BkMetal);
     bk(K.HasGles && !(K.Gles.Flags & FlagBroken), "KOI__IF_GLES20", BkGles20);
     bk(K.HasGles3 && !(K.Gles3.Flags & FlagBroken), "KOI__IF_GLES30", BkGles30);
+    bk(K.HasHlsl && !(K.Hlsl.Flags & FlagBroken), "KOI__IF_D3D12", BkD3d12);
     bk(Host, "KOI__IF_CPU", BkCpu);
     if (Bk.empty()) Bk = "0";
     auto wgsl = [&](const std::string &S) { return S.empty() ? std::string("\"\"") : "KOI__IF_WGSL(" + cstr(S) + ")"; };
@@ -313,6 +337,7 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
        << (K.HasMsl ? "KOI__IF_METAL(&koi__m_" + K.Name + ")" : "0") << ", "
        << (K.HasGles ? "KOI__IF_GLES20(&koi__l_" + K.Name + ")" : "0") << ", "
        << (K.HasGles3 ? "KOI__IF_GLES30(&koi__l3_" + K.Name + ")" : "0") << ", "
+       << (K.HasHlsl ? "KOI__IF_D3D12(&koi__d_" + K.Name + ")" : "0") << ", "
        << (K.Hooks.empty() ? "0" : "koi__hu_" + K.Name) << ", " << K.Hooks.size() << "};\n";
     // For koi_kernel_supported (koi.h), which names the kernel from any file.
     OS << "const koi__kernel *const __koi_kinfo_" << K.Name << " = &koi__k_" << K.Name << ";\n";

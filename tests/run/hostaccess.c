@@ -42,8 +42,8 @@ void test_host_access(void) {
   int in_place = r == KOI_SUCCESS;
   if (ha_in_place() >= 0) CHECK(in_place == ha_in_place());
   if (in_place) {
-    /* (Metal and Vulkan: the memory's host address, which on MoltenVK isn't d) */
-    if (!koitest_metal() && !koitest_vulkan()) CHECK(p == (void *)d);
+    /* (Metal, Vulkan and Direct3D 12: the memory's host address, which on MoltenVK and D3D12 isn't d) */
+    if (!koitest_metal() && !koitest_vulkan() && !koitest_d3d12()) CHECK(p == (void *)d);
     CHECK(p != NULL);
     CHECK(need == 0);
     const unsigned *h = p;
@@ -62,7 +62,7 @@ void test_host_access(void) {
   static unsigned buf[HN];
   memset(buf, 0xaa, sizeof buf);
   OK(koi_host_acquire(d + 16, 32 * sizeof(unsigned), KOI_HOST_READ, buf, sizeof buf, &p, &need));
-  CHECK(in_place ? (koitest_metal() || koitest_vulkan() ? p != (void *)buf : p == (void *)(d + 16)) : p == (void *)buf);
+  CHECK(in_place ? (koitest_metal() || koitest_vulkan() || koitest_d3d12() ? p != (void *)buf : p == (void *)(d + 16)) : p == (void *)buf);
   for (unsigned i = 0; i < 32; ++i) CHECK(((unsigned *)p)[i] == (i + 16) * 3);
   if (!in_place) { /* read-only: changes to buf are not copied back */
     ((unsigned *)p)[0] = 777;

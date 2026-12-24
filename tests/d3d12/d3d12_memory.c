@@ -1,8 +1,7 @@
 /* Direct3D 12 contexts and memory (M31's first pull request): the tests run
  * with KOI_BACKEND=d3d12, on vkd3d-proton (the RTX 2080's driver, and
  * lavapipe: KOI_ADAPTER=cpu, with KOI_D3D12_SHADER_MODEL=6.6, I31.1), and
- * with KOI_MEMORY=copy, staged as on discrete GPUs. Kernels on D3D12 come
- * with the HLSL emitter. */
+ * with KOI_MEMORY=copy, staged as on discrete GPUs. Kernels: d3d12_compute.c. */
 #include "koitest.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -162,10 +161,18 @@ void test_d3d12_memory_events(void) {
   OK(koi_free(d));
 }
 
-/* Kernels don't run on Direct3D 12 yet. */
-void test_d3d12_memory_no_kernels(void) {
+/* A kernel writes an allocation; one given a NULL pointer writes nowhere
+ * (slot 0 is a null view). */
+void test_d3d12_memory_kernel(void) {
   koi_dptr(int) p;
   OK(koi_malloc(&p, 4));
-  EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(d3d12_touch, koi_dim3_make(1, 1, 1), p));
+  OK(koi_memset(p, 0, 4));
+  OK(koi_launch(d3d12_touch, koi_dim3_make(1, 1, 1), p));
+  int h = 0;
+  OK(koi_memcpy(&h, p, 4));
+  TEST_ASSERT_EQUAL_INT(1, h);
+  koi_dptr(int) null = NULL;
+  OK(koi_launch(d3d12_touch, koi_dim3_make(1, 1, 1), null));
+  OK(koi_device_synchronize());
   OK(koi_free(p));
 }

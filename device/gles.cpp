@@ -1115,7 +1115,7 @@ public:
       return "0";
     }
     std::string N = FD->getName().str();
-    if (N == "__koi_wgsl" || N == "__koi_msl" || N == "__koi_glsl" || N.compare(0, 7, "__koiv_") == 0 ||
+    if (N == "__koi_wgsl" || N == "__koi_msl" || N == "__koi_glsl" || N == "__koi_hlsl" || N.compare(0, 7, "__koiv_") == 0 ||
         N.compare(0, 7, "__koim_") == 0) {
       err(L, "'" + N + "' is not available on OpenGL ES 2.0");
       return "0";
