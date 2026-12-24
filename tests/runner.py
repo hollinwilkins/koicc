@@ -521,10 +521,18 @@ def cmd_backends(a):
     the CPU runtime, which has no textures, it fails with the reason."""
     work = fresh(a.work)
     exe = os.path.join(work, "triangle")
-    sh([os.path.join(a.bin, "koicc"), "-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
+    # --koi-backends (M31's done check): built for those too (Direct3D 12,
+    # which isn't a default), and run on them as on the others
+    extra = ["--koi-backends=" + a.koi_backends] if a.koi_backends else []
+    sh([os.path.join(a.bin, "koicc")] + extra + ["-O2", "-Wall", "-Werror", a.src[0], "-o", exe])
     native = ("metal", "Metal") if platform.system() == "Darwin" else ("vulkan", "Vulkan")
-    for backend, name in [("webgpu", "WebGPU"), native, ("gles30", "OpenGL ES 3.0"), ("", native[1]), ("cpu", None)]:
+    runs = [("webgpu", "WebGPU"), native, ("gles30", "OpenGL ES 3.0"), ("", native[1]), ("cpu", None)]
+    if a.koi_backends and "d3d12" in a.koi_backends.split(","):
+        runs.insert(2, ("d3d12", "Direct3D 12"))
+    for backend, name in runs:
         env = adapter_env(dict(os.environ), a.adapter)
+        if backend == "d3d12" and a.adapter == "cpu":
+            env["KOI_D3D12_SHADER_MODEL"] = "6.6"  # (vkd3d-proton on lavapipe says 6.0: I31.1)
         if backend:
             env["KOI_BACKEND"] = backend
         else:

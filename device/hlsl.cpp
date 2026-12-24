@@ -2906,6 +2906,28 @@ public:
     if (RT != "void" && !endsInReturn(FD->getBody()))
       Tail = "  return " + (RQ->isPointerType() ? std::string("0ull") : zero(RQ, FD->getLocation())) + ";\n";
     std::string Text = RT + " " + Rq.Name + "(" + Params + ") {\n" + Prologue + join(B) + Tail + "}\n";
+    if (isHookPoint(FD)) {
+      // A hook point's function, in a slot the runtime replaces with the
+      // hook's code (see "hooks" in koi.h), after what that code reads: the
+      // uniforms and the slots' heap indices (which kernels set), and
+      // sampling the slots.
+      std::string PN = FD->getName().str(), D;
+      auto It = Out.Hooks.find(PN);
+      if (It != Out.Hooks.end()) {
+        const HookPoint &H = It->second;
+        if (H.UBytes) D += "static float4 koi_hu_" + PN + "[" + std::to_string(H.UBytes / 16) + "];\n";
+        for (auto &S : H.Slots) {
+          std::string X = PN + "_" + S;
+          D += "static uint koi_ht_" + X + ", koi_hs_" + X + ";\n";
+          D += "#if __SHADER_TARGET_STAGE == __SHADER_STAGE_PIXEL\nfloat4 koi_hsample_" + X +
+               "(float2 c) {\n  Texture2D<float4> t = ResourceDescriptorHeap[koi_ht_" + X +
+               "];\n  SamplerState s = SamplerDescriptorHeap[koi_hs_" + X + "];\n  return t.Sample(s, c);\n}\n#endif\n";
+          D += "float4 koi_hsamplel_" + X + "(float2 c, float l) {\n  Texture2D<float4> t = ResourceDescriptorHeap[koi_ht_" +
+               X + "];\n  SamplerState s = SamplerDescriptorHeap[koi_hs_" + X + "];\n  return t.SampleLevel(s, c, l);\n}\n";
+        }
+      }
+      Text = D + "/*koi-hook " + PN + " " + Rq.Name + "{*/\n" + Text + "/*}koi-hook*/\n";
+    }
     CurDeps.erase(Rq.Name);
     addItem(&Out.HlslItems, Rq.Name, joinDeps(), Text, CurFlags, locStr(FD->getLocation()));
   }
@@ -3265,6 +3287,31 @@ public:
       else Prologue += "  " + decl(T, PN, PL) + " = " + V + ";\n";
       Args.push_back({P, (unsigned)O, false});
       K.Params.push_back(PI);
+    }
+    // Hidden parameters for the hook points it reaches (hooks.cpp), which
+    // the hook point's item declares and the prologue sets: its uniforms
+    // (float4s) and its slots' heap indices.
+    std::vector<ParamInfo> HookP;
+    hookParams(Out, FD, ArgsEnd, NHandle, HookP, K.Hooks);
+    for (auto &P : HookP) {
+      if (P.Kind == PScalar) {
+        uint64_t O = roundUp(16, End);
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + P.Size;
+        MaxA = std::max<uint64_t>(MaxA, 16);
+        for (unsigned v = 0; v < P.Size / 16; ++v) {
+          Prologue += "  " + P.Name + "[" + std::to_string(v) + "] = asfloat(uint4(";
+          for (unsigned c = 0; c < 4; ++c)
+            Prologue += (c ? ", " : "") + std::string("$H") + std::to_string(O + 16 * v + 4 * c) + "$";
+          Prologue += "));\n";
+        }
+      } else {
+        uint64_t O = roundUp(4, End);
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + 4;
+        Prologue += "  " + P.Name + " = $H" + std::to_string(O) + "$;\n";
+      }
+      K.Params.push_back(P);
     }
     // the print buffer's address and the grid size (a vertex shader's base
     // vertex and instance), after the arguments; in an argument block when

@@ -28,7 +28,7 @@ jobs:
           git checkout -q FETCH_HEAD
           git log --oneline -1
       - name: Dependencies (shared cache in ~/.cache/koi-deps)
-        run: tools/fetch-deps.sh llvm zstd dawn vulkan wgpu emsdk node unity arm64
+        run: tools/fetch-deps.sh llvm zstd dawn vulkan d3d12 wgpu emsdk node unity arm64
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build

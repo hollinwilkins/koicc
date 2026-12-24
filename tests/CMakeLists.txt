@@ -381,10 +381,10 @@ if(KOI_D3D12 AND D3D12_TESTS)
                  --env KOI_D3D12_SHADER_MODEL=6.6)
   koi_unity_test(run.d3d12.cpu-copy native d3d12 "run;d3d12" --adapter cpu --env KOI_BACKEND=d3d12
                  --env KOI_D3D12_SHADER_MODEL=6.6 --env KOI_MEMORY=copy)
-  # The runtime binary's shards and the threads test, without what needs
-  # textures and graphics (the third pull request) or hooks (the fourth).
+  # The runtime binary's shards and the threads test, without WebGPU's own
+  # graphics tests (as on Vulkan).
   set(D3D12_ENV --env KOI_BACKEND=d3d12
-      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats,test_gdraw,test_gtextures,test_attachread,test_debug_textures,test_hooks,test_example_hooks,test_pixellocal_limits,test_pixel_private,test_printf_fragment,test_transient_forbidden,test_uniformity_uniform_fragment)
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
   foreach(adapter gpu cpu)
     set(aenv)
     if(adapter STREQUAL "cpu")
@@ -699,8 +699,13 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       continue()
     endif()
     koi_adapter_arg(aarg ${adapter})
+    # (and M31's: built for Vulkan and Direct3D 12 too, it runs on either)
+    set(d3d12arg)
+    if(KOI_D3D12)
+      set(d3d12arg --koi-backends=default,d3d12)
+    endif()
     add_test(NAME example.backends.${adapter}
-      COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.${adapter} ${aarg}
+      COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.${adapter} ${aarg} ${d3d12arg}
               ${PROJECT_SOURCE_DIR}/examples/basics/triangle.c)
     set_tests_properties(example.backends.${adapter} PROPERTIES LABELS "example;${adapter}")
     # M30's done check: words.c draws the same on Vulkan, WebGPU and OpenGL
@@ -718,6 +723,9 @@ endif()
 set(BACKEND_EXAMPLES cpu webgpu)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(APPEND BACKEND_EXAMPLES vulkan gles)
+  if(KOI_D3D12)
+    list(APPEND BACKEND_EXAMPLES d3d12)
+  endif()
 elseif(APPLE)
   list(APPEND BACKEND_EXAMPLES metal)
   if(EXISTS "${KOI_ANGLE_DIR}/libGLESv2.dylib")

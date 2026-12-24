@@ -867,6 +867,7 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
     std::vector<uint32_t> Spv;
     std::vector<unsigned char> Dxil;
     std::string Coop;
+    std::string HSrc; // the HLSL of a kernel with hook slots, which the runtime compiles again with hooks in them
   };
   std::vector<Out1> R(Ks.size());
   for (size_t k = 0; k < Ks.size(); ++k) {
@@ -912,6 +913,7 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
           ++Errors;
         }
         R[k].H.Flags |= dxilNeeds(R[k].Dxil);
+        if (Src.find("/*koi-hook ") != std::string::npos) R[k].HSrc = Src;
       }
     }
   }
@@ -987,7 +989,8 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
       << "   " << on("KOI__IF_VULKAN", R[k].Spv.size(), Kk + "s") << ", " << (K.GFlags | R[k].G.Flags)
       << "u, " << why(K, R[k].G) << ", " << (R[k].Coop.empty() ? "0" : cstr(R[k].Coop)) << ",\n"
       << "   " << on("KOI__IF_D3D12", R[k].Dxil.size(), Kk + "d") << ", " << (K.HFlags | R[k].H.Flags) << "u, "
-      << why(K, R[k].H) << "},\n";
+      << why(K, R[k].H) << ", "
+      << (R[k].HSrc.empty() || R[k].Dxil.empty() ? std::string("0") : "KOI__IF_D3D12(" + cstr(R[k].HSrc) + ")") << "},\n";
   }
   if (Ks.empty()) S << "  {0},\n";
   S << "};\n"
