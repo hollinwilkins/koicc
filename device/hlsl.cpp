@@ -104,6 +104,7 @@ public:
   std::string CurKernel;
   unsigned CurStage = StageCompute;
   const FunctionDecl *CurEntry = nullptr;
+  QualType EmitType; // geometry: the type koid12_emit_vertex emits
   std::map<const VarDecl *, HPtr> PtrVars;
   std::map<const VarDecl *, std::string> Names;
   std::set<const VarDecl *> AddrTaken;
@@ -1043,6 +1044,8 @@ public:
         {"__koi_builtin_vertex_index", "koi_vid"},       {"__koi_builtin_instance_index", "koi_iid"},
         {"__koi_builtin_frag_coord", "koi_fc"},          {"__koi_builtin_front_facing", "koi_ff"},
         {"__koi_builtin_sample_index", "koi_sid"},       {"__koi_builtin_sample_mask", "koi_smi"},
+        {"__koi_builtin_invocation_id", "koi_cpid"},     {"__koi_builtin_primitive_id", "koi_pid"},
+        {"__koi_builtin_tess_coord", "koi_tc"},
     };
     auto It = M.find(N);
     if (It == M.end()) {
@@ -1996,6 +1999,30 @@ public:
     }
     if (N.compare(0, 15, "__koiv_coopmat_") == 0 || N == "__koiv_emit_vertex") {
       err(L, "'" + N.substr(2) + "' is Vulkan's");
+      return "0";
+    }
+    // A geometry shader's output stream is its main's parameter, which
+    // koi_entry takes: emits and strip ends are in the shader's own body.
+    if (N == "__koid12_emit_vertex" || N == "koid12_end_primitive") {
+      bool Emit = N[0] == '_';
+      if (CurStage != StageGeometry || CurFn != CurEntry || C->getNumArgs() != (Emit ? 2u : 0u)) {
+        err(L, std::string(Emit ? "koid12_emit_vertex" : "koid12_end_primitive") +
+                   " is for the body of a __koid12_geometry__ shader");
+        return "0";
+      }
+      if (!Emit) return "koi_stream.RestartStrip()";
+      const Expr *A = C->getArg(1)->IgnoreImpCasts();
+      QualType T = A->getType().getUnqualifiedType();
+      if (EmitType.isNull()) EmitType = T;
+      else if (!Ctx.hasSameType(EmitType, T)) {
+        err(L, "koid12_emit_vertex emits '" + T.getAsString() + "' here but '" + EmitType.getAsString() +
+                   "' elsewhere: a geometry shader has one output type");
+        return "0";
+      }
+      return "koi_emit(koi_stream, " + expr(A) + ")";
+    }
+    if (N == "koid12_set_tess_levels" && CurStage != StageTessControl) {
+      err(L, "koid12_set_tess_levels is for __koid12_hull__ shaders");
       return "0";
     }
     if (N == "__c11_atomic_thread_fence" || N == "atomic_thread_fence") {
@@ -3036,17 +3063,33 @@ public:
   }
 
   // A kernel or shader. Root constants (koi.h): a kernel's and a vertex
-  // shader's parameters from byte 0, a fragment shader's from byte 128,
+  // shader's parameters from byte 0 (a vertex shader's below byte 120, where
+  // the middle stages' table of argument blocks goes), a fragment shader's
+  // from byte 128,
   // each at its C alignment (pointers are 8-byte addresses; textures and
   // samplers 4-byte heap indices), then the print buffer's address; a
   // kernel's grid size (num_workgroups) follows, and a vertex shader's base
   // vertex and instance. Arguments that don't fit go in an argument block
   // in memory, whose address is at the stage's first byte.
+  // The argument of annotation Name on any declaration of D ("a,b" of
+  // "Name:a,b"), into *Out.
+  static bool annotationArg(const Decl *D, const char *Name, std::string *Out) {
+    std::string S;
+    if (!hasAnnotation(D, Name, &S)) return false;
+    *Out = S.size() > strlen(Name) ? S.substr(strlen(Name) + 1) : "";
+    return true;
+  }
   void entry(const FunctionDecl *FD, unsigned Stage) {
     if (hasAnnotation(FD, NWgslFile))
       return unsupported(FD, "kernels with a koiw_wgsl_file body are WebGPU-only: declare them under #ifdef "
                              "__KOI_BACKEND_WEBGPU__");
-    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment)
+    // Hull, domain and geometry shaders (Mid) sit between the vertex and
+    // pixel shaders: their arguments are always in an argument block, whose
+    // address is in a table at the vertex shader's root constants 120-127
+    // (hull, domain, geometry), since the root constants are the vertex and
+    // pixel shaders'.
+    const bool Mid = Stage == StageTessControl || Stage == StageTessEval || Stage == StageGeometry;
+    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment && !Mid)
       return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 12 yet");
     beginFn(FD);
     CurKernel = FD->getName().str();
@@ -3058,6 +3101,7 @@ public:
     K.Loc = FD->getLocation();
     CurStage = Stage;
     CurEntry = FD->getCanonicalDecl();
+    EmitType = QualType();
     std::string Wg;
     if (hasAnnotation(FD, NWorkgroupSize, &Wg)) sscanf(Wg.c_str(), "koi_workgroup_size:%u,%u,%u", &K.Wg[0], &K.Wg[1], &K.Wg[2]);
     // Parameters: (name, type, root-constant offset), read in the prologue.
@@ -3068,7 +3112,8 @@ public:
     };
     std::vector<Arg> Args;
     std::string Prologue, Globals, MainIn, MainSet;
-    const unsigned Base = Stage == StageFragment ? 128 : 0, Limit = Stage == StageCompute ? RootBytes : Base + 128;
+    const unsigned Base = Stage == StageFragment ? 128 : 0,
+                   Limit = Stage == StageCompute ? RootBytes : Stage == StageVertex ? 120 : Base + 128;
     uint64_t End = Base, ArgsEnd = 0, MaxA = 4;
     unsigned NSlot = 0, NLoc = 0, NHandle = 0, First = 0;
     int PosIn = -1; // a fragment shader's input's SV_Position field
@@ -3092,6 +3137,45 @@ public:
       if (FD->getNumParams() > 1 && hasOwnAnnotation(FD->getParamDecl(1), NPixelLocal)) {
         err(FD->getParamDecl(1)->getLocation(), "pixel-local storage (__pixel_local__) is not supported on Direct3D 12");
         First = 2;
+      }
+    }
+    unsigned MidN = 0;    // a middle stage's input vertices (or control points)
+    std::string MidElem;  // their HLSL type
+    QualType MidElemT;
+    if (Mid) {
+      // The input: an array of the previous stage's output (const vout
+      // in[3]), copied from main's input patch or primitive (koi_in).
+      const ParmVarDecl *P = FD->getNumParams() ? FD->getParamDecl(0) : nullptr;
+      const ConstantArrayType *AT = P ? Ctx.getAsConstantArrayType(P->getOriginalType()) : nullptr;
+      if (!AT) {
+        err(FD->getLocation(), "a geometry, hull or domain shader's first parameter is its input, an array of the "
+                               "previous stage's output type (const vout in[3])");
+        First = FD->getNumParams();
+      } else {
+        First = 1;
+        MidN = (unsigned)AT->getSize().getZExtValue();
+        MidElemT = AT->getElementType().getUnqualifiedType();
+        SourceLocation PL = P->getLocation();
+        K.InputCType = "const void *";
+        K.Wg[0] = MidN; // the vertices per input primitive or patch, for the runtime
+        MidElem = type(MidElemT, PL);
+        std::string PN = name(P), NS = std::to_string(MidN);
+        Prologue += "  " + MidElem + " " + PN + "[" + NS + "];\n";
+        auto IV = ioVars(MidElemT, false, PL);
+        Globals += ioStruct("koi_min", IV, false) + "static koi_min koi_in[" + NS + "];\n";
+        for (unsigned v = 0; v < MidN; ++v) {
+          std::string Dst = PN + "[" + std::to_string(v) + "]";
+          for (size_t j = 0; j < IV.size(); ++j)
+            Prologue += "  " + (IV[j].F ? member(Dst, MidElemT, IV[j].F) : Dst) + " = koi_in[" + std::to_string(v) +
+                        "].f" + std::to_string(j) + ";\n";
+        }
+        HPtr G;
+        G.S = HPtr::Local;
+        G.Base = PN;
+        G.Off = "0";
+        G.Elem = MidElemT;
+        G.ArrType = MidElem + "[" + NS + "]";
+        PtrVars[P] = G;
       }
     }
     for (unsigned i = First; i < FD->getNumParams(); ++i) {
@@ -3317,16 +3401,18 @@ public:
     // vertex and instance), after the arguments; in an argument block when
     // they don't all fit
     uint64_t PrintOff = roundUp(8, End);
-    const unsigned Tail = Stage == StageFragment ? 0 : Stage == StageVertex ? 8 : 12;
-    bool Block = PrintOff + 8 + Tail > Limit;
-    if (Block) {
+    const unsigned Tail = Stage == StageFragment || Mid ? 0 : Stage == StageVertex ? 8 : 12;
+    bool Block = Mid || PrintOff + 8 + Tail > Limit;
+    if (Mid) // (the print buffer's address is in the block, after the arguments)
+      KC.ArgsBlock = (unsigned)roundUp(16, PrintOff + 8);
+    else if (Block) {
       KC.ArgsBlock = (unsigned)roundUp(16, End);
       PrintOff = Base + 8;
     }
     unsigned NwgOff = (unsigned)PrintOff + 8;
-    KC.PushSize = NwgOff + Tail;
+    KC.PushSize = Mid ? 0 : NwgOff + Tail;
     KC.PrintOffset = (unsigned)PrintOff;
-    const std::string BlockAddr = "koi_c64(" + std::to_string(Base) + "u)";
+    const std::string BlockAddr = Mid ? std::string("koi_mid") : "koi_c64(" + std::to_string(Base) + "u)";
     // The prologue reads each argument from the root constants, or from
     // the block (its address at byte 0).
     std::string Pro;
@@ -3363,7 +3449,120 @@ public:
     Lines B;
     if (auto *CS = dyn_cast_or_null<CompoundStmt>(FD->getBody()))
       for (auto *S : CS->body()) stmt(S, 1, B);
-    if (Stage != StageCompute) {
+    if (Mid) {
+      // koi_entry is the body; main copies the input patch or primitive into
+      // koi_in. A hull shader's main returns its control point, and its
+      // patch constant function runs the body once per control point too,
+      // keeping the tessellation levels koid12_set_tess_levels set; a domain
+      // shader's returns its vertex; a geometry shader's appends each
+      // emitted vertex to its stream (koi_emit).
+      SourceLocation FL = FD->getLocation();
+      QualType RT = FD->getReturnType();
+      std::string GT = RT->isVoidType() ? "void" : type(RT, FL), Writes, NS = std::to_string(MidN);
+      K.RetCType = RT->isVoidType() ? "" : cType(RT);
+      const bool Gs = Stage == StageGeometry;
+      if (Gs && !RT->isVoidType()) err(FL, "a geometry shader returns void; it emits vertices with koid12_emit_vertex");
+      if (!Gs && RT->isVoidType()) err(FL, "a hull or domain shader returns its output control point or vertex");
+      QualType OT = Gs ? EmitType : RT;
+      if (Gs && EmitType.isNull()) err(FL, "a geometry shader emits vertices with koid12_emit_vertex(v)");
+      std::string Outs;
+      if (!OT.isNull() && !OT->isVoidType()) {
+        auto OV = ioVars(OT, false, FL);
+        Outs = ioStruct("koi_vout", OV, false);
+        Writes += "  koi_vout o;\n";
+        for (size_t j = 0; j < OV.size(); ++j)
+          Writes += "  o.f" + std::to_string(j) + " = " + (OV[j].F ? member("r", OT, OV[j].F) : "r") + ";\n";
+      }
+      std::string SysSet = "  koi_mid = koi_gload<uint64_t>(koi_c64(120u) + " +
+                           std::to_string(8 * (Stage - StageTessControl)) + "ull);\n  koi_print_addr = "
+                           "koi_gload<uint64_t>(koi_mid + " + std::to_string(PrintOff) + "ull);\n  koi_pid = koi_pid0;\n"
+                           "  for (uint koi_j = 0u; koi_j < " + NS + "u; ++koi_j) koi_in[koi_j] = koi_ip[koi_j];\n";
+      std::string Ret;
+      if (GT != "void" && !endsInReturn(FD->getBody())) Ret = "  return " + zero(RT, FL) + ";\n";
+      const std::string Root = "[RootSignature(KOI_ROOT_SIGNATURE)]\n";
+      if (Gs) {
+        const char *In = MidN == 1 ? "point" : MidN == 2 ? "line" : MidN == 3 ? "triangle" : MidN == 4 ? "lineadj"
+                         : MidN == 6 ? "triangleadj" : nullptr;
+        if (MidN && !In)
+          err(FL, "a geometry shader's input has 1 (points), 2 (lines), 3 (triangles), 4 (lines with adjacency) or "
+                  "6 vertices (triangles with adjacency)");
+        std::string O, Prim, Stream = "TriangleStream";
+        unsigned Max = 0;
+        if (!annotationArg(FD, NGeometryOutput, &O)) {
+          err(FL, "a geometry shader needs koid12_geometry_output(primitive, max_vertices), such as "
+                  "koid12_geometry_output(triangle_strip, 4)");
+        } else {
+          size_t Comma = O.find(',');
+          Prim = O.substr(0, Comma);
+          if (Comma != std::string::npos) Max = (unsigned)atoi(O.c_str() + Comma + 1);
+          if (Prim == "points") Stream = "PointStream";
+          else if (Prim == "line_strip") Stream = "LineStream";
+          else if (Prim != "triangle_strip")
+            err(FL, "koid12_geometry_output's primitive is points, line_strip or triangle_strip");
+          if (!Max) err(FL, "koid12_geometry_output's max_vertices must be a positive integer literal");
+        }
+        std::string ST = Stream + "<koi_vout>";
+        KC.Decls = Globals + Outs;
+        if (!OT.isNull())
+          KC.Decls += "void koi_emit(inout " + ST + " koi_stream, " + type(OT, FL) + " r) {\n" + Writes +
+                      "  koi_stream.Append(o);\n}\n";
+        KC.Body = "void koi_entry(inout " + ST + " koi_stream) {\n" + Pro + join(B) + "}\n" + Root + "[maxvertexcount(" +
+                  std::to_string(Max ? Max : 1) + ")]\nvoid main(" + (In ? In : "triangle") + " koi_min koi_ip[" + NS +
+                  "], uint koi_pid0 : SV_PrimitiveID, inout " + ST + " koi_stream) {\n" + SysSet +
+                  "  koi_entry(koi_stream);\n}\n";
+      } else {
+        // The layout: koid12_tess_layout(domain, spacing, winding), on the
+        // hull shader (D3D12 takes it there) and the domain shader (whose
+        // domain must be the same).
+        std::string O = "triangles,equal_spacing,ccw";
+        annotationArg(FD, NTessLayout, &O);
+        std::string Dom, Sp, Wi;
+        size_t A1 = O.find(','), A2 = A1 == std::string::npos ? A1 : O.find(',', A1 + 1);
+        Dom = O.substr(0, A1);
+        if (A1 != std::string::npos) Sp = O.substr(A1 + 1, A2 == std::string::npos ? A2 : A2 - A1 - 1);
+        if (A2 != std::string::npos) Wi = O.substr(A2 + 1);
+        if ((Dom != "triangles" && Dom != "quads" && Dom != "isolines") ||
+            (Sp != "equal_spacing" && Sp != "fractional_even_spacing" && Sp != "fractional_odd_spacing") ||
+            (Wi != "cw" && Wi != "ccw"))
+          err(FL, "koid12_tess_layout takes a domain (triangles, quads, isolines), a spacing (equal_spacing, "
+                  "fractional_even_spacing, fractional_odd_spacing) and a winding (cw, ccw)");
+        const bool Tri = Dom == "triangles", Quad = Dom == "quads";
+        const std::string HD = Tri ? "tri" : Quad ? "quad" : "isoline";
+        std::string Pc = std::string("struct koi_hpc {\n  float e[") + (Tri ? "3" : Quad ? "4" : "2") +
+                         "] : SV_TessFactor;\n" + (Tri ? "  float i : SV_InsideTessFactor;\n" : Quad ? "  float i[2] : "
+                         "SV_InsideTessFactor;\n" : "") + "};\n";
+        KC.Decls = Globals + Outs + Pc;
+        std::string Entry = GT + " koi_entry() {\n" + Pro + join(B) + Ret + "}\n";
+        if (Stage == StageTessControl) {
+          // (Koi's counter-clockwise is clockwise as D3D sees it: see
+          // koid12__gpipeline)
+          std::string Part = Sp == "equal_spacing" ? "integer" : Sp == "fractional_even_spacing" ? "fractional_even"
+                                                                                                    : "fractional_odd";
+          std::string Topo = !Tri && !Quad ? "line" : Wi == "ccw" ? "triangle_cw" : "triangle_ccw";
+          std::string Fill = "  p.e[0] = koi_tlo.x;\n  p.e[1] = koi_tlo.y;\n";
+          if (Tri || Quad) Fill += "  p.e[2] = koi_tlo.z;\n";
+          if (Quad) Fill += "  p.e[3] = koi_tlo.w;\n  p.i[0] = koi_tli.x;\n  p.i[1] = koi_tli.y;\n";
+          if (Tri) Fill += "  p.i = koi_tli.x;\n";
+          KC.Decls += "static float4 koi_tlo;\nstatic float2 koi_tli;\n"
+                      "void koi_set_tess_levels(float4 o, float2 i) { koi_tlo = o; koi_tli = i; }\n";
+          KC.Body = Entry + "koi_hpc koi_pcf(InputPatch<koi_min, " + NS + "> koi_ip, uint koi_pid0 : SV_PrimitiveID) {\n" +
+                    SysSet + "  koi_tlo = float4(0.0f, 0.0f, 0.0f, 0.0f);\n  koi_tli = float2(0.0f, 0.0f);\n"
+                    "  for (uint koi_c = 0u; koi_c < " + NS + "u; ++koi_c) {\n    koi_cpid = koi_c;\n    koi_entry();\n"
+                    "  }\n  koi_hpc p;\n" + Fill + "  return p;\n}\n" + Root + "[domain(\"" + HD + "\")]\n[partitioning(\"" +
+                    Part + "\")]\n[outputtopology(\"" + Topo + "\")]\n[outputcontrolpoints(" + NS + ")]\n"
+                    "[patchconstantfunc(\"koi_pcf\")]\nkoi_vout main(InputPatch<koi_min, " + NS + "> koi_ip, uint koi_cp0 : "
+                    "SV_OutputControlPointID, uint koi_pid0 : SV_PrimitiveID) {\n" + SysSet + "  koi_cpid = koi_cp0;\n" +
+                    (GT == "void" ? "  koi_entry();\n  koi_vout o = (koi_vout)0;\n" : "  " + GT + " r = koi_entry();\n" + Writes) +
+                    "  return o;\n}\n";
+        } else {
+          KC.Body = Entry + Root + "[domain(\"" + HD + "\")]\nkoi_vout main(koi_hpc koi_pc0, " + (Tri ? "float3" : "float2") +
+                    " koi_tc0 : SV_DomainLocation, const OutputPatch<koi_min, " + NS + "> koi_ip, uint koi_pid0 : "
+                    "SV_PrimitiveID) {\n" + SysSet + "  koi_tc = " + (Tri ? "koi_tc0" : "float3(koi_tc0, 0.0f)") + ";\n" +
+                    (GT == "void" ? "  koi_entry();\n  koi_vout o = (koi_vout)0;\n" : "  " + GT + " r = koi_entry();\n" + Writes) +
+                    "  return o;\n}\n";
+        }
+      }
+    } else if (Stage != StageCompute) {
       // The body becomes koi_entry, which main calls before writing the
       // outputs.
       QualType RT = FD->getReturnType();
@@ -3398,6 +3597,9 @@ public:
                   "  koi_ff = koi_ff0;\n";
         if (Sid) Sys += ", uint koi_sid0 : SV_SampleIndex", SysSet += "  koi_sid = koi_sid0;\n";
         if (Smi) Sys += ", uint koi_smi0 : SV_Coverage", SysSet += "  koi_smi = koi_smi0;\n";
+        Seen.clear();
+        if (usesBuiltin(FD->getBody(), "__koi_builtin_primitive_id", Seen))
+          Sys += ", uint koi_pid0 : SV_PrimitiveID", SysSet += "  koi_pid = koi_pid0;\n";
         // (the input struct's own SV_Position is the same value)
         size_t At = MainIn.find(", koi_fin koi_in0");
         if (At != std::string::npos) MainIn.erase(At, 17), Sys = "koi_fin koi_in0, " + Sys;

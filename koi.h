@@ -2763,6 +2763,11 @@ extern "C" {
 #define __koid12_compute__  KOI__BK_ATTR(koi_compute, "d3d12")
 #define __koid12_vertex__   KOI__BK_ATTR(koi_vertex, "d3d12")
 #define __koid12_fragment__ KOI__BK_ATTR(koi_fragment, "d3d12")
+/* Direct3D 12's other shader stages, drawn with koid12_draw_tess and
+ * koid12_draw_geometry (see "Hull, domain and geometry shaders" below). */
+#define __koid12_hull__     KOI__BK_ATTR(koi_tess_control, "d3d12")
+#define __koid12_domain__   KOI__BK_ATTR(koi_tess_eval, "d3d12")
+#define __koid12_geometry__ KOI__BK_ATTR(koi_geometry, "d3d12")
 #define __koid12_device__   KOI__BK_ATTR(koi_device, "d3d12")
 
 /* ------------------------------------------------------------- sizes */
@@ -2897,6 +2902,33 @@ KOI__BUILTIN unsigned __koi_builtin_subgroup_invocation_id;
  * koiv_primitive_id is the input primitive's (or patch's) index. A draw
  * needs the device's tessellationShader or geometryShader feature, else it
  * returns KOI_ERROR_UNSUPPORTED. */
+/* Hull, domain and geometry shaders (Direct3D 12) are Vulkan's
+ * tessellation control, tessellation evaluation and geometry shaders with
+ * D3D12's names, and take their input the same way:
+ *
+ *   __koid12_hull__ koid12_tess_layout(triangles, equal_spacing, ccw)
+ *   vout hs(const vout in[3], float level)
+ *     runs once per control point of a patch of 3 (koid12_invocation_id) and
+ *     returns that control point; koid12_set_tess_levels(outer, inner) sets
+ *     the patch's tessellation factors (triangles: outer.xyz and inner.x;
+ *     quads: outer and inner; isolines: outer.xy). D3D12 takes the layout
+ *     on the hull shader, so it goes there (these are the defaults, as on
+ *     Vulkan). The body also runs in the hull shader's patch constant
+ *     function, once per control point, to find the factors: its writes to
+ *     memory and its printf output happen twice.
+ *   __koid12_domain__ koid12_tess_layout(triangles, equal_spacing, ccw)
+ *   vout ds(const vout in[3], ...)
+ *     runs once per generated vertex (koid12_tess_coord) and returns it. Its
+ *     layout's domain must be its hull shader's (spacing and winding are the
+ *     hull shader's).
+ *   __koid12_geometry__ koid12_geometry_output(triangle_strip, 4)
+ *   void gs(const vout in[1], float size)
+ *     as Vulkan's: koid12_emit_vertex(v) and koid12_end_primitive(), in the
+ *     shader's own body (D3D12's output stream is its main's).
+ *
+ * koid12_primitive_id is the input primitive's (or patch's) index, in hull,
+ * domain, geometry and pixel shaders. Their arguments are in an argument
+ * block in memory, whatever their size. */
 /* Task and mesh shaders (Vulkan, VK_EXT_mesh_shader) run in workgroups, as
  * kernels do (koi_workgroup_size, koi_local_index, __workgroup__ memory,
  * barriers), drawn over a grid with koiv_draw_mesh or koiv_draw_mesh_tasks.
@@ -3154,6 +3186,9 @@ KOI__BUILTIN koi_f32_3 __koi_builtin_tess_coord;
 #define koiv_invocation_id __koi_builtin_invocation_id /* tessellation control: the control point written */
 #define koiv_primitive_id  __koi_builtin_primitive_id  /* the primitive's or patch's index in the draw */
 #define koiv_tess_coord    __koi_builtin_tess_coord    /* tessellation evaluation: the vertex's coordinates */
+#define koid12_invocation_id __koi_builtin_invocation_id /* hull: the control point written */
+#define koid12_primitive_id  __koi_builtin_primitive_id  /* the primitive's or patch's index in the draw */
+#define koid12_tess_coord    __koi_builtin_tess_coord    /* domain: the vertex's coordinates (SV_DomainLocation) */
 #define KOI__ATTR_STR(x) #x
 #ifdef __KOI_DEVICE__
 #  define koiv_geometry_output(primitive, max_vertices) \
@@ -3164,6 +3199,12 @@ __attribute__((koi_device, koi_host)) void __koiv_emit_vertex(int, ...);
 #  define koiv_emit_vertex(v) __koiv_emit_vertex(0, v)
 KOI__INTRINSIC("EndPrimitive()") void koiv_end_primitive(void);
 KOI__INTRINSIC("koi_set_tess_levels($0, $1)") void koiv_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner);
+#  define koid12_geometry_output(primitive, max_vertices) koiv_geometry_output(primitive, max_vertices)
+#  define koid12_tess_layout(domain, spacing, winding) koiv_tess_layout(domain, spacing, winding)
+__attribute__((koi_device, koi_host)) void __koid12_emit_vertex(int, ...);
+#  define koid12_emit_vertex(v) __koid12_emit_vertex(0, v)
+KOI__INTRINSIC("koi_stream.RestartStrip()") void koid12_end_primitive(void);
+KOI__INTRINSIC("koi_set_tess_levels($0, $1)") void koid12_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner);
 #  define koiv_mesh_output(max_vertices, max_primitives) \
     __attribute__((koiv_mesh_output(KOI__ATTR_STR(max_vertices) "," KOI__ATTR_STR(max_primitives))))
 #  define __koiv_payload__ __attribute__((koiv_payload))
@@ -3179,6 +3220,11 @@ static inline void koiv_emit_mesh_tasks(unsigned x, unsigned y, unsigned z) { (v
 #  define koiv_emit_vertex(v) ((void)(v))
 static inline void koiv_end_primitive(void) {}
 static inline void koiv_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner) { (void)outer; (void)inner; }
+#  define koid12_geometry_output(primitive, max_vertices)
+#  define koid12_tess_layout(domain, spacing, winding)
+#  define koid12_emit_vertex(v) ((void)(v))
+static inline void koid12_end_primitive(void) {}
+static inline void koid12_set_tess_levels(koi_f32_4 outer, koi_f32_2 inner) { (void)outer; (void)inner; }
 #endif
 
 #ifdef __KOI_DEVICE__
@@ -4952,6 +4998,53 @@ void koid12__draw_start(const koid12_draw_config *config, int mode);
     extern __typeof__(vs) __koi_stub_##vs;                        \
     koid12__draw_start((config), 2);                              \
     __koi_stub_##vs vargs;                                        \
+    koi__draw_finish();                                           \
+  }))
+/* Draws with tessellation (patches of the hull shader's input size; the
+ * config's topology is ignored), a geometry shader, or both. gout is the
+ * type the geometry shader emits, which the pixel shader takes. See "Hull,
+ * domain and geometry shaders". */
+#define KOID12__MID(f, args) KOI__FSCALL(__koi_stub_##f, 0, args)
+#define koid12_draw_tess(vs, hs, ds, fs, config, vargs, hargs, dargs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(hs) __koi_stub_##hs;                        \
+    extern __typeof__(ds) __koi_stub_##ds;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static __typeof__(KOID12__MID(ds, dargs)) koi_vout_;          \
+    koid12__draw_start((config), 0);                              \
+    __koi_stub_##vs vargs;                                        \
+    KOID12__MID(hs, hargs);                                       \
+    KOID12__MID(ds, dargs);                                       \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koid12_draw_geometry(vs, gs, gout, fs, config, vargs, gargs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(gs) __koi_stub_##gs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static gout koi_vout_;                                        \
+    koid12__draw_start((config), 0);                              \
+    __koi_stub_##vs vargs;                                        \
+    KOID12__MID(gs, gargs);                                       \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koid12_draw_tess_geometry(vs, hs, ds, gs, gout, fs, config, vargs, hargs, dargs, gargs, fargs) \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(hs) __koi_stub_##hs;                        \
+    extern __typeof__(ds) __koi_stub_##ds;                        \
+    extern __typeof__(gs) __koi_stub_##gs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static gout koi_vout_;                                        \
+    koid12__draw_start((config), 0);                              \
+    __koi_stub_##vs vargs;                                        \
+    KOID12__MID(hs, hargs);                                       \
+    KOID12__MID(ds, dargs);                                       \
+    KOID12__MID(gs, gargs);                                       \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
     koi__draw_finish();                                           \
   }))
 #endif /* KOI_D3D12 */
@@ -27646,7 +27739,8 @@ static uint64_t koid12__fnv(const void *p, size_t n, uint64_t h) {
  * with *r. Caller may hold any lock but koid12__dxc_lock. */
 static unsigned char *koid12__dxc(const char *src, unsigned stage, int int16, unsigned *n, const char *what,
                                   koi_result *r) {
-  const char *prof = stage == KOI__STAGE_VERTEX ? "vs_6_6" : stage == KOI__STAGE_FRAGMENT ? "ps_6_6" : "cs_6_6";
+  static const char *const profs[] = {"cs_6_6", "vs_6_6", "ps_6_6", "hs_6_6", "ds_6_6", "gs_6_6"};
+  const char *prof = profs[stage <= KOI__STAGE_GEOMETRY ? stage : 0];
   char key[64];
   snprintf(key, sizeof key, "dxc-1.10/koi-hook-1/%s%s", prof, int16 ? "/16" : "");
   uint64_t h = koid12__fnv(src, strlen(src), koid12__fnv(key, strlen(key), 0xcbf29ce484222325ull));
@@ -27700,7 +27794,9 @@ static unsigned char *koid12__dxc(const char *src, unsigned stage, int int16, un
       return NULL;
     }
   }
-  const wchar_t *wprof = stage == KOI__STAGE_VERTEX ? L"vs_6_6" : stage == KOI__STAGE_FRAGMENT ? L"ps_6_6" : L"cs_6_6";
+  wchar_t wprof[8];
+  for (int i = 0; i < 7; ++i) wprof[i] = (wchar_t)prof[i];
+  wprof[7] = 0;
   const wchar_t *args[] = {L"-T", wprof, L"-E", L"main", L"-HV", L"2021", L"-Qstrip_debug", L"-Qstrip_reflect",
                            L"-enable-16bit-types"};
   unsigned nargs = sizeof args / sizeof *args - (int16 ? 0 : 1);
@@ -28685,8 +28781,9 @@ static koi_result koid12__check(koi_context *c, const koi__kernel *k, unsigned *
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Direct3D 12 (see koicc --koi-backends)",
                      koi__what(k), k->name);
   }
-  if (k->stage != KOI__STAGE_COMPUTE && k->stage != KOI__STAGE_VERTEX && k->stage != KOI__STAGE_FRAGMENT)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 12 draws only vertex and fragment shaders yet", k->name);
+  if (k->stage > KOI__STAGE_GEOMETRY)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 12 draws only vertex, hull, domain, geometry and "
+                     "pixel shaders yet", k->name);
   const koi__linked *l = koi__linked_of(k);
   if (!l)
     return koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s has no DXIL: no link step linked it (link the program with "
@@ -29456,9 +29553,10 @@ void koid12_sampler_destroy(koid12_sampler sampler) {
 }
 
 /* ---- draws (koid12_draw)
- * A pipeline state per shader pair and fixed-function state; the vertex
- * shader's root constants are bytes 0 to 127, the fragment shader's 128 to
- * 255 (device/hlsl.cpp). D3D's clip space is y-up, as WebGPU's. */
+ * A pipeline state per shader set and fixed-function state; the vertex
+ * shader's root constants are bytes 0 to 119, the hull, domain and geometry
+ * shaders' table of argument blocks 120 to 127 (koid12__mid_args), the
+ * fragment shader's 128 to 255 (device/hlsl.cpp). D3D's clip space is y-up, as WebGPU's. */
 
 /* Whether D3D's SV_VertexID includes a draw's first vertex and an indexed
  * draw's base vertex, and SV_InstanceID its first instance. */
@@ -29467,7 +29565,7 @@ void koid12_sampler_destroy(koid12_sampler sampler) {
 #define KOID12__SV_FIRST_INSTANCE 0
 
 typedef struct koid12__gkey {
-  const koi__kernel *vs, *fs;
+  const koi__kernel *vs, *fs, *hs, *ds, *gs; /* (hull, domain and geometry: or NULL) */
   unsigned color[KOID12_MAX_COLOR_ATTACHMENTS], ncolor, depth, samples;
   koid12_blend blend[KOID12_MAX_COLOR_ATTACHMENTS];
   unsigned char blending[KOID12_MAX_COLOR_ATTACHMENTS];
@@ -29531,6 +29629,13 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
   const koi__linked *vl = NULL, *fl = NULL;
   if ((*r = koid12__check(c, key->vs, &vf, (void *)&vl)) != KOI_SUCCESS) return NULL;
   if (key->fs && (*r = koid12__check(c, key->fs, &ff, (void *)&fl)) != KOI_SUCCESS) return NULL;
+  const koi__kernel *mk[3] = {key->hs, key->ds, key->gs};
+  const koi__linked *ml[3] = {NULL, NULL, NULL};
+  for (int i = 0; i < 3; ++i) {
+    unsigned mf = 0;
+    if (mk[i] && (*r = koid12__check(c, mk[i], &mf, (void *)&ml[i])) != KOI_SUCCESS) return NULL;
+    ff |= mf;
+  }
   HRESULT hr;
   if (!d->root && FAILED(hr = KOID12__CALL(d->dev, CreateRootSignature, 0, vl->dxil, vl->ndxil, &koid12__iid_root,
                                            (void **)&d->root))) {
@@ -29546,6 +29651,9 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
     pd.PS.pShaderBytecode = fl->dxil;
     pd.PS.BytecodeLength = fl->ndxil;
   }
+  if (ml[0]) pd.HS.pShaderBytecode = ml[0]->dxil, pd.HS.BytecodeLength = ml[0]->ndxil;
+  if (ml[1]) pd.DS.pShaderBytecode = ml[1]->dxil, pd.DS.BytecodeLength = ml[1]->ndxil;
+  if (ml[2]) pd.GS.pShaderBytecode = ml[2]->dxil, pd.GS.BytecodeLength = ml[2]->ndxil;
   pd.BlendState.IndependentBlendEnable = TRUE;
   for (unsigned i = 0; i < key->ncolor; ++i) {
     D3D12_RENDER_TARGET_BLEND_DESC *b = &pd.BlendState.RenderTarget[i];
@@ -29616,8 +29724,11 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
   if (FAILED(hr = KOID12__CALL(d->dev, CreateGraphicsPipelineState, &pd, &koid12__iid_pso, (void **)&p->pso))) {
     free(p);
     *r = hr == E_INVALIDARG ? koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: Direct3D 12 refused the pipeline state "
-                                        "(shaders %s and %s, the targets' formats and the draw's state)",
-                                        key->vs->name, key->fs ? key->fs->name : "(none)")
+                                        "(shaders %s%s%s%s%s%s%s and %s, the targets' formats and the draw's state%s)",
+                                        key->vs->name, key->hs ? ", " : "", key->hs ? key->hs->name : "",
+                                        key->ds ? ", " : "", key->ds ? key->ds->name : "", key->gs ? ", " : "",
+                                        key->gs ? key->gs->name : "", key->fs ? key->fs->name : "(none)",
+                                        key->hs ? "; a domain shader's layout must be its hull shader's" : "")
                             : koid12__hr(c, hr, "CreateGraphicsPipelineState");
     return NULL;
   }
@@ -29647,27 +29758,74 @@ const koid12_blend koid12_blend_premultiplied_state = {D3D12_BLEND_ONE, D3D12_BL
   (D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER |                              \
    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
 
+/* The hull, domain and geometry shaders' arguments (m[0] to m[2], or NULL):
+ * each in its argument block, with the print buffer's address (print) after
+ * them, and a table of the blocks' addresses before them, whose address
+ * goes at the vertex shader's root constants 120 to 127 (device/hlsl.cpp). */
+static koi_result koid12__mid_args(koi_context *c, koi__shader_call *const *m, unsigned (*hidx)[KOI__MAX_HANDLES],
+                                   uint64_t print, unsigned char *pc) {
+  struct koid12__ctx *d = c->dx;
+  size_t n = 32, off[3] = {0, 0, 0};
+  for (int i = 0; i < 3; ++i)
+    if (m[i]) off[i] = n, n += (m[i]->k->hlsl->args_block + 15) & ~(size_t)15;
+  koi_result r;
+  if (!d->args || d->args_used + n > d->args->size) {
+    if (d->args) koid12__free_locked(d, d->args), d->args = NULL;
+    if ((r = koid12__alloc_locked(c, n > 65536 ? n : 65536, &d->args)) != KOI_SUCCESS) return r;
+    d->args_used = 0;
+  }
+  unsigned char *blk = calloc(1, n);
+  if (!blk) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  uint64_t base = koid12__slot_addr(d->args->slot) + d->args_used;
+  r = KOI_SUCCESS;
+  for (int i = 0; i < 3 && r == KOI_SUCCESS; ++i) {
+    if (!m[i]) continue;
+    const koi__kernel *k = m[i]->k;
+    r = koid12__push(c, k, m[i]->ptrs, m[i]->args, hidx[i], blk + off[i]);
+    memcpy(blk + off[i] + k->hlsl->print_offset, &print, 8);
+    uint64_t a = base + off[i];
+    memcpy(blk + 8 * i, &a, 8);
+  }
+  if (r == KOI_SUCCESS) {
+    if (d->args->map) memcpy(d->args->map + d->args_used, blk, n); /* (a region no work uses yet) */
+    else r = koid12__write(c, d->args, d->args_used, blk, n);
+  }
+  free(blk);
+  if (r != KOI_SUCCESS) return r;
+  memcpy(pc + 120, &base, 8);
+  d->args_used += (n + 15) & ~(size_t)15;
+  return KOI_SUCCESS;
+}
+
 static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   struct koid12__ctx *d = c->dx;
   koid12_draw_config zero;
   memset(&zero, 0, sizeof zero);
   const koid12_draw_config *cfg = cfg_ ? cfg_ : &zero;
-  koi__shader_call *vs = NULL, *fs = NULL;
-  int bad = 0;
+  /* The stages, in order: vertex, hull, domain, geometry, pixel. */
+  koi__shader_call *sts[5] = {NULL, NULL, NULL, NULL, NULL};
+  int bad = 0, at = -1;
   for (int i = 0; i < koi__tls_draw.n; ++i) {
     koi__shader_call *s = &koi__tls_draw.call[i];
-    if (s->k->stage == KOI__STAGE_VERTEX && !vs && !fs) vs = s;
-    else if (s->k->stage == KOI__STAGE_FRAGMENT && vs && !fs) fs = s;
-    else bad = 1;
+    unsigned g = s->k->stage;
+    int x = g == KOI__STAGE_VERTEX ? 0 : g == KOI__STAGE_TESS_CONTROL ? 1 : g == KOI__STAGE_TESS_EVAL ? 2
+            : g == KOI__STAGE_GEOMETRY ? 3 : g == KOI__STAGE_FRAGMENT ? 4 : -1;
+    if (x <= at) bad = 1;
+    else sts[x] = s, at = x;
   }
-  if (bad || !vs || (!fs && mode != 2))
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: expected a vertex shader and a fragment shader");
+  koi__shader_call *vs = sts[0], *fs = sts[4], *mid[3] = {sts[1], sts[2], sts[3]};
+  if (bad || !vs || (!fs && mode != 2) || !sts[1] != !sts[2])
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: expected a vertex shader, a hull and domain shader or "
+                     "neither, a geometry shader or none, and a fragment shader");
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   koid12__gkey key;
   memset(&key, 0, sizeof key);
   key.vs = vs->k;
   key.fs = fs ? fs->k : NULL;
+  key.hs = mid[0] ? mid[0]->k : NULL;
+  key.ds = mid[1] ? mid[1]->k : NULL;
+  key.gs = mid[2] ? mid[2]->k : NULL;
   key.samples = 1;
   uint32_t w = cfg->width, h = cfg->height;
   int own = cfg->color[0].rtv || cfg->depth.dsv; /* else the program's render targets */
@@ -29749,6 +29907,14 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   default: return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: topology %u is not a point, line or triangle list or "
                             "strip", (unsigned)topo);
   }
+  if (key.hs) { /* patches of the hull shader's input size */
+    unsigned np = key.hs->wg[0];
+    if (np < 1 || np > 32)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: hull shader %s takes %u control points (1 to 32)",
+                       key.hs->name, np);
+    topo = (D3D_PRIMITIVE_TOPOLOGY)(D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + np - 1);
+    key.topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+  }
   key.cull = cfg->cull_mode;
   key.clockwise = cfg->clockwise != 0;
   koi_result r = KOI_SUCCESS;
@@ -29813,22 +29979,28 @@ static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
   unsigned nv = 0, ns = 0;
   koid12__handle_count(vs->k, &nv, &ns);
   if (fs) koid12__handle_count(fs->k, &nv, &ns);
+  for (int i = 0; i < 3; ++i)
+    if (mid[i]) koid12__handle_count(mid[i]->k, &nv, &ns);
   if ((r = koid12__ring_room(c, nv, ns)) != KOI_SUCCESS) return r;
   ID3D12GraphicsCommandList *l;
   if ((r = koid12__cmd(c, &l)) != KOI_SUCCESS) return r;
-  unsigned vh[KOI__MAX_HANDLES], fh[KOI__MAX_HANDLES];
+  unsigned vh[KOI__MAX_HANDLES], fh[KOI__MAX_HANDLES], mh[3][KOI__MAX_HANDLES];
   if ((r = koid12__handles(c, vs->k, vs->handles, vh, l)) != KOI_SUCCESS) return r;
   if (fs && (r = koid12__handles(c, fs->k, fs->handles, fh, l)) != KOI_SUCCESS) return r;
+  for (int i = 0; i < 3; ++i)
+    if (mid[i] && (r = koid12__handles(c, mid[i]->k, mid[i]->handles, mh[i], l)) != KOI_SUCCESS) return r;
   unsigned char pc[256] = {0};
   if ((r = koid12__push_args(c, vs->k, vs->ptrs, vs->args, vh, pc)) != KOI_SUCCESS) return r;
   if (fs && (r = koid12__push_args(c, fs->k, fs->ptrs, fs->args, fh, pc)) != KOI_SUCCESS) return r;
+  uint64_t pa = 0;
   if (p->flags & KOI__PRINT) {
     if ((r = koid12__print_buffer(c)) != KOI_SUCCESS) return r;
-    uint64_t a = koid12__slot_addr(d->print->slot);
-    memcpy(pc + vs->k->hlsl->print_offset, &a, 8);
-    if (fs) memcpy(pc + fs->k->hlsl->print_offset, &a, 8);
+    pa = koid12__slot_addr(d->print->slot);
+    memcpy(pc + vs->k->hlsl->print_offset, &pa, 8);
+    if (fs) memcpy(pc + fs->k->hlsl->print_offset, &pa, 8);
     c->print_dirty = 1;
   }
+  if ((mid[0] || mid[2]) && (r = koid12__mid_args(c, mid, mh, pa, pc)) != KOI_SUCCESS) return r;
   uint32_t base[2] = {indb ? 0 : ib ? (KOID12__SV_BASE_VERTEX ? 0 : (uint32_t)cfg->base_vertex)
                                      : (KOID12__SV_FIRST_VERTEX ? 0 : cfg->first_vertex),
                        indb || KOID12__SV_FIRST_INSTANCE ? 0 : cfg->first_instance};
