@@ -1173,7 +1173,7 @@ Decided while building (Claude):
 
 **Background** (Claude, from a spike on 2026-12-23): D3D12 can be developed on Linux. vkd3d-proton (D3D12 on Vulkan, the layer Proton uses) also builds as a Linux library, `libvkd3d-proton-d3d12.so`, which takes D3D12 calls from a Linux program with no Wine. A C program through it ran a DXC-compiled compute shader at shader model 6.6 on the RTX 2080, and on lavapipe at feature level 11_0 (where vkd3d-proton reports shader model 6.0, though the 6.6 shader ran; I31.1). The same program built for Windows with llvm-mingw ran under Wine 11 with vkd3d-proton's DLLs (with Xvfb, since Wine's DXGI needs a display). A pointer made of a descriptor index and a byte offset, read through SM 6.6's `ResourceDescriptorHeap`, worked on both devices, with 16-bit stores. Koi doesn't build for Windows yet (`koi.h` uses pthreads, `mmap` and `dlopen`, and koicc targets Linux, macOS and wasm), so D3D12 on Windows waits for a Windows milestone.
 
-![The Direct3D 12 backend: koicc emits HLSL, and the runtime compiles it with DXC and runs it through D3D12, on Linux through vkd3d-proton](diagrams/d3d12.svg)
+![The Direct3D 12 backend: koicc emits HLSL and compiles it to DXIL with DXC in its link step, and the runtime runs it through D3D12, on Linux through vkd3d-proton](diagrams/d3d12.svg)
 
 Decided (User, from the design questions; Claude's suggestions):
 - **Its own milestone, M31, before the release**, which becomes M32.
@@ -1182,7 +1182,7 @@ Decided (User, from the design questions; Claude's suggestions):
 - **Done on vkd3d-proton**: M31 is done when its tests pass through vkd3d-proton; the first run on Windows itself (a machine or a CI runner) belongs to the Windows milestone.
 - **The prefix `koid12_`** (User). Shaders and kernels are `__koid12_compute__`, `__koid12_vertex__`, `__koid12_fragment__` and `__koid12_device__`, inline HLSL is `koid12_hlsl`, the backend is `d3d12` in `--koi-backends` and `KOI_BACKEND`, its macro `__KOI_BACKEND_D3D12__`, and `KOI_NO_D3D12` leaves it out (Claude).
 - **HLSL output**, from a new `device/hlsl.cpp` beside `msl.cpp` and `glsl.cpp` on the shared analysis, compiled to DXIL by DXC.
-- **Compiled at run time**, as Vulkan's GLSL is: object files register HLSL fragments, a kernel's module is assembled on its first launch and compiled by DXC's library, loaded at run time (`libdxcompiler.so`, `dxcompiler.dll`), and the DXIL is cached on disk. Hooks ([M29](#m29-runtime-shader-hooks)) are HLSL compiled the same way.
+- **Compiled at link time**, as Vulkan's GLSL is since [M28](#m28-builds-without-koicc) (User; the question first said, wrongly, that Vulkan compiles at run time, and the answer was changed once corrected): koicc's link step (`driver/devlink.cpp`) assembles each kernel's HLSL with the items it uses and compiles it to DXIL with DXC's library (`libdxcompiler.so`), so programs carry DXIL and don't need DXC. Hooks ([M29](#m29-runtime-shader-hooks)) can't write DXIL by hand, as Vulkan's hooks write SPIR-V, so a program built with `KOI_HOOKS` loads DXC at run time (`libdxcompiler.so`, `dxcompiler.dll`) to compile kernels with hooks in them, and caches their DXIL on disk.
 - **Feature level 11_0 and shader model 6.6** at least: SM 6.6's dynamic resources (`ResourceDescriptorHeap`, `SamplerDescriptorHeap`) are what pointers and texture parameters stand on.
 - **Pointers are a descriptor index and an offset.** Every allocation has a raw buffer view (`RWByteAddressBuffer`) in Koi's shader-visible heap, and a slot in a range of host addresses Koi reserves, as on Vulkan ([I23.4](#m23-vulkan-backend)), so a device pointer is an ordinary-looking address that `koi_memcpy` can tell from host memory. A shader takes the slot's number as the descriptor's index and the rest as the byte offset (`ResourceDescriptorHeap[NonUniformResourceIndex(i)].Load<T>(off)`). The restrictions Vulkan lifts are lifted ([M23](#m23-vulkan-backend)): stored pointers, NULL checks, comparison, subtraction and casts, byte and 16-bit stores, `long`, and `double` where the device has it (`DoublePrecisionFloatShaderOps`). Slot size and count are I31.2.
 - **What HLSL lacks is emulated**, as on WebGPU: byte stores and float atomics are compare-and-swap loops on 32-bit words; 64-bit atomics are taken where the device reports them (`D3D12_FEATURE_DATA_D3D12_OPTIONS9` and 11); subgroups are wave operations (SM 6.0).
@@ -1191,7 +1191,7 @@ Decided (User, from the design questions; Claude's suggestions):
 - **Memory**: default-heap (GPU-local) memory with upload and readback staging by default; on devices with unified memory (`D3D12_FEATURE_DATA_ARCHITECTURE1.UMA`) or GPU upload heaps (resizable BAR, `D3D12_FEATURE_DATA_D3D12_OPTIONS16.GPUUploadHeapSupported`), memory the host maps, and copies become one `memcpy`, as on Vulkan.
 - **Graphics in two feature sets.** Set 1: compute, vertex and pixel shaders, vertex input, textures and samplers, blending, depth and stencil, and render passes. Set 2, in later pull requests in the milestone: mesh and amplification, geometry, and hull and domain (tessellation) shaders. Cooperative matrices (wave matrices) and ray tracing come after the release.
 - **The generic API** ([M26](#m26-unified-api)): D3D12 is one of its backends. Generic `__compute__`, `__vertex__` and `__fragment__` code is compiled for it when `--koi-backends` names `d3d12`, and `koi_texture_from_koid12` and `koi_sampler_from_koid12` convert handles.
-- **Dependencies, built with CMake** (User: "Use cmake if possible"): `tools/fetch-deps.sh d3d12` fetches the pinned DXC Linux release (`libdxcompiler.so`, `libdxil.so`, `dxc`), vkd3d-proton's source at a pinned tag with its submodules, and llvm-mingw (for `widl`, which turns D3D12's IDL into C headers; the Windows milestone builds with it). vkd3d-proton has only a Meson build, so Koi has its own CMake file for it (`cmake/vkd3d-proton.cmake`: its libraries, the C headers from `widl`, its internal shaders through glslang, and dxil-spirv, which has a CMake build); if that proves impractical, Meson from its release tarball, recorded in the execution report.
+- **Dependencies, built with CMake** (User: "Use cmake if possible"): `tools/fetch-deps.sh d3d12` fetches the pinned DXC Linux release (`libdxcompiler.so`, `libdxil.so`, `dxc`), vkd3d-proton's source at a pinned tag with its submodules, and llvm-mingw (for `widl`, which turns D3D12's IDL into C headers; the Windows milestone builds with it). vkd3d-proton has only a Meson build, so Koi has its own CMake project for it (`tools/vkd3d-proton/CMakeLists.txt`: its libraries, the C headers from `widl`, its internal shaders through glslang, and dxil-spirv through its own CMake build). Tried while planning: it builds vkd3d-proton 3.2 with no Meson, and the bindless test passes through it on the RTX 2080.
 - **CI** runs the runtime and graphics suites on D3D12 on the RTX 2080 and on lavapipe (as I31.1 allows).
 
 **Also proposed** (Claude, tentative):
@@ -1207,10 +1207,10 @@ Decided (User, from the design questions; Claude's suggestions):
 
 **Scope** (Claude, tentative), in six pull requests:
 
-1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d12`, vkd3d-proton's CMake build, DXC; the `koid12_` context on a D3D12 device through `dlopen`, memory and staging, the host address slots and descriptors, and DXC at run time with its cache; a test with a hand-written HLSL kernel.
+1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d12`, vkd3d-proton's CMake build, DXC in koicc's link step; the `koid12_` context on a D3D12 device through `dlopen`, memory and staging, the host address slots and descriptors; a test with a hand-written HLSL kernel.
 2. **The HLSL emitter and compute.** `device/hlsl.cpp`, `d3d12` in koicc, `__koid12_` keywords and `koid12_hlsl`, pointers, 64-bit types, byte and 16-bit stores, atomics and their emulation, wave operations, workgroup memory; the runtime suite on D3D12; the device error tests.
 3. **Graphics, set 1.** Vertex and pixel shaders, pipeline states, render passes, textures, samplers and their raw and high-level layers, and `koid12_draw`; the graphics suite on D3D12.
-4. **The generic API, hooks and the done check.** D3D12 in the generic API, `KOI_BACKEND=d3d12`, hooks in HLSL, CI jobs, README, an example and the done check.
+4. **The generic API, hooks and the done check.** D3D12 in the generic API, `KOI_BACKEND=d3d12`, hooks in HLSL with DXC at run time, CI jobs, README, an example and the done check.
 5. **Geometry and tessellation shaders.**
 6. **Mesh and amplification shaders.**
 
@@ -1220,7 +1220,7 @@ Decided (User, from the design questions; Claude's suggestions):
 |---|---|
 | I31.1 | lavapipe under vkd3d-proton: why it reports shader model 6.0, and whether SM 6.6's dynamic resources work there reliably; if not, D3D12 runs on the RTX 2080 only in CI, recorded |
 | I31.2 | Pointer slots: their size (the largest allocation) against their number, the descriptor heap's size, and the cost of `NonUniformResourceIndex` loads against bound buffers |
-| I31.3 | DXC at run time: compile time per kernel, the libraries' size, and the DXIL cache's effect on first launches |
+| I31.3 | DXC: compile time per kernel in the link step, and for hooks at run time with the DXIL cache |
 | I31.4 | Launch overhead and small-kernel throughput on D3D12 through vkd3d-proton against Vulkan directly |
 | I31.5 | C11 memory orders in HLSL: `DeviceMemoryBarrier` around atomics against SM 6.8's `Barrier` with semantics |
 | I31.6 | Where vkd3d-proton is more lenient than Windows drivers (resource states, validation, DXIL signing), as a list for the Windows milestone to check |

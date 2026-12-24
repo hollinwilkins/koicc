@@ -3,26 +3,31 @@
 <rect width="1000" height="520" fill="#ffffff"/>
 <rect x="10" y="10" width="300" height="500" rx="10" fill="none" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="4 4"/>
 <text x="20" y="28" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#666" text-anchor="start">build time (koicc)</text>
-<rect x="30" y="50" width="260" height="80" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
-<text x="160.0" y="78.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">device code</text>
-<text x="160.0" y="95.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">__koid12_ and generic</text>
-<text x="160.0" y="112.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">kernels and shaders</text>
-<rect x="30" y="190" width="260" height="70" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
-<text x="160.0" y="221.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">HLSL emitter</text>
-<text x="160.0" y="238.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">device/hlsl.cpp</text>
-<rect x="30" y="330" width="260" height="70" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
-<text x="160.0" y="361.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">HLSL fragments</text>
-<text x="160.0" y="378.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">registered by object files</text>
+<rect x="30" y="45" width="260" height="75" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="160.0" y="70.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">device code</text>
+<text x="160.0" y="87.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">__koid12_ and generic</text>
+<text x="160.0" y="104.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">kernels and shaders</text>
+<rect x="30" y="160" width="260" height="60" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
+<text x="160.0" y="186.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">HLSL emitter</text>
+<text x="160.0" y="203.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">device/hlsl.cpp</text>
+<rect x="30" y="260" width="260" height="75" rx="8" fill="#e8f0fe" stroke="#3b6fd8" stroke-width="1.6"/>
+<text x="160.0" y="294.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">link step (devlink.cpp)</text>
+<text x="160.0" y="311.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">assembles each kernel's HLSL</text>
+<rect x="30" y="375" width="260" height="60" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
+<text x="160.0" y="401.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">DXC (libdxcompiler)</text>
+<text x="160.0" y="418.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">HLSL → DXIL</text>
+<rect x="30" y="455" width="260" height="45" rx="8" fill="#f4f4f4" stroke="#888888" stroke-width="1.6"/>
+<text x="160.0" y="482.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">DXIL in the program</text>
 <rect x="340" y="10" width="650" height="500" rx="10" fill="none" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="4 4"/>
 <text x="350" y="28" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#666" text-anchor="start">run time (koi.h)</text>
-<rect x="360" y="50" width="290" height="80" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
-<text x="505.0" y="78.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">koid12_ context</text>
-<text x="505.0" y="95.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">one root signature</text>
-<text x="505.0" y="112.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">pointers: heap index + offset</text>
-<rect x="680" y="50" width="290" height="80" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
-<text x="825.0" y="78.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">DXC (libdxcompiler)</text>
-<text x="825.0" y="95.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">HLSL → DXIL</text>
-<text x="825.0" y="112.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">cached on disk</text>
+<rect x="360" y="45" width="290" height="80" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
+<text x="505.0" y="73.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">koid12_ context</text>
+<text x="505.0" y="90.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">one root signature</text>
+<text x="505.0" y="107.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">pointers: heap index + offset</text>
+<rect x="680" y="45" width="290" height="80" rx="8" fill="#f6f6f6" stroke="#9a9a9a" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="825.0" y="73.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">hooks (KOI_HOOKS)</text>
+<text x="825.0" y="90.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">DXC loaded at run time</text>
+<text x="825.0" y="107.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">DXIL cached on disk</text>
 <rect x="360" y="200" width="290" height="70" rx="8" fill="#e7f6ec" stroke="#2e8b57" stroke-width="1.6"/>
 <text x="505.0" y="231.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Direct3D 12 API</text>
 <text x="505.0" y="248.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">ID3D12Device, command lists</text>
@@ -34,11 +39,13 @@
 <text x="825.0" y="388.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#444" text-anchor="middle">a later milestone</text>
 <rect x="360" y="440" width="290" height="55" rx="8" fill="#fff4e0" stroke="#d08a1a" stroke-width="1.6"/>
 <text x="505.0" y="472.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1d1d1d" text-anchor="middle">Vulkan: RTX 2080, lavapipe</text>
-<path d="M 160.0 130 L 160.0 190" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
-<path d="M 160.0 260 L 160.0 330" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
-<path d="M 290 365.0 L 325 365 L 325 90 L 360 90.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
-<path d="M 650 90.0 L 680 90.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
-<path d="M 505.0 130 L 505.0 200" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 160.0 120 L 160.0 160" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 160.0 220 L 160.0 260" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 160.0 335 L 160.0 375" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 160.0 435 L 160.0 455" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M 290 477.5 L 325 477 L 325 85 L 360 85.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
+<path d="M 680 85.0 L 650 85.0" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
+<path d="M 505.0 125 L 505.0 200" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 505.0 270 L 505.0 340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
 <path d="M 505 305 L 825 305 L 825 340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
 <path d="M 505.0 410 L 505.0 440" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
