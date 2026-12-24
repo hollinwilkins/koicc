@@ -41,7 +41,13 @@ static inline void *koitest_vulkan_loader(void) {
 #endif
 
 /* The current context's backend. */
-static inline int koitest_webgpu(void) { return koiw_context_get_device(koi_get_context()) != NULL; }
+static inline int koitest_webgpu(void) {
+#ifdef KOI_WEBGPU
+  return koiw_context_get_device(koi_get_context()) != NULL;
+#else
+  return 0;
+#endif
+}
 static inline int koitest_vulkan(void) {
 #ifdef KOI_VULKAN
   return koiv_context_get_device(koi_get_context()) != VK_NULL_HANDLE;
@@ -62,7 +68,8 @@ static inline int koitest_gles20(void) {
   return b == KOI_BACKEND_GLES20 || b == KOI_BACKEND_GLES30;
 }
 static inline int koitest_gles30(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_GLES30; }
-static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal(); }
+static inline int koitest_d3d12(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_D3D12; }
+static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal() && !koitest_d3d12(); }
 /* Skips the test unless the context is a WebGPU one. */
 #define KOITEST_WEBGPU_ONLY(what)                                                                  \
   do {                                                                                             \

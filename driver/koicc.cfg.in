@@ -10,3 +10,4 @@ wasm_libdir=@CFG_WASM_LIBDIR@
 link_libs=@CFG_LINK_LIBS@
 webgpu_libs=@CFG_WEBGPU_LIBS@
 angle_dir=@CFG_ANGLE_DIR@
+d3d12_dir=@CFG_D3D12_DIR@

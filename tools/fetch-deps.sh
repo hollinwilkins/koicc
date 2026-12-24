@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [wgpu] [vulkan] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
-#   (default: all but arm64 and browsers; cmake and angle only on macOS).
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [wgpu] [vulkan] [d3d12] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
+#   (default: all but arm64 and browsers; cmake and angle only on macOS, d3d12
+#   only on Linux).
 #   `angle` (macOS only) takes ANGLE's libEGL.dylib
 #   and libGLESv2.dylib, for OpenGL ES 2.0, from Chrome for Testing
 #   $ANGLE_CHROME, the last release to ship them as libraries (Chrome links
@@ -10,7 +11,13 @@
 #   release (headers and libraries; the tests run Koi's WebGPU backend on it
 #   too) into wgpu-native-<version>/. `vulkan` fetches glslang (its release build: koicc compiles
 #   Vulkan kernels' GLSL to SPIR-V with it, on macOS for --koi-emit's
-#   generated files) and, on Linux, the Vulkan headers. Linux x86_64
+#   generated files) and, on Linux, the Vulkan headers. `d3d12` (Linux
+#   only, after `vulkan`) fetches DXC's release (koicc's link step compiles
+#   HLSL to DXIL with its libdxcompiler) into dxc-<version>/, llvm-mingw
+#   (whose widl turns D3D12's IDL into C headers) into llvm-mingw-<version>/,
+#   and vkd3d-proton's source, which it builds with CMake
+#   (tools/vkd3d-proton) into vkd3d-proton-<version>/: D3D12 on Vulkan as
+#   Linux libraries, which Koi's D3D12 backend loads. Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
 #   cmake-<version>/. `arm64` (Linux only) fetches qemu-user and an
@@ -22,6 +29,10 @@
 set -euo pipefail
 
 LLVM_VERSION=21.1.8
+DXC_VERSION=1.10.2611
+DXC_ASSET=linux_dxc_2026_11_25.x86_x64.tar.gz
+LLVM_MINGW_VERSION=20261215
+VKD3D_PROTON_VERSION=3.2
 DAWN_TAG=v20261105.214757
 DAWN_SHA=dfc836b2dea35488fd0488302b27cd47f0ffcec1
 EMSDK_VERSION=7.0.4
@@ -40,6 +51,7 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "unsupported host: $(uname -s) $(uname -m) (Linux x86_64 and macOS arm64 are)" >&2; exit 1 ;;
 esac
 JOBS="$(getconf _NPROCESSORS_ONLN)"
+TOOLS="$(cd "$(dirname "$0")" && pwd)"
 
 DEPS="${KOI_DEPS:-$HOME/.cache/koi-deps}"
 mkdir -p "$DEPS"
@@ -53,6 +65,7 @@ what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn wgpu emsdk node unity)
   what+=(vulkan)
+  [ "$OS" = linux ] && what+=(d3d12)
   [ "$OS" = macos ] && what+=(cmake angle)
 fi
 
@@ -133,6 +146,43 @@ for w in "${what[@]}"; do
       rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
     fi
     echo "glslang: $d" ;;
+  d3d12)
+    [ "$OS" = linux ] || { echo "d3d12: Linux only (D3D12 on Windows comes with a later milestone)" >&2; exit 1; }
+    d="$DEPS/dxc-$DXC_VERSION"
+    if ! have "$d"; then
+      echo "fetching DXC $DXC_VERSION"
+      tmp="$d.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v$DXC_VERSION/$DXC_ASSET" \
+        | tar xz -C "$tmp"
+      rm -rf "$d"; mv "$tmp" "$d"; done_ "$d"
+    fi
+    echo "dxc: $d"
+    mingw="$DEPS/llvm-mingw-$LLVM_MINGW_VERSION"
+    if ! have "$mingw"; then
+      echo "fetching llvm-mingw $LLVM_MINGW_VERSION (about 85 MB download)"
+      tmp="$mingw.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
+      curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/llvm-mingw-$LLVM_MINGW_VERSION-ucrt-ubuntu-22.04-x86_64.tar.xz" \
+        | tar xJ -C "$tmp" --strip-components=1
+      rm -rf "$mingw"; mv "$tmp" "$mingw"; done_ "$mingw"
+    fi
+    echo "llvm-mingw: $mingw"
+    d="$DEPS/vkd3d-proton-$VKD3D_PROTON_VERSION"
+    if ! have "$d"; then
+      glslang="$DEPS/glslang-$GLSLANG_VERSION/bin/glslang"
+      [ -x "$glslang" ] || { echo "d3d12: needs glslang (tools/fetch-deps.sh vulkan)" >&2; exit 1; }
+      echo "building vkd3d-proton $VKD3D_PROTON_VERSION"
+      src="$d.src"; rm -rf "$src" "$d.build" "$d"
+      git clone -q --depth 1 --branch "v$VKD3D_PROTON_VERSION" --recurse-submodules --shallow-submodules \
+        https://github.com/HansKristian-Work/vkd3d-proton.git "$src" 2>/dev/null
+      gen=; command -v ninja >/dev/null && gen="-G Ninja"
+      cmake -S "$TOOLS/vkd3d-proton" -B "$d.build" $gen -DCMAKE_BUILD_TYPE=Release \
+        -DVKD3D_SOURCE="$src" -DVKD3D_VERSION="$VKD3D_PROTON_VERSION.0" \
+        -DWIDL="$mingw/bin/x86_64-w64-mingw32-widl" -DGLSLANG="$glslang" -DCMAKE_INSTALL_PREFIX="$d" >/dev/null
+      cmake --build "$d.build" -j"$JOBS" >/dev/null
+      cmake --install "$d.build" >/dev/null
+      rm -rf "$src" "$d.build"; done_ "$d"
+    fi
+    echo "vkd3d-proton: $d" ;;
   emsdk)
     d="$DEPS/emsdk-$EMSDK_VERSION"
     if ! have "$d"; then

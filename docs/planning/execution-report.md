@@ -1745,3 +1745,26 @@ koivg found that on Metal and Vulkan (MoltenVK), a device-to-host `koi_memcpy_as
 - **The rule** (at `koi_memcpy_async`): nothing may write src after the copy until the event completes, neither later queued work nor the host. To reuse src sooner, copy it device to device into a buffer nothing else writes, then copy that one.
 - **Where the backends differ** (documented): Metal and mapped Vulkan copy on the host when `koi_event_wait` or `koi_event_query` finds the event complete. WebGPU and staged Vulkan copy on the GPU at the copy's place in the queue. OpenGL ES and the CPU runtime copy before returning.
 - Tests: `test_events_async_copy_reuse` covers the allowed pattern and the device-to-device reuse, on every backend (including Metal, MoltenVK and `KOI_MEMORY=copy`).
+
+## M31: Direct3D 12 backend
+
+### Decisions
+
+- **vkd3d-proton is built with CMake** (User: "use cmake if possible"): `tools/vkd3d-proton/CMakeLists.txt` stands in for its meson build (dxil-spirv by `add_subdirectory`, the IDL headers by widl, the internal shaders by glslang, the app database headers by python), and `tools/fetch-deps.sh d3d12` fetches DXC 1.10.2611, llvm-mingw 20261215 and vkd3d-proton 3.2 and builds it (about 80 s). `koicc.cfg`'s `d3d12_dir` points at it, and programs `koicc` links find `libvkd3d-proton-d3d12.so` through an rpath to it.
+- **`koid12_init` doesn't take Koi's device lock** (Claude): `koi_init` holds it while it tries each backend, and `D3D12CreateDevice` is thread safe.
+- **Host address slots** (Claude, I31.2 in part): allocation slot `i` is the 4 GiB range at `(0x4000 + i) << 32`, reserved with `mmap(MAP_FIXED_NOREPLACE, PROT_NONE)` while it is in use. There are 16128 slots, shared by every context in the process, and each context's shader-visible heap has 16128 descriptors, a raw UAV at each slot's index. An allocation is at most 4 GiB less 64 KiB.
+- **Resource states** (Claude): buffers decay to `COMMON` at the end of every command list, and a list moves an allocation to `UNORDERED_ACCESS` the first time it uses it. Copies go `UNORDERED_ACCESS` → `COPY_SOURCE`/`COPY_DEST` → `UNORDERED_ACCESS`. A submission is one command list; a fence counts submissions, and released resources wait in a list until the fence passes them.
+- **Memory** (Claude): `DEFAULT` heap buffers with up to 8 cached `UPLOAD`/`READBACK` staging buffers. On cache-coherent UMA devices the memory is mapped (`KOI_MEMORY=copy` forces staging). `koi_memset` uploads a pattern filled on the host. A copy within one allocation goes through the host.
+- **Quiet vkd3d-proton** (Claude): it logs at info level, so Koi sets `VKD3D_DEBUG=none` and `VKD3D_SHADER_DEBUG=none` before loading it, unless `KOI_DEBUG` or the program has set them.
+- **The device pass leaves `d3d12` out until the HLSL emitter** (Claude): koicc takes `d3d12` in `--koi-backends` and builds the runtime for it, and launches report `KOI_ERROR_UNSUPPORTED`. The plan's test with a hand-written HLSL kernel moves to the second pull request, with the emitter and DXC in the link step.
+
+### Investigations
+
+- **I31.1** (Finding): vkd3d-proton reports shader model 6.0 on lavapipe because lavapipe lacks the denormal float controls it needs for 6.2 (`VkPhysicalDeviceFloatControlsProperties`). SM 6.6's dynamic resources (`ResourceDescriptorHeap`, a byte offset, 16-bit stores) ran there in the spike. `KOI_D3D12_SHADER_MODEL=6.6` takes Koi past the check, and CI's lavapipe tests set it.
+
+### Built (first pull request)
+
+- `tools/fetch-deps.sh d3d12`, `tools/vkd3d-proton/CMakeLists.txt`; CMake's `KOI_D3D12` (on when vkd3d-proton and DXC are fetched, Linux only) and the install's `lib/koi/vkd3d-proton`.
+- `driver/koicc.cpp`: the `d3d12` backend (opt-in), `KOI_NO_D3D12`, vkd3d-proton's headers and rpath.
+- `koi.h`: `KOI_D3D12`, `KOI_BACKEND_D3D12`; the runtime (loading vkd3d-proton, the device checks, slots and descriptors, staging, copies, `koi_memset`, events, host access, arenas) and `koid12_init`, `koid12_context_create`, `koid12_get_buffer` and the `koid12_` memory functions.
+- Tests: `tests/d3d12/d3d12_memory.c` (contexts, copies, 3M words, 200 allocations' pointers, host access, events, launches unsupported) as `run.d3d12.gpu`, `run.d3d12.cpu` and `run.d3d12.cpu-copy`.
