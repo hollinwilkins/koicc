@@ -2078,15 +2078,15 @@ static inline koi_f32_4x4 koi_f32_4x4_transpose(koi_f32_4x4 m) { koi_f32_4x4 r =
 typedef struct koi_texture koi_texture;
 typedef struct koi__sampler *koi_sampler, *koi_sampler_nonfiltering, *koi_sampler_comparison;
 /* The host versions of the texture functions take any backend's handle
- * (the generic ones, WebGPU's, or the Vulkan API's VkImageView and
- * VkSampler), so that code for every backend compiles for the host. On the
+ * (the generic ones, WebGPU's, the Vulkan API's VkImageView and VkSampler,
+ * Metal's, OpenGL ES's, or Direct3D 12's descriptors), so that code for every backend compiles for the host. On the
  * host they read and write koi_textures (see "textures on the host" below);
  * other handles read as zero. WebGPU's handles are named by their structs
  * (webgpu.h's WGPUTextureView and WGPUSampler), so this needs no WebGPU
  * headers. */
 #ifndef __KOI_DEVICE__
-typedef union { koi_texture *k; struct WGPUTextureViewImpl *w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; } koi__texture_arg __attribute__((transparent_union));
-typedef union { struct koi__sampler *k; struct WGPUSamplerImpl *w; struct VkSampler_T *v; struct koim__sampler *m; struct koigles20__sampler *g; } koi__sampler_arg __attribute__((transparent_union));
+typedef union { koi_texture *k; struct WGPUTextureViewImpl *w; struct VkImageView_T *v; struct koim__texture *m; struct koigles20__texture *g; struct koid12__descriptor *d; } koi__texture_arg __attribute__((transparent_union));
+typedef union { struct koi__sampler *k; struct WGPUSamplerImpl *w; struct VkSampler_T *v; struct koim__sampler *m; struct koigles20__sampler *g; struct koid12__descriptor *d; } koi__sampler_arg __attribute__((transparent_union));
 #endif
 
 typedef koi_texture *koi_texture1d, *koi_texture2d, *koi_texture2d_array, *koi_texture3d;
@@ -4725,6 +4725,233 @@ void koiv__draw_mesh_start(const koiv_draw_config *config, koi_dim3 groups);
     koi__draw_finish();                                           \
   }))
 #endif
+
+/* -------------------------------------------------------- Direct3D 12 API
+ * Raw layer: native objects, passed as void *, and descriptors as their
+ * CPU handles: koid12_descriptor is a D3D12_CPU_DESCRIPTOR_HANDLE's ptr, as
+ * a pointer ((koid12_descriptor)h.ptr, and back with (SIZE_T)).
+ *   Resource parameters are descriptors in heaps that aren't shader
+ *   visible: koid12_texture2d and the other sampled koid12_ texture types
+ *   are shader resource views, the storage ones unordered access views, and
+ *   koid12_sampler a sampler. Koi copies them into its shader-visible heaps
+ *   for each launch or draw. A program's resource must be in a state its
+ *   use allows (sampled: PIXEL_SHADER_RESOURCE and NON_PIXEL_SHADER_RESOURCE;
+ *   storage: UNORDERED_ACCESS); Koi's textures are moved as needed.
+ *   koid12_draw targets are render target and depth stencil views with their
+ *   resources (koid12_color_attachment, koid12_depth_attachment), in the
+ *   state given (default COMMON), which Koi leaves them in.
+ *   koid12_set_command_list and koid12_set_render_targets record into the
+ *   program's own command list and render targets.
+ * High-level layer: koid12_texture and samplers, made and freed by Koi (or
+ * with the context). A koid12_texture's views as draw targets need no
+ * resource, format or extent. */
+typedef struct koid12__descriptor *koid12_descriptor; /* a D3D12_CPU_DESCRIPTOR_HANDLE's ptr */
+typedef koid12_descriptor koid12_sampler, koid12_sampler_nonfiltering, koid12_sampler_comparison;
+typedef koid12_descriptor koid12_texture1d, koid12_texture2d, koid12_texture2d_array, koid12_texture3d;
+typedef koid12_descriptor koid12_texture_cube, koid12_texture_cube_array, koid12_texture2d_ms, koid12_itexture1d;
+typedef koid12_descriptor koid12_itexture2d, koid12_itexture2d_array, koid12_itexture3d, koid12_itexture_cube;
+typedef koid12_descriptor koid12_itexture_cube_array, koid12_itexture2d_ms, koid12_utexture1d, koid12_utexture2d;
+typedef koid12_descriptor koid12_utexture2d_array, koid12_utexture3d, koid12_utexture_cube, koid12_utexture_cube_array;
+typedef koid12_descriptor koid12_utexture2d_ms, koid12_depth_texture2d, koid12_depth_texture2d_array;
+typedef koid12_descriptor koid12_depth_texture_cube, koid12_depth_texture_cube_array, koid12_depth_texture2d_ms;
+typedef koid12_descriptor koid12_storage_texture1d, koid12_storage_texture2d, koid12_storage_texture2d_array;
+typedef koid12_descriptor koid12_storage_texture3d, koid12_istorage_texture1d, koid12_istorage_texture2d;
+typedef koid12_descriptor koid12_istorage_texture2d_array, koid12_istorage_texture3d, koid12_ustorage_texture1d;
+typedef koid12_descriptor koid12_ustorage_texture2d, koid12_ustorage_texture2d_array, koid12_ustorage_texture3d;
+
+#ifdef KOI_D3D12
+/* -- high-level: textures and samplers */
+typedef struct koid12_texture {
+  void *resource;                       /* ID3D12Resource */
+  koid12_descriptor srv, uav, rtv, dsv; /* its views (0 where the format or samples allow none); rtv and dsv are
+                                           level 0 of layer 0 */
+  unsigned format;                      /* DXGI_FORMAT */
+  uint32_t width, height, layers, mip_levels, samples;
+  struct koid12__tex *koi_internal;
+} koid12_texture;
+/* format (a DXGI_FORMAT), width and height are required; layers (a 3D
+ * texture's depth), mip_levels and samples default to 1, dimension (a
+ * D3D12_RESOURCE_DIMENSION) to 2D. cube makes the shader resource view a
+ * cube, or with layers a multiple of 6 above 6 a cube array. The texture
+ * allows what its format supports of render targets, depth and stencil and
+ * unordered access (single-sampled), and shader resources; Koi tracks its
+ * state. Depth formats' shader resource views read depth (D32_FLOAT:
+ * R32_FLOAT). */
+typedef struct koid12_texture_desc {
+  unsigned format;
+  uint32_t width, height, layers, mip_levels, samples;
+  unsigned dimension;
+  int cube;
+} koid12_texture_desc;
+#define koid12_texture_desc(...) (&(const koid12_texture_desc){__VA_ARGS__})
+koi_result koid12_texture_create(const koid12_texture_desc *desc, koid12_texture *out);
+void koid12_texture_destroy(koid12_texture *texture);
+/* Copies a whole mip level of one layer (a 3D texture's whole level) from
+ * or to host memory; rows are bytes_per_row apart (0: tightly packed).
+ * Depth and stencil formats copy their depth (D24_UNORM_S8_UINT: 4 bytes
+ * a texel, depth in the low 24 bits). Reads block, like koi_memcpy. */
+koi_result koid12_texture_write(const koid12_texture *texture, uint32_t level, uint32_t layer, const void *src,
+                                size_t bytes_per_row);
+koi_result koid12_texture_read(const koid12_texture *texture, uint32_t level, uint32_t layer, void *dst,
+                               size_t bytes_per_row);
+/* Clears every level and layer: color formats with color (NULL: zero),
+ * depth and stencil formats with depth and stencil. */
+koi_result koid12_texture_clear(const koid12_texture *texture, const float *color, float depth, uint8_t stencil);
+
+/* A sampler from desc, a D3D12_SAMPLER_DESC (NULL: point filtering, clamp
+ * to edge), in a heap of Koi's that isn't shader visible. */
+koi_result koid12_sampler_create(const void *desc, koid12_sampler *out);
+void koid12_sampler_destroy(koid12_sampler sampler);
+
+/* -- raw: draws */
+#define KOID12_MAX_COLOR_ATTACHMENTS 8
+/* Blending, D3D12_RENDER_TARGET_BLEND_DESC's: D3D12_BLEND factors and
+ * D3D12_BLEND_OP operations (0: one, zero and add) and a
+ * D3D12_COLOR_WRITE_ENABLE mask (0: all). */
+typedef struct koid12_blend {
+  unsigned src, dst, op, src_alpha, dst_alpha, op_alpha;
+  unsigned write_mask;
+} koid12_blend;
+/* A color target: its view and, unless it is a koid12_texture's, its
+ * resource, format (DXGI_FORMAT) and samples (0 means 1). state is the
+ * D3D12_RESOURCE_STATES a program's resource is in, and is left in. clear
+ * clears the target to clear_color first; else it is loaded. resolve, a
+ * resource in resolve_state, receives the average of a multisampled target
+ * after the draw. A NULL blend writes all channels unblended. */
+typedef struct koid12_color_attachment {
+  koid12_descriptor rtv;
+  void *resource;
+  unsigned format;
+  uint32_t samples;
+  unsigned state;
+  int clear;
+  float clear_color[4];
+  void *resolve;
+  unsigned resolve_state;
+  const koid12_blend *blend;
+} koid12_color_attachment;
+/* The depth, depth-stencil or stencil target, likewise. clear clears depth
+ * and stencil; read_only keeps them unchanged; compare is the depth test
+ * (D3D12_COMPARISON_FUNC, 0: less). */
+typedef struct koid12_depth_attachment {
+  koid12_descriptor dsv;
+  void *resource;
+  unsigned format;
+  unsigned state;
+  int clear;
+  float clear_depth;
+  uint8_t clear_stencil;
+  int read_only;
+  unsigned compare;
+} koid12_depth_attachment;
+/* One face's stencil test: compare is a D3D12_COMPARISON_FUNC (0: always),
+ * the operations D3D12_STENCIL_OPs (0: keep). */
+typedef struct koid12_stencil {
+  unsigned compare, fail, depth_fail, pass;
+} koid12_stencil;
+typedef struct koid12_viewport {
+  float x, y, width, height, min_depth, max_depth; /* min_depth = max_depth = 0 means 0 to 1 */
+} koid12_viewport;
+typedef struct koid12_scissor {
+  int32_t x, y;
+  uint32_t width, height;
+} koid12_scissor;
+/* What a draw into the program's render targets needs to know about them
+ * (koid12_set_render_targets): DXGI_FORMATs. */
+typedef struct koid12_render_targets {
+  unsigned color[KOID12_MAX_COLOR_ATTACHMENTS]; /* used up to the first 0 */
+  unsigned depth;                               /* or 0 */
+  uint32_t samples;                             /* 0 means 1 */
+  uint32_t width, height;                       /* the default viewport and scissor */
+} koid12_render_targets;
+
+/* What to draw, where, and the pipeline state; zero fields take the
+ * defaults (a triangle list, counter-clockwise front faces as on WebGPU,
+ * no culling, the whole target as viewport and scissor).
+ *   color[i], depth: the targets (up to the first color target without a
+ *     view); none: the program's render targets (koid12_set_render_targets)
+ *   width, height: the render area (0: the first koid12_texture target's)
+ *   vertex_count, instance_count (0 means 1), first_vertex, first_instance
+ *   indices: a device pointer to index_count indices of index_format
+ *     (0: DXGI_FORMAT_R16_UINT, or R32_UINT) makes the draw indexed;
+ *     base_vertex is added to each
+ *   topology: a D3D_PRIMITIVE_TOPOLOGY (0: a triangle list)
+ *   cull_mode: a D3D12_CULL_MODE (0: none); clockwise: front faces are
+ *     clockwise
+ *   stencil_test: enables the stencil test with stencil_front and
+ *     stencil_back, their masks (0 means 0xff) and stencil_reference
+ *   blend_constant: for D3D12_BLEND_BLEND_FACTOR and its inverse
+ *   indirect: a device pointer to draw_count (0 means 1) packed
+ *     D3D12_DRAW_ARGUMENTS records, or D3D12_DRAW_INDEXED_ARGUMENTS ones with
+ *     indices (index_count, instance_count and the rest unused); their first
+ *     vertex and instance aren't in koi_vertex_index and
+ *     koi_instance_index */
+typedef struct koid12_draw_config {
+  koid12_color_attachment color[KOID12_MAX_COLOR_ATTACHMENTS];
+  koid12_depth_attachment depth;
+  uint32_t width, height;
+  uint32_t vertex_count, instance_count, first_vertex, first_instance;
+  koi_dptr(const void) indices;
+  unsigned index_format;
+  uint32_t index_count;
+  int32_t base_vertex;
+  unsigned topology;
+  unsigned cull_mode;
+  int clockwise;
+  koid12_viewport viewport; /* zero width: the whole target */
+  koid12_scissor scissor;   /* zero width: the whole target */
+  int stencil_test;
+  koid12_stencil stencil_front, stencil_back;
+  uint8_t stencil_read_mask, stencil_write_mask;
+  uint32_t stencil_reference;
+  float blend_constant[4];
+  koi_dptr(const void) indirect;
+  uint32_t draw_count;
+} koid12_draw_config;
+#define koid12_draw_config(...) (&(const koid12_draw_config){__VA_ARGS__})
+extern const koid12_blend koid12_blend_alpha_state, koid12_blend_additive_state, koid12_blend_premultiplied_state;
+#define koid12_blend_alpha (&koid12_blend_alpha_state)
+#define koid12_blend_additive (&koid12_blend_additive_state)
+#define koid12_blend_premultiplied (&koid12_blend_premultiplied_state)
+
+/* Makes the program's own command list (an ID3D12GraphicsCommandList,
+ * open) the current context's (NULL clears it), after submitting Koi's
+ * pending work. Koi records launches, draws and texture clears into it,
+ * with a UAV barrier between them, sets its descriptor heaps (Koi's) before
+ * each, and never closes or executes it; Koi's textures are left in the
+ * states its last use there needs, so the program executes it before Koi's
+ * next work. Calls that need finished work or staging (copies to and from
+ * the host, argument blocks on devices without unified memory, texture
+ * writes and reads, koi_device_synchronize) return KOI_ERROR_INVALID_VALUE
+ * while it is current. The descriptors Koi copies for it stay valid until
+ * another 65536 have been copied. */
+koi_result koid12_set_command_list(void *list);
+/* The program's render targets, set in its current command list
+ * (OMSetRenderTargets; NULL ends Koi's use of them): koid12_draw calls
+ * without targets draw into them, with the formats and extent given. */
+koi_result koid12_set_render_targets(const koid12_render_targets *targets);
+
+void koid12__draw_start(const koid12_draw_config *config, int mode);
+#define KOID12__DRAW(mode, vs, fs, config, vargs, fargs)           \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    extern __typeof__(fs) __koi_stub_##fs;                        \
+    static __typeof__(vs vargs) koi_vout_;                        \
+    koid12__draw_start((config), (mode));                         \
+    __koi_stub_##vs vargs;                                        \
+    KOI__FSCALL(__koi_stub_##fs, koi_vout_, fargs);             \
+    koi__draw_finish();                                           \
+  }))
+#define koid12_draw(vs, fs, config, vargs, fargs) KOID12__DRAW(0, vs, fs, config, vargs, fargs)
+#define koid12_draw_prepare(vs, fs, config, vargs, fargs) KOID12__DRAW(1, vs, fs, config, vargs, fargs)
+#define koid12_draw_depth_only(vs, config, vargs)                  \
+  (__extension__({                                                 \
+    extern __typeof__(vs) __koi_stub_##vs;                        \
+    koid12__draw_start((config), 2);                              \
+    __koi_stub_##vs vargs;                                        \
+    koi__draw_finish();                                           \
+  }))
+#endif /* KOI_D3D12 */
 
 /* -------------------------------------------------------------- Metal API
  * Raw layer: native objects, passed as opaque pointers so C programs can
@@ -11259,6 +11486,7 @@ static koi_result koid12__check(koi_context *c, const struct koi__kernel *k, uns
 static koi_result koid12__set_print_size(koi_context *c, size_t bytes);
 static int koid12__alloc_info(koi_context *c, const void *p, size_t *off, size_t *size);
 static koi_result koid12__arena_reset(koi_context *c, const void *state);
+static koi_result koid12__draw(koi_context *c, int mode, const void *cfg);
 #endif
 #ifdef KOI__GL
 /* The OpenGL ES 2.0 backend (the gles20 section at the end). */
@@ -13165,6 +13393,11 @@ koi_result koi__kernel_supported(const koi__kernel *k) {
   if (c->mt) return koim__check(c, k, NULL, NULL);
 #endif
 #ifdef KOI_D3D12
+  /* (shaders draw with koid12_draw; koi_draw and koi_texture don't reach
+   * Direct3D 12 yet) */
+  if (c->dx && k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: koi_draw is not supported on Direct3D 12 yet (koid12_draw is)",
+                     k->name);
   if (c->dx) return koid12__check(c, k, NULL, NULL);
 #endif
 #ifdef KOI__GL
@@ -18068,6 +18301,7 @@ static _Thread_local struct {
   int vk;           /* koiv_draw */
   int mt;           /* koim_draw */
   int gl;           /* koigles20_draw */
+  int dx;           /* koid12_draw */
   koi__shader_call call[5]; /* vertex, [tessellation control, evaluation,] [geometry,] fragment */
   koi_result err;
 } koi__tls_draw;
@@ -18093,6 +18327,7 @@ void koi__draw_begin(const void *config, int mode) {
   koi__tls_draw.vk = 0;
   koi__tls_draw.mt = 0;
   koi__tls_draw.gl = 0;
+  koi__tls_draw.dx = 0;
   koi__tls_draw.err = KOI_SUCCESS;
 }
 #ifdef KOI_WEBGPU
@@ -18340,6 +18575,17 @@ koi_result koi__draw_finish(void) {
     }
 #endif
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_draw needs an OpenGL ES 2.0 context");
+  }
+  if (koi__tls_draw.dx) {
+#ifdef KOI_D3D12
+    if (c->dx) {
+      pthread_mutex_lock(&c->lock);
+      r = koid12__draw(c, mode, koi__tls_draw.vcfg);
+      pthread_mutex_unlock(&c->lock);
+      return r;
+    }
+#endif
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_draw needs a Direct3D 12 context");
   }
   if (c->gl) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is an OpenGL ES 2.0 context; use "
                               "koigles20_draw)");
@@ -27241,6 +27487,9 @@ static const GUID koid12__iid_cmdsig = {0xc36a797c, 0xec80, 0x4f0a, {0x89, 0x85,
 
 /* COM calls, through the vtable (methods returning a struct take an out
  * parameter there in both vkd3d-proton's headers and Windows'). */
+/* Descriptors: koid12_descriptor is a D3D12_CPU_DESCRIPTOR_HANDLE's ptr. */
+#define KOID12__DESC(x) ((koid12_descriptor)(uintptr_t)(x))
+#define KOID12__PTR(x) ((SIZE_T)(uintptr_t)(x))
 #define KOID12__CALL(o, m, ...) ((o)->lpVtbl->m((o), __VA_ARGS__))
 #define KOID12__CALL0(o, m) ((o)->lpVtbl->m((o)))
 #define KOID12__RELEASE(o)                                                                                              \
@@ -27254,8 +27503,17 @@ static const GUID koid12__iid_cmdsig = {0xc36a797c, 0xec80, 0x4f0a, {0x89, 0x85,
 #define KOID12__SLOT_BASE 0x4000u
 #define KOID12__SLOTS 16128u
 #define KOID12__MAX_BUFFER (((uint64_t)1 << 32) - 65536)
-/* The shader-visible heap: a raw view for each slot. */
-#define KOID12__HEAP_SIZE KOID12__SLOTS
+/* The shader-visible heaps: a raw view for each slot, then a ring of
+ * descriptors copied for launches and draws (texture parameters); and a
+ * ring of samplers. */
+#define KOID12__RING 65536u
+#define KOID12__HEAP_SIZE (KOID12__SLOTS + KOID12__RING)
+#define KOID12__SAMPLER_RING 2048u
+/* Koi's heaps that aren't shader visible: koid12_texture views, render
+ * target and depth stencil views, and samplers. */
+#define KOID12__CPU_VIEWS 4096u
+#define KOID12__CPU_TARGETS 1024u
+#define KOID12__CPU_SAMPLERS 1024u
 
 typedef HRESULT(WINAPI *koid12__create_device_fn)(IUnknown *, D3D_FEATURE_LEVEL, REFIID, void **);
 static void *koid12__lib;
@@ -27404,6 +27662,35 @@ struct koid12__ctx {
   size_t args_used;
   ID3D12Resource *ind;     /* indirect launches: the counts, twice (root constants, then the dispatch) */
   uint64_t ind_gen;        /* the command list that last used ind (else it is COMMON) */
+  ID3D12DescriptorHeap *sheap; /* shader-visible samplers (the ring) */
+  D3D12_CPU_DESCRIPTOR_HANDLE sheap_cpu;
+  UINT sinc;
+  unsigned ring, sring;    /* the rings' next free entries */
+  struct koid12__cpuheap { /* a heap that isn't shader visible, made on first use */
+    ID3D12DescriptorHeap *heap;
+    SIZE_T start;
+    UINT inc;
+    unsigned n, next;
+    void **owner; /* entry -> its koid12__tex, (void *)1 (taken), or NULL (free) */
+  } views, rtvs, dsvs, samplers;
+  struct koid12__tex *texs; /* koid12_textures */
+  struct koid12__gpipe *gpipes;
+  ID3D12CommandSignature *draw_sig[2]; /* indirect draws: plain, indexed */
+  ID3D12GraphicsCommandList *prog;     /* the program's command list (koid12_set_command_list), or NULL */
+  int prt_on;                          /* the program's render targets are set (koid12_set_render_targets) */
+  koid12_render_targets prt;
+};
+
+/* A koid12_texture. */
+struct koid12__tex {
+  struct koid12__tex *next;
+  koi_context *c;
+  koid12_texture *pub;
+  ID3D12Resource *res;
+  D3D12_RESOURCE_DESC rd;
+  DXGI_FORMAT format; /* the texture's (a depth format's, where rd's is typeless) */
+  D3D12_RESOURCE_STATES state;
+  SIZE_T srv, uav, rtv, dsv;
 };
 
 /* A kernel's pipeline. */
@@ -27483,6 +27770,12 @@ static void koid12__discard(struct koid12__ctx *d, ID3D12Resource *res, unsigned
 /* The command list to record into, begun if none is. */
 static koi_result koid12__cmd(koi_context *c, ID3D12GraphicsCommandList **out) {
   struct koid12__ctx *d = c->dx;
+  if (d->prog) { /* the program's, with Koi's heaps */
+    ID3D12DescriptorHeap *hs[2] = {d->heap, d->sheap};
+    KOID12__CALL(d->prog, SetDescriptorHeaps, 2, hs);
+    *out = d->prog;
+    return KOI_SUCCESS;
+  }
   if (d->list) {
     *out = d->list;
     return KOI_SUCCESS;
@@ -27514,7 +27807,8 @@ static koi_result koid12__cmd(koi_context *c, ID3D12GraphicsCommandList **out) {
       return koid12__hr(c, hr, "CreateCommandList");
     }
   }
-  KOID12__CALL(l, SetDescriptorHeaps, 1, &d->heap);
+  ID3D12DescriptorHeap *hs[2] = {d->heap, d->sheap};
+  KOID12__CALL(l, SetDescriptorHeaps, 2, hs);
   d->list = l;
   d->list_alloc = a;
   d->gen++;
@@ -27537,7 +27831,7 @@ static void koid12__transition(ID3D12GraphicsCommandList *l, ID3D12Resource *res
 /* a in UNORDERED_ACCESS in the recording list. */
 static void koid12__uav(struct koid12__ctx *d, koid12__buf *a) {
   if (a->gen == d->gen || !a->res) return;
-  koid12__transition(d->list, a->res, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  koid12__transition(d->prog ? d->prog : d->list, a->res, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   a->gen = d->gen;
   if (a->slot != ~0u && d->not_uav) d->not_uav--;
 }
@@ -27560,11 +27854,11 @@ static void koid12__all_uav(struct koid12__ctx *d) {
     a->gen = d->gen;
     d->not_uav--;
     if (++n == 64) {
-      KOID12__CALL(d->list, ResourceBarrier, n, b);
+      KOID12__CALL(d->prog ? d->prog : d->list, ResourceBarrier, n, b);
       n = 0;
     }
   }
-  if (n) KOID12__CALL(d->list, ResourceBarrier, n, b);
+  if (n) KOID12__CALL(d->prog ? d->prog : d->list, ResourceBarrier, n, b);
   d->not_uav = 0;
 }
 
@@ -27662,6 +27956,9 @@ static koi_result koid12__wait_value(koi_context *c, uint64_t value) {
 
 /* Submits and waits for all work. */
 static koi_result koid12__idle(koi_context *c) {
+  if (c->dx->prog)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "Direct3D 12: this needs Koi's work finished, and the program's command "
+                     "list is current (koid12_set_command_list)");
   koi_result r = koid12__submit(c);
   if (r == KOI_SUCCESS) r = koid12__wait_value(c, c->dx->submitted);
   if (r == KOI_SUCCESS) c->busy = 0;
@@ -27794,14 +28091,14 @@ static koi_result koid12__alloc_locked(koi_context *c, size_t size, koid12__buf 
   KOID12__CALL(d->dev, CreateUnorderedAccessView, b->res, NULL, &ud, h);
   d->slots[b->slot] = b;
   d->nallocs++;
-  if (d->list) d->not_uav++;
+  if (d->list || d->prog) d->not_uav++;
   *out = b;
   return KOI_SUCCESS;
 }
 
 /* Frees allocation a (caller holds the lock). */
 static void koid12__free_locked(struct koid12__ctx *d, koid12__buf *a) {
-  if (d->list && a->gen != d->gen && d->not_uav) d->not_uav--;
+  if ((d->list || d->prog) && a->gen != d->gen && d->not_uav) d->not_uav--;
   d->slots[a->slot] = NULL;
   d->nallocs--;
   /* (the view at its slot stays until the slot is reused: work recorded
@@ -27830,6 +28127,9 @@ static koi_result koid12__write(koi_context *c, koid12__buf *a, size_t off, cons
   struct koid12__ctx *d = c->dx;
   koi_result r;
   if (!n) return KOI_SUCCESS;
+  if (d->prog)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "Direct3D 12: copying from the host while the program's command list is "
+                     "current (koid12_set_command_list)");
   if (a->map) { /* the GPU must be done with what it was doing */
     if (d->list || c->busy) {
       if ((r = koid12__idle(c)) != KOI_SUCCESS) return r;
@@ -28202,8 +28502,8 @@ static koi_result koid12__check(koi_context *c, const koi__kernel *k, unsigned *
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Direct3D 12 (see koicc --koi-backends)",
                      koi__what(k), k->name);
   }
-  if (k->stage != KOI__STAGE_COMPUTE)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 12 draws no shaders yet", k->name);
+  if (k->stage != KOI__STAGE_COMPUTE && k->stage != KOI__STAGE_VERTEX && k->stage != KOI__STAGE_FRAGMENT)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 12 draws only vertex and fragment shaders yet", k->name);
   const koi__linked *l = koi__linked_of(k);
   if (!l)
     return koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s has no DXIL: no link step linked it (link the program with "
@@ -28265,11 +28565,12 @@ static koid12__pipe *koid12__pipeline(koi_context *c, const koi__kernel *k, koi_
   return p;
 }
 
-/* Writes k's pointer and scalar arguments at their offsets in pc. */
+/* Writes k's pointer and scalar arguments, and its handles' heap indices
+ * (hidx), at their offsets in pc. */
 static koi_result koid12__push(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
-                               unsigned char *pc) {
+                               const unsigned *hidx, unsigned char *pc) {
   const unsigned char *args = args_in;
-  unsigned np = 0;
+  unsigned np = 0, nh = 0;
   for (unsigned i = 0; i < k->nparams; ++i) {
     const koi__param *q = &k->params[i];
     unsigned at = k->hlsl->push[i];
@@ -28288,6 +28589,10 @@ static koi_result koid12__push(koi_context *c, const koi__kernel *k, void *const
       ++np;
     } else if (q->kind == KOI__PARAM_SCALAR) {
       if (at != ~0u) memcpy(pc + at, args + q->offset, q->size);
+    } else if (q->kind == KOI__PARAM_TEXTURE || q->kind == KOI__PARAM_STORAGE_TEXTURE || q->kind == KOI__PARAM_SAMPLER) {
+      uint32_t x = hidx ? hidx[nh] : 0;
+      ++nh;
+      if (at != ~0u) memcpy(pc + at, &x, 4);
     }
   }
   return KOI_SUCCESS;
@@ -28295,12 +28600,12 @@ static koi_result koid12__push(koi_context *c, const koi__kernel *k, void *const
 
 /* Writes k's arguments: into the root constants pc, or into an argument
  * block (an allocation, written in order with the work recorded so far)
- * whose address goes at byte 0 of pc. */
+ * whose address goes at the stage's first root constants (print_offset - 8). */
 static koi_result koid12__push_args(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
-                                    unsigned char *pc) {
+                                    const unsigned *hidx, unsigned char *pc) {
   struct koid12__ctx *d = c->dx;
   unsigned n = k->hlsl->args_block;
-  if (!n) return koid12__push(c, k, ptrs, args_in, pc);
+  if (!n) return koid12__push(c, k, ptrs, args_in, hidx, pc);
   koi_result r;
   if (!d->args || d->args_used + n > d->args->size) {
     /* (a new block buffer; the old one is freed once the work using it is done) */
@@ -28310,7 +28615,7 @@ static koi_result koid12__push_args(koi_context *c, const koi__kernel *k, void *
   }
   unsigned char *blk = calloc(1, n);
   if (!blk) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
-  r = koid12__push(c, k, ptrs, args_in, blk);
+  r = koid12__push(c, k, ptrs, args_in, hidx, blk);
   if (r == KOI_SUCCESS) {
     if (d->args->map) memcpy(d->args->map + d->args_used, blk, n); /* (a region no work uses yet) */
     else r = koid12__write(c, d->args, d->args_used, blk, n);
@@ -28318,7 +28623,7 @@ static koi_result koid12__push_args(koi_context *c, const koi__kernel *k, void *
   free(blk);
   if (r != KOI_SUCCESS) return r;
   uint64_t a = koid12__slot_addr(d->args->slot) + d->args_used;
-  memcpy(pc, &a, 8);
+  memcpy(pc + k->hlsl->print_offset - 8, &a, 8); /* (the stage's first root constants) */
   d->args_used += (n + 15) & ~(size_t)15;
   return KOI_SUCCESS;
 }
@@ -28331,10 +28636,10 @@ static void koid12__uav_barrier(ID3D12GraphicsCommandList *l) {
   KOID12__CALL(l, ResourceBarrier, 1, &b);
 }
 
+static koi_result koid12__copy_handles_for(koi_context *c, const koi__kernel *k, void *const *handles, unsigned *hidx);
 static koi_result koid12__launch(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
                                  void *const *handles, koi_dim3 g) {
   struct koid12__ctx *d = c->dx;
-  (void)handles;
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
   if (k->stage != KOI__STAGE_COMPUTE)
@@ -28355,7 +28660,9 @@ static koi_result koid12__launch(koi_context *c, const koi__kernel *k, void *con
   koid12__pipe *p = koid12__pipeline(c, k, &r);
   if (!p) return r;
   unsigned char pc[256] = {0};
-  if ((r = koid12__push_args(c, k, ptrs, args_in, pc)) != KOI_SUCCESS) return r;
+  unsigned hidx[KOI__MAX_HANDLES];
+  if ((r = koid12__copy_handles_for(c, k, handles, hidx)) != KOI_SUCCESS) return r;
+  if ((r = koid12__push_args(c, k, ptrs, args_in, hidx, pc)) != KOI_SUCCESS) return r;
   unsigned po = k->hlsl->print_offset;
   if (p->flags & KOI__PRINT) {
     if ((r = koid12__print_buffer(c)) != KOI_SUCCESS) return r;
@@ -28405,12 +28712,1097 @@ static koi_result koid12__launch(koi_context *c, const koi__kernel *k, void *con
   return r;
 }
 
+/* ---- descriptors (caller holds the lock)
+ * Resource parameters are descriptors in heaps that aren't shader visible
+ * (Koi's, for koid12_textures and samplers, or the program's); each launch
+ * or draw copies them into the rings at the end of the shader-visible heaps
+ * and passes their indices in the root constants. A ring that would wrap
+ * waits for the work using it (with the program's command list current, it
+ * just wraps). */
+
+/* Heap h (type, n entries), made on first use; entry 0 of the target heaps
+ * is Koi's scratch view (koid12_texture_clear). */
+static koi_result koid12__cpuheap_make(koi_context *c, struct koid12__cpuheap *h, D3D12_DESCRIPTOR_HEAP_TYPE type,
+                                       unsigned n) {
+  struct koid12__ctx *d = c->dx;
+  if (h->heap) return KOI_SUCCESS;
+  void **owner = calloc(n, sizeof *owner);
+  if (!owner) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {type, n, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+  HRESULT hr = KOID12__CALL(d->dev, CreateDescriptorHeap, &hd, &koid12__iid_heap, (void **)&h->heap);
+  if (FAILED(hr)) {
+    free(owner);
+    return koid12__hr(c, hr, "CreateDescriptorHeap");
+  }
+  D3D12_CPU_DESCRIPTOR_HANDLE st;
+  h->heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(h->heap, &st);
+  h->start = st.ptr;
+  h->inc = KOID12__CALL(d->dev, GetDescriptorHandleIncrementSize, type);
+  h->n = n;
+  h->owner = owner;
+  if (type == D3D12_DESCRIPTOR_HEAP_TYPE_RTV || type == D3D12_DESCRIPTOR_HEAP_TYPE_DSV) owner[0] = (void *)1;
+  return KOI_SUCCESS;
+}
+
+/* A free entry of h for owner (NULL: none), or 0 with an error. */
+static SIZE_T koid12__cpu_take(koi_context *c, struct koid12__cpuheap *h, D3D12_DESCRIPTOR_HEAP_TYPE type,
+                                          unsigned n, void *owner, koi_result *r) {
+  if ((*r = koid12__cpuheap_make(c, h, type, n)) != KOI_SUCCESS) return 0;
+  for (unsigned j = 0; j < h->n; ++j) {
+    unsigned i = (h->next + j) % h->n;
+    if (h->owner[i]) continue;
+    h->owner[i] = owner ? owner : (void *)1;
+    h->next = i + 1;
+    return h->start + (SIZE_T)i * h->inc;
+  }
+  *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Direct3D 12: Koi's descriptor heap is full (%u descriptors)", h->n);
+  return 0;
+}
+
+static int koid12__cpu_index(const struct koid12__cpuheap *h, SIZE_T x, unsigned *i) {
+  if (!h->heap || x < h->start || (x - h->start) % h->inc || (x - h->start) / h->inc >= h->n) return 0;
+  *i = (unsigned)((x - h->start) / h->inc);
+  return 1;
+}
+static void koid12__cpu_give(struct koid12__cpuheap *h, SIZE_T x) {
+  unsigned i;
+  if (x && koid12__cpu_index(h, x, &i)) h->owner[i] = NULL;
+}
+/* The koid12_texture whose view x is, or NULL. */
+static struct koid12__tex *koid12__cpu_owner(const struct koid12__cpuheap *h, SIZE_T x) {
+  unsigned i;
+  if (!koid12__cpu_index(h, x, &i) || !h->owner[i] || h->owner[i] == (void *)1) return NULL;
+  return h->owner[i];
+}
+
+static struct koid12__tex *koid12__tex_by_res(struct koid12__ctx *d, const void *res) {
+  for (struct koid12__tex *t = d->texs; t; t = t->next)
+    if (t->res == res) return t;
+  return NULL;
+}
+
+/* t in state s (recorded in l). */
+static void koid12__tex_state(ID3D12GraphicsCommandList *l, struct koid12__tex *t, D3D12_RESOURCE_STATES s) {
+  if (t->state == s) return;
+  koid12__transition(l, t->res, t->state, s);
+  t->state = s;
+}
+
+/* The descriptors k's handles take (views, samplers). */
+static void koid12__handle_count(const koi__kernel *k, unsigned *nv, unsigned *ns) {
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    unsigned kind = k->params[i].kind;
+    if (kind == KOI__PARAM_SAMPLER) ++*ns;
+    else if (kind == KOI__PARAM_TEXTURE || kind == KOI__PARAM_STORAGE_TEXTURE) ++*nv;
+  }
+}
+
+/* Room in the rings for nv views and ns samplers. */
+static koi_result koid12__ring_room(koi_context *c, unsigned nv, unsigned ns) {
+  struct koid12__ctx *d = c->dx;
+  if (d->ring + nv <= KOID12__RING && d->sring + ns <= KOID12__SAMPLER_RING) return KOI_SUCCESS;
+  if (!d->prog) {
+    koi_result r = koid12__idle(c);
+    if (r != KOI_SUCCESS) return r;
+  }
+  d->ring = d->sring = 0;
+  return KOI_SUCCESS;
+}
+
+/* Copies k's handles into the rings (room made), their heap indices into
+ * idx, and moves Koi's textures to the states their uses need (in l). */
+static koi_result koid12__handles(koi_context *c, const koi__kernel *k, void *const *handles, unsigned *idx,
+                                  ID3D12GraphicsCommandList *l) {
+  struct koid12__ctx *d = c->dx;
+  unsigned nh = 0;
+  for (unsigned i = 0; i < k->nparams; ++i) {
+    const koi__param *q = &k->params[i];
+    if (q->kind != KOI__PARAM_TEXTURE && q->kind != KOI__PARAM_STORAGE_TEXTURE && q->kind != KOI__PARAM_SAMPLER)
+      continue;
+    if (nh >= KOI__MAX_HANDLES) break;
+    D3D12_CPU_DESCRIPTOR_HANDLE src = {KOID12__PTR(handles[nh])}, dst;
+    if (!src.ptr)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument %s is not a descriptor (0)", koi__what(k), k->name,
+                       q->name);
+    if (q->kind == KOI__PARAM_SAMPLER) {
+      dst.ptr = d->sheap_cpu.ptr + (SIZE_T)d->sring * d->sinc;
+      KOID12__CALL(d->dev, CopyDescriptorsSimple, 1, dst, src, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+      idx[nh++] = d->sring++;
+      continue;
+    }
+    dst.ptr = d->heap_cpu.ptr + (SIZE_T)(KOID12__SLOTS + d->ring) * d->inc;
+    KOID12__CALL(d->dev, CopyDescriptorsSimple, 1, dst, src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    idx[nh++] = KOID12__SLOTS + d->ring++;
+    struct koid12__tex *t = koid12__cpu_owner(&d->views, src.ptr);
+    if (t)
+      koid12__tex_state(l, t, q->kind == KOI__PARAM_STORAGE_TEXTURE
+                                  ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                  : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
+  return KOI_SUCCESS;
+}
+
+/* ---- textures and samplers (koid12_texture, koid12_sampler_create) */
+
+static int koid12__is_depth(DXGI_FORMAT f) {
+  return f == DXGI_FORMAT_D32_FLOAT || f == DXGI_FORMAT_D24_UNORM_S8_UINT || f == DXGI_FORMAT_D16_UNORM ||
+         f == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+}
+static int koid12__has_stencil(DXGI_FORMAT f) {
+  return f == DXGI_FORMAT_D24_UNORM_S8_UINT || f == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+}
+/* A depth format's resource (typeless) and shader resource view formats. */
+static DXGI_FORMAT koid12__depth_typeless(DXGI_FORMAT f) {
+  switch (f) {
+  case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_TYPELESS;
+  case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24G8_TYPELESS;
+  case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_TYPELESS;
+  case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32G8X24_TYPELESS;
+  default: return f;
+  }
+}
+static DXGI_FORMAT koid12__depth_srv(DXGI_FORMAT f) {
+  switch (f) {
+  case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+  case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+  case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
+  case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+  default: return f;
+  }
+}
+
+static void koid12__tex_free(struct koid12__ctx *d, struct koid12__tex *t) {
+  for (struct koid12__tex **p = &d->texs; *p; p = &(*p)->next)
+    if (*p == t) {
+      *p = t->next;
+      break;
+    }
+  koid12__cpu_give(&d->views, t->srv);
+  koid12__cpu_give(&d->views, t->uav);
+  koid12__cpu_give(&d->rtvs, t->rtv);
+  koid12__cpu_give(&d->dsvs, t->dsv);
+  if (t->res) koid12__discard(d, t->res, ~0u, 0);
+  if (t->pub) t->pub->koi_internal = NULL;
+  free(t);
+}
+
+/* A render target or depth stencil view of level and layer (a 3D texture's
+ * depth slice) of t at x. */
+static void koid12__target_view(struct koid12__ctx *d, struct koid12__tex *t, uint32_t level, uint32_t layer,
+                                SIZE_T x) {
+  const D3D12_RESOURCE_DESC *rd = &t->rd;
+  D3D12_CPU_DESCRIPTOR_HANDLE h = {x};
+  int ms = rd->SampleDesc.Count > 1, arr = rd->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D && rd->DepthOrArraySize > 1;
+  if (koid12__is_depth(t->format)) {
+    D3D12_DEPTH_STENCIL_VIEW_DESC v;
+    memset(&v, 0, sizeof v);
+    v.Format = t->format;
+    if (rd->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
+      v.ViewDimension = arr ? D3D12_DSV_DIMENSION_TEXTURE1DARRAY : D3D12_DSV_DIMENSION_TEXTURE1D;
+      if (arr) v.Texture1DArray.MipSlice = level, v.Texture1DArray.FirstArraySlice = layer, v.Texture1DArray.ArraySize = 1;
+      else v.Texture1D.MipSlice = level;
+    } else if (ms) {
+      v.ViewDimension = arr ? D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY : D3D12_DSV_DIMENSION_TEXTURE2DMS;
+      if (arr) v.Texture2DMSArray.FirstArraySlice = layer, v.Texture2DMSArray.ArraySize = 1;
+    } else if (arr) {
+      v.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+      v.Texture2DArray.MipSlice = level, v.Texture2DArray.FirstArraySlice = layer, v.Texture2DArray.ArraySize = 1;
+    } else {
+      v.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+      v.Texture2D.MipSlice = level;
+    }
+    KOID12__CALL(d->dev, CreateDepthStencilView, t->res, &v, h);
+    return;
+  }
+  D3D12_RENDER_TARGET_VIEW_DESC v;
+  memset(&v, 0, sizeof v);
+  v.Format = t->format;
+  if (rd->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+    v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
+    v.Texture3D.MipSlice = level, v.Texture3D.FirstWSlice = layer, v.Texture3D.WSize = 1;
+  } else if (rd->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
+    v.ViewDimension = arr ? D3D12_RTV_DIMENSION_TEXTURE1DARRAY : D3D12_RTV_DIMENSION_TEXTURE1D;
+    if (arr) v.Texture1DArray.MipSlice = level, v.Texture1DArray.FirstArraySlice = layer, v.Texture1DArray.ArraySize = 1;
+    else v.Texture1D.MipSlice = level;
+  } else if (ms) {
+    v.ViewDimension = arr ? D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY : D3D12_RTV_DIMENSION_TEXTURE2DMS;
+    if (arr) v.Texture2DMSArray.FirstArraySlice = layer, v.Texture2DMSArray.ArraySize = 1;
+  } else if (arr) {
+    v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+    v.Texture2DArray.MipSlice = level, v.Texture2DArray.FirstArraySlice = layer, v.Texture2DArray.ArraySize = 1;
+  } else {
+    v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    v.Texture2D.MipSlice = level;
+  }
+  KOID12__CALL(d->dev, CreateRenderTargetView, t->res, &v, h);
+}
+
+static koi_context *koid12__ctx_of(const char *fn, koi_result *r) {
+  koi_context *c = koi__current(r);
+  if (!c) return NULL;
+  if (!c->dx) {
+    *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the current context is not a Direct3D 12 context", fn);
+    return NULL;
+  }
+  return c;
+}
+
+koi_result koid12_texture_create(const koid12_texture_desc *desc, koid12_texture *out) {
+  if (!desc || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_create: desc and out must not be NULL");
+  memset(out, 0, sizeof *out);
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koid12__ctx_of("koid12_texture_create", &r);
+  if (!c) return r;
+  struct koid12__ctx *d = c->dx;
+  DXGI_FORMAT f = (DXGI_FORMAT)desc->format;
+  uint32_t layers = desc->layers ? desc->layers : 1, mips = desc->mip_levels ? desc->mip_levels : 1;
+  uint32_t samples = desc->samples ? desc->samples : 1;
+  D3D12_RESOURCE_DIMENSION dim = desc->dimension ? (D3D12_RESOURCE_DIMENSION)desc->dimension
+                                                 : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  if (!f || !desc->width || (!desc->height && dim != D3D12_RESOURCE_DIMENSION_TEXTURE1D))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_create: format, width and height are required");
+  if (dim < D3D12_RESOURCE_DIMENSION_TEXTURE1D || dim > D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_create: dimension %u is not a texture's", desc->dimension);
+  if (desc->cube && (dim != D3D12_RESOURCE_DIMENSION_TEXTURE2D || layers % 6 || samples > 1))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_create: a cube texture is 2D, single-sampled, with layers a "
+                     "multiple of 6");
+  if (layers > 0xffff || mips > 0xffff)
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koid12_texture_create: %u layers, %u levels", layers, mips);
+  int depth = koid12__is_depth(f);
+  pthread_mutex_lock(&c->lock);
+  D3D12_FEATURE_DATA_FORMAT_SUPPORT fs = {f, D3D12_FORMAT_SUPPORT1_NONE, D3D12_FORMAT_SUPPORT2_NONE};
+  if (FAILED(KOID12__CALL(d->dev, CheckFeatureSupport, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof fs)) ||
+      !fs.Support1) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_texture_create: the Direct3D 12 device lacks format %u", (unsigned)f);
+  }
+  D3D12_RESOURCE_DESC rd;
+  memset(&rd, 0, sizeof rd);
+  rd.Dimension = dim;
+  rd.Width = desc->width;
+  rd.Height = dim == D3D12_RESOURCE_DIMENSION_TEXTURE1D ? 1 : desc->height;
+  rd.DepthOrArraySize = (UINT16)layers;
+  rd.MipLevels = (UINT16)mips;
+  rd.Format = depth ? koid12__depth_typeless(f) : f;
+  rd.SampleDesc.Count = samples;
+  rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  if (depth) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+  else {
+    if ((fs.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) &&
+        (samples == 1 || (fs.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET)))
+      rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (samples == 1 && (fs.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW))
+      rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  }
+  struct koid12__tex *t = calloc(1, sizeof *t);
+  if (!t) {
+    pthread_mutex_unlock(&c->lock);
+    return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  }
+  D3D12_HEAP_PROPERTIES hp = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+  HRESULT hr = KOID12__CALL(d->dev, CreateCommittedResource, &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON,
+                            NULL, &koid12__iid_resource, (void **)&t->res);
+  if (FAILED(hr)) {
+    free(t);
+    pthread_mutex_unlock(&c->lock);
+    if (hr == E_INVALIDARG)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_texture_create: the Direct3D 12 device can't make this texture "
+                       "(format %u, %u samples)", (unsigned)f, samples);
+    return koid12__hr(c, hr, "CreateCommittedResource (a texture)");
+  }
+  t->c = c;
+  t->rd = rd;
+  t->format = f;
+  t->state = D3D12_RESOURCE_STATE_COMMON;
+  t->next = d->texs;
+  d->texs = t;
+  /* Its views. */
+  D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+  memset(&sv, 0, sizeof sv);
+  sv.Format = depth ? koid12__depth_srv(f) : f;
+  sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  int arr = layers > 1;
+  if (dim == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
+    sv.ViewDimension = arr ? D3D12_SRV_DIMENSION_TEXTURE1DARRAY : D3D12_SRV_DIMENSION_TEXTURE1D;
+    if (arr) sv.Texture1DArray.MipLevels = mips, sv.Texture1DArray.ArraySize = layers;
+    else sv.Texture1D.MipLevels = mips;
+  } else if (dim == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+    sv.Texture3D.MipLevels = mips;
+  } else if (samples > 1) {
+    sv.ViewDimension = arr ? D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY : D3D12_SRV_DIMENSION_TEXTURE2DMS;
+    if (arr) sv.Texture2DMSArray.ArraySize = layers;
+  } else if (desc->cube && layers > 6) {
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+    sv.TextureCubeArray.MipLevels = mips, sv.TextureCubeArray.NumCubes = layers / 6;
+  } else if (desc->cube) {
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+    sv.TextureCube.MipLevels = mips;
+  } else if (arr) {
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    sv.Texture2DArray.MipLevels = mips, sv.Texture2DArray.ArraySize = layers;
+  } else {
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = mips;
+  }
+  if ((t->srv = koid12__cpu_take(c, &d->views, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, KOID12__CPU_VIEWS, t, &r)))
+    KOID12__CALL(d->dev, CreateShaderResourceView, t->res, &sv, (D3D12_CPU_DESCRIPTOR_HANDLE){t->srv});
+  if (r == KOI_SUCCESS && (rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uv;
+    memset(&uv, 0, sizeof uv);
+    uv.Format = f;
+    if (dim == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
+      uv.ViewDimension = arr ? D3D12_UAV_DIMENSION_TEXTURE1DARRAY : D3D12_UAV_DIMENSION_TEXTURE1D;
+      if (arr) uv.Texture1DArray.ArraySize = layers;
+    } else if (dim == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+      uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+      uv.Texture3D.WSize = layers;
+    } else if (arr) {
+      uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+      uv.Texture2DArray.ArraySize = layers;
+    } else
+      uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    if ((t->uav = koid12__cpu_take(c, &d->views, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, KOID12__CPU_VIEWS, t, &r)))
+      KOID12__CALL(d->dev, CreateUnorderedAccessView, t->res, NULL, &uv, (D3D12_CPU_DESCRIPTOR_HANDLE){t->uav});
+  }
+  if (r == KOI_SUCCESS && (rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) &&
+      (t->rtv = koid12__cpu_take(c, &d->rtvs, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, KOID12__CPU_TARGETS, t, &r)))
+    koid12__target_view(d, t, 0, 0, t->rtv);
+  if (r == KOI_SUCCESS && depth &&
+      (t->dsv = koid12__cpu_take(c, &d->dsvs, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, KOID12__CPU_TARGETS, t, &r)))
+    koid12__target_view(d, t, 0, 0, t->dsv);
+  if (r != KOI_SUCCESS) {
+    koid12__tex_free(d, t);
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
+  out->resource = t->res;
+  out->srv = KOID12__DESC(t->srv);
+  out->uav = KOID12__DESC(t->uav);
+  out->rtv = KOID12__DESC(t->rtv);
+  out->dsv = KOID12__DESC(t->dsv);
+  out->format = f;
+  out->width = desc->width;
+  out->height = (uint32_t)rd.Height;
+  out->layers = layers;
+  out->mip_levels = mips;
+  out->samples = samples;
+  out->koi_internal = t;
+  t->pub = out;
+  pthread_mutex_unlock(&c->lock);
+  return KOI_SUCCESS;
+}
+
+void koid12_texture_destroy(koid12_texture *texture) {
+  if (!texture || !texture->koi_internal) return;
+  struct koid12__tex *t = texture->koi_internal;
+  koi_context *c = t->c;
+  pthread_mutex_lock(&c->lock);
+  t->pub = NULL;
+  koid12__tex_free(c->dx, t);
+  pthread_mutex_unlock(&c->lock);
+  memset(texture, 0, sizeof *texture);
+}
+
+/* The copy layout of texture's level and layer (plane 0), checked. */
+static koi_result koid12__tex_footprint(const koid12_texture *texture, uint32_t level, uint32_t layer, const char *fn,
+                                        struct koid12__tex **tp, UINT *sub, D3D12_PLACED_SUBRESOURCE_FOOTPRINT *fp,
+                                        UINT *rows, UINT64 *row_size, UINT64 *total) {
+  struct koid12__tex *t = texture ? texture->koi_internal : NULL;
+  if (!t) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: not a koid12_texture (or destroyed)", fn);
+  uint32_t nl = t->rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : t->rd.DepthOrArraySize;
+  if (level >= t->rd.MipLevels || layer >= nl)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u, layer %u: the texture has %u levels and %u layers", fn,
+                     level, layer, (unsigned)t->rd.MipLevels, nl);
+  if (t->rd.SampleDesc.Count > 1)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: multisampled textures aren't copied", fn);
+  *tp = t;
+  *sub = level + layer * t->rd.MipLevels;
+  KOID12__CALL(t->c->dx->dev, GetCopyableFootprints, &t->rd, *sub, 1, 0, fp, rows, row_size, total);
+  return KOI_SUCCESS;
+}
+
+koi_result koid12_texture_write(const koid12_texture *texture, uint32_t level, uint32_t layer, const void *src,
+                                size_t bytes_per_row) {
+  struct koid12__tex *t;
+  UINT sub, rows;
+  UINT64 rs, total;
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
+  koi_result r = koid12__tex_footprint(texture, level, layer, "koid12_texture_write", &t, &sub, &fp, &rows, &rs, &total);
+  if (r != KOI_SUCCESS) return r;
+  if (!src) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_write: src is NULL");
+  koi_context *c = t->c;
+  struct koid12__ctx *d = c->dx;
+  size_t bpr = bytes_per_row ? bytes_per_row : (size_t)rs;
+  if (bpr < rs) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_write: bytes_per_row is below a row's %llu bytes",
+                                 (unsigned long long)rs);
+  pthread_mutex_lock(&c->lock);
+  if (d->prog) r = koid12__write(c, NULL, 0, NULL, 1); /* (the error) */
+  struct koid12__stage *st = r == KOI_SUCCESS ? koid12__stage(c, (size_t)total, 0, &r) : NULL;
+  ID3D12Resource *s = NULL;
+  unsigned char *map = NULL;
+  if (st) s = st->res, map = st->map;
+  else if (r == KOI_SUCCESS) r = koid12__buffer(c, (size_t)total, D3D12_HEAP_TYPE_UPLOAD, &s, &map);
+  ID3D12GraphicsCommandList *l;
+  if (r == KOI_SUCCESS && (r = koid12__cmd(c, &l)) == KOI_SUCCESS) {
+    const unsigned char *p = src;
+    for (UINT z = 0; z < fp.Footprint.Depth; ++z)
+      for (UINT y = 0; y < rows; ++y)
+        memcpy(map + fp.Offset + ((size_t)z * rows + y) * fp.Footprint.RowPitch, p + ((size_t)z * rows + y) * bpr,
+               (size_t)rs);
+    koid12__tex_state(l, t, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dl = {t->res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {.SubresourceIndex = sub}};
+    D3D12_TEXTURE_COPY_LOCATION sl = {s, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {.PlacedFootprint = fp}};
+    KOID12__CALL(l, CopyTextureRegion, &dl, 0, 0, 0, &sl, NULL);
+    d->ncmds++;
+  }
+  if (st) koid12__stage_done(d, st);
+  else if (s) koid12__discard(d, s, ~0u, 0);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koid12_texture_read(const koid12_texture *texture, uint32_t level, uint32_t layer, void *dst,
+                               size_t bytes_per_row) {
+  struct koid12__tex *t;
+  UINT sub, rows;
+  UINT64 rs, total;
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
+  koi_result r = koid12__tex_footprint(texture, level, layer, "koid12_texture_read", &t, &sub, &fp, &rows, &rs, &total);
+  if (r != KOI_SUCCESS) return r;
+  if (!dst) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_read: dst is NULL");
+  koi_context *c = t->c;
+  struct koid12__ctx *d = c->dx;
+  size_t bpr = bytes_per_row ? bytes_per_row : (size_t)rs;
+  if (bpr < rs) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_read: bytes_per_row is below a row's %llu bytes",
+                                 (unsigned long long)rs);
+  pthread_mutex_lock(&c->lock);
+  if (d->prog) r = koid12__idle(c); /* (the error) */
+  struct koid12__stage *st = r == KOI_SUCCESS ? koid12__stage(c, (size_t)total, 1, &r) : NULL;
+  ID3D12Resource *s = NULL;
+  unsigned char *map = NULL;
+  if (st) s = st->res, map = st->map;
+  else if (r == KOI_SUCCESS) r = koid12__buffer(c, (size_t)total, D3D12_HEAP_TYPE_READBACK, &s, &map);
+  ID3D12GraphicsCommandList *l;
+  if (r == KOI_SUCCESS && (r = koid12__cmd(c, &l)) == KOI_SUCCESS) {
+    koid12__tex_state(l, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION sl = {t->res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {.SubresourceIndex = sub}};
+    D3D12_TEXTURE_COPY_LOCATION dl = {s, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {.PlacedFootprint = fp}};
+    KOID12__CALL(l, CopyTextureRegion, &dl, 0, 0, 0, &sl, NULL);
+    d->ncmds++;
+    if (st) koid12__stage_done(d, st);
+    if ((r = koid12__idle(c)) == KOI_SUCCESS) {
+      unsigned char *p = dst;
+      for (UINT z = 0; z < fp.Footprint.Depth; ++z)
+        for (UINT y = 0; y < rows; ++y)
+          memcpy(p + ((size_t)z * rows + y) * bpr, map + fp.Offset + ((size_t)z * rows + y) * fp.Footprint.RowPitch,
+                 (size_t)rs);
+    }
+    if (r == KOI_SUCCESS) r = koid12__print_drain(c);
+  }
+  if (!st) KOID12__RELEASE(s);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koid12_texture_clear(const koid12_texture *texture, const float *color, float depth, uint8_t stencil) {
+  struct koid12__tex *t = texture ? texture->koi_internal : NULL;
+  if (!t) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_texture_clear: not a koid12_texture (or destroyed)");
+  koi_context *c = t->c;
+  struct koid12__ctx *d = c->dx;
+  int ds = koid12__is_depth(t->format);
+  if (!ds && !(t->rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_texture_clear: format %u can't be a render target, which clears "
+                     "use", (unsigned)t->format);
+  static const float zero[4] = {0, 0, 0, 0};
+  pthread_mutex_lock(&c->lock);
+  ID3D12GraphicsCommandList *l;
+  koi_result r = koid12__cmd(c, &l);
+  if (r == KOI_SUCCESS) {
+    koid12__tex_state(l, t, ds ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET);
+    struct koid12__cpuheap *h = ds ? &d->dsvs : &d->rtvs;
+    if ((r = koid12__cpuheap_make(c, h, ds ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                                  KOID12__CPU_TARGETS)) == KOI_SUCCESS) {
+      D3D12_CPU_DESCRIPTOR_HANDLE x = {h->start}; /* (entry 0: views are read when recorded) */
+      int is3d = t->rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+      for (uint32_t m = 0; m < t->rd.MipLevels; ++m) {
+        uint32_t nl = is3d ? (t->rd.DepthOrArraySize >> m ? t->rd.DepthOrArraySize >> m : 1) : t->rd.DepthOrArraySize;
+        for (uint32_t i = 0; i < nl; ++i) {
+          koid12__target_view(d, t, m, i, x.ptr);
+          if (ds)
+            KOID12__CALL(l, ClearDepthStencilView, x,
+                         D3D12_CLEAR_FLAG_DEPTH | (koid12__has_stencil(t->format) ? D3D12_CLEAR_FLAG_STENCIL : 0), depth,
+                         stencil, 0, NULL);
+          else KOID12__CALL(l, ClearRenderTargetView, x, color ? color : zero, 0, NULL);
+        }
+      }
+      d->ncmds++;
+    }
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koid12_sampler_create(const void *desc, koid12_sampler *out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_sampler_create: out is NULL");
+  *out = 0;
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koid12__ctx_of("koid12_sampler_create", &r);
+  if (!c) return r;
+  D3D12_SAMPLER_DESC sd;
+  if (desc) sd = *(const D3D12_SAMPLER_DESC *)desc;
+  else {
+    memset(&sd, 0, sizeof sd);
+    sd.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sd.MaxAnisotropy = 1;
+    sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    sd.MaxLOD = D3D12_FLOAT32_MAX;
+  }
+  pthread_mutex_lock(&c->lock);
+  SIZE_T x =
+      koid12__cpu_take(c, &c->dx->samplers, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, KOID12__CPU_SAMPLERS, NULL, &r);
+  if (x) KOID12__CALL(c->dx->dev, CreateSampler, &sd, (D3D12_CPU_DESCRIPTOR_HANDLE){x});
+  pthread_mutex_unlock(&c->lock);
+  *out = KOID12__DESC(x);
+  return r;
+}
+
+void koid12_sampler_destroy(koid12_sampler sampler) {
+  koi_result r;
+  koi_context *c = koi__current(&r);
+  if (!c || !c->dx || !sampler) return;
+  pthread_mutex_lock(&c->lock);
+  koid12__cpu_give(&c->dx->samplers, KOID12__PTR(sampler));
+  pthread_mutex_unlock(&c->lock);
+}
+
+/* ---- draws (koid12_draw)
+ * A pipeline state per shader pair and fixed-function state; the vertex
+ * shader's root constants are bytes 0 to 127, the fragment shader's 128 to
+ * 255 (device/hlsl.cpp). D3D's clip space is y-up, as WebGPU's. */
+
+/* Whether D3D's SV_VertexID includes a draw's first vertex and an indexed
+ * draw's base vertex, and SV_InstanceID its first instance. */
+#define KOID12__SV_FIRST_VERTEX 0
+#define KOID12__SV_BASE_VERTEX 0
+#define KOID12__SV_FIRST_INSTANCE 0
+
+typedef struct koid12__gkey {
+  const koi__kernel *vs, *fs;
+  unsigned color[KOID12_MAX_COLOR_ATTACHMENTS], ncolor, depth, samples;
+  koid12_blend blend[KOID12_MAX_COLOR_ATTACHMENTS];
+  unsigned char blending[KOID12_MAX_COLOR_ATTACHMENTS];
+  unsigned depth_compare;
+  int depth_write;
+  int stencil_test;
+  koid12_stencil stencil_front, stencil_back;
+  uint8_t stencil_read_mask, stencil_write_mask;
+  unsigned topology_type, cull;
+  int clockwise;
+} koid12__gkey;
+
+typedef struct koid12__gpipe {
+  struct koid12__gpipe *next;
+  koid12__gkey key;
+  ID3D12PipelineState *pso;
+  unsigned flags; /* the shaders' koi__flags */
+} koid12__gpipe;
+
+static DXGI_FORMAT koid12__vertex_format(const char *f) {
+  static const struct { const char *name; DXGI_FORMAT dx; } m[] = {
+      {"uint8", DXGI_FORMAT_R8_UINT}, {"uint8x2", DXGI_FORMAT_R8G8_UINT}, {"uint8x4", DXGI_FORMAT_R8G8B8A8_UINT},
+      {"sint8", DXGI_FORMAT_R8_SINT}, {"sint8x2", DXGI_FORMAT_R8G8_SINT}, {"sint8x4", DXGI_FORMAT_R8G8B8A8_SINT},
+      {"unorm8", DXGI_FORMAT_R8_UNORM}, {"unorm8x2", DXGI_FORMAT_R8G8_UNORM}, {"unorm8x4", DXGI_FORMAT_R8G8B8A8_UNORM},
+      {"snorm8", DXGI_FORMAT_R8_SNORM}, {"snorm8x2", DXGI_FORMAT_R8G8_SNORM}, {"snorm8x4", DXGI_FORMAT_R8G8B8A8_SNORM},
+      {"uint16", DXGI_FORMAT_R16_UINT}, {"uint16x2", DXGI_FORMAT_R16G16_UINT},
+      {"uint16x4", DXGI_FORMAT_R16G16B16A16_UINT}, {"sint16", DXGI_FORMAT_R16_SINT},
+      {"sint16x2", DXGI_FORMAT_R16G16_SINT}, {"sint16x4", DXGI_FORMAT_R16G16B16A16_SINT},
+      {"unorm16", DXGI_FORMAT_R16_UNORM}, {"unorm16x2", DXGI_FORMAT_R16G16_UNORM},
+      {"unorm16x4", DXGI_FORMAT_R16G16B16A16_UNORM}, {"snorm16", DXGI_FORMAT_R16_SNORM},
+      {"snorm16x2", DXGI_FORMAT_R16G16_SNORM}, {"snorm16x4", DXGI_FORMAT_R16G16B16A16_SNORM},
+      {"float16", DXGI_FORMAT_R16_FLOAT}, {"float16x2", DXGI_FORMAT_R16G16_FLOAT},
+      {"float16x4", DXGI_FORMAT_R16G16B16A16_FLOAT}, {"float32", DXGI_FORMAT_R32_FLOAT},
+      {"float32x2", DXGI_FORMAT_R32G32_FLOAT}, {"float32x3", DXGI_FORMAT_R32G32B32_FLOAT},
+      {"float32x4", DXGI_FORMAT_R32G32B32A32_FLOAT}, {"uint32", DXGI_FORMAT_R32_UINT},
+      {"uint32x2", DXGI_FORMAT_R32G32_UINT}, {"uint32x3", DXGI_FORMAT_R32G32B32_UINT},
+      {"uint32x4", DXGI_FORMAT_R32G32B32A32_UINT}, {"sint32", DXGI_FORMAT_R32_SINT},
+      {"sint32x2", DXGI_FORMAT_R32G32_SINT}, {"sint32x3", DXGI_FORMAT_R32G32B32_SINT},
+      {"sint32x4", DXGI_FORMAT_R32G32B32A32_SINT}, {"unorm10_10_10_2", DXGI_FORMAT_R10G10B10A2_UNORM},
+      {"unorm8x4_bgra", DXGI_FORMAT_B8G8R8A8_UNORM},
+  };
+  for (size_t i = 0; i < sizeof m / sizeof *m; ++i)
+    if (!strcmp(m[i].name, f)) return m[i].dx;
+  return DXGI_FORMAT_UNKNOWN;
+}
+
+static D3D12_DEPTH_STENCILOP_DESC koid12__stencil_op(const koid12_stencil *s) {
+  D3D12_DEPTH_STENCILOP_DESC o;
+  o.StencilFailOp = s->fail ? (D3D12_STENCIL_OP)s->fail : D3D12_STENCIL_OP_KEEP;
+  o.StencilDepthFailOp = s->depth_fail ? (D3D12_STENCIL_OP)s->depth_fail : D3D12_STENCIL_OP_KEEP;
+  o.StencilPassOp = s->pass ? (D3D12_STENCIL_OP)s->pass : D3D12_STENCIL_OP_KEEP;
+  o.StencilFunc = s->compare ? (D3D12_COMPARISON_FUNC)s->compare : D3D12_COMPARISON_FUNC_ALWAYS;
+  return o;
+}
+
+static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key, koi_result *r) {
+  struct koid12__ctx *d = c->dx;
+  for (koid12__gpipe *p = d->gpipes; p; p = p->next)
+    if (!memcmp(&p->key, key, sizeof *key)) return p;
+  unsigned vf = 0, ff = 0;
+  const koi__linked *vl = NULL, *fl = NULL;
+  if ((*r = koid12__check(c, key->vs, &vf, (void *)&vl)) != KOI_SUCCESS) return NULL;
+  if (key->fs && (*r = koid12__check(c, key->fs, &ff, (void *)&fl)) != KOI_SUCCESS) return NULL;
+  HRESULT hr;
+  if (!d->root && FAILED(hr = KOID12__CALL(d->dev, CreateRootSignature, 0, vl->dxil, vl->ndxil, &koid12__iid_root,
+                                           (void **)&d->root))) {
+    *r = koid12__hr(c, hr, "CreateRootSignature");
+    return NULL;
+  }
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC pd;
+  memset(&pd, 0, sizeof pd);
+  pd.pRootSignature = d->root;
+  pd.VS.pShaderBytecode = vl->dxil;
+  pd.VS.BytecodeLength = vl->ndxil;
+  if (fl) {
+    pd.PS.pShaderBytecode = fl->dxil;
+    pd.PS.BytecodeLength = fl->ndxil;
+  }
+  pd.BlendState.IndependentBlendEnable = TRUE;
+  for (unsigned i = 0; i < key->ncolor; ++i) {
+    D3D12_RENDER_TARGET_BLEND_DESC *b = &pd.BlendState.RenderTarget[i];
+    const koid12_blend *k = &key->blend[i];
+    b->BlendEnable = key->blending[i];
+    b->SrcBlend = k->src ? (D3D12_BLEND)k->src : D3D12_BLEND_ONE;
+    b->DestBlend = k->dst ? (D3D12_BLEND)k->dst : D3D12_BLEND_ZERO;
+    b->BlendOp = k->op ? (D3D12_BLEND_OP)k->op : D3D12_BLEND_OP_ADD;
+    b->SrcBlendAlpha = k->src_alpha ? (D3D12_BLEND)k->src_alpha : D3D12_BLEND_ONE;
+    b->DestBlendAlpha = k->dst_alpha ? (D3D12_BLEND)k->dst_alpha : D3D12_BLEND_ZERO;
+    b->BlendOpAlpha = k->op_alpha ? (D3D12_BLEND_OP)k->op_alpha : D3D12_BLEND_OP_ADD;
+    b->LogicOp = D3D12_LOGIC_OP_NOOP;
+    b->RenderTargetWriteMask = (UINT8)k->write_mask;
+    pd.RTVFormats[i] = (DXGI_FORMAT)key->color[i];
+  }
+  pd.NumRenderTargets = key->ncolor;
+  pd.SampleMask = 0xffffffffu;
+  pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+  pd.RasterizerState.CullMode = key->cull ? (D3D12_CULL_MODE)key->cull : D3D12_CULL_MODE_NONE;
+  /* (WebGPU's and Vulkan's counter-clockwise is in framebuffer coordinates,
+   * y down: clockwise as D3D sees it) */
+  pd.RasterizerState.FrontCounterClockwise = key->clockwise != 0;
+  pd.RasterizerState.DepthClipEnable = TRUE;
+  if (key->depth) {
+    pd.DSVFormat = (DXGI_FORMAT)key->depth;
+    pd.DepthStencilState.DepthEnable = TRUE;
+    pd.DepthStencilState.DepthWriteMask = key->depth_write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    pd.DepthStencilState.DepthFunc = (D3D12_COMPARISON_FUNC)key->depth_compare;
+    pd.DepthStencilState.StencilEnable = key->stencil_test;
+    pd.DepthStencilState.StencilReadMask = key->stencil_read_mask;
+    pd.DepthStencilState.StencilWriteMask = key->stencil_write_mask;
+    pd.DepthStencilState.FrontFace = koid12__stencil_op(&key->stencil_front);
+    pd.DepthStencilState.BackFace = koid12__stencil_op(&key->stencil_back);
+  }
+  /* The vertex attributes: KOIA<location>, a buffer slot per record. */
+  D3D12_INPUT_ELEMENT_DESC ie[32];
+  unsigned nie = 0;
+  for (unsigned i = 0; i < key->vs->nparams; ++i) {
+    const koi__param *q = &key->vs->params[i];
+    if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
+    for (unsigned a = 0; a < q->nattrs; ++a) {
+      DXGI_FORMAT f = koid12__vertex_format(q->attrs[a].format);
+      if (!f) {
+        *r = koi__fail(KOI_ERROR_UNSUPPORTED, "koid12_draw: vertex format %s", q->attrs[a].format);
+        return NULL;
+      }
+      if (nie == sizeof ie / sizeof *ie) {
+        *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koid12_draw: shader %s has more than %u vertex attributes",
+                       key->vs->name, (unsigned)(sizeof ie / sizeof *ie));
+        return NULL;
+      }
+      D3D12_INPUT_ELEMENT_DESC e = {"KOIA", q->attrs[a].location, f, q->offset, q->attrs[a].offset,
+                                    q->kind == KOI__PARAM_INSTANCE ? D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA
+                                                                   : D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                                    q->kind == KOI__PARAM_INSTANCE ? 1u : 0u};
+      ie[nie++] = e;
+    }
+  }
+  pd.InputLayout.pInputElementDescs = nie ? ie : NULL;
+  pd.InputLayout.NumElements = nie;
+  pd.PrimitiveTopologyType = (D3D12_PRIMITIVE_TOPOLOGY_TYPE)key->topology_type;
+  pd.SampleDesc.Count = key->samples;
+  koid12__gpipe *p = calloc(1, sizeof *p);
+  if (!p) {
+    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  if (FAILED(hr = KOID12__CALL(d->dev, CreateGraphicsPipelineState, &pd, &koid12__iid_pso, (void **)&p->pso))) {
+    free(p);
+    *r = hr == E_INVALIDARG ? koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: Direct3D 12 refused the pipeline state "
+                                        "(shaders %s and %s, the targets' formats and the draw's state)",
+                                        key->vs->name, key->fs ? key->fs->name : "(none)")
+                            : koid12__hr(c, hr, "CreateGraphicsPipelineState");
+    return NULL;
+  }
+  p->key = *key;
+  p->flags = vf | ff;
+  p->next = d->gpipes;
+  d->gpipes = p;
+  return p;
+}
+
+void koid12__draw_start(const koid12_draw_config *config, int mode) {
+  koi__draw_begin(NULL, mode);
+  koi__tls_draw.dx = 1;
+  koi__tls_draw.vcfg = config;
+}
+
+const koid12_blend koid12_blend_alpha_state = {D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
+                                               D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD, 0};
+const koid12_blend koid12_blend_additive_state = {D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
+                                                  D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, 0};
+const koid12_blend koid12_blend_premultiplied_state = {D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
+                                                       D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD, 0};
+
+/* A buffer an input assembler or indirect draw reads, moved out of
+ * UNORDERED_ACCESS for the draw. */
+#define KOID12__READ_STATES                                                                                           \
+  (D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER |                              \
+   D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
+
+static koi_result koid12__draw(koi_context *c, int mode, const void *cfg_) {
+  struct koid12__ctx *d = c->dx;
+  koid12_draw_config zero;
+  memset(&zero, 0, sizeof zero);
+  const koid12_draw_config *cfg = cfg_ ? cfg_ : &zero;
+  koi__shader_call *vs = NULL, *fs = NULL;
+  int bad = 0;
+  for (int i = 0; i < koi__tls_draw.n; ++i) {
+    koi__shader_call *s = &koi__tls_draw.call[i];
+    if (s->k->stage == KOI__STAGE_VERTEX && !vs && !fs) vs = s;
+    else if (s->k->stage == KOI__STAGE_FRAGMENT && vs && !fs) fs = s;
+    else bad = 1;
+  }
+  if (bad || !vs || (!fs && mode != 2))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: expected a vertex shader and a fragment shader");
+  if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
+  koid12__gkey key;
+  memset(&key, 0, sizeof key);
+  key.vs = vs->k;
+  key.fs = fs ? fs->k : NULL;
+  key.samples = 1;
+  uint32_t w = cfg->width, h = cfg->height;
+  int own = cfg->color[0].rtv || cfg->depth.dsv; /* else the program's render targets */
+  struct { ID3D12Resource *res; struct koid12__tex *t; D3D12_RESOURCE_STATES state; } col[KOID12_MAX_COLOR_ATTACHMENTS],
+      dep = {0};
+  struct koid12__tex *dt = NULL;
+  if (own) {
+    for (unsigned i = 0; i < KOID12_MAX_COLOR_ATTACHMENTS && cfg->color[i].rtv; ++i) {
+      const koid12_color_attachment *a = &cfg->color[i];
+      struct koid12__tex *t = koid12__cpu_owner(&d->rtvs, KOID12__PTR(a->rtv));
+      key.color[i] = a->format ? a->format : t ? (unsigned)t->format : 0;
+      col[i].res = a->resource ? a->resource : t ? t->res : NULL;
+      col[i].t = a->resource && (!t || a->resource != (void *)t->res) ? koid12__tex_by_res(d, a->resource) : t;
+      col[i].state = (D3D12_RESOURCE_STATES)a->state;
+      if (!key.color[i] || !col[i].res)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: color target %u needs its format and resource (not a "
+                         "koid12_texture's view)", i);
+      key.samples = a->samples ? a->samples : t ? (unsigned)t->rd.SampleDesc.Count : 1;
+      if (!w && t) w = (uint32_t)t->rd.Width, h = t->rd.Height;
+      key.ncolor = i + 1;
+    }
+    if (cfg->depth.dsv) {
+      dt = koid12__cpu_owner(&d->dsvs, KOID12__PTR(cfg->depth.dsv));
+      key.depth = cfg->depth.format ? cfg->depth.format : dt ? (unsigned)dt->format : 0;
+      dep.res = cfg->depth.resource ? cfg->depth.resource : dt ? dt->res : NULL;
+      dep.t = cfg->depth.resource && (!dt || cfg->depth.resource != (void *)dt->res)
+                  ? koid12__tex_by_res(d, cfg->depth.resource) : dt;
+      dep.state = (D3D12_RESOURCE_STATES)cfg->depth.state;
+      if (!key.depth || !koid12__is_depth((DXGI_FORMAT)key.depth) || !dep.res)
+        return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: the depth target needs a depth format and its resource "
+                         "(not a koid12_texture's view)");
+      if (!key.ncolor) key.samples = dt ? dt->rd.SampleDesc.Count : 1;
+      if (!w && dt) w = (uint32_t)dt->rd.Width, h = dt->rd.Height;
+    }
+    if (!w || !h)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: .width and .height are needed for targets that aren't "
+                       "koid12_texture views");
+  } else {
+    if (!d->prog || !d->prt_on)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: the config names no targets (.color, .depth) and the "
+                       "program's render targets aren't set (koid12_set_render_targets)");
+    for (unsigned i = 0; i < KOID12_MAX_COLOR_ATTACHMENTS && d->prt.color[i]; ++i) key.color[key.ncolor++] = d->prt.color[i];
+    key.depth = d->prt.depth;
+    key.samples = d->prt.samples ? d->prt.samples : 1;
+    if (!w) w = d->prt.width, h = d->prt.height;
+  }
+  for (unsigned i = 0; i < key.ncolor; ++i) {
+    const koid12_blend *b = own ? cfg->color[i].blend : NULL;
+    if (b) key.blend[i] = *b, key.blending[i] = 1;
+    if (!key.blend[i].write_mask) key.blend[i].write_mask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    if (!fs || i >= fs->k->ntargets) key.blend[i].write_mask = 0, key.blending[i] = 0; /* (not written: kept) */
+  }
+  if (fs && fs->k->ntargets > key.ncolor)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: shader %s writes %u color targets but there are %u",
+                     fs->k->name, fs->k->ntargets, key.ncolor);
+  if (key.depth) {
+    key.depth_compare = cfg->depth.compare ? cfg->depth.compare : D3D12_COMPARISON_FUNC_LESS;
+    key.depth_write = !cfg->depth.read_only;
+  }
+  if (cfg->stencil_test) {
+    if (!koid12__has_stencil((DXGI_FORMAT)key.depth))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: stencil_test needs a target with stencil");
+    key.stencil_test = 1;
+    key.stencil_front = cfg->stencil_front;
+    key.stencil_back = cfg->stencil_back;
+    key.stencil_read_mask = cfg->stencil_read_mask ? cfg->stencil_read_mask : 0xff;
+    key.stencil_write_mask = cfg->stencil_write_mask ? cfg->stencil_write_mask : 0xff;
+  }
+  D3D_PRIMITIVE_TOPOLOGY topo = cfg->topology ? (D3D_PRIMITIVE_TOPOLOGY)cfg->topology
+                                              : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+  switch (topo) {
+  case D3D_PRIMITIVE_TOPOLOGY_POINTLIST: key.topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; break;
+  case D3D_PRIMITIVE_TOPOLOGY_LINELIST:
+  case D3D_PRIMITIVE_TOPOLOGY_LINESTRIP: key.topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE; break;
+  case D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST:
+  case D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP: key.topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; break;
+  default: return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: topology %u is not a point, line or triangle list or "
+                            "strip", (unsigned)topo);
+  }
+  key.cull = cfg->cull_mode;
+  key.clockwise = cfg->clockwise != 0;
+  koi_result r = KOI_SUCCESS;
+  koid12__gpipe *p = koid12__gpipeline(c, &key, &r);
+  if (!p || mode == 1) return r;
+  /* The buffers the input assembler and indirect draws read. */
+  D3D12_VERTEX_BUFFER_VIEW vb[16];
+  memset(vb, 0, sizeof vb);
+  unsigned nvb = 0, np = 0;
+  koid12__buf *rd[18];
+  unsigned nrd = 0;
+  for (unsigned i = 0; i < vs->k->nparams; ++i) {
+    const koi__param *q = &vs->k->params[i];
+    if (q->kind == KOI__PARAM_BUFFER) ++np;
+    if (q->kind != KOI__PARAM_VERTEX && q->kind != KOI__PARAM_INSTANCE) continue;
+    void *ptr = vs->ptrs[np++];
+    size_t off;
+    koid12__buf *a = ptr ? koid12__lookup(d, ptr, &off) : NULL;
+    if (!a) return koi__fail(KOI_ERROR_INVALID_VALUE, "shader %s: vertex attribute argument %s is not a device pointer",
+                             vs->k->name, q->name);
+    if (q->offset < 16) {
+      vb[q->offset].BufferLocation = KOID12__CALL0(a->res, GetGPUVirtualAddress) + off;
+      vb[q->offset].SizeInBytes = (UINT)(((a->size + 3) & ~(size_t)3) - off);
+      vb[q->offset].StrideInBytes = q->size;
+      if (q->offset + 1 > nvb) nvb = q->offset + 1;
+      rd[nrd++] = a;
+    }
+  }
+  koid12__buf *ib = NULL, *indb = NULL;
+  size_t ioff = 0, indoff = 0;
+  DXGI_FORMAT ifmt = cfg->index_format ? (DXGI_FORMAT)cfg->index_format : DXGI_FORMAT_R16_UINT;
+  if (cfg->indices) {
+    if (!(ib = koid12__lookup(d, (const void *)cfg->indices, &ioff)))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indices is not a device pointer");
+    if (ifmt != DXGI_FORMAT_R16_UINT && ifmt != DXGI_FORMAT_R32_UINT)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: index_format is R16_UINT or R32_UINT");
+    rd[nrd++] = ib;
+  }
+  uint32_t nd = cfg->draw_count ? cfg->draw_count : 1;
+  if (cfg->indirect) {
+    if (!(indb = koid12__lookup(d, (const void *)cfg->indirect, &indoff)))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indirect is not a device pointer");
+    if (indoff % 4) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indirect is not 4-byte aligned");
+    size_t rec = ib ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) : sizeof(D3D12_DRAW_ARGUMENTS);
+    if (indoff + nd * rec > indb->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_draw: indirect holds fewer than %u records", nd);
+    rd[nrd++] = indb;
+    HRESULT hr;
+    if (!d->draw_sig[ib != NULL]) {
+      D3D12_INDIRECT_ARGUMENT_DESC a;
+      memset(&a, 0, sizeof a);
+      a.Type = ib ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+      D3D12_COMMAND_SIGNATURE_DESC sd = {(UINT)rec, 1, &a, 0};
+      if (FAILED(hr = KOID12__CALL(d->dev, CreateCommandSignature, &sd, NULL, &koid12__iid_cmdsig,
+                                   (void **)&d->draw_sig[ib != NULL])))
+        return koid12__hr(c, hr, "CreateCommandSignature");
+    }
+  }
+  /* The root constants: each stage's arguments, handles, printf buffer, and
+   * the vertex shader's base vertex and instance (what D3D's SV_VertexID and
+   * SV_InstanceID leave out of koi_vertex_index and koi_instance_index). */
+  unsigned nv = 0, ns = 0;
+  koid12__handle_count(vs->k, &nv, &ns);
+  if (fs) koid12__handle_count(fs->k, &nv, &ns);
+  if ((r = koid12__ring_room(c, nv, ns)) != KOI_SUCCESS) return r;
+  ID3D12GraphicsCommandList *l;
+  if ((r = koid12__cmd(c, &l)) != KOI_SUCCESS) return r;
+  unsigned vh[KOI__MAX_HANDLES], fh[KOI__MAX_HANDLES];
+  if ((r = koid12__handles(c, vs->k, vs->handles, vh, l)) != KOI_SUCCESS) return r;
+  if (fs && (r = koid12__handles(c, fs->k, fs->handles, fh, l)) != KOI_SUCCESS) return r;
+  unsigned char pc[256] = {0};
+  if ((r = koid12__push_args(c, vs->k, vs->ptrs, vs->args, vh, pc)) != KOI_SUCCESS) return r;
+  if (fs && (r = koid12__push_args(c, fs->k, fs->ptrs, fs->args, fh, pc)) != KOI_SUCCESS) return r;
+  if (p->flags & KOI__PRINT) {
+    if ((r = koid12__print_buffer(c)) != KOI_SUCCESS) return r;
+    uint64_t a = koid12__slot_addr(d->print->slot);
+    memcpy(pc + vs->k->hlsl->print_offset, &a, 8);
+    if (fs) memcpy(pc + fs->k->hlsl->print_offset, &a, 8);
+    c->print_dirty = 1;
+  }
+  uint32_t base[2] = {indb ? 0 : ib ? (KOID12__SV_BASE_VERTEX ? 0 : (uint32_t)cfg->base_vertex)
+                                     : (KOID12__SV_FIRST_VERTEX ? 0 : cfg->first_vertex),
+                       indb || KOID12__SV_FIRST_INSTANCE ? 0 : cfg->first_instance};
+  memcpy(pc + vs->k->hlsl->print_offset + 8, base, 8);
+  /* (koid12__push_args may have begun a list: the one in use now) */
+  if ((r = koid12__cmd(c, &l)) != KOI_SUCCESS) return r;
+  koid12__all_uav(d);
+  if (d->ncmds) koid12__uav_barrier(l);
+  /* The targets. */
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv[KOID12_MAX_COLOR_ATTACHMENTS], dsv = {KOID12__PTR(cfg->depth.dsv)};
+  D3D12_RESOURCE_STATES dstate = cfg->depth.read_only ? D3D12_RESOURCE_STATE_DEPTH_READ : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+  if (own) {
+    for (unsigned i = 0; i < key.ncolor; ++i) {
+      rtv[i].ptr = KOID12__PTR(cfg->color[i].rtv);
+      if (col[i].t) koid12__tex_state(l, col[i].t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      else if (col[i].state != D3D12_RESOURCE_STATE_RENDER_TARGET)
+        koid12__transition(l, col[i].res, col[i].state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    if (key.depth) {
+      if (dep.t) koid12__tex_state(l, dep.t, dstate);
+      else if (dep.state != dstate) koid12__transition(l, dep.res, dep.state, dstate);
+    }
+    KOID12__CALL(l, OMSetRenderTargets, key.ncolor, key.ncolor ? rtv : NULL, FALSE, key.depth ? &dsv : NULL);
+    for (unsigned i = 0; i < key.ncolor; ++i)
+      if (cfg->color[i].clear) KOID12__CALL(l, ClearRenderTargetView, rtv[i], cfg->color[i].clear_color, 0, NULL);
+    if (key.depth && cfg->depth.clear)
+      KOID12__CALL(l, ClearDepthStencilView, dsv,
+                   D3D12_CLEAR_FLAG_DEPTH | (koid12__has_stencil((DXGI_FORMAT)key.depth) ? D3D12_CLEAR_FLAG_STENCIL : 0),
+                   cfg->depth.clear_depth, cfg->depth.clear_stencil, 0, NULL);
+  }
+  for (unsigned i = 0; i < nrd; ++i) {
+    unsigned j = 0;
+    while (j < i && rd[j] != rd[i]) ++j;
+    if (j == i) koid12__transition(l, rd[i]->res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, KOID12__READ_STATES);
+  }
+  D3D12_VIEWPORT vp = {0, 0, (FLOAT)w, (FLOAT)h, 0, 1};
+  if (cfg->viewport.width != 0.0f) {
+    vp.TopLeftX = cfg->viewport.x, vp.TopLeftY = cfg->viewport.y;
+    vp.Width = cfg->viewport.width, vp.Height = cfg->viewport.height;
+    vp.MinDepth = cfg->viewport.min_depth, vp.MaxDepth = cfg->viewport.max_depth;
+    if (vp.MinDepth == 0.0f && vp.MaxDepth == 0.0f) vp.MaxDepth = 1.0f;
+  }
+  D3D12_RECT sc = {0, 0, (LONG)w, (LONG)h};
+  if (cfg->scissor.width)
+    sc.left = cfg->scissor.x, sc.top = cfg->scissor.y, sc.right = cfg->scissor.x + (LONG)cfg->scissor.width,
+    sc.bottom = cfg->scissor.y + (LONG)cfg->scissor.height;
+  KOID12__CALL(l, RSSetViewports, 1, &vp);
+  KOID12__CALL(l, RSSetScissorRects, 1, &sc);
+  KOID12__CALL(l, SetGraphicsRootSignature, d->root);
+  KOID12__CALL(l, SetPipelineState, p->pso);
+  KOID12__CALL(l, SetGraphicsRoot32BitConstants, 0, 64, pc, 0);
+  KOID12__CALL(l, IASetPrimitiveTopology, topo);
+  if (nvb) KOID12__CALL(l, IASetVertexBuffers, 0, nvb, vb);
+  if (ib) {
+    D3D12_INDEX_BUFFER_VIEW iv = {KOID12__CALL0(ib->res, GetGPUVirtualAddress) + ioff,
+                                  (UINT)(((ib->size + 3) & ~(size_t)3) - ioff), ifmt};
+    KOID12__CALL(l, IASetIndexBuffer, &iv);
+  }
+  KOID12__CALL(l, OMSetBlendFactor, cfg->blend_constant);
+  KOID12__CALL(l, OMSetStencilRef, cfg->stencil_reference);
+  uint32_t inst = cfg->instance_count ? cfg->instance_count : 1;
+  if (indb) KOID12__CALL(l, ExecuteIndirect, d->draw_sig[ib != NULL], nd, indb->res, indoff, NULL, 0);
+  else if (ib) KOID12__CALL(l, DrawIndexedInstanced, cfg->index_count, inst, 0, cfg->base_vertex, cfg->first_instance);
+  else KOID12__CALL(l, DrawInstanced, cfg->vertex_count, inst, cfg->first_vertex, cfg->first_instance);
+  for (unsigned i = 0; i < nrd; ++i) {
+    unsigned j = 0;
+    while (j < i && rd[j] != rd[i]) ++j;
+    if (j == i) koid12__transition(l, rd[i]->res, KOID12__READ_STATES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  }
+  /* Resolves, and the program's targets back to their states. */
+  for (unsigned i = 0; own && i < key.ncolor; ++i) {
+    const koid12_color_attachment *a = &cfg->color[i];
+    if (a->resolve) {
+      struct koid12__tex *rt = koid12__tex_by_res(d, a->resolve);
+      D3D12_RESOURCE_STATES rs = (D3D12_RESOURCE_STATES)a->resolve_state;
+      if (col[i].t) koid12__tex_state(l, col[i].t, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+      else koid12__transition(l, col[i].res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+      if (rt) koid12__tex_state(l, rt, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+      else if (rs != D3D12_RESOURCE_STATE_RESOLVE_DEST)
+        koid12__transition(l, a->resolve, rs, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+      KOID12__CALL(l, ResolveSubresource, a->resolve, 0, col[i].res, 0, (DXGI_FORMAT)key.color[i]);
+      if (!rt && rs != D3D12_RESOURCE_STATE_RESOLVE_DEST)
+        koid12__transition(l, a->resolve, D3D12_RESOURCE_STATE_RESOLVE_DEST, rs);
+      if (!col[i].t && col[i].state != D3D12_RESOURCE_STATE_RESOLVE_SOURCE)
+        koid12__transition(l, col[i].res, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, col[i].state);
+    } else if (!col[i].t && col[i].state != D3D12_RESOURCE_STATE_RENDER_TARGET)
+      koid12__transition(l, col[i].res, D3D12_RESOURCE_STATE_RENDER_TARGET, col[i].state);
+  }
+  if (own && key.depth && !dep.t && dep.state != dstate) koid12__transition(l, dep.res, dstate, dep.state);
+  d->ncmds++;
+  if (!d->prog && c->submit_commands && d->ncmds >= c->submit_commands) r = koid12__submit(c);
+  return r;
+}
+
+koi_result koid12_set_command_list(void *list) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koid12__ctx_of("koid12_set_command_list", &r);
+  if (!c) return r;
+  struct koid12__ctx *d = c->dx;
+  pthread_mutex_lock(&c->lock);
+  if (list && !d->prog) r = koid12__submit(c); /* (Koi's pending work first) */
+  if (r == KOI_SUCCESS) {
+    if (d->prog) KOID12__RELEASE(d->prog);
+    d->prog = list;
+    if (list) KOID12__CALL0(d->prog, AddRef);
+    else d->prt_on = 0;
+    /* (allocations start a list in COMMON: the program's, then Koi's next) */
+    d->gen++;
+    d->ncmds = 0;
+    d->not_uav = d->nallocs;
+  }
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+koi_result koid12_set_render_targets(const koid12_render_targets *targets) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koid12__ctx_of("koid12_set_render_targets", &r);
+  if (!c) return r;
+  pthread_mutex_lock(&c->lock);
+  if (targets && !c->dx->prog)
+    r = koi__fail(KOI_ERROR_INVALID_VALUE, "koid12_set_render_targets: the program's command list isn't current "
+                  "(koid12_set_command_list)");
+  else if (targets) {
+    c->dx->prt = *targets;
+    c->dx->prt_on = 1;
+  } else
+    c->dx->prt_on = 0;
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* A launch's handles: room in the rings, copied, their indices in hidx. */
+static koi_result koid12__copy_handles_for(koi_context *c, const koi__kernel *k, void *const *handles, unsigned *hidx) {
+  unsigned nv = 0, ns = 0;
+  koid12__handle_count(k, &nv, &ns);
+  if (!nv && !ns) return KOI_SUCCESS;
+  koi_result r = koid12__ring_room(c, nv, ns);
+  ID3D12GraphicsCommandList *l;
+  if (r == KOI_SUCCESS) r = koid12__cmd(c, &l);
+  if (r == KOI_SUCCESS) r = koid12__handles(c, k, handles, hidx, l);
+  return r;
+}
+
 /* ---- contexts */
 
 static void koid12__destroy(koi_context *c) {
   struct koid12__ctx *d = c->dx;
   if (!d) return;
+  KOID12__RELEASE(d->prog);
   if (d->fence) koid12__idle(c);
+  while (d->texs) koid12__tex_free(d, d->texs);
+  koid12__collect(d);
   for (unsigned i = 0; i < KOID12__SLOTS && d->slots; ++i)
     if (d->slots[i]) {
       KOID12__RELEASE(d->slots[i]->res);
@@ -28436,6 +29828,19 @@ static void koid12__destroy(koi_context *c) {
     KOID12__RELEASE(p->sig);
     free(p);
   }
+  for (koid12__gpipe *p = d->gpipes, *n; p; p = n) {
+    n = p->next;
+    KOID12__RELEASE(p->pso);
+    free(p);
+  }
+  KOID12__RELEASE(d->draw_sig[0]);
+  KOID12__RELEASE(d->draw_sig[1]);
+  struct koid12__cpuheap *hs[4] = {&d->views, &d->rtvs, &d->dsvs, &d->samplers};
+  for (int i = 0; i < 4; ++i) {
+    KOID12__RELEASE(hs[i]->heap);
+    free(hs[i]->owner);
+  }
+  KOID12__RELEASE(d->sheap);
   KOID12__RELEASE(d->root);
   KOID12__RELEASE(d->heap);
   KOID12__RELEASE(d->fence);
@@ -28548,6 +29953,16 @@ static koi_result koid12__new(ID3D12Device *dev, ID3D12CommandQueue *queue, koi_
         h.ptr += (SIZE_T)i * d->inc;
         KOID12__CALL(dev, CreateUnorderedAccessView, NULL, NULL, &ud, h);
       }
+    }
+  }
+  if (r == KOI_SUCCESS) {
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, KOID12__SAMPLER_RING,
+                                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (FAILED(hr = KOID12__CALL(dev, CreateDescriptorHeap, &hd, &koid12__iid_heap, (void **)&d->sheap)))
+      r = koid12__hr(NULL, hr, "CreateDescriptorHeap (samplers)");
+    else {
+      d->sheap->lpVtbl->GetCPUDescriptorHandleForHeapStart(d->sheap, &d->sheap_cpu);
+      d->sinc = KOID12__CALL(dev, GetDescriptorHandleIncrementSize, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     }
   }
   if (r != KOI_SUCCESS) {

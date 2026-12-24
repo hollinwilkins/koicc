@@ -235,8 +235,7 @@ public:
       }
       if (RN.starts_with("koi_vertex_")) {
         std::string R = vertexFormatRead(RN.substr(11).str());
-        if (R == "u32" || R == "i32" || R == "f32") return R == "u32" ? "uint" : R == "i32" ? "int" : "float";
-        if (!R.empty()) return translateTemplate("", R);
+        if (!R.empty()) return vertexHlsl(R);
       }
       return structType(RT->getDecl(), L);
     }
@@ -1041,6 +1040,9 @@ public:
         {"__koi_builtin_workgroup_id", "koi_wid"},       {"__koi_builtin_num_workgroups", "koi_nwg"},
         {"__koi_builtin_local_index", "koi_li"},         {"__koi_builtin_subgroup_size", "WaveGetLaneCount()"},
         {"__koi_builtin_subgroup_invocation_id", "WaveGetLaneIndex()"},
+        {"__koi_builtin_vertex_index", "koi_vid"},       {"__koi_builtin_instance_index", "koi_iid"},
+        {"__koi_builtin_frag_coord", "koi_fc"},          {"__koi_builtin_front_facing", "koi_ff"},
+        {"__koi_builtin_sample_index", "koi_sid"},       {"__koi_builtin_sample_mask", "koi_smi"},
     };
     auto It = M.find(N);
     if (It == M.end()) {
@@ -1707,6 +1709,134 @@ public:
   }
 
   // ---- calls
+  // ---- textures and samplers
+  // The HLSL type of a texture or sampler parameter: an SRV (sampled), a UAV
+  // (storage) or a sampler, read from the shader-visible heaps by index.
+  std::string handleHlsl(const ValueDecl *P) {
+    const HandleInfo *H = declHandle(P);
+    if (!H || !H->Kind) {
+      err(P->getLocation(), "texture and sampler parameters need a specific type, such as koi_texture2d or koi_sampler");
+      return "SamplerState";
+    }
+    const std::string &W = H->Wgsl;
+    if (H->Kind == PSampler) return W.find("comparison") != std::string::npos ? "SamplerComparisonState" : "SamplerState";
+    static const std::pair<const char *, const char *> Dims[] = {
+        {"cube_array", "TextureCubeArray"}, {"2d_array", "Texture2DArray"}, {"multisampled_2d", "Texture2DMS"},
+        {"cube", "TextureCube"},           {"1d", "Texture1D"},            {"2d", "Texture2D"},
+        {"3d", "Texture3D"}};
+    std::string D = "Texture2D";
+    for (auto &X : Dims)
+      if (W.find(X.first) != std::string::npos) {
+        D = X.second;
+        break;
+      }
+    if (H->Kind == PStorageTexture) {
+      std::string F = H->Format.empty() ? handleFormat(P) : H->Format;
+      char C = H->Chan ? H->Chan : F.find("uint") != std::string::npos ? 'u' : F.find("sint") != std::string::npos ? 'i' : 'f';
+      return "RW" + D + "<" + (C == 'u' ? "uint4" : C == 'i' ? "int4" : "float4") + ">";
+    }
+    if (W.find("depth") != std::string::npos) return D + "<float>";
+    return D + "<" + (W.find("<i32>") != std::string::npos ? "int4" : W.find("<u32>") != std::string::npos ? "uint4" : "float4") +
+           ">";
+  }
+  // A texture or sampler argument: a parameter, named directly.
+  std::string handleArg(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (auto *DR = dyn_cast<DeclRefExpr>(E))
+      if (auto *VD = dyn_cast<VarDecl>(DR->getDecl()); VD && isa<ParmVarDecl>(VD)) return name(VD);
+    err(E->getExprLoc(), "textures and samplers can only be passed on as parameters in device code");
+    return "v_bad";
+  }
+  // koi_<texture type>_<op>(...) as HLSL; false if N isn't a texture function.
+  bool textureCall(const std::string &N, const std::vector<std::string> &A, SourceLocation L, std::string &R) {
+    struct TInfo { const char *Name, *D; unsigned Coords; bool Arrayed; };
+    static const TInfo Types[] = {
+        {"texture2d_array", "2DArray", 2, true}, {"texture_cube_array", "CubeArray", 3, true},
+        {"texture_cube", "Cube", 3, false},      {"texture2d_ms", "2DMS", 2, false},
+        {"texture1d", "1D", 1, false},           {"texture2d", "2D", 2, false},
+        {"texture3d", "3D", 3, false},
+    };
+    if (N.compare(0, 4, "koi_") != 0) return false;
+    std::string Rest = N.substr(4);
+    bool Depth = false, Storage = false;
+    if (Rest.compare(0, 6, "depth_") == 0) Depth = true, Rest = Rest.substr(6);
+    else if (Rest.compare(0, 8, "storage_") == 0 || Rest.compare(0, 9, "istorage_") == 0 || Rest.compare(0, 9, "ustorage_") == 0)
+      Storage = true, Rest = Rest.substr(Rest.find('_') + 1);
+    else if (Rest.compare(0, 8, "itexture") == 0 || Rest.compare(0, 8, "utexture") == 0)
+      Rest = Rest.substr(1);
+    const TInfo *T = nullptr;
+    for (auto &X : Types)
+      if (Rest.compare(0, strlen(X.Name), X.Name) == 0 && Rest.size() > strlen(X.Name) && Rest[strlen(X.Name)] == '_') {
+        T = &X;
+        break;
+      }
+    if (!T) return false;
+    std::string Op = Rest.substr(strlen(T->Name) + 1), D = T->D;
+    auto a = [&](size_t i) { return i < A.size() ? "(" + A[i] + ")" : std::string("0"); };
+    std::string t = a(0), s = a(1);
+    // sampling: coordinates a(2), with the layer a(3) for arrays, then the rest
+    std::string Fc = T->Coords == 1 ? "float" : "float" + std::to_string(T->Coords);
+    std::string C = T->Arrayed ? "float" + std::to_string(T->Coords + 1) + "(" + a(2) + ", float" + a(3) + ")" : a(2);
+    size_t K = T->Arrayed ? 4 : 3;
+    // load and store: coordinates a(1), the layer a(2) for arrays
+    unsigned NC = T->Coords + (T->Arrayed ? 1 : 0);
+    std::string Ic = T->Arrayed ? "int" + std::to_string(NC) + "(" + a(1) + ", int" + a(2) + ")" : "int" +
+                     (T->Coords == 1 ? std::string("") : std::to_string(T->Coords)) + a(1);
+    size_t KL = T->Arrayed ? 3 : 2;
+    std::string Sfx = Depth ? ".x" : "";
+    (void)Fc;
+    // sizes: koi_dims_<dim>(t, level) (the prelude)
+    std::string DimFn = std::string("koi_dims_") + (Storage ? "rw" : "") + D;
+    if (Storage) {
+      if (Op == "load") R = t + "[" + Ic + "]";
+      else if (Op == "store") R = "(" + t + "[" + Ic + "] = " + a(KL) + ")";
+      else if (Op == "dimensions") R = DimFn + "(" + t + ")";
+      else if (Op == "num_layers") R = "koi_layers_rw" + D + "(" + t + ")";
+      else return false;
+      return true;
+    }
+    if (D == "2DMS") {
+      if (Op == "load") R = t + ".Load(int2" + a(1) + ", int" + a(2) + ")" + Sfx;
+      else if (Op == "dimensions") R = "koi_dims_2DMS(" + t + ")";
+      else if (Op == "num_samples") R = "koi_samples_2DMS(" + t + ")";
+      else return false;
+      return true;
+    }
+    auto loadC = [&]() {
+      // Load's coordinates: the texel and, last, the level
+      std::string Lv = "int" + a(KL);
+      if (T->Arrayed) return "int" + std::to_string(NC + 1) + "(" + a(1) + ", int" + a(2) + ", " + Lv + ")";
+      return "int" + std::to_string(T->Coords + 1) + "(" + a(1) + ", " + Lv + ")";
+    };
+    std::string Gather = "koi_gather(" + t + ", " + s + ", " + C + ", int" + a(K) + ")";
+    if (Op == "sample") R = t + ".Sample(" + s + ", " + C + ")" + Sfx;
+    else if (Op == "sample_bias") R = t + ".SampleBias(" + s + ", " + C + ", " + a(K) + ")";
+    else if (Op == "sample_level") R = t + ".SampleLevel(" + s + ", " + C + ", float" + a(K) + ")" + Sfx;
+    else if (Op == "sample_grad") R = t + ".SampleGrad(" + s + ", " + C + ", " + a(K) + ", " + a(K + 1) + ")";
+    else if (Op == "gather" && Depth) R = t + ".GatherRed(" + s + ", " + C + ")";
+    else if (Op == "gather") R = Gather;
+    else if (Op == "load") R = t + ".Load(" + loadC() + ")" + Sfx;
+    else if (Op == "dimensions") R = DimFn + "(" + t + ", 0u)";
+    else if (Op == "dimensions_level") R = DimFn + "(" + t + ", uint" + a(1) + ")";
+    else if (Op == "num_levels") R = "koi_levels_" + D + "(" + t + ")";
+    else if (Op == "num_layers") R = "koi_layers_" + D + "(" + t + ")";
+    else if (Depth && Op == "sample_compare") R = t + ".SampleCmp(" + s + ", " + C + ", " + a(K) + ")";
+    else if (Depth && Op == "sample_compare_level") R = t + ".SampleCmpLevelZero(" + s + ", " + C + ", " + a(K) + ")";
+    else if (Depth && Op == "gather_compare") R = t + ".GatherCmp(" + s + ", " + C + ", " + a(K) + ")";
+    else {
+      err(L, "'" + N + "' is not supported on Direct3D 12");
+      R = "float4(0.0f, 0.0f, 0.0f, 0.0f)";
+    }
+    return true;
+  }
+
+  // A vertex format's read type (vertexFormatRead's WGSL: f32, vec4<u32>) in HLSL.
+  static std::string vertexHlsl(const std::string &R) {
+    size_t A = R.find('<');
+    std::string S = A == std::string::npos ? R : R.substr(A + 1, 3);
+    std::string B = S == "u32" ? "uint" : S == "i32" ? "int" : "float";
+    return A == std::string::npos ? B : B + R.substr(3, 1);
+  }
   std::string translateTemplate(const std::string &FnName, std::string T) {
     static const std::map<std::string, std::string> Over = {
         {"koi_workgroup_barrier", "GroupMemoryBarrierWithGroupSync()"},
@@ -1919,16 +2049,16 @@ public:
       for (unsigned i = 0; i < C->getNumArgs(); ++i) {
         const Expr *Arg = C->getArg(i);
         if (isHandleType(Arg->getType())) {
-          err(Arg->getExprLoc(), "textures and samplers come with M31's third pull request");
-          A.push_back("0");
+          A.push_back(handleArg(Arg));
           continue;
         }
         A.push_back(Arg->getType()->isPointerType() ? ptrValue(Arg) : expr(Arg));
       }
-      if (N == "koi_discard") {
-        err(L, "koi_discard is for fragment shaders");
-        return "0";
+      {
+        std::string TR;
+        if (textureCall(N, A, L, TR)) return TR;
       }
+      if (N == "koi_discard") return "koi_discard()";
       if (N.rfind("koi_color_attachment_read", 0) == 0) {
         err(L, "'" + N + "' is not supported on Direct3D 12");
         return "float4(0.0f, 0.0f, 0.0f, 0.0f)";
@@ -1960,8 +2090,7 @@ public:
       const Expr *Arg = C->getArg(i);
       QualType PT = i < FD->getNumParams() ? FD->getParamDecl(i)->getType() : Arg->getType();
       if (isHandleType(PT)) {
-        err(Arg->getExprLoc(), "textures and samplers come with M31's third pull request");
-        Bad = true;
+        A.push_back(handleArg(Arg));
         continue;
       }
       if (PT->isPointerType()) {
@@ -2328,10 +2457,7 @@ public:
   std::string hlslName(const std::string &N, const CallExpr *C, SourceLocation L) {
     if (const VarDecl *VD = varInScope(N, C)) {
       QualType T = VD->getType();
-      if (isHandleType(T)) {
-        err(L, "'$" + N + "' is a texture or sampler, which inline HLSL can't name");
-        return "0";
-      }
+      if (isHandleType(T)) return name(VD);
       if (T->isPointerType()) {
         auto P = PtrVars.find(VD);
         if (P == PtrVars.end() || P->second.Bad || P->second.S != HPtr::Global) {
@@ -2733,7 +2859,7 @@ public:
       std::string PN = name(P);
       QualType T = P->getType();
       if (isHandleType(T)) {
-        err(P->getLocation(), "textures and samplers come with M31's third pull request");
+        Params += (Params.empty() ? "" : ", ") + handleHlsl(P) + " " + PN;
         continue;
       }
       if (T->isPointerType()) {
@@ -2805,18 +2931,101 @@ public:
     CurErr.clear();
   }
 
-  // A kernel. Root constants (koi.h): each parameter at its C alignment
-  // from byte 0 (pointers are 8-byte addresses), then the print buffer's
-  // address and the grid's size (num_workgroups). Arguments that don't fit
-  // go in an argument block in memory, whose address is at byte 0.
+  // Whether S, or a function it calls, reads built-in variable N.
+  static bool usesBuiltin(const Stmt *S, StringRef N, std::set<const FunctionDecl *> &Seen) {
+    if (!S) return false;
+    if (auto *DR = dyn_cast<DeclRefExpr>(S))
+      if (DR->getDecl()->getName() == N) return true;
+    if (auto *C = dyn_cast<CallExpr>(S))
+      if (const FunctionDecl *F = C->getDirectCallee())
+        if (const FunctionDecl *Def = F->getDefinition(); Def && Seen.insert(Def).second && usesBuiltin(Def->getBody(), N, Seen))
+          return true;
+    for (const Stmt *Ch : S->children())
+      if (usesBuiltin(Ch, N, Seen)) return true;
+    return false;
+  }
+  // A shader stage's inputs or outputs: varyings (KOIV<n>), targets
+  // (SV_Target<n>) and the system values.
+  struct IoVar {
+    const FieldDecl *F = nullptr; // null: the whole value (a koi_f32_4)
+    std::string Type, Qual;      // HLSL type; interpolation modifiers
+    int Loc = -1;                // -1: a system value
+    std::string Sem;             // the system value: SV_Position, SV_Depth, SV_Coverage
+  };
+  bool isF32x4(QualType T) {
+    auto *RT = T.getCanonicalType()->getAs<RecordType>();
+    return RT && RT->getDecl()->getName() == "koi_f32_4";
+  }
+  std::vector<IoVar> ioVars(QualType T, bool FragOut, SourceLocation L) {
+    std::vector<IoVar> R;
+    if (isF32x4(T)) {
+      IoVar V;
+      V.Type = "float4";
+      if (FragOut) V.Loc = 0;
+      else V.Sem = "SV_Position";
+      R.push_back(V);
+      return R;
+    }
+    auto *RT = T.getCanonicalType()->getAs<RecordType>();
+    if (FragOut && (!RT || !vecName(RT->getDecl()).empty()) && !T->isVoidType()) {
+      IoVar V; // one target: a scalar or vector
+      V.Type = type(T, L);
+      V.Loc = 0;
+      R.push_back(V);
+      return R;
+    }
+    if (!RT || !vecName(RT->getDecl()).empty()) {
+      if (!T->isVoidType()) err(L, "shader inputs and outputs must be koi_f32_4 or structs");
+      return R;
+    }
+    int Loc = 0;
+    for (FieldDecl *F : RT->getDecl()->fields()) {
+      IoVar V;
+      V.F = F;
+      V.Type = type(F->getType(), F->getLocation());
+      bool Int = V.Type.find("int") != std::string::npos;
+      if (FragOut) {
+        if (hasOwnAnnotation(F, NFragDepth)) V.Sem = "SV_Depth";
+        else if (hasOwnAnnotation(F, NSampleMask)) V.Sem = "SV_Coverage";
+        else V.Loc = Loc++;
+      } else if (hasOwnAnnotation(F, NPosition)) {
+        V.Sem = "SV_Position";
+      } else {
+        V.Loc = Loc++;
+        if (hasOwnAnnotation(F, NFlat) || Int) V.Qual = "nointerpolation ";
+        else if (hasOwnAnnotation(F, NLinear)) V.Qual = "noperspective ";
+        if (hasOwnAnnotation(F, NCentroid) && V.Qual != "nointerpolation ") V.Qual += "centroid ";
+        if (hasOwnAnnotation(F, NSample) && V.Qual != "nointerpolation ") V.Qual += "sample ";
+      }
+      R.push_back(V);
+    }
+    return R;
+  }
+  // The struct declaration of a stage's inputs or outputs, named N.
+  std::string ioStruct(const std::string &N, const std::vector<IoVar> &V, bool FragOut) {
+    std::string S = "struct " + N + " {\n";
+    for (size_t i = 0; i < V.size(); ++i) {
+      const IoVar &X = V[i];
+      std::string Sem = !X.Sem.empty() ? X.Sem : FragOut ? "SV_Target" + std::to_string(X.Loc) : "KOIV" + std::to_string(X.Loc);
+      std::string Ty = X.Sem == "SV_Coverage" ? "uint" : X.Type;
+      S += "  " + X.Qual + Ty + " f" + std::to_string(i) + " : " + Sem + ";\n";
+    }
+    return S + "};\n";
+  }
+
+  // A kernel or shader. Root constants (koi.h): a kernel's and a vertex
+  // shader's parameters from byte 0, a fragment shader's from byte 128,
+  // each at its C alignment (pointers are 8-byte addresses; textures and
+  // samplers 4-byte heap indices), then the print buffer's address; a
+  // kernel's grid size (num_workgroups) follows, and a vertex shader's base
+  // vertex and instance. Arguments that don't fit go in an argument block
+  // in memory, whose address is at the stage's first byte.
   void entry(const FunctionDecl *FD, unsigned Stage) {
     if (hasAnnotation(FD, NWgslFile))
       return unsupported(FD, "kernels with a koiw_wgsl_file body are WebGPU-only: declare them under #ifdef "
                              "__KOI_BACKEND_WEBGPU__");
-    if (Stage != StageCompute)
-      return unsupported(FD, std::string(Stage == StageVertex || Stage == StageFragment ? "vertex and fragment shaders"
-                                                                                         : "this shader stage") +
-                                 " are not supported on Direct3D 12 yet");
+    if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment)
+      return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 12 yet");
     beginFn(FD);
     CurKernel = FD->getName().str();
     KernelInfo K;
@@ -2836,18 +3045,141 @@ public:
       bool Ptr;
     };
     std::vector<Arg> Args;
-    std::string Prologue;
-    uint64_t End = 0, ArgsEnd = 0, MaxA = 4;
+    std::string Prologue, Globals, MainIn, MainSet;
+    const unsigned Base = Stage == StageFragment ? 128 : 0, Limit = Stage == StageCompute ? RootBytes : Base + 128;
+    uint64_t End = Base, ArgsEnd = 0, MaxA = 4;
+    unsigned NSlot = 0, NLoc = 0, NHandle = 0, First = 0;
+    int PosIn = -1; // a fragment shader's input's SV_Position field
     KernelCode KC;
-    for (unsigned i = 0; i < FD->getNumParams(); ++i) {
+    if (Stage == StageFragment && FD->getNumParams() > 0) {
+      // the input: the vertex shader's output, field by field
+      const ParmVarDecl *P = FD->getParamDecl(0);
+      First = 1;
+      QualType T = P->getType();
+      std::string GT = type(T, P->getLocation()), PN = name(P), V = AddrTaken.count(P) ? PN + "[0]" : PN;
+      K.InputCType = cType(T);
+      Prologue += "  " + GT + " " + PN + (AddrTaken.count(P) ? "[1]" : "") + ";\n";
+      auto IV = ioVars(T, false, P->getLocation());
+      for (size_t j = 0; j < IV.size(); ++j)
+        if (IV[j].Sem == "SV_Position") PosIn = (int)j;
+      Globals += ioStruct("koi_fin", IV, false) + "static koi_fin koi_in;\n";
+      MainIn += ", koi_fin koi_in0";
+      MainSet += "  koi_in = koi_in0;\n";
+      for (size_t j = 0; j < IV.size(); ++j)
+        Prologue += "  " + (IV[j].F ? member(V, T, IV[j].F) : V) + " = koi_in.f" + std::to_string(j) + ";\n";
+      if (FD->getNumParams() > 1 && hasOwnAnnotation(FD->getParamDecl(1), NPixelLocal)) {
+        err(FD->getParamDecl(1)->getLocation(), "pixel-local storage (__pixel_local__) is not supported on Direct3D 12");
+        First = 2;
+      }
+    }
+    for (unsigned i = First; i < FD->getNumParams(); ++i) {
       const ParmVarDecl *P = FD->getParamDecl(i);
       SourceLocation PL = P->getLocation();
       QualType T = P->getType();
       ParamInfo PI;
       PI.Name = P->getName().empty() ? "_" + std::to_string(i) : P->getName().str();
       std::string PN = name(P);
+      if (hasOwnAnnotation(P, NVertex) || hasOwnAnnotation(P, NInstance)) {
+        // A vertex attribute record: attributes in (KOIA<location>), copied into a local.
+        if (Stage != StageVertex || !T->isPointerType()) {
+          err(PL, "__vertex__ and __instance__ parameters must be pointers to a vertex attribute record, in vertex "
+                  "shaders");
+          continue;
+        }
+        QualType E = T->getPointeeType().getUnqualifiedType();
+        PI.Kind = hasOwnAnnotation(P, NInstance) ? PInstance : PVertex;
+        PI.CType = "void *";
+        PI.Offset = NSlot++;
+        PI.Size = (unsigned)sizeOf(E);
+        PI.Align = (unsigned)alignOf(E);
+        std::string RTy = type(E, PL), V = "koi_a" + std::to_string(PI.Offset);
+        Prologue += "  " + RTy + " " + V + "[1];\n";
+        auto addField = [&](QualType FT, const FieldDecl *F, uint64_t Off) {
+          std::string Fmt, Dst = F ? member(V + "[0]", E, F) : V + "[0]";
+          SourceLocation FL = F ? F->getLocation() : PL;
+          std::string GT = type(FT, FL);
+          auto In = [&](const std::string &Ty) {
+            std::string N = "koi_a" + std::to_string(PI.Offset) + "_" + std::to_string(NLoc);
+            Globals += "static " + Ty + " " + N + ";\n";
+            MainIn += ", " + Ty + " " + N + "_in : KOIA" + std::to_string(NLoc);
+            MainSet += "  " + N + " = " + N + "_in;\n";
+            ++NLoc;
+            return N;
+          };
+          if (F && hasOwnAnnotation(F, NVertexFormat, &Fmt)) {
+            std::string RT = vertexFormatRead(Fmt);
+            if (RT.empty()) {
+              err(FL, "unknown vertex format '" + Fmt + "'");
+              return;
+            }
+            PI.Attrs.push_back({Fmt, (unsigned)Off, NLoc});
+            std::string Ty = vertexHlsl(RT);
+            Prologue += "  " + Dst + " = (" + GT + ")" + In(Ty) + ";\n";
+            return;
+          }
+          static const std::map<std::string, std::string> Plain = {
+              {"float", "float32"}, {"float2", "float32x2"}, {"float3", "float32x3"}, {"float4", "float32x4"},
+              {"int", "sint32"},    {"int2", "sint32x2"},    {"int3", "sint32x3"},    {"int4", "sint32x4"},
+              {"uint", "uint32"},   {"uint2", "uint32x2"},   {"uint3", "uint32x3"},   {"uint4", "uint32x4"},
+              {"float16_t2", "float16x2"}, {"float16_t4", "float16x4"}, {"vector<float16_t, 2>", "float16x2"},
+              {"vector<float16_t, 4>", "float16x4"}};
+          if (auto It = Plain.find(GT); It != Plain.end()) {
+            PI.Attrs.push_back({It->second, (unsigned)Off, NLoc});
+            std::string In32 = It->second.compare(0, 7, "float16") == 0 ? "float" + It->second.substr(8) : GT;
+            Prologue += "  " + Dst + " = (" + GT + ")" + In(In32) + ";\n";
+            return;
+          }
+          if (GT == "float2x2" || GT == "float3x3" || GT == "float4x4") {
+            // (a Koi column is an HLSL row)
+            unsigned M = GT[5] - '0', Stride = M == 2 ? 8 : 16;
+            std::string Rows;
+            for (unsigned c = 0; c < M; ++c) {
+              PI.Attrs.push_back({"float32x" + std::to_string(M), (unsigned)(Off + c * Stride), NLoc});
+              Rows += (c ? ", " : "") + In("float" + std::to_string(M));
+            }
+            Prologue += "  " + Dst + " = " + GT + "(" + Rows + ");\n";
+            return;
+          }
+          err(FL, "type '" + FT.getAsString() + "' has no vertex format; use a 32-bit scalar, vector or matrix, "
+                  "koi_f16_2/4, or koi_vertex_field(format)");
+        };
+        auto *RT = E->getAs<RecordType>();
+        if (RT && !vecInfo(RT->getDecl()) && !RT->getDecl()->getName().starts_with("koi_vertex_")) {
+          const ASTRecordLayout &Lay = Ctx.getASTRecordLayout(RT->getDecl());
+          unsigned Idx = 0;
+          for (FieldDecl *F : RT->getDecl()->fields()) addField(F->getType(), F, Lay.getFieldOffset(Idx++) / 8);
+        } else
+          addField(E, nullptr, 0);
+        HPtr G;
+        G.S = HPtr::Local;
+        G.Base = V;
+        G.Off = "0";
+        G.Elem = T->getPointeeType();
+        G.ArrType = RTy + "[1]";
+        PtrVars[P] = G;
+        K.Params.push_back(PI);
+        continue;
+      }
       if (isHandleType(T)) {
-        err(PL, "texture and sampler parameters come with M31's third pull request");
+        // A heap index: the runtime copies the handle's descriptor into the
+        // shader-visible heap for the launch or draw.
+        if (std::string X = foreignHandle(P, BkD3d12); !X.empty()) err(PL, X);
+        const HandleInfo *H = declHandle(P);
+        std::string HT = handleHlsl(P);
+        if (!H || !H->Kind) continue;
+        PI.Kind = H->Kind;
+        PI.CType = "struct koid12__descriptor *";
+        PI.Offset = NHandle++;
+        PI.Dim = H->Dim;
+        PI.Sample = H->Sample;
+        PI.Flags = H->Flags;
+        if (H->Kind == PStorageTexture) PI.Format = H->Format.empty() ? handleFormat(P) : H->Format;
+        uint64_t O = roundUp(4, End);
+        KC.Push.push_back({PI.Name, (unsigned)O});
+        End = O + 4;
+        Prologue += "  " + HT + " " + PN + " = " + (H->Kind == PSampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap") +
+                    "[$H" + std::to_string(O) + "$];\n";
+        K.Params.push_back(PI);
         continue;
       }
       bool Alloc = T->getAs<RecordType>() && T->getAs<RecordType>()->getDecl()->getName() == "koi_arena_allocator";
@@ -2934,17 +3266,20 @@ public:
       Args.push_back({P, (unsigned)O, false});
       K.Params.push_back(PI);
     }
-    // the print buffer's address and the grid size, after the arguments;
-    // in an argument block when they don't all fit
+    // the print buffer's address and the grid size (a vertex shader's base
+    // vertex and instance), after the arguments; in an argument block when
+    // they don't all fit
     uint64_t PrintOff = roundUp(8, End);
-    bool Block = PrintOff + 8 + 12 > RootBytes;
+    const unsigned Tail = Stage == StageFragment ? 0 : Stage == StageVertex ? 8 : 12;
+    bool Block = PrintOff + 8 + Tail > Limit;
     if (Block) {
       KC.ArgsBlock = (unsigned)roundUp(16, End);
-      PrintOff = 8;
+      PrintOff = Base + 8;
     }
     unsigned NwgOff = (unsigned)PrintOff + 8;
-    KC.PushSize = NwgOff + 12;
+    KC.PushSize = NwgOff + Tail;
     KC.PrintOffset = (unsigned)PrintOff;
+    const std::string BlockAddr = "koi_c64(" + std::to_string(Base) + "u)";
     // The prologue reads each argument from the root constants, or from
     // the block (its address at byte 0).
     std::string Pro;
@@ -2959,11 +3294,14 @@ public:
       std::string Ref = Prologue.substr(D + 1, E - D - 1);
       if (Ref[0] == 'A') {
         unsigned O = (unsigned)atoi(Ref.c_str() + 1);
-        Pro += Block ? "koi_gload<uint64_t>(koi_c64(0u) + " + std::to_string(O) + "ull)" : "koi_c64(" + std::to_string(O) + "u)";
+        Pro += Block ? "koi_gload<uint64_t>(" + BlockAddr + " + " + std::to_string(O) + "ull)" : "koi_c64(" + std::to_string(O) + "u)";
+      } else if (Ref[0] == 'H') {
+        unsigned O = (unsigned)atoi(Ref.c_str() + 1);
+        Pro += Block ? "koi_gload<uint>(" + BlockAddr + " + " + std::to_string(O) + "ull)" : "koi_c32(" + std::to_string(O) + "u)";
       } else {
         unsigned I = (unsigned)atoi(Ref.c_str() + 1), O = (unsigned)atoi(Ref.c_str() + Ref.find(':') + 1);
         QualType T = FD->getParamDecl(I)->getType();
-        Pro += Block ? load(T, 'g', "(koi_c64(0u) + " + std::to_string(O) + "ull)", FD->getParamDecl(I)->getLocation())
+        Pro += Block ? load(T, 'g', "(" + BlockAddr + " + " + std::to_string(O) + "ull)", FD->getParamDecl(I)->getLocation())
                      : load(T, 'c', std::to_string(O) + "u", FD->getParamDecl(I)->getLocation());
         if (!Pre.empty()) { // (an array argument: read by a statement)
           std::string P2;
@@ -2978,6 +3316,52 @@ public:
     Lines B;
     if (auto *CS = dyn_cast_or_null<CompoundStmt>(FD->getBody()))
       for (auto *S : CS->body()) stmt(S, 1, B);
+    if (Stage != StageCompute) {
+      // The body becomes koi_entry, which main calls before writing the
+      // outputs.
+      QualType RT = FD->getReturnType();
+      std::string GT = RT->isVoidType() ? "void" : type(RT, FD->getLocation()), Writes, OutT = "void";
+      K.RetCType = RT->isVoidType() ? "" : cType(RT);
+      unsigned NT = 0;
+      if (!RT->isVoidType()) {
+        auto OV = ioVars(RT, Stage == StageFragment, FD->getLocation());
+        OutT = Stage == StageFragment ? "koi_fout" : "koi_vout";
+        Globals += ioStruct(OutT, OV, Stage == StageFragment);
+        Writes += "  " + OutT + " o;\n";
+        for (size_t j = 0; j < OV.size(); ++j) {
+          std::string Src = OV[j].F ? member("r", RT, OV[j].F) : "r";
+          Writes += "  o.f" + std::to_string(j) + " = " + (OV[j].Sem == "SV_Coverage" ? "(uint)" : "") + Src + ";\n";
+          if (OV[j].Sem.empty()) ++NT;
+        }
+        Writes += "  return o;\n";
+      }
+      if (Stage == StageFragment) K.NTargets = NT;
+      std::string Sys, SysSet = "  koi_print_addr = koi_c64(" + std::to_string(PrintOff) + "u);\n";
+      if (Stage == StageVertex) {
+        Sys = "uint koi_vid0 : SV_VertexID, uint koi_iid0 : SV_InstanceID";
+        SysSet += "  koi_vid = koi_vid0 + koi_c32(" + std::to_string(NwgOff) + "u);\n  koi_iid = koi_iid0 + koi_c32(" +
+                  std::to_string(NwgOff + 4) + "u);\n";
+      } else {
+        std::set<const FunctionDecl *> Seen;
+        bool Sid = usesBuiltin(FD->getBody(), "__koi_builtin_sample_index", Seen);
+        Seen.clear();
+        bool Smi = usesBuiltin(FD->getBody(), "__koi_builtin_sample_mask", Seen);
+        Sys = PosIn >= 0 ? "bool koi_ff0 : SV_IsFrontFace" : "float4 koi_fc0 : SV_Position, bool koi_ff0 : SV_IsFrontFace";
+        SysSet += (PosIn >= 0 ? "  koi_fc = koi_in0.f" + std::to_string(PosIn) + ";\n" : "  koi_fc = koi_fc0;\n") +
+                  "  koi_ff = koi_ff0;\n";
+        if (Sid) Sys += ", uint koi_sid0 : SV_SampleIndex", SysSet += "  koi_sid = koi_sid0;\n";
+        if (Smi) Sys += ", uint koi_smi0 : SV_Coverage", SysSet += "  koi_smi = koi_smi0;\n";
+        // (the input struct's own SV_Position is the same value)
+        size_t At = MainIn.find(", koi_fin koi_in0");
+        if (At != std::string::npos) MainIn.erase(At, 17), Sys = "koi_fin koi_in0, " + Sys;
+      }
+      std::string Ret;
+      if (GT != "void" && !endsInReturn(FD->getBody())) Ret = "  return " + zero(RT, FD->getLocation()) + ";\n";
+      KC.Decls = Globals + (Stage == StageFragment ? "#define koi_discard() discard\n" : "");
+      KC.Body = GT + " koi_entry() {\n" + Pro + join(B) + Ret + "}\n[RootSignature(KOI_ROOT_SIGNATURE)]\n" + OutT +
+                " main(" + Sys + MainIn + ") {\n" + SysSet +
+                MainSet + (GT == "void" ? "  koi_entry();\n" : "  " + GT + " r = koi_entry();\n" + Writes) + "}\n";
+    } else {
     KC.Decls = "[RootSignature(KOI_ROOT_SIGNATURE)]\n[numthreads(" + std::to_string(K.Wg[0]) + ", " +
                std::to_string(K.Wg[1]) + ", " + std::to_string(K.Wg[2]) + ")]\n";
     KC.Body = "void main(uint3 koi_gid0 : SV_DispatchThreadID, uint3 koi_lid0 : SV_GroupThreadID, uint3 koi_wid0 : "
@@ -2988,6 +3372,7 @@ public:
               "u), koi_c32(" + std::to_string(NwgOff + 8) + "u));\n"
               "  KOI_WG_ZERO(koi_li0, " + std::to_string(K.Wg[0] * K.Wg[1] * K.Wg[2]) + "u)\n" +
               Pro + join(B) + "}\n";
+    }
     KC.Deps = joinDeps();
     KC.Flags = CurFlags;
     if (!CurErr.empty()) KC.Flags |= FlagBroken, KC.Body = CurErr;
