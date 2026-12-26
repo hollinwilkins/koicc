@@ -16322,8 +16322,19 @@ typedef struct koi__hvariant {
   koi__kcode glsl, msl, gles, gles3;
   void *mem[64]; /* what it allocated */
   unsigned nmem;
+  int stores; /* its hooks store into their buffer slots */
 } koi__hvariant;
 static koi__hvariant *koi__hvariants;
+/* Whether parameter q of k may be written: a buffer slot's words only in a
+ * variant whose hooks store (else a draw's pass would end for nothing,
+ * pixel-local storage with it). */
+static int koi__param_writes(const koi__kernel *k, const koi__param *q) {
+  if (q->kind != KOI__PARAM_BUFFER || (q->flags & KOI__P_CONST)) return 0;
+  if (strncmp(q->name, "koi_hb_", 7)) return 1;
+  for (const koi__hvariant *v = koi__hvariants; v; v = v->next)
+    if (&v->k == k) return v->stores;
+  return 0;
+}
 /* The kernels and shaders launched or drawn so far that reach hook points
  * (for koi_hook_prepare). */
 typedef struct koi__hseen {
@@ -16415,6 +16426,12 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
   }
   v->base = k;
   snprintf(v->key, sizeof v->key, "%s", key);
+  for (unsigned i = 0; i < k->nhooks; ++i) {
+    koi_hook *h = hs[i];
+    v->stores |= h && h->prog && (h->prog->used & KOI__HUSE_STORE);
+    for (unsigned j = 0; h && j < h->nchildren; ++j)
+      v->stores |= h->child[j] && h->child[j]->prog && (h->child[j]->prog->used & KOI__HUSE_STORE);
+  }
   v->k = *k;
   v->k.state = &v->state;
   v->k.link = &v->link;
@@ -16439,6 +16456,8 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
       if (!hs[u]) continue;
       char fn[160];
       snprintf(fn, sizeof fn, "f_%s", k->hooks[u].point->name);
+      /* (MSL's names: a "__" is "_Z", C++ reserving it) */
+      for (char *q = fn; b && (q = strstr(q, "__")) != NULL;) q[1] = 'Z';
       for (unsigned i = 0; i < ni; ++i) {
         if (strcmp(items[i]->name, fn)) continue;
         koi__item *x = calloc(1, sizeof *x);
@@ -19118,8 +19137,7 @@ static koi_result koi__draw(koi_context *c, int mode, koi__rpass *pass, WGPURend
     for (int s = 0; ca && s < 2; ++s) /* memory writes: a later draw reading what they wrote needs another pass */
       for (unsigned i = 0; (s ? fk : vk) && i < (s ? fk : vk)->nparams; ++i) {
         const koi__param *q = &(s ? fk : vk)->params[i];
-        if ((q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST)) ||
-            (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE)))
+        if (koi__param_writes(s ? fk : vk, q) || (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE)))
           koi__cmd.rp->hazard = 1;
       }
     koi__pop_scope_async(c);
@@ -25280,7 +25298,7 @@ static koi_result koiv__draw(koi_context *c, int mode, const void *cfg_) {
       const koi__param *q = &sc[s]->k->params[i];
       int p = q->kind == KOI__PARAM_BUFFER && (q->flags & KOI__P_PIXEL_PRIVATE);
       priv |= p;
-      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & KOI__P_CONST) && !p) ||
+      writes |= (!p && koi__param_writes(sc[s]->k, q)) ||
                 (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE));
     }
   for (uint32_t i = 0; reads && i < key.ncolor; ++i) { /* color attachment i: input attachment i */
@@ -27360,7 +27378,7 @@ static koi_result koim__draw(koi_context *c, int mode, const void *cfg_) {
     for (unsigned i = 0; x && i < x->k->nparams; ++i) {
       const koi__param *q = &x->k->params[i];
       /* (__pixel_private__ buffers: raster order group 0 orders their accesses within the pass) */
-      writes |= (q->kind == KOI__PARAM_BUFFER && !(q->flags & (KOI__P_CONST | KOI__P_PIXEL_PRIVATE))) ||
+      writes |= (!(q->flags & KOI__P_PIXEL_PRIVATE) && koi__param_writes(x->k, q)) ||
                 (q->kind == KOI__PARAM_STORAGE_TEXTURE && (q->flags & KOI__P_WRITE));
     }
   }

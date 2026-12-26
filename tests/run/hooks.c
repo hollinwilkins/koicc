@@ -69,6 +69,15 @@ __fragment__ koi_f32_4 hk_paint_fs(HkVaryings in, koi_f32_4 color, int index) {
   return hk_paint(in.uv, color, index);
 }
 
+/* A hook point whose name has "__" (MSL spells it "_Z"). */
+__hook__ float hk__scaled(float x) { return x; }
+__compute__ koi_workgroup_size(64, 1, 1)
+void hk_scaled_kernel(float *out, int n) {
+  int i = koi_global_id.x;
+  if (i >= n) return;
+  out[i] = hk__scaled((float)i);
+}
+
 /* ------------------------------------------------------------- helpers */
 #define HW 16
 #define HH 16
@@ -253,6 +262,21 @@ void test_hooks_default_source(void) {
 }
 
 /* A child hook, compiled for the child hook point, with its own uniforms. */
+/* A hook point named with "__" runs its hook on every backend. */
+void test_hooks_reserved_name(void) {
+  koi_hook *h;
+  OK(koi_hook_create(hk__scaled, "float hk__scaled(float x) { return x * 3.0f; }\n", &h, NULL));
+  koi_dptr(float) d;
+  float out[8];
+  OK(koi_malloc(&d, sizeof out));
+  koi_hook *const hooks[] = {h, NULL};
+  OK(koi_launch_hooks(hk_scaled_kernel, koi_dim3_make(1, 1, 1), hooks, d, 8));
+  OK(koi_memcpy(out, d, sizeof out));
+  for (int i = 0; i < 8; ++i) TEST_ASSERT_EQUAL_FLOAT(3.0f * (float)i, out[i]);
+  OK(koi_free(d));
+  koi_hook_destroy(h);
+}
+
 void test_hooks_child(void) {
   koi_hook *h, *c;
   OK(koi_hook_create(hk_map, "float hk_map(float x, int i) { return x + hk_pattern(x); }", &h, NULL));

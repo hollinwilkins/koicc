@@ -42,7 +42,10 @@ __device__ static void pl_push(PlState *s, float v) {
   s->depth++;
   s->sum += v;
 }
-__fragment__ void plfs_push(PlVaryings in, __pixel_local__ PlState *s, float v) { pl_push(s, v); }
+/* A hook point with a buffer slot, reached (not bound): its words aren't
+ * written, so its draws stay in the pass, the storage with them. */
+__hook__ koi_hook_buffers(params) float pl_hook(float v, int i) { return v; }
+__fragment__ void plfs_push(PlVaryings in, __pixel_local__ PlState *s, float v) { pl_push(s, v > 100.0f ? pl_hook(v, 0) : v); }
 /* (depth, sum + the target's x, sum of (i + 1) * v_i, sum of the stored
  * indices), popping the stack. */
 __fragment__ koi_f32_4 plfs_resolve(PlVaryings in, __pixel_local__ PlState *s) {
