@@ -69,6 +69,26 @@ __fragment__ koi_f32_4 hk_paint_fs(HkVaryings in, koi_f32_4 color, int index) {
   return hk_paint(in.uv, color, index);
 }
 
+/* Buffer slots in a vertex shader (read-only there), and a kernel that
+ * reads a buffer its hook's slots may also point into. */
+__hook__ koi_hook_buffers(vp) float hk_vlift(float z) { return z; }
+static __device__ HkVaryings hk_tri(float z) {
+  int i = (int)koi_vertex_index;
+  float x = i == 1 ? 2.0f : 0.0f, y = i == 2 ? 2.0f : 0.0f;
+  HkVaryings o;
+  o.pos = koi_f32_4_make(x * 2.0f - 1.0f, 1.0f - y * 2.0f, z, 1.0f);
+  o.uv = koi_f32_2_make(x, y);
+  return o;
+}
+__vertex__ HkVaryings hk_vs_slot(float z) { return hk_tri(hk_vlift(z)); }
+__vertex__ HkVaryings hk_vs_ptr(const float *zs) { return hk_tri(zs[0]); }
+__compute__ koi_workgroup_size(64, 1, 1)
+void hk_words_in(float *out, const float *in, int n) {
+  int i = koi_global_id.x;
+  if (i >= n) return;
+  out[i] = hk_words(in[i], i);
+}
+
 /* A hook point whose name has "__" (MSL spells it "_Z"). */
 __hook__ float hk__scaled(float x) { return x; }
 __compute__ koi_workgroup_size(64, 1, 1)
@@ -468,6 +488,25 @@ void test_hooks_buffers_kernel(void) {
   (void)bk;
 }
 
+/* A slot reaches no more than its allocation holds from the pointer,
+ * whatever the bytes given. */
+void test_hooks_buffers_reach(void) {
+  koi_hook *h;
+  OK(koi_hook_create(hk_words, "float hk_words(float x, int i) { return (float)koi_hook_length(params); }", &h, NULL));
+  koi_dptr(float) dp, dout;
+  OK(koi_malloc(&dp, 64));
+  OK(koi_malloc(&dout, 64 * sizeof(float)));
+  OK(koi_hook_set_buffer(h, "params", dp + 4, 4096)); /* (12 words from there) */
+  koi_hook *const hooks[] = {h, NULL};
+  OK(koi_launch_hooks(hk_words_kernel, koi_dim3_make(1, 1, 1), hooks, dout, 64));
+  float out[64];
+  OK(koi_memcpy(out, dout, sizeof out));
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, out[0]);
+  koi_hook_destroy(h);
+  OK(koi_free(dp));
+  OK(koi_free(dout));
+}
+
 /* One hook, many draws: each draw passes an index into a buffer of
  * parameters (here a color each), which uniforms (one set per hook)
  * can't give. Fragment shaders store, except on OpenGL ES. */
@@ -534,6 +573,77 @@ void test_hooks_buffers_draw(void) {
   koi_hook_destroy(s);
   koi_hook_destroy(h);
   koi_texture_destroy(rt);
+}
+
+/* Slots sharing memory: with a kernel's float arguments (their words
+ * bitcast), and in one pass of draws, where WebGPU binds no buffer both
+ * read-only and writable: a slot whose hook doesn't store is read-only. */
+void test_hooks_buffers_shared(void) {
+  koi_hook *h;
+  OK(koi_hook_create(hk_words, "float hk_words(float x, int i) {\n  if (i == 0) koi_hook_store(outs, 40, x + "
+                     "koi_hook_load(params, 3));\n  return x + koi_hook_load(params, i);\n}\n", &h, NULL));
+  float v[64];
+  for (int i = 0; i < 64; ++i) v[i] = (float)i;
+  koi_dptr(float) dp, dout;
+  OK(koi_malloc(&dp, sizeof v));
+  OK(koi_malloc(&dout, sizeof v));
+  OK(koi_memcpy(dp, v, sizeof v));
+  OK(koi_memset(dout, 0, sizeof v));
+  OK(koi_hook_set_buffer(h, "params", dp, sizeof v));  /* (as the kernel's const float *in) */
+  OK(koi_hook_set_buffer(h, "outs", dout, sizeof v)); /* (as its float *out) */
+  koi_hook *const hooks[] = {h, NULL};
+  OK(koi_launch_hooks(hk_words_in, koi_dim3_make(1, 1, 1), hooks, dout, dp, 32));
+  float out[64];
+  OK(koi_memcpy(out, dout, sizeof out));
+  for (int i = 0; i < 32; ++i) TEST_ASSERT_EQUAL_FLOAT(2.0f * (float)i, out[i]);
+  TEST_ASSERT_EQUAL_FLOAT(3.0f, out[40]);
+  koi_hook_destroy(h);
+  int bk = koi_context_get_backend(NULL);
+  if (bk == KOI_BACKEND_CPU) {
+    OK(koi_free(dp));
+    OK(koi_free(dout));
+    return;
+  }
+  koi_texture *rt;
+  OK(koi_texture_create(koi_texture_desc(.width = HW, .height = HH), &rt));
+  unsigned char img[HW * HH * 4];
+  koi_f32_4 white = koi_f32_4_make(1.0f, 1.0f, 1.0f, 1.0f);
+  /* a slot read in one draw, the same memory a const pointer in the next */
+  koi_hook *p;
+  OK(koi_hook_create(hk_paint, "koi_f32_4 hk_paint(koi_f32_2 uv, koi_f32_4 base, int index) {\n  return koi_mul(base, "
+                     "koi_hook_load_f32_4(params, index));\n}\n", &p, NULL));
+  float half[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+  OK(koi_memcpy(dp, half, sizeof half));
+  OK(koi_hook_set_buffer(p, "params", dp, sizeof half));
+  koi_hook *const ph[] = {p, NULL};
+  OK(koi_draw(hk_vs, hk_paint_fs, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3, .hooks = ph), (0.5f),
+              (white, 0)));
+  OK(koi_draw(hk_vs_ptr, hk_fs, koi_draw_config(.color = {{rt}}, .vertex_count = 3, .scissor = {0, 0, 2, 2}), (dp),
+              (white)));
+  OK(koi_texture_read(rt, 0, 0, img, 0));
+  HPX(img, 4, 4, 128, 128, 128, 255);
+  HPX(img, 1, 1, 255, 255, 255, 255);
+  koi_hook_destroy(p);
+  /* slots in both stages of one draw, empty: no hooks, then a fragment hook that stores */
+  OK(koi_draw(hk_vs_slot, hk_paint_fs, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3), (0.5f),
+              (white, 0)));
+  OK(koi_texture_read(rt, 0, 0, img, 0));
+  HPX(img, 4, 4, 255, 255, 255, 255);
+  int es = bk == KOI_BACKEND_GLES20 || bk == KOI_BACKEND_GLES30;
+  if (!es) {
+    koi_hook *s;
+    OK(koi_hook_create(hk_paint, "koi_f32_4 hk_paint(koi_f32_2 uv, koi_f32_4 base, int index) {\n  koi_hook_store(outs, "
+                       "0, 1.0f);\n  return base;\n}\n", &s, NULL));
+    koi_hook *const sh[] = {s, NULL};
+    OK(koi_draw(hk_vs_slot, hk_paint_fs, koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 3, .hooks = sh),
+                (0.5f), (white, 0)));
+    OK(koi_texture_read(rt, 0, 0, img, 0));
+    HPX(img, 4, 4, 255, 255, 255, 255);
+    koi_hook_destroy(s);
+  }
+  koi_texture_destroy(rt);
+  OK(koi_free(dp));
+  OK(koi_free(dout));
 }
 
 /* Buffer slots' errors: their names, alignment, and where stores may be. */

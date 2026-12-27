@@ -11722,7 +11722,8 @@ struct koi_context {
   unsigned nhooks;
   koi_texture *hook_texture;
   koi_sampler hook_sampler;
-  void *hook_buffer; /* (16 bytes) */
+  void *hook_buffer, *hook_buffer_w; /* (16 bytes each: empty buffer slots, read-only and written; WebGPU binds no
+                                      * buffer both ways in one pass) */
   const struct koi__hookrun *hook_run; /* CPU: the running launch's hooks (under lock) */
 
   /* Command encoders (the koi section): the threads' states holding an
@@ -11968,6 +11969,7 @@ typedef struct koi__bound_stage {
   const char *elem_of[KOI__MAX_BINDINGS];
   unsigned binding_of[KOI__MAX_BINDINGS];
   unsigned char readonly[KOI__MAX_BINDINGS];
+  unsigned char slot_elem[KOI__MAX_BINDINGS]; /* elem_of is hook buffer slots' u32, no other argument's yet */
   unsigned nh;
   koi__handle h[KOI__MAX_HANDLES];
   unsigned nvb;
@@ -14182,7 +14184,8 @@ static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemse
   koi__sbuf b = {0};
   const char *p = x.s;
   while (*p) {
-    const char *d = strstr(p, "$b");
+    const char *d = p;
+    while ((d = strchr(d, '$')) != NULL && d[1] != 'b' && d[1] != 'e') ++d;
     if (!d) {
       koi__sb_puts(&b, p);
       break;
@@ -14190,12 +14193,17 @@ static char *koi__finish_module(const koi__kernel *k, char *m, const koi__itemse
     koi__sb_put(&b, p, (size_t)(d - p));
     char *end;
     unsigned long idx = strtoul(d + 2, &end, 10);
-    if (*end != '$') { /* not a placeholder */
+    if (*end != '$' || end == d + 2 || idx >= KOI__MAX_BINDINGS) { /* not a placeholder */
       koi__sb_put(&b, d, 2);
       p = d + 2;
       continue;
     }
     unsigned j = s->binding_of[idx];
+    if (d[1] == 'e') { /* $eK$: binding K's element type (a hook's buffer slot bitcasts its words to it) */
+      koi__sb_puts(&b, j & KOI__UBIND ? "u32" : s->elem_of[j]);
+      p = end + 1;
+      continue;
+    }
     if (j & KOI__UBIND) {
       koi__sb_printf(&b, "koi_u%u", j & ~KOI__UBIND);
       p = end + 1;
@@ -15308,6 +15316,10 @@ static koi_result koi__validate_handle(koi_context *c, const koi__kernel *k, con
 }
 #endif /* KOI_WEBGPU */
 
+static int koi__param_writes(const koi__kernel *k, const koi__param *q);
+/* A 32-bit scalar element type, which a hook's buffer slot (words) may share a binding with. */
+static int koi__word_elem(const char *t) { return !strcmp(t, "u32") || !strcmp(t, "i32") || !strcmp(t, "f32"); }
+
 koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
                              void *const *handles, int allow_imm, koi__bound_stage *s, unsigned char *args) {
   memset(s, 0, offsetof(koi__bound_stage, key));
@@ -15408,6 +15420,9 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
       ++np;
       continue;
     }
+    /* A hook's buffer slot is words (u32), bound read-only unless its hook stores, and shares a binding
+     * with 32-bit scalars, which its helpers bitcast ($eK$). */
+    int slot = !strncmp(p->name, "koi_hb_", 7);
     unsigned j = 0;
     while (j < s->nbind && s->bound[j] != a) ++j;
     if (j == s->nbind) {
@@ -15417,15 +15432,24 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
                        koi__what(k), k->name, p->name, a->size, (unsigned long long)c->limits.maxStorageBufferBindingSize);
       s->bound[j] = a;
       s->elem_of[j] = p->wgsl_type;
+      s->slot_elem[j] = (unsigned char)slot;
       s->readonly[j] = 1; /* cleared below by a pointer to non-const */
       ++s->nbind;
+    } else if (strcmp(s->elem_of[j], p->wgsl_type) && (slot || s->slot_elem[j])) {
+      const char *t = slot ? s->elem_of[j] : p->wgsl_type;
+      if (!koi__word_elem(t))
+        return koi__fail(KOI_ERROR_INVALID_VALUE,
+                         "%s %s: a hook's buffer slot points into the same allocation as an argument of element type %s; "
+                         "a slot shares an allocation only with 32-bit scalars (float, int, unsigned) in one %s",
+                         koi__what(k), k->name, t, k->stage == KOI__STAGE_COMPUTE ? "launch" : "draw");
+      if (!slot) s->elem_of[j] = p->wgsl_type, s->slot_elem[j] = 0;
     } else if (strcmp(s->elem_of[j], p->wgsl_type)) {
       return koi__fail(KOI_ERROR_INVALID_VALUE,
                      "%s %s: argument '%s' points into the same allocation as another argument with a different "
                      "element type (%s vs %s)",
                      koi__what(k), k->name, p->name, p->wgsl_type, s->elem_of[j]);
-    }
-    if (!(p->flags & KOI__P_CONST)) s->readonly[j] = 0;
+    } else if (!slot) s->slot_elem[j] = 0;
+    if (slot ? koi__param_writes(k, p) : !(p->flags & KOI__P_CONST)) s->readonly[j] = 0;
     s->binding_of[nbuf] = j;
     uint32_t eoff = (uint32_t)(off / p->size);
     memcpy(args + p->offset, &eoff, 4);
@@ -16662,14 +16686,17 @@ static koi_result koi__hook_empty(koi_context *c) {
 /* The words of empty buffer slots (WebGPU and OpenGL ES bind no NULL),
  * made once per context. */
 static koi_result koi__hook_empty_buffer(koi_context *c) {
-  if (c->hook_buffer) return KOI_SUCCESS;
+  if (c->hook_buffer_w) return KOI_SUCCESS;
   koi_context *prev = koi__tls_ctx;
   koi__tls_ctx = c;
-  void *p = NULL;
-  koi_result r = koi_malloc(&p, 16);
-  if (r == KOI_SUCCESS) r = koi_memset(p, 0, 16);
+  koi_result r = KOI_SUCCESS;
+  for (int w = 0; w < 2 && r == KOI_SUCCESS; ++w) {
+    void *p = NULL;
+    r = koi_malloc(&p, 16);
+    if (r == KOI_SUCCESS) r = koi_memset(p, 0, 16);
+    if (r == KOI_SUCCESS) *(w ? &c->hook_buffer_w : &c->hook_buffer) = p;
+  }
   koi__tls_ctx = prev;
-  if (r == KOI_SUCCESS) c->hook_buffer = p;
   return r;
 }
 
@@ -16701,6 +16728,16 @@ static int koi__param_named(const koi__kernel *k, const char *name, int kind, un
     n += kind == 1 ? ptr : kind == 2 ? hnd : 0;
   }
   return -1;
+}
+
+/* Whether hook h stores into its buffer slots (only its own code can: children have no slots). */
+static int koi__hook_stores(const koi_hook *h) {
+#ifdef KOI_HOOKS
+  return h && h->prog && (h->prog->used & KOI__HUSE_STORE);
+#else
+  (void)h;
+  return 0;
+#endif
 }
 
 static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args,
@@ -16777,7 +16814,8 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
       if (koi__param_named(k, pn, 1, &ord) < 0 || ord >= sizeof hc->ptrs / sizeof *hc->ptrs) continue;
       void *bp = h ? h->buf[s] : NULL;
       size_t bytes = bp ? koi__hook_reach(c, bp, h->bufb[s]) : 0;
-      hc->ptrs[ord] = bp ? bp : c->hook_buffer;
+      int w = koi__hook_stores(h) && k->stage != KOI__STAGE_VERTEX; /* (as koi__param_writes) */
+      hc->ptrs[ord] = bp ? bp : w ? c->hook_buffer_w : c->hook_buffer;
       words[s] = (uint32_t)(bp ? bytes / 4 : 0);
     }
     snprintf(pn, sizeof pn, "koi_hn_%s", p->name);
@@ -16994,19 +17032,21 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       free(out.p);
       return NULL;
     }
-    int vert = k->stage == KOI__STAGE_VERTEX;
+    int vert = k->stage == KOI__STAGE_VERTEX, stores = h->prog && (h->prog->used & KOI__HUSE_STORE);
     if (lang == 'w') {
       for (int i = 0; i < pi; ++i) /* its storage: $bK$, K its index among the bound buffers */
         ord += k->params[i].kind == KOI__PARAM_BUFFER && !(k->params[i].flags & KOI__P_EXPLICIT);
       snprintf(len, sizeof len, "koi_args.s_koi_hn_%s[%u][%u]", p->name, sl / 4, sl % 4);
+      /* (its binding's elements are 32-bit scalars, $e<ord>$: words through bitcasts) */
       snprintf(at, sizeof at, "$b%u$[koi_args.o%u + u32(i)]", ord, ord);
       koi__hput(&out, "fn %sn%u() -> u32 { return %s; }\n", bufs, sl, len);
-      koi__hput(&out, "fn %sl%u(i: i32) -> u32 {\n  if (u32(i) >= %sn%u()) { return 0u; }\n  return %s;\n}\n", bufs, sl,
-                bufs, sl, at);
+      koi__hput(&out, "fn %sl%u(i: i32) -> u32 {\n  if (u32(i) >= %sn%u()) { return 0u; }\n  return bitcast<u32>(%s);\n}\n",
+                bufs, sl, bufs, sl, at);
       koi__hput(&out, "fn %sv%u(i: i32) -> vec4<f32> {\n  return bitcast<vec4<f32>>(vec4<u32>(%sl%u(4 * i), %sl%u(4 * i + 1), "
                 "%sl%u(4 * i + 2), %sl%u(4 * i + 3)));\n}\n", bufs, sl, bufs, sl, bufs, sl, bufs, sl, bufs, sl);
-      if (!vert) {
-        koi__hput(&out, "fn %ss%u(i: i32, x: u32) {\n  if (u32(i) < %sn%u()) { %s = x; }\n}\n", bufs, sl, bufs, sl, at);
+      if (!vert && stores) { /* (else its binding is read-only: koi__resolve_stage) */
+        koi__hput(&out, "fn %ss%u(i: i32, x: u32) {\n  if (u32(i) < %sn%u()) { %s = bitcast<$e%u$>(x); }\n}\n", bufs, sl,
+                  bufs, sl, at, ord);
         koi__hput(&out, "fn %sw%u(i: i32, x: vec4<f32>) {\n  let w = bitcast<vec4<u32>>(x);\n  %ss%u(4 * i, w.x);\n  "
                   "%ss%u(4 * i + 1, w.y);\n  %ss%u(4 * i + 2, w.z);\n  %ss%u(4 * i + 3, w.w);\n}\n", bufs, sl, bufs, sl,
                   bufs, sl, bufs, sl, bufs, sl);
@@ -33282,6 +33322,12 @@ static size_t koi__hook_reach(koi_context *c, const void *p, size_t bytes) {
 #ifdef KOI_METAL
   if (!found && c->mt) {
     koim__buf *b = koim__lookup(c->mt, p, &off);
+    if (b) found = 1, size = b->size;
+  }
+#endif
+#ifdef KOI_D3D12
+  if (!found && c->dx) {
+    koid12__buf *b = koid12__lookup(c->dx, p, &off);
     if (b) found = 1, size = b->size;
   }
 #endif
