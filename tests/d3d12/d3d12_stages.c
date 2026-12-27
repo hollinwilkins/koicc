@@ -73,6 +73,20 @@ __koid12_geometry__ koid12_geometry_output(triangle_strip, 4) void d12s_gs_squar
   }
   koid12_end_primitive();
 }
+/* The same, plainer, with a hook point whose buffer slot scales the squares
+ * (a geometry shader's arguments are in its block: koid12__mid_args). */
+__hook__ koi_hook_buffers(scale) float d12s_hook_half(float h) { return h; }
+__koid12_geometry__ koid12_geometry_output(triangle_strip, 4) void d12s_gs_hooked(const D12sPt in[1], const float *half) {
+  float h = d12s_hook_half(*half);
+  for (int i = 0; i < 4; ++i) {
+    D12sGs o;
+    o.pos = koi_f32_4_make(in[0].pos.x + ((i & 1) ? h : -h), in[0].pos.y + ((i & 2) ? h : -h), 0.0f, 1.0f);
+    o.color = koi_f32_4_make(koid12_primitive_id == 0u ? 1.0f : 0.0f, koid12_primitive_id == 0u ? 0.0f : 1.0f, 0.0f, 1.0f);
+    o.prim = koid12_primitive_id;
+    koid12_emit_vertex(o);
+  }
+  koid12_end_primitive();
+}
 __koid12_fragment__ koi_f32_4 d12s_fs_gs(D12sGs in) {
   return koi_f32_4_make(in.color.x, in.color.y, in.color.z, in.prim < 2u ? in.color.w : 0.0f);
 }
@@ -224,6 +238,52 @@ void test_d3d12_stages_geometry(void) {
   OK(koi_free(d));
   OK(koi_free(dh));
   koid12_texture_destroy(&tint);
+  koid12_texture_destroy(&rt);
+}
+
+/* A hook in a geometry shader reads its buffer slot; storing there is
+ * KOI_ERROR_UNSUPPORTED (as on Vulkan: koi__stage_no_stores). */
+void test_d3d12_stages_geometry_hook(void) {
+  D12_ONLY();
+  unsigned char img[W * H * 4];
+  koid12_texture rt = starget();
+  sclear(&rt, 0, 0, 0, 1);
+  koi_f32_2 pts[2] = {{-0.5f, 0.5f}, {0.5f, -0.5f}};
+  float half = 0.25f, scale = 2.0f;
+  koi_dptr(koi_f32_2) d;
+  koi_dptr(float) dh, ds;
+  OK(koi_malloc(&d, sizeof pts));
+  OK(koi_malloc(&dh, sizeof half));
+  OK(koi_malloc(&ds, sizeof scale));
+  OK(koi_memcpy(d, pts, sizeof pts));
+  OK(koi_memcpy(dh, &half, sizeof half));
+  OK(koi_memcpy(ds, &scale, sizeof scale));
+  koi_hook *h, *st;
+  OK(koi_hook_create(d12s_hook_half, "float d12s_hook_half(float h) { return h * koi_hook_load(scale, 0); }", &h, NULL));
+  OK(koi_hook_create(d12s_hook_half, "float d12s_hook_half(float h) { koi_hook_store(scale, 0, h); return h; }", &st,
+                     NULL));
+  OK(koi_hook_set_buffer(h, "scale", ds, sizeof scale));
+  OK(koi_hook_set_buffer(st, "scale", ds, sizeof scale));
+  OK(koi_hook_bind(d12s_hook_half, h));
+  OK(koid12_draw_geometry(d12s_vs_pt, d12s_gs_hooked, D12sGs, d12s_fs_gs,
+                          koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 2,
+                                             .topology = D3D_PRIMITIVE_TOPOLOGY_POINTLIST),
+                          (d), (dh), ()));
+  OK(koid12_texture_read(&rt, 0, 0, img, 0));
+  SPX(img, 1, 1, 255, 0, 0, 255); /* (half 0.5: the first square reaches the corner) */
+  SPX(img, 14, 14, 0, 255, 0, 255);
+  OK(koi_hook_bind(d12s_hook_half, st));
+  EXPECT(KOI_ERROR_UNSUPPORTED, koid12_draw_geometry(d12s_vs_pt, d12s_gs_hooked, D12sGs, d12s_fs_gs,
+                                                     koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 2,
+                                                                        .topology = D3D_PRIMITIVE_TOPOLOGY_POINTLIST),
+                                                     (d), (dh), ()));
+  CHECK(strstr(koi_get_error_string(), "geometry shader") != NULL);
+  OK(koi_hook_bind(d12s_hook_half, NULL));
+  koi_hook_destroy(h);
+  koi_hook_destroy(st);
+  OK(koi_free(d));
+  OK(koi_free(dh));
+  OK(koi_free(ds));
   koid12_texture_destroy(&rt);
 }
 

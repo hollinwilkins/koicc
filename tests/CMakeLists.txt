@@ -260,7 +260,7 @@ option(KOI_BROWSER_TESTS "Run the runtime tests in headless Chrome and Firefox" 
 if(KOI_BROWSER_TESTS AND KOI_WASM_LIBDIR)
   set(BROWSER_TOOLCHAINS web-jspi web-asyncify)
 endif()
-# (The runtime binary has hooks, KOI_HOOKS; the others don't.)
+# (The runtime and Direct3D 12 binaries have hooks, KOI_HOOKS; the others don't.)
 koi_test_binary(runtime TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} ${WGPU_TOOLCHAINS} TESTS ${RUN_TESTS}
                EXAMPLES ${BASIC_EXAMPLES} LINK -DKOI_HOOKS)
 koi_test_binary(errors OWN_CONTEXT TOOLCHAINS ${TEST_TOOLCHAINS} ${BROWSER_TOOLCHAINS} ${WGPU_TOOLCHAINS}
@@ -272,7 +272,7 @@ koi_test_binary(threads OWN_CONTEXT TOOLCHAINS native TESTS ${CMAKE_CURRENT_SOUR
 file(GLOB D3D12_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3d12/*.c)
 if(KOI_D3D12 AND D3D12_TESTS)
   set(TEST_BACKENDS_NATIVE --koi-backends=d3d12,cpu)
-  koi_test_binary(d3d12 TOOLCHAINS native TESTS ${D3D12_TESTS})
+  koi_test_binary(d3d12 TOOLCHAINS native TESTS ${D3D12_TESTS} LINK -DKOI_HOOKS)
   set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
 endif()
 

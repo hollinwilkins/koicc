@@ -3,8 +3,10 @@
  * at run time (uniforms, a child hook, a texture slot, buffer slots), bound
  * on the context, per launch and per draw. The shaders keep to what GLSL ES 1.00
  * allows, so every backend runs every test. */
+#define _POSIX_C_SOURCE 200809L /* setenv */
 #include "koitest.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------- hook points */
@@ -87,6 +89,16 @@ void hk_words_in(float *out, const float *in, int n) {
   int i = koi_global_id.x;
   if (i >= n) return;
   out[i] = hk_words(in[i], i);
+}
+
+/* A hook point with four buffer slots, in a kernel with five pointers: past
+ * WebGPU's default 8 storage buffers per stage when all are distinct. */
+__hook__ koi_hook_buffers(a, b, c, d) float hk_many(float x) { return x; }
+__compute__ koi_workgroup_size(64, 1, 1)
+void hk_many_kernel(float *o, const float *p0, const float *p1, const float *p2, const float *p3) {
+  int i = koi_global_id.x;
+  if (i >= 1) return;
+  o[0] = hk_many(p0[0] + p1[0] + p2[0] + p3[0]);
 }
 
 /* A hook point whose name has "__" (MSL spells it "_Z"). */
@@ -646,6 +658,48 @@ void test_hooks_buffers_shared(void) {
   OK(koi_free(dout));
 }
 
+/* Buffer slots count against WebGPU's storage buffers per stage (a context
+ * of its own, at the default 8): empty ones share one binding; bound to
+ * distinct allocations each is one, and the error says how many are slots'. */
+void test_hooks_buffers_limits(void) {
+#if defined(__EMSCRIPTEN__) || !defined(KOI_WEBGPU)
+  TEST_IGNORE_MESSAGE("WebGPU's limit, natively (it makes a context of its own)");
+#else
+  if (!koitest_webgpu()) TEST_IGNORE_MESSAGE("WebGPU's limit");
+  koi_context *shared = koi_get_context(), *c;
+  char *old = getenv("KOI_MAX_STORAGE_BUFFERS") ? strdup(getenv("KOI_MAX_STORAGE_BUFFERS")) : NULL;
+  setenv("KOI_MAX_STORAGE_BUFFERS", "8", 1);
+  koi_result ir = koi_init((const koi_backend[]){KOI_BACKEND_WEBGPU, KOI_BACKEND_NONE}, &c);
+  if (old) setenv("KOI_MAX_STORAGE_BUFFERS", old, 1);
+  else unsetenv("KOI_MAX_STORAGE_BUFFERS");
+  free(old);
+  OK(ir);
+  koi_set_context(c);
+  koi_dptr(float) m[9];
+  for (int i = 0; i < 9; ++i) {
+    OK(koi_malloc(&m[i], 16));
+    OK(koi_memset(m[i], 0, 16));
+  }
+  OK(koi_launch(hk_many_kernel, koi_dim3_make(1, 1, 1), m[0], m[1], m[2], m[3], m[4])); /* (empty slots: 6 bindings) */
+  koi_hook *h;
+  OK(koi_hook_create(hk_many, "float hk_many(float x) { return x + koi_hook_load(a, 0) + koi_hook_load(b, 0) + "
+                     "koi_hook_load(c, 0) + koi_hook_load(d, 0); }", &h, NULL));
+  const char *names[4] = {"a", "b", "c", "d"};
+  for (int i = 0; i < 4; ++i) OK(koi_hook_set_buffer(h, names[i], m[5 + i], 16));
+  koi_hook *const hooks[] = {h, NULL};
+  EXPECT(KOI_ERROR_LIMIT_EXCEEDED, koi_launch_hooks(hk_many_kernel, koi_dim3_make(1, 1, 1), hooks, m[0], m[1], m[2], m[3],
+                                                    m[4]));
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(koi_get_error_string(), "uses 9 distinct buffers (4 of them only hook buffer "
+                                      "slots'"), koi_get_error_string());
+  OK(koi_hook_set_buffer(h, "d", m[1], 16)); /* (sharing p0's allocation: 8) */
+  OK(koi_launch_hooks(hk_many_kernel, koi_dim3_make(1, 1, 1), hooks, m[0], m[1], m[2], m[3], m[4]));
+  koi_hook_destroy(h);
+  for (int i = 0; i < 9; ++i) OK(koi_free(m[i]));
+  koi_set_context(shared);
+  koi_context_destroy(c);
+#endif
+}
+
 /* Buffer slots' errors: their names, alignment, and where stores may be. */
 void test_hooks_buffers_errors(void) {
   koi_hook *h = NULL;
@@ -664,7 +718,16 @@ void test_hooks_buffers_errors(void) {
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_set_buffer(h, "nope", p, 16));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_set_buffer(h, "params", p, 6));
   EXPECT(KOI_ERROR_INVALID_VALUE, koi_hook_set_buffer(h, "params", p + 2, 16));
+  koi_dptr(float) dout;
+  OK(koi_malloc(&dout, 64 * sizeof(float)));
   OK(koi_hook_set_buffer(h, "params", p, 64));
   OK(koi_free(p));
+  /* bound to memory that's gone (and not reused since): the launch fails, the hook reaches nothing */
+  koi_hook *const hooks[] = {h, NULL};
+  EXPECT(KOI_ERROR_INVALID_VALUE, koi_launch_hooks(hk_words_kernel, koi_dim3_make(1, 1, 1), hooks, dout, 64));
+  CHECK(strstr(koi_get_error_string(), "isn't memory of this context") != NULL);
+  OK(koi_hook_set_buffer(h, "params", NULL, 0));
+  OK(koi_launch_hooks(hk_words_kernel, koi_dim3_make(1, 1, 1), hooks, dout, 64));
+  OK(koi_free(dout));
   koi_hook_destroy(h);
 }

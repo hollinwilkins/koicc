@@ -179,6 +179,21 @@ __koiv_geometry__ koiv_geometry_output(triangle_strip, 4) void vkgs_square(const
   }
   koiv_end_primitive();
 }
+/* The same with a hook point in the geometry shader, whose buffer slot
+ * scales the squares; its hooks read the slot but don't store there. */
+__hook__ koi_hook_buffers(scale) float vk_hook_half(float h) { return h; }
+__koiv_geometry__ koiv_geometry_output(triangle_strip, 4) void vkgs_hooked(const VgPt in[1], const float *half,
+                                                                           koi_f32_4 tint) {
+  float h = vk_hook_half(*half);
+  for (int i = 0; i < 4; ++i) {
+    VgGs o;
+    o.pos = koi_f32_4_make(in[0].pos.x + ((i & 1) ? h : -h), in[0].pos.y + ((i & 2) ? h : -h), 0.0f, 1.0f);
+    o.color = koiv_primitive_id == 0u ? tint : koi_f32_4_make(0.0f, 1.0f, 0.0f, 1.0f);
+    o.prim = koiv_primitive_id;
+    koiv_emit_vertex(o);
+  }
+  koiv_end_primitive();
+}
 __koiv_fragment__ koi_f32_4 vkfs_gs(VgGs in) {
   return koi_f32_4_make(in.color.x, in.color.y, in.color.z, in.prim < 2u ? 1.0f : 0.0f);
 }
@@ -801,6 +816,64 @@ void test_vkgraphics_geometry(void) {
   VPX(img, 0, 0, 0, 0, 0, 255);
   OK(koi_free(d));
   OK(koi_free(dh));
+  koiv_texture_destroy(&rt);
+#endif
+}
+
+/* A hook in a geometry shader reads its buffer slot; storing there is
+ * KOI_ERROR_UNSUPPORTED (Vulkan's vertexPipelineStoresAndAtomics). */
+void test_vkgraphics_geometry_hook(void) {
+#ifdef KOI_VULKAN
+  VK_ONLY();
+  unsigned char img[W * H * 4];
+  koiv_texture rt = vtarget(VK_FORMAT_R8G8B8A8_UNORM);
+  vclear(&rt, 0, 0, 0, 1);
+  koi_f32_2 pts[2] = {{-0.5f, 0.5f}, {0.5f, -0.5f}};
+  float half = 0.25f, scale = 2.0f;
+  koi_dptr(koi_f32_2) d;
+  koi_dptr(float) dh, ds;
+  OK(koi_malloc(&d, sizeof pts));
+  OK(koi_malloc(&dh, sizeof half));
+  OK(koi_malloc(&ds, sizeof scale));
+  OK(koi_memcpy(d, pts, sizeof pts));
+  OK(koi_memcpy(dh, &half, sizeof half));
+  OK(koi_memcpy(ds, &scale, sizeof scale));
+  koi_hook *h, *st;
+  OK(koi_hook_create(vk_hook_half, "float vk_hook_half(float h) { return h * koi_hook_load(scale, 0); }", &h, NULL));
+  OK(koi_hook_create(vk_hook_half, "float vk_hook_half(float h) { koi_hook_store(scale, 0, h); return h; }", &st, NULL));
+  OK(koi_hook_set_buffer(h, "scale", ds, sizeof scale));
+  OK(koi_hook_set_buffer(st, "scale", ds, sizeof scale));
+  OK(koi_hook_bind(vk_hook_half, h));
+  koi_result r = koiv_draw_geometry(vkvs_pt, vkgs_hooked, VgGs, vkfs_gs,
+                                    koiv_draw_config(.color = {{rt.view}}, .vertex_count = 2,
+                                                     .topology = KOIV_TOPOLOGY_POINT_LIST),
+                                    (d), (dh, koi_f32_4_make(1, 0, 0, 1)), ());
+  if (r == KOI_ERROR_UNSUPPORTED && strstr(koi_get_error_string(), "no geometryShader")) { /* (MoltenVK) */
+    OK(koi_hook_bind(vk_hook_half, NULL));
+    koi_hook_destroy(h);
+    koi_hook_destroy(st);
+    OK(koi_free(d));
+    OK(koi_free(dh));
+    OK(koi_free(ds));
+    koiv_texture_destroy(&rt);
+    TEST_IGNORE_MESSAGE("the Vulkan device has no geometryShader feature");
+  }
+  OK(r);
+  OK(koiv_texture_read(&rt, 0, 0, img, 0));
+  VPX(img, 1, 1, 255, 0, 0, 255);   /* (half 0.5: the first square reaches the corner) */
+  VPX(img, 14, 14, 0, 255, 0, 255);
+  OK(koi_hook_bind(vk_hook_half, st));
+  r = koiv_draw_geometry(vkvs_pt, vkgs_hooked, VgGs, vkfs_gs,
+                         koiv_draw_config(.color = {{rt.view}}, .vertex_count = 2, .topology = KOIV_TOPOLOGY_POINT_LIST),
+                         (d), (dh, koi_f32_4_make(1, 0, 0, 1)), ());
+  EXPECT(KOI_ERROR_UNSUPPORTED, r);
+  CHECK(strstr(koi_get_error_string(), "geometry shader") != NULL);
+  OK(koi_hook_bind(vk_hook_half, NULL));
+  koi_hook_destroy(h);
+  koi_hook_destroy(st);
+  OK(koi_free(d));
+  OK(koi_free(dh));
+  OK(koi_free(ds));
   koiv_texture_destroy(&rt);
 #endif
 }
