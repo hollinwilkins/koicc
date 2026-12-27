@@ -1272,15 +1272,28 @@ koi_hook_bind(surface, NULL); /* the default again */
   (up to 8 slots), `koi_hook_uniforms(bytes)` (up to 1024; 0 by default)
   and `koi_hook_children(points...)`: hook points whose hooks the program
   binds into this one's (`koi_hook_set_child`), and which user code calls.
+  `koi_hook_buffers(names...)` (up to 8 slots) names buffer slots: device
+  memory the program binds per hook (`koi_hook_set_buffer(h, "params",
+  ptr, bytes)`, rebinding never recompiles), for what uniforms can't hold,
+  such as one set of parameters per draw found by an index.
 - **The hook language** is Koi C: uniforms (`koi_hook_uniform`), helper
   functions, `if`, `for` loops with constant bounds (iterations capped:
   `koi_hook_set_loop_cap`, 4096 by default), arithmetic on scalars, Koi's
   vector, matrix and swizzle functions, `<math.h>`'s float functions,
   `koi_hook_sample(slot, uv)` (fragment shaders) and
-  `koi_hook_sample_level(slot, uv, lod)`. No pointers, arrays, structs,
-  recursion, buffers or bitwise operators. Uniforms are floats; an `int`
-  uniform holds a float value. A hook compiles on the host too, as plain C
-  with `koi.h`, to test it.
+  `koi_hook_sample_level(slot, uv, lod)`, and on buffer slots, which are
+  32-bit words: `koi_hook_load(slot, i)` (word `i` as a float),
+  `koi_hook_load_i32`, `_u32` and `_f32_4` (words `4i` to `4i + 3`), the
+  same `koi_hook_store`s, and `koi_hook_length(slot)`. A load past the end
+  gives 0 and a store past it does nothing. Stores are statements in the
+  hook function and in void helpers, not ordered between invocations, with
+  no atomics; vertex shaders and OpenGL ES shaders don't store
+  (`KOI_ERROR_UNSUPPORTED`: there a slot is read from a data texture), and
+  on OpenGL ES 2.0 words are floats. Direct3D 12's hooks don't have buffer
+  slots yet (`KOI_ERROR_UNSUPPORTED`). No pointers, arrays, structs,
+  recursion or bitwise operators. Uniforms are floats; an `int` uniform
+  holds a float value. A hook compiles on the host too, as plain C with
+  `koi.h`, to test it.
 - **Binding**: `koi_hook_bind(point, hook)` on the current context, or for
   one call: `koi_launch_hooks(kernel, groups, hooks, args...)` and
   `koi_draw_config`'s `.hooks`, NULL-terminated arrays of hooks.
@@ -1290,7 +1303,8 @@ koi_hook_bind(surface, NULL); /* the default again */
   prepared. The CPU backend (and OpenGL ES's kernels) run hooks in an interpreter, about
   5 times slower than compiled code. A kernel or shader with a new hook is
   built the first time it runs with it (milliseconds; `koi_hook_prepare`
-  builds it ahead). Setting a uniform or a texture never rebuilds.
+  builds it ahead). Setting a uniform, a texture or a buffer never
+  rebuilds.
 
 ## WebAssembly
 

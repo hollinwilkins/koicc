@@ -4893,7 +4893,10 @@ public:
       std::vector<ParamInfo> HP;
       hookParams(Out, FD, End, NHandle, HP, K.Hooks);
       for (auto &P : HP) {
-        if (P.Kind == PScalar) {
+        if (P.Kind == PBuffer) { // a buffer slot: its words' element offset, its storage $bK$
+          Fields += "  o" + std::to_string(NBuf++) + ": u32,\n";
+          Members.push_back({P.Offset, QualType()}), MemberNames.push_back(P.Name);
+        } else if (P.Kind == PScalar) {
           Fields += "  s_" + P.Name + ": " + P.WgslType + ",\n";
           Members.push_back({P.Offset, QualType()}), MemberNames.push_back(P.Name);
           MaxA = std::max<uint64_t>(MaxA, 16);

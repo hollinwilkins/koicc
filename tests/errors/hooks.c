@@ -11,7 +11,12 @@ __hook__ float h_ptr(float *p) { return 0.0f; }                 // expected-erro
 __hook__ koi_hook_uniforms(2048) float h_big(float x) { return x; } // expected-error {{from 0 to 1024}}
 __hook__ koi_hook_textures(1x) float h_slot(float x) { return x; }  // expected-error {{the texture slots' names}}
 __hook__ koi_hook_children(h_none) float h_kid(float x) { return x; } // expected-error {{isn't a hook point declared in this file}}
-__hook__ koi_hook_children(h_slots) float h_kid2(float x) { return x; } // expected-error {{has texture slots or children}}
+__hook__ koi_hook_children(h_slots) float h_kid2(float x) { return x; } // expected-error {{has slots or children}}
+__hook__ koi_hook_buffers(b) float h_bufs(float x) { return x; }
+__hook__ koi_hook_children(h_bufs) float h_kid3(float x) { return x; } // expected-error {{has slots or children}}
+__hook__ koi_hook_buffers(2b) float h_buf(float x) { return x; }    // expected-error {{the buffer slots' names}}
+__hook__ koi_hook_textures(a) koi_hook_buffers(a) float h_both(float x) { return x; } // expected-error {{named twice}}
+__hook__ koi_hook_buffers(a, b, c, d, e, f, g, h, i) float h_nine(float x) { return x; } // expected-error {{at most 8 buffer slots}}
 __hook__ float h_body(float x) {
   float a[2];                                                   // expected-error {{default body must be hook source}}
   a[0] = x;

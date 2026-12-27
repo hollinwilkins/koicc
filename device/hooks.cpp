@@ -3,13 +3,15 @@
 //
 // Each entry point that reaches a hook point gets hidden parameters for it
 // (not in the C signature): the hook's uniforms, an array of vec4<f32> at
-// the end of the argument block, and a 2D float texture and a sampler per
-// texture slot, after its own handles. The default code ignores them; the
-// runtime's hook code reads them. Every backend's emitter adds the same
-// parameters with hookParams.
+// the end of the argument block; a 2D float texture and a sampler per
+// texture slot, after its own handles; and a pointer per buffer slot, with
+// the slots' lengths. The default code ignores them; the runtime's hook
+// code reads them. Every backend's emitter adds the same parameters with
+// hookParams.
 #include "koi_device.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Lex/Lexer.h"
+#include <algorithm>
 #include <functional>
 
 using namespace clang;
@@ -108,6 +110,15 @@ void collectHooks(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T) {
         if (!isIdent(S)) err(L, "koi_hook_textures takes the texture slots' names"), Ok = false;
       if (H.Slots.size() > 8) err(L, "a hook point has at most 8 texture slots"), Ok = false;
     }
+    if (hasAnnotation(FD, NHookBuffers, &A)) {
+      H.Buffers = splitList(StringRef(A).drop_front(strlen(NHookBuffers) + 1));
+      for (auto &S : H.Buffers) {
+        if (!isIdent(S)) err(L, "koi_hook_buffers takes the buffer slots' names"), Ok = false;
+        if (std::count(H.Slots.begin(), H.Slots.end(), S) || std::count(H.Buffers.begin(), H.Buffers.end(), S) > 1)
+          err(L, "slot '" + S + "' is named twice (texture and buffer slots share their names)"), Ok = false;
+      }
+      if (H.Buffers.size() > 8) err(L, "a hook point has at most 8 buffer slots"), Ok = false;
+    }
     if (hasAnnotation(FD, NHookUniforms, &A)) {
       StringRef V = StringRef(A).drop_front(strlen(NHookUniforms) + 1).trim();
       unsigned long long U;
@@ -124,8 +135,9 @@ void collectHooks(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T) {
         if (!CF) {
           err(L, "child '" + C + "' isn't a hook point declared in this file (declare it with __hook__ first)");
           Ok = false;
-        } else if (hasAnnotation(CF, NHookTextures) || hasAnnotation(CF, NHookChildren)) {
-          err(L, "child '" + C + "' has texture slots or children of its own, which children can't have");
+        } else if (hasAnnotation(CF, NHookTextures) || hasAnnotation(CF, NHookChildren) ||
+                   hasAnnotation(CF, NHookBuffers)) {
+          err(L, "child '" + C + "' has slots or children of its own, which children can't have");
           Ok = false;
         } else if (CF == FD) {
           err(L, "a hook point can't be its own child");
@@ -239,6 +251,35 @@ void hookParams(const TuOutput &T, const FunctionDecl *Entry, uint64_t &End, uns
       Sm.NoSig = true;
       Params.push_back(Tx);
       Params.push_back(Sm);
+    }
+    // Per buffer slot a pointer (its words), then the slots' lengths in
+    // words, eight in two vectors. Vertex shaders' are read-only (WebGPU).
+    for (auto &S : H.Buffers) {
+      ParamInfo B;
+      B.Name = "koi_hb_" + N + "_" + S;
+      B.Kind = PBuffer;
+      B.Flags = kindOf(Entry) == KVertex ? PFConst : 0;
+      B.WgslType = "u32";
+      B.CType = "void *";
+      B.Size = B.Align = 4;
+      B.Offset = (unsigned)((End + 3) / 4 * 4);
+      End = B.Offset + 4;
+      B.PtrExpr = "0";
+      B.NoSig = true;
+      Params.push_back(B);
+    }
+    if (!H.Buffers.empty()) {
+      ParamInfo P;
+      P.Name = "koi_hn_" + N;
+      P.Kind = PScalar;
+      P.WgslType = "array<vec4<u32>, 2>";
+      P.CType = "unsigned";
+      P.Size = 32;
+      P.Align = 16;
+      P.Offset = (unsigned)((End + 15) / 16 * 16);
+      P.NoSig = true;
+      End = P.Offset + 32;
+      Params.push_back(P);
     }
     Uses.push_back(U);
   }

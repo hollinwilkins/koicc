@@ -31,7 +31,7 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NMeshOutput[] = "koiv_mesh_output", NPayload[] = "koiv_payload", NTile[] = "koi_tile",
            NPixelLocal[] = "koi_pixel_local", NPixelPrivate[] = "koi_pixel_private", NHook[] = "koi_hook",
            NHookTextures[] = "koi_hook_textures", NHookUniforms[] = "koi_hook_uniforms",
-           NHookChildren[] = "koi_hook_children", NUniform[] = "koi_uniform";
+           NHookChildren[] = "koi_hook_children", NHookBuffers[] = "koi_hook_buffers", NUniform[] = "koi_uniform";
 
 unsigned backendBit(llvm::StringRef Name) {
   return Name == "webgpu" ? BkWebgpu : Name == "vulkan" ? BkVulkan : Name == "metal" ? BkMetal
@@ -241,6 +241,7 @@ ParsedAttrInfoRegistry::Add<KoiAttr<NHook, TFn>> A39(NHook, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NHookTextures, TFn, AString>> A40(NHookTextures, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NHookUniforms, TFn, AString>> A41(NHookUniforms, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NHookChildren, TFn, AString>> A42(NHookChildren, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NHookBuffers, TFn, AString>> A44(NHookBuffers, "");
 // A pointer parameter bound as a uniform buffer (__uniform__ const T *p).
 ParsedAttrInfoRegistry::Add<KoiAttr<NUniform, TParam>> A43(NUniform, "");
 } // namespace

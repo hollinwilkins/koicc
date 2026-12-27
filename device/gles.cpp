@@ -2384,6 +2384,42 @@ public:
           K.Params.push_back(HP[q++]);
           K.Params.push_back(HP[q++]);
         }
+        // Buffer slots: data textures (read-only), and their words, which
+        // hook code reads with koi_hkb<use>_l<slot>(i) (a word: a float on
+        // GLSL ES 1.00), koi_hkb<use>_v<slot>(i) (words 4i.. as floats) and
+        // koi_hkb<use>_n<slot>() (the words).
+        if (!H.Buffers.empty()) {
+          std::string LN = Pfx + "hn" + US, LIdx = std::to_string(PIdx + H.Buffers.size());
+          for (size_t sl = 0; sl < H.Buffers.size(); ++sl) {
+            std::string N = Pfx + "hb" + US + "_" + std::to_string(sl), Idx = std::to_string(PIdx++),
+                        F = "koi_hkb" + US + "_", S = std::to_string(sl),
+                        Len = LN + "[" + std::to_string(sl / 4) + "]." + "xyzw"[sl % 4];
+            Globals += std::string(Es3 ? "uniform highp usampler2D " : "uniform sampler2D ") + N + ";\nuniform vec2 " + N +
+                       "_size;\n";
+            Recs += "D " + Idx + " 4 " + (Es3 ? "0" : "1") + " " + N + "\n";
+            std::string L = F + "l" + S + "(4 * i";
+            if (Es3) {
+              Fetch += "uint " + F + "n" + S + "() { return uint(" + Len + "); }\n";
+              Fetch += "uint " + F + "l" + S + "(int i) {\n  if (i < 0 || i >= " + Len + ") return 0u;\n  int b = i / 4;\n"
+                       "  return koi_dt(" + N + ", " + N + "_size, b)[i - b * 4];\n}\n";
+              Fetch += "vec4 " + F + "v" + S + "(int i) {\n  return uintBitsToFloat(uvec4(" + L + "), " + L + " + 1), " + L +
+                       " + 2), " + L + " + 3)));\n}\n";
+            } else {
+              Fetch += "int " + F + "n" + S + "() { return " + Len + "; }\n";
+              Fetch += "float " + F + "l" + S + "(int i) {\n  if (i < 0 || i >= " + Len + ") return 0.0;\n"
+                       "  return koi_dt(" + N + ", " + N + "_size, float(i)).x;\n}\n";
+              Fetch += "vec4 " + F + "v" + S + "(int i) {\n  return vec4(" + L + "), " + L + " + 1), " + L + " + 2), " + L +
+                       " + 3));\n}\n";
+            }
+            dep("h:koi_dt");
+            K.Params.push_back(HP[q++]);
+          }
+          Globals += "uniform ivec4 " + LN + "[2];\n";
+          Recs += "U " + LIdx + " 0 i4 0 " + LN + "[0]\nU " + LIdx + " 16 i4 0 " + LN + "[1]\n";
+          ++PIdx;
+          MaxA = std::max<uint64_t>(MaxA, 16);
+          K.Params.push_back(HP[q++]);
+        }
       }
     }
     ParamDeps = CurDeps;

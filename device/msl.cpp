@@ -2289,7 +2289,23 @@ public:
     hookParams(Out, FD, ArgsEnd, NHandle, HookP, K.Hooks);
     std::string HookMembers;
     for (auto &P : HookP) {
-      if (P.Kind == PScalar) {
+      if (P.Kind == PBuffer) { // a buffer slot's words
+        uint64_t O = roundUp(8, End);
+        Members += "  device uint *" + P.Name + ";\n";
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + 8;
+        MaxA = std::max<uint64_t>(MaxA, 8);
+        HookMembers += "  device uint *" + P.Name + ";\n";
+        Prologue += "  koi_c." + P.Name + " = koi_pc." + P.Name + ";\n";
+      } else if (P.Kind == PScalar && P.Name.compare(0, 7, "koi_hn_") == 0) { // the buffer slots' lengths
+        uint64_t O = roundUp(16, End);
+        Members += "  uint4 " + P.Name + "[2];\n";
+        KC.Push.push_back({P.Name, (unsigned)O});
+        End = O + P.Size;
+        MaxA = std::max<uint64_t>(MaxA, 16);
+        HookMembers += "  constant uint4 *" + P.Name + ";\n";
+        Prologue += "  koi_c." + P.Name + " = koi_pc." + P.Name + ";\n";
+      } else if (P.Kind == PScalar) {
         uint64_t O = roundUp(16, End);
         Members += "  float4 " + P.Name + "[" + std::to_string(P.Size / 16) + "];\n";
         KC.Push.push_back({P.Name, (unsigned)O});

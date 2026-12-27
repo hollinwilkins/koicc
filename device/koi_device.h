@@ -33,7 +33,7 @@ extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[]
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
     NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
     NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[], NPixelLocal[], NPixelPrivate[], NHook[], NHookTextures[],
-    NHookUniforms[], NHookChildren[], NUniform[];
+    NHookUniforms[], NHookChildren[], NHookBuffers[], NUniform[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval, KTask,
             KMesh, KTile };
@@ -117,7 +117,7 @@ struct HookPoint {
   std::string Name;
   unsigned Ret = 0;
   std::vector<unsigned> Params;
-  std::vector<std::string> Slots, Children;
+  std::vector<std::string> Slots, Children, Buffers; // Buffers: koi_hook_buffers
   unsigned UBytes = 0;  // koi_hook_uniforms, rounded up to 16
   std::string Source;   // the default body as hook source; "" if defined in another file
 };
