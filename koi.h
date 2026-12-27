@@ -6878,7 +6878,13 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  *                                 (koi_hook_set_buffer), at most 8; their
  *                                 names and the texture slots' are one
  *                                 namespace. Hook code can't reach any
- *                                 other memory.
+ *                                 other memory. Each kernel or shader that
+ *                                 reaches the hook point pays for them,
+ *                                 bound or not: on WebGPU a storage buffer
+ *                                 per distinct allocation (empty slots
+ *                                 share one), of the device's per-stage
+ *                                 limit (8 by default); on OpenGL ES a
+ *                                 texture unit per slot. Keep them few.
  *   koi_hook_uniforms(bytes)      the room for the hook's uniforms (and its
  *                                 children's), at most 1024 bytes; 0, the
  *                                 default, allows none
@@ -6909,8 +6915,9 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  * A load past the end gives 0 and a store past it does nothing. Stores are
  * statements of the hook function and of void helpers (expressions don't
  * store); they aren't ordered between invocations (two storing one word
- * race) and there are no atomics. Vertex shaders don't store, nor do OpenGL
- * ES shaders, which read a slot from a data texture filled at each draw;
+ * race) and there are no atomics. Vertex, tessellation and geometry shaders
+ * don't store, nor do OpenGL ES shaders, which read a slot from a data
+ * texture filled at each draw;
  * on OpenGL ES 2.0 words are floats (koi_hook_load and _f32_4 only). No
  * pointers, arrays, structs, recursion or bitwise operators. Uniforms are
  * float based: an int or unsigned uniform holds a float value (exact to
@@ -7227,6 +7234,16 @@ enum koi__stage { KOI__STAGE_COMPUTE = 0, KOI__STAGE_VERTEX = 1, KOI__STAGE_FRAG
                   KOI__STAGE_TESS_CONTROL = 3, KOI__STAGE_TESS_EVAL = 4, KOI__STAGE_GEOMETRY = 5,
                   KOI__STAGE_TASK = 6, KOI__STAGE_MESH = 7 /* Vulkan */,
                   KOI__STAGE_TILE = 8 /* Metal */ };
+/* Stages whose hooks don't store into buffer slots: Vulkan's vertex, tessellation and geometry stages write
+ * memory only with vertexPipelineStoresAndAtomics, and WebGPU's vertex shaders not at all. */
+static inline int koi__stage_no_stores(int st) {
+  return st == KOI__STAGE_VERTEX || st == KOI__STAGE_TESS_CONTROL || st == KOI__STAGE_TESS_EVAL || st == KOI__STAGE_GEOMETRY;
+}
+static inline const char *koi__stage_what(int st) {
+  return st == KOI__STAGE_VERTEX ? "vertex shader" : st == KOI__STAGE_TESS_CONTROL ? "tessellation control shader"
+       : st == KOI__STAGE_TESS_EVAL ? "tessellation evaluation shader" : st == KOI__STAGE_GEOMETRY ? "geometry shader"
+       : st == KOI__STAGE_FRAGMENT ? "fragment shader" : st == KOI__STAGE_COMPUTE ? "kernel" : "shader";
+}
 
 /* A kernel or shader. Bind groups: compute uses group 0 (buffers, then the
  * argument block) and group 1 (handles); vertex shaders groups 0 and 1, and
@@ -9498,8 +9515,9 @@ static void koi__hbi(koi__hemit *e, const koi__hn *n) {
       e->err->unsupported = 1;
       return;
     }
-    if (st && e->x->stage == 1) {
-      koi__hefail(e, n, "vertex shaders can't store to buffer slots (here the hook runs in a vertex shader)");
+    if (st && koi__stage_no_stores(e->x->stage)) {
+      koi__hefail(e, n, "vertex, tessellation and geometry shaders can't store to buffer slots (here the hook runs in a "
+                        "%s)", koi__stage_what(e->x->stage));
       e->err->unsupported = 1;
       return;
     }
@@ -11082,8 +11100,9 @@ static uint32_t koi__hsbi(koi__hsp *s, const koi__hn *n) {
     /* the helpers koicc wrote: koi_hkh_bl_ (a word, as uint), _bs_ and _bn_ */
     int b = n->sub, st = b >= KOI__B_STORE && b <= KOI__B_STORE_F32_4, v4 = b == KOI__B_LOAD_F32_4 || b == KOI__B_STORE_F32_4;
     unsigned slot = (unsigned)g->n[n->a].a;
-    if (st && s->stage == 1) {
-      koi__hsfail(s, n, "vertex shaders can't store to buffer slots (here the hook runs in a vertex shader)");
+    if (st && koi__stage_no_stores(s->stage)) {
+      koi__hsfail(s, n, "vertex, tessellation and geometry shaders can't store to buffer slots (here the hook runs in a "
+                        "%s)", koi__stage_what(s->stage));
       s->err->unsupported = 1;
       return 0;
     }
@@ -15461,9 +15480,15 @@ koi_result koi__resolve_stage(koi_context *c, const koi__kernel *k, void *const 
     ++nbuf;
     ++np;
   }
-  if (s->nbind + s->nxb > c->limits.maxStorageBuffersPerShaderStage)
-    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers; the device allows %u per %s", koi__what(k),
-                   k->name, s->nbind + s->nxb, c->limits.maxStorageBuffersPerShaderStage, k->stage ? "stage" : "kernel");
+  if (s->nbind + s->nxb > c->limits.maxStorageBuffersPerShaderStage) {
+    unsigned ns = 0; /* (bindings only hook buffer slots use) */
+    for (unsigned j = 0; j < s->nbind; ++j) ns += s->slot_elem[j];
+    char why[96] = "";
+    if (ns) snprintf(why, sizeof why, " (%u of them only hook buffer slots': koi_hook_buffers)", ns);
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s uses %u distinct buffers%s; the device allows %u per %s",
+                     koi__what(k), k->name, s->nbind + s->nxb, why, c->limits.maxStorageBuffersPerShaderStage,
+                     k->stage ? "stage" : "kernel");
+  }
   if (!c->host && s->nup + 1 > c->limits.maxUniformBuffersPerShaderStage) /* (and the argument block's) */
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s has %u __uniform__ parameters; the device allows %u uniform buffers "
                      "per %s, one of them the arguments'", koi__what(k), k->name, s->nup,
@@ -16711,6 +16736,8 @@ static unsigned koi__nhandles(const koi__kernel *k) {
 /* Resolves k's hooks for this call (variant: 0 on CPU contexts, whose
  * hooks run in the interpreter). */
 /* At most `bytes` of p's allocation, from p (below the backends). */
+/* The bytes of a buffer slot's memory a hook may reach from p: no more than its allocation holds (SIZE_MAX: p
+ * isn't in one of c's allocations). */
 static size_t koi__hook_reach(koi_context *c, const void *p, size_t bytes);
 
 /* The index of k's parameter named name, or -1; *ord: its index among the
@@ -16814,7 +16841,13 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
       if (koi__param_named(k, pn, 1, &ord) < 0 || ord >= sizeof hc->ptrs / sizeof *hc->ptrs) continue;
       void *bp = h ? h->buf[s] : NULL;
       size_t bytes = bp ? koi__hook_reach(c, bp, h->bufb[s]) : 0;
-      int w = koi__hook_stores(h) && k->stage != KOI__STAGE_VERTEX; /* (as koi__param_writes) */
+      if (bytes == SIZE_MAX) { /* (not this context's memory: freed, another context's, or no device pointer) */
+        if (r == KOI_SUCCESS)
+          r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: buffer slot '%s' of hook point %s is bound to %p, which isn't "
+                        "memory of this context (freed, or another context's?)", koi__what(k), k->name, sn, p->name, bp);
+        bp = NULL, bytes = 0;
+      }
+      int w = koi__hook_stores(h) && !koi__stage_no_stores(k->stage); /* (as koi__param_writes) */
       hc->ptrs[ord] = bp ? bp : w ? c->hook_buffer_w : c->hook_buffer;
       words[s] = (uint32_t)(bp ? bytes / 4 : 0);
     }
@@ -16823,7 +16856,7 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
     if (li >= 0 && k->params[li].offset + 32 <= k->args_size) memcpy(hc->args + k->params[li].offset, words, 32);
 
   }
-  if (hc->any && variant) {
+  if (hc->any && variant && r == KOI_SUCCESS) {
     const koi__kernel *v = koi__hook_variant(k, hc->h, koi__context_backend(c), &r);
     if (v) hc->k = v;
   }
@@ -16843,8 +16876,9 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
       hc->run->run[i].smp = hc->run->smp[i];
       for (unsigned sl = 0; sl < h->nbufs; ++sl) { /* (a CPU context's device pointers are its memory) */
         size_t bytes = h->buf[sl] ? koi__hook_reach(c, h->buf[sl], h->bufb[sl]) : 0;
-        hc->run->buf[i][sl] = (uint32_t *)h->buf[sl];
-        hc->run->bufn[i][sl] = h->buf[sl] ? (uint32_t)(bytes / 4) : 0;
+        if (bytes == SIZE_MAX) bytes = 0; /* (failed above) */
+        hc->run->buf[i][sl] = bytes ? (uint32_t *)h->buf[sl] : NULL;
+        hc->run->bufn[i][sl] = (uint32_t)(bytes / 4);
       }
       hc->run->run[i].buf = hc->run->buf[i];
       hc->run->run[i].bufn = hc->run->bufn[i];
@@ -17032,7 +17066,7 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       free(out.p);
       return NULL;
     }
-    int vert = k->stage == KOI__STAGE_VERTEX, stores = h->prog && (h->prog->used & KOI__HUSE_STORE);
+    int vert = koi__stage_no_stores(k->stage), stores = h->prog && (h->prog->used & KOI__HUSE_STORE);
     if (lang == 'w') {
       for (int i = 0; i < pi; ++i) /* its storage: $bK$, K its index among the bound buffers */
         ord += k->params[i].kind == KOI__PARAM_BUFFER && !(k->params[i].flags & KOI__P_EXPLICIT);
@@ -32030,10 +32064,20 @@ static koigles20__prog *koigles20__program(koi_context *c, const koi__kernel *vk
       if (!st) ++vunits;
       if (rc->loc >= 0) g->glUniform1i(rc->loc, rc->unit);
     }
-  if (*r == KOI_SUCCESS && (unit > gl->max_units || vunits > gl->max_vunits))
-    *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "shaders %s and %s: %d textures (%d in the vertex shader), but the device "
-                   "has %d (%d in vertex shaders)", vk->name, fk ? fk->name : "-", unit, vunits, gl->max_units,
+  if (*r == KOI_SUCCESS && (unit > gl->max_units || vunits > gl->max_vunits)) {
+    int nslot = 0; /* (data textures of hook buffer slots) */
+    for (int st = 0; st < 2; ++st)
+      for (unsigned i = 0; i < p->nrecs[st]; ++i) {
+        const koi__kernel *kk = st ? fk : vk;
+        const koigles20__rec *rc = &p->recs[st][i];
+        nslot += rc->kind == 'D' && kk && rc->param < kk->nparams && !strncmp(kk->params[rc->param].name, "koi_hb_", 7);
+      }
+    char why[96] = "";
+    if (nslot) snprintf(why, sizeof why, " (%d of them hook buffer slots': koi_hook_buffers)", nslot);
+    *r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "shaders %s and %s: %d textures (%d in the vertex shader)%s, but the device "
+                   "has %d (%d in vertex shaders)", vk->name, fk ? fk->name : "-", unit, vunits, why, gl->max_units,
                    gl->max_vunits);
+  }
   if (*r == KOI_SUCCESS && p->draw_buffers && !(gl->has_draw_buffers && koigles20__gl.glDrawBuffersEXT))
     *r = koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s writes several targets, which needs EXT_draw_buffers", fk->name);
   if (*r != KOI_SUCCESS) {
@@ -33335,7 +33379,8 @@ static size_t koi__hook_reach(koi_context *c, const void *p, size_t bytes) {
     koi__alloc *a = koi__lookup(c, p, &off);
     if (a) found = 1, size = a->size;
   }
-  if (found && off + bytes > size) bytes = off < size ? size - off : 0;
+  if (!found) return SIZE_MAX;
+  if (off + bytes > size) bytes = off < size ? size - off : 0;
   return bytes;
 }
 

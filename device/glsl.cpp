@@ -3398,7 +3398,8 @@ public:
                    std::to_string(j % 4) + "]; }\n";
         Globals += "uint koi_hkh_bl_" + N + "(int i) { if (uint(i) >= koi_hkh_bn_" + N + "()) return 0u; return " + At +
                    "; }\n";
-        if (Stage != StageVertex) // (vertex shaders don't store: as on WebGPU)
+        if (Stage != StageVertex && Stage != StageTessControl && Stage != StageTessEval && Stage != StageGeometry)
+          // (no stores there: vertexPipelineStoresAndAtomics, as koi__stage_no_stores)
           Globals += "void koi_hkh_bs_" + N + "(int i, uint x) { if (uint(i) < koi_hkh_bn_" + N + "()) " + At + " = x; }\n";
       }
     }

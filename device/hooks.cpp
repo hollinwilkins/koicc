@@ -253,12 +253,14 @@ void hookParams(const TuOutput &T, const FunctionDecl *Entry, uint64_t &End, uns
       Params.push_back(Sm);
     }
     // Per buffer slot a pointer (its words), then the slots' lengths in
-    // words, eight in two vectors. Vertex shaders' are read-only (WebGPU).
+    // words, eight in two vectors. Vertex, tessellation and geometry
+    // shaders' are read-only (WebGPU; Vulkan's vertexPipelineStoresAndAtomics).
     for (auto &S : H.Buffers) {
       ParamInfo B;
       B.Name = "koi_hb_" + N + "_" + S;
       B.Kind = PBuffer;
-      B.Flags = kindOf(Entry) == KVertex ? PFConst : 0;
+      Kind EK = kindOf(Entry); // (hooks there don't store: koi__stage_no_stores)
+      B.Flags = EK == KVertex || EK == KTessControl || EK == KTessEval || EK == KGeometry ? PFConst : 0;
       B.WgslType = "u32";
       B.CType = "void *";
       B.Size = B.Align = 4;
