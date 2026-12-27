@@ -468,6 +468,25 @@ void test_hooks_buffers_kernel(void) {
   (void)bk;
 }
 
+/* A slot reaches no more than its allocation holds from the pointer,
+ * whatever the bytes given. */
+void test_hooks_buffers_reach(void) {
+  koi_hook *h;
+  OK(koi_hook_create(hk_words, "float hk_words(float x, int i) { return (float)koi_hook_length(params); }", &h, NULL));
+  koi_dptr(float) dp, dout;
+  OK(koi_malloc(&dp, 64));
+  OK(koi_malloc(&dout, 64 * sizeof(float)));
+  OK(koi_hook_set_buffer(h, "params", dp + 4, 4096)); /* (12 words from there) */
+  koi_hook *const hooks[] = {h, NULL};
+  OK(koi_launch_hooks(hk_words_kernel, koi_dim3_make(1, 1, 1), hooks, dout, 64));
+  float out[64];
+  OK(koi_memcpy(out, dout, sizeof out));
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, out[0]);
+  koi_hook_destroy(h);
+  OK(koi_free(dp));
+  OK(koi_free(dout));
+}
+
 /* One hook, many draws: each draw passes an index into a buffer of
  * parameters (here a color each), which uniforms (one set per hook)
  * can't give. Fragment shaders store, except on OpenGL ES. */

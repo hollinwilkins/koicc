@@ -33285,6 +33285,12 @@ static size_t koi__hook_reach(koi_context *c, const void *p, size_t bytes) {
     if (b) found = 1, size = b->size;
   }
 #endif
+#ifdef KOI_D3D12
+  if (!found && c->dx) {
+    koid12__buf *b = koid12__lookup(c->dx, p, &off);
+    if (b) found = 1, size = b->size;
+  }
+#endif
   if (!found) {
     koi__alloc *a = koi__lookup(c, p, &off);
     if (a) found = 1, size = a->size;
