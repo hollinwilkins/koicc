@@ -9488,8 +9488,8 @@ static void koi__hbi(koi__hemit *e, const koi__hn *n) {
     int b = n->sub, st = b >= KOI__B_STORE && b <= KOI__B_STORE_F32_4, es = l == 'e' || l == '3';
     unsigned slot = (unsigned)g->n[n->a].a;
     const char *xa = e->x->extra_arg;
-    if (!e->x->bufs) { /* (Direct3D 12's hooks) */
-      koi__hefail(e, n, "buffer slots aren't available on this backend yet");
+    if (!e->x->bufs) { /* (a child hook's: its point has no slots) */
+      koi__hefail(e, n, "buffer slots aren't available here");
       e->err->unsupported = 1;
       return;
     }
@@ -9509,9 +9509,9 @@ static void koi__hbi(koi__hemit *e, const koi__hn *n) {
       return;
     }
     /* the word's conversions: to a float or an int, and from them */
-    const char *uf = l == 'w' ? "bitcast<f32>" : l == 'm' ? "as_type<float>" : l == '3' ? "uintBitsToFloat" : "";
+    const char *uf = l == 'w' ? "bitcast<f32>" : l == 'm' ? "as_type<float>" : l == '3' ? "uintBitsToFloat" : l == 'h' ? "asfloat" : "";
     const char *ui = l == 'w' ? "bitcast<i32>" : l == 'm' ? "as_type<int>" : "int";
-    const char *fu = l == 'w' ? "bitcast<u32>" : l == 'm' ? "as_type<uint>" : "floatBitsToUint";
+    const char *fu = l == 'w' ? "bitcast<u32>" : l == 'm' ? "as_type<uint>" : l == 'h' ? "asuint" : "floatBitsToUint";
     const char *iu = l == 'w' ? "bitcast<u32>" : l == 'm' ? "as_type<uint>" : "uint";
     char c = b == KOI__B_BLENGTH ? 'n' : b == KOI__B_LOAD_F32_4 ? 'v' : b == KOI__B_STORE_F32_4 ? 'w' : st ? 's' : 'l';
     const char *cv = b == KOI__B_LOAD ? uf : b == KOI__B_LOAD_I32 ? ui : "";
@@ -16328,7 +16328,7 @@ static koi__hvariant *koi__hvariants;
 /* Whether parameter q of k may be written: a buffer slot's words only in a
  * variant whose hooks store (else a draw's pass would end for nothing,
  * pixel-local storage with it). */
-static int koi__param_writes(const koi__kernel *k, const koi__param *q) {
+static KOI__UNUSED int koi__param_writes(const koi__kernel *k, const koi__param *q) {
   if (q->kind != KOI__PARAM_BUFFER || (q->flags & KOI__P_CONST)) return 0;
   if (strncmp(q->name, "koi_hb_", 7)) return 1;
   for (const koi__hvariant *v = koi__hvariants; v; v = v->next)
@@ -16979,11 +16979,11 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
   snprintf(prefix, sizeof prefix, "koi_hk%u_", ui);
   koi__hstr out = {0};
   koi__herr e;
-  /* buffer slots' helpers (koi__hctx.bufs): WGSL's and MSL's here, OpenGL ES's in the shader (koicc) */
+  /* buffer slots' helpers (koi__hctx.bufs): WGSL's, MSL's and HLSL's here, OpenGL ES's in the shader (koicc) */
   char bufs[32];
   unsigned nb = koi__hook_count(p->buffers);
   snprintf(bufs, sizeof bufs, "koi_hkb%u_", ui);
-  for (unsigned sl = 0; sl < nb && sl < 8 && (lang == 'w' || lang == 'm'); ++sl) {
+  for (unsigned sl = 0; sl < nb && sl < 8 && (lang == 'w' || lang == 'm' || lang == 'h'); ++sl) {
     char sn[128], pn[200], len[200], at[256];
     unsigned ord = 0;
     koi__hook_slot_name(p->buffers, sl, sn, sizeof sn);
@@ -17008,6 +17008,21 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       if (!vert) {
         koi__hput(&out, "fn %ss%u(i: i32, x: u32) {\n  if (u32(i) < %sn%u()) { %s = x; }\n}\n", bufs, sl, bufs, sl, at);
         koi__hput(&out, "fn %sw%u(i: i32, x: vec4<f32>) {\n  let w = bitcast<vec4<u32>>(x);\n  %ss%u(4 * i, w.x);\n  "
+                  "%ss%u(4 * i + 1, w.y);\n  %ss%u(4 * i + 2, w.z);\n  %ss%u(4 * i + 3, w.w);\n}\n", bufs, sl, bufs, sl,
+                  bufs, sl, bufs, sl, bufs, sl);
+      }
+    } else if (lang == 'h') { /* (the address and lengths are statics the hook point's item declares: device/hlsl.cpp) */
+      snprintf(len, sizeof len, "asuint(koi_hn_%s[%u][%u])", p->name, sl / 4, sl % 4);
+      snprintf(at, sizeof at, "%s + uint64_t(uint(i)) * 4ull", pn);
+      koi__hput(&out, "uint %sn%u() { return %s; }\n", bufs, sl, len);
+      koi__hput(&out, "uint %sl%u(int i) { return uint(i) < %sn%u() ? koi_gload<uint>(%s) : 0u; }\n", bufs, sl, bufs, sl,
+                at);
+      koi__hput(&out, "float4 %sv%u(int i) {\n  return asfloat(uint4(%sl%u(4 * i), %sl%u(4 * i + 1), %sl%u(4 * i + 2), "
+                "%sl%u(4 * i + 3)));\n}\n", bufs, sl, bufs, sl, bufs, sl, bufs, sl, bufs, sl);
+      if (!vert) {
+        koi__hput(&out, "void %ss%u(int i, uint x) { if (uint(i) < %sn%u()) koi_gstore<uint>(%s, x); }\n", bufs, sl, bufs,
+                  sl, at);
+        koi__hput(&out, "void %sw%u(int i, float4 x) {\n  uint4 w = asuint(x);\n  %ss%u(4 * i, w.x);\n  "
                   "%ss%u(4 * i + 1, w.y);\n  %ss%u(4 * i + 2, w.z);\n  %ss%u(4 * i + 3, w.w);\n}\n", bufs, sl, bufs, sl,
                   bufs, sl, bufs, sl, bufs, sl);
       }
@@ -17057,7 +17072,7 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
     free(t);
   }
   koi__hctx x = {lang, k->stage, fn, prefix, ubase[0] ? ubase : NULL, 0, sp, spl, cf,
-                 lang == 'm' ? "thread KoiC &koi_c" : NULL, lang == 'm' ? "koi_c" : NULL, nb && lang != 'h' ? bufs : NULL};
+                 lang == 'm' ? "thread KoiC &koi_c" : NULL, lang == 'm' ? "koi_c" : NULL, nb ? bufs : NULL};
   char *t = koi__hemit_text(h->prog, &x, &e);
   if (!t) {
     *r = koi__fail(e.unsupported ? KOI_ERROR_UNSUPPORTED : KOI_ERROR_INVALID_VALUE, "hook for %s: %d:%d: %s", p->name,

@@ -2951,7 +2951,8 @@ public:
       if (It != Out.Hooks.end()) {
         const HookPoint &H = It->second;
         if (H.UBytes) D += "static float4 koi_hu_" + PN + "[" + std::to_string(H.UBytes / 16) + "];\n";
-        if (!H.Buffers.empty()) D += "static float4 koi_hn_" + PN + "[2];\n"; // (buffer slots' lengths: unused here yet)
+        if (!H.Buffers.empty()) D += "static float4 koi_hn_" + PN + "[2];\n"; // (buffer slots' lengths, in words)
+        for (auto &S : H.Buffers) D += "static uint64_t koi_hb_" + PN + "_" + S + ";\n"; // (their addresses)
         for (auto &S : H.Slots) {
           std::string X = PN + "_" + S;
           D += "static uint koi_ht_" + X + ", koi_hs_" + X + ";\n";
@@ -3468,15 +3469,16 @@ public:
     }
     // Hidden parameters for the hook points it reaches (hooks.cpp), which
     // the hook point's item declares and the prologue sets: its uniforms
-    // (float4s) and its slots' heap indices.
+    // (float4s), its texture slots' heap indices and its buffer slots' addresses.
     std::vector<ParamInfo> HookP;
     hookParams(Out, FD, ArgsEnd, NHandle, HookP, K.Hooks);
     for (auto &P : HookP) {
-      if (P.Kind == PBuffer) { // a buffer slot's address: kept, though hooks can't use it here yet (koi.h)
+      if (P.Kind == PBuffer) { // a buffer slot's address, which the hook's helpers (koi.h) read and write through
         uint64_t O = roundUp(8, End);
         KC.Push.push_back({P.Name, (unsigned)O});
         End = O + 8;
         MaxA = std::max<uint64_t>(MaxA, 8);
+        Prologue += "  " + P.Name + " = $A" + std::to_string(O) + "$;\n";
       } else if (P.Kind == PScalar) {
         uint64_t O = roundUp(16, End);
         KC.Push.push_back({P.Name, (unsigned)O});
