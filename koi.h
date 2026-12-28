@@ -11495,6 +11495,48 @@ static int koi__hsname(const uint32_t *w, unsigned wc, const char *prefix) {
   return n < max && !strncmp(str, prefix, n);
 }
 
+/* A many-hook point's choice, from the open block (as koi__hookswitch in
+ * the other languages): hooks [lo, hi) of fns (fns[n] the default), called
+ * with vals, a switch per KOI__HOOK_CASES under a tree of selections on the
+ * selector, vals[sel] of type selt. Every path returns. */
+#define KOI__HOOK_CASES 32u
+static void koi__hsdisp(koi__hsp *s, koi__hsw *o, const uint32_t *fns, unsigned n, const uint32_t *vals, unsigned np,
+                        unsigned sel, unsigned selt, uint32_t rt, unsigned lo, unsigned hi) {
+  uint32_t merge = koi__hsid(s);
+  if (hi - lo > KOI__HOOK_CASES) {
+    unsigned mid = lo + ((hi - lo) / 2 + KOI__HOOK_CASES - 1) / KOI__HOOK_CASES * KOI__HOOK_CASES;
+    uint32_t c = koi__hsid(s), lt = koi__hsid(s), ge = koi__hsid(s);
+    koi__hsi(o, KOI__HK(selt) == KOI__HU ? 176u : 177u, 4, koi__hsty_of(s, KOI__HT(KOI__HB, 1, 0)), c, vals[sel],
+             koi__hsk(s, selt, mid)); /* OpULessThan / OpSLessThan */
+    koi__hsi(o, 247, 2, merge, 0u);
+    koi__hsi(o, 250, 3, c, lt, ge); /* OpBranchConditional */
+    koi__hsi(o, 248, 1, lt);
+    koi__hsdisp(s, o, fns, n, vals, np, sel, selt, rt, lo, mid);
+    koi__hsi(o, 248, 1, ge);
+    koi__hsdisp(s, o, fns, n, vals, np, sel, selt, rt, mid, hi);
+  } else {
+    uint32_t dflt = koi__hsid(s), lab0 = s->bound;
+    s->bound += hi - lo;
+    koi__hsi(o, 247, 2, merge, 0u); /* OpSelectionMerge */
+    koi__hsw_add(o, ((3u + 2u * (hi - lo)) << 16) | 251u); /* OpSwitch selector default (literal label)* */
+    koi__hsw_add(o, vals[sel]);
+    koi__hsw_add(o, dflt);
+    for (unsigned m = lo; m < hi; ++m) koi__hsw_add(o, m), koi__hsw_add(o, lab0 + (m - lo));
+    for (unsigned m = lo; m <= hi; ++m) {
+      koi__hsi(o, 248, 1, m < hi ? lab0 + (m - lo) : dflt);
+      uint32_t id = koi__hsid(s);
+      koi__hsw_add(o, ((4u + np) << 16) | 57u); /* OpFunctionCall */
+      koi__hsw_add(o, rt);
+      koi__hsw_add(o, id);
+      koi__hsw_add(o, fns[m < hi ? m : n]);
+      koi__hsw_cat(o, vals, np);
+      koi__hsi(o, 254, 1, id); /* OpReturnValue */
+    }
+  }
+  koi__hsi(o, 248, 1, merge);
+  koi__hsi(o, 255, 0); /* OpUnreachable */
+}
+
 /* A many-hook point's list (koi__hspirv): its hooks, the parameter that
  * chooses one, and where their uniforms are: buffer slot uslot, ustride
  * bytes apart. */
@@ -11598,7 +11640,7 @@ uint32_t *koi__hspirv(const uint32_t *w, size_t n, const char *point, unsigned s
       for (int f = 0; f < hp->nfn && f < 64 && !s.failed; ++f) koi__hsfn(&s, f, NULL, NULL, &s.fns);
     }
     s.ubuf = 0;
-    uint32_t rt = koi__hsty_of(&s, hf->ret), vals[16], merge = koi__hsid(&s), dflt = koi__hsid(&s);
+    uint32_t rt = koi__hsty_of(&s, hf->ret), vals[16];
     koi__hsi(&hbuf, 248, 1, koi__hsid(&s));
     for (unsigned i = 0; i < np; ++i) {
       vals[i] = pids[i];
@@ -11607,25 +11649,7 @@ uint32_t *koi__hspirv(const uint32_t *w, size_t n, const char *point, unsigned s
         koi__hsi(&hbuf, 61, 3, koi__hsty_of(&s, hf->pt[i]), vals[i], pids[i]);
       }
     }
-    uint32_t lab0 = s.bound;
-    s.bound += many->n;
-    koi__hsi(&hbuf, 247, 2, merge, 0u); /* OpSelectionMerge */
-    koi__hsw_add(&hbuf, ((3u + 2u * many->n) << 16) | 251u); /* OpSwitch selector default (literal label)* */
-    koi__hsw_add(&hbuf, vals[many->sel]);
-    koi__hsw_add(&hbuf, dflt);
-    for (unsigned m = 0; m < many->n; ++m) koi__hsw_add(&hbuf, m), koi__hsw_add(&hbuf, lab0 + m);
-    for (unsigned m = 0; m <= many->n; ++m) {
-      koi__hsi(&hbuf, 248, 1, m < many->n ? lab0 + m : dflt);
-      uint32_t id = koi__hsid(&s);
-      koi__hsw_add(&hbuf, ((4u + np) << 16) | 57u); /* OpFunctionCall */
-      koi__hsw_add(&hbuf, rt);
-      koi__hsw_add(&hbuf, id);
-      koi__hsw_add(&hbuf, fns[m]);
-      koi__hsw_cat(&hbuf, vals, np);
-      koi__hsi(&hbuf, 254, 1, id); /* OpReturnValue */
-    }
-    koi__hsi(&hbuf, 248, 1, merge);
-    koi__hsi(&hbuf, 255, 0); /* OpUnreachable */
+    koi__hsdisp(&s, &hbuf, fns, many->n, vals, np, many->sel, hf->pt[many->sel], rt, 0, many->n);
     free(fns);
   } else if (!s.failed) {
     s.g = g, s.uoff = 0, s.child = child;
@@ -17503,6 +17527,30 @@ static void koi__hookif(koi__hstr *o, const char *fn, const char *args, unsigned
   koi__hput(o, "  }\n");
 }
 
+/* The other languages': a switch per KOI__HOOK_CASES hooks, chosen by a
+ * tree of ifs (Mesa's lavapipe miscompiles switches of 128 cases and
+ * more); each returns the hook's result, and a selector matching no case
+ * goes on to the default. */
+static void koi__hookswitch(koi__hstr *o, char lang, const char *fn, const char *args, unsigned sel, int usel,
+                            unsigned lo, unsigned hi) {
+  const char *u = usel ? "u" : lang == 'w' ? "i" : "";
+  if (hi - lo > KOI__HOOK_CASES) {
+    unsigned mid = lo + ((hi - lo) / 2 + KOI__HOOK_CASES - 1) / KOI__HOOK_CASES * KOI__HOOK_CASES;
+    koi__hput(o, "  if (koi_a%u < %u%s) {\n", sel, mid, u);
+    koi__hookswitch(o, lang, fn, args, sel, usel, lo, mid);
+    koi__hput(o, "  } else {\n");
+    koi__hookswitch(o, lang, fn, args, sel, usel, mid, hi);
+    koi__hput(o, "  }\n");
+    return;
+  }
+  koi__hput(o, "  switch (koi_a%u) {\n", sel);
+  for (unsigned i = lo; i < hi; ++i) {
+    if (lang == 'w') koi__hput(o, "    case %u%s: { return %s_k%u(%s); }\n", i, u, fn, i, args);
+    else koi__hput(o, "    case %u%s: return %s_k%u(%s);\n", i, u, fn, i, args);
+  }
+  koi__hput(o, lang == 'w' ? "    default: { }\n  }\n" : "    default: break;\n  }\n");
+}
+
 static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, const char *fnname, koi_result *r) {
   const koi__hookuse *use = &k->hooks[ui];
   const koi__hookpoint *p = use->point;
@@ -17685,14 +17733,7 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
     if (lang == 'w') koi__hput(&out, " -> %s", koi__hty(lang, p->ret, b, sizeof b));
     koi__hput(&out, " {\n");
     if (lang == 'e') koi__hookif(&out, fn, args, sel, 0, nm);
-    else if (nm) {
-      koi__hput(&out, "  switch (koi_a%u) {\n", sel);
-      for (unsigned i = 0; i < nm; ++i) {
-        if (lang == 'w') koi__hput(&out, "    case %u%s: { return %s_k%u(%s); }\n", i, usel ? "u" : "i", fn, i, args);
-        else koi__hput(&out, "    case %u%s: return %s_k%u(%s);\n", i, usel ? "u" : "", fn, i, args);
-      }
-      koi__hput(&out, lang == 'w' ? "    default: { }\n  }\n" : "    default: break;\n  }\n");
-    }
+    else if (nm) koi__hookswitch(&out, lang, fn, args, sel, usel, 0, nm);
     koi__hput(&out, "  return %s_kd(%s);\n}\n", fn, args);
     if (out.oom) {
       free(out.p);
