@@ -16675,6 +16675,12 @@ static KOI__UNUSED int koi__param_writes(const koi__kernel *k, const koi__param 
 typedef struct koi__hseen {
   struct koi__hseen *next;
   const koi__kernel *k;
+  /* each hook use's hidden parameters, found by name at its first call (koi__hook_params_find), not
+   * each call's: its words' parameter (koi_hn_<point>), its buffer slots' ordinals among the pointers
+   * (koi_hb_<point>_<slot>); -1 where it has none */
+  int ready;
+  int words[KOI__HOOK_MAX_USES];
+  int slot[KOI__HOOK_MAX_USES][8];
 } koi__hseen;
 static koi__hseen *koi__hseen_list;
 
@@ -17151,6 +17157,24 @@ static int koi__param_named(const koi__kernel *k, const char *name, int kind, un
   return -1;
 }
 
+/* k's hook use u's hidden parameters, by name: its words' parameter (koi_hn_<point>) and buffer slot s's
+ * ordinal among the pointers (koi_hb_<point>_<slot>); -1 where it has none. */
+static void koi__hook_params_find(const koi__kernel *k, unsigned u, int *words, int slot[8]) {
+  const koi__hookpoint *p = k->hooks[u].point;
+  unsigned nb = koi__hook_count(p->buffers);
+  char pn[200], sn[128];
+  snprintf(pn, sizeof pn, "koi_hn_%s", p->name);
+  *words = nb ? koi__param_named(k, pn, 0, NULL) : -1;
+  for (unsigned s = 0; s < 8; ++s) {
+    unsigned ord;
+    slot[s] = -1;
+    if (s >= nb) continue;
+    koi__hook_slot_name(p->buffers, s, sn, sizeof sn);
+    snprintf(pn, sizeof pn, "koi_hb_%s_%s", p->name, sn);
+    if (koi__param_named(k, pn, 1, &ord) >= 0) slot[s] = (int)ord;
+  }
+}
+
 /* Whether hook h stores into its buffer slots (only its own code can: children have no slots). */
 static int koi__hook_stores(const koi_hook *h) {
 #ifdef KOI_HOOKS
@@ -17245,10 +17269,14 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
   pthread_mutex_lock(&koi__hook_lock);
   koi__hseen *seen = koi__hseen_list;
   while (seen && seen->k != k) seen = seen->next;
-  if (!seen && (seen = (koi__hseen *)malloc(sizeof *seen)) != NULL) {
+  if (!seen && (seen = (koi__hseen *)calloc(1, sizeof *seen)) != NULL) {
     seen->k = k;
     seen->next = koi__hseen_list;
     koi__hseen_list = seen;
+  }
+  if (seen && !seen->ready) {
+    for (unsigned u = 0; u < k->nhooks; ++u) koi__hook_params_find(k, u, &seen->words[u], seen->slot[u]);
+    seen->ready = 1;
   }
   for (unsigned u = 0; u < k->nhooks; ++u) {
     const koi__hookuse *use = &k->hooks[u];
@@ -17278,20 +17306,21 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
     /* buffer slots: their pointers (hidden parameters koi_hb_<point>_<slot>), and their words
      * (koi_hn_<point>), no more than the allocation holds */
     unsigned nb = koi__hook_count(p->buffers);
-    char pn[200];
     uint32_t words[8] = {0};
-    snprintf(pn, sizeof pn, "koi_hn_%s", p->name);
-    int li = nb ? koi__param_named(k, pn, 0, NULL) : -1;
+    int li, slot_found[8];
+    if (seen) {
+      li = seen->words[u];
+      memcpy(slot_found, seen->slot[u], sizeof slot_found);
+    } else
+      koi__hook_params_find(k, u, &li, slot_found);
     int stores = 0;
     if (p->many)
       for (unsigned i = 0; i < nms; ++i) stores |= koi__hook_stores(ms[i]);
     else stores = koi__hook_stores(h);
     for (unsigned s = 0; s < nb && s < 8; ++s) {
-      char sn[128];
-      unsigned ord;
-      koi__hook_slot_name(p->buffers, s, sn, sizeof sn);
-      snprintf(pn, sizeof pn, "koi_hb_%s_%s", p->name, sn);
-      if (koi__param_named(k, pn, 1, &ord) < 0 || ord >= sizeof hc->ptrs / sizeof *hc->ptrs) continue;
+      char sn[128] = ""; /* (named for messages) */
+      if (slot_found[s] < 0 || (unsigned)slot_found[s] >= sizeof hc->ptrs / sizeof *hc->ptrs) continue;
+      const unsigned ord = (unsigned)slot_found[s];
       if (p->many && p->uniform_bytes && s == nb - 1) { /* koi_hu: the list's uniforms, put in device memory below */
         hc->ptrs[ord] = c->hook_buffer;
         if (!nms || !variant || li < 0 || hc->nfill == KOI__HOOK_MAX_USES) continue;
@@ -17313,16 +17342,20 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
         void *mp = ms[i]->buf[s];
         if (!mp) continue;
         if (!bp) bp = mp, bb = ms[i]->bufb[s];
-        else if ((mp != bp || ms[i]->bufb[s] != bb) && r == KOI_SUCCESS)
+        else if ((mp != bp || ms[i]->bufb[s] != bb) && r == KOI_SUCCESS) {
+          koi__hook_slot_name(p->buffers, s, sn, sizeof sn);
           r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s: the hooks of a list for hook point %s bind buffer slot '%s' to "
                         "different memory (%p and %p); a list's hooks share each slot's binding", koi__what(k), k->name,
                         p->name, sn, bp, mp);
+        }
       }
       size_t bytes = bp ? koi__hook_reach(c, bp, bb) : 0;
       if (bytes == SIZE_MAX) { /* (not this context's memory: freed, another context's, or no device pointer) */
-        if (r == KOI_SUCCESS)
+        if (r == KOI_SUCCESS) {
+          koi__hook_slot_name(p->buffers, s, sn, sizeof sn);
           r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: buffer slot '%s' of hook point %s is bound to %p, which isn't "
                         "memory of this context (freed, or another context's?)", koi__what(k), k->name, sn, p->name, bp);
+        }
         bp = NULL, bytes = 0;
       }
       int w = stores && !koi__stage_no_stores(k->stage); /* (as koi__param_writes) */
