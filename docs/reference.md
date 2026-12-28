@@ -44,7 +44,8 @@ What works:
 - Runtime shader hooks: a device function marked `__hook__` is a hook
   point whose body is the default, and code given as a string at run time
   (Koi C) replaces it in kernels, vertex shaders and fragment shaders on
-  every backend, with uniforms, texture slots and child hooks. See
+  every backend, with uniforms, texture slots, child hooks and lists of
+  hooks chosen per call. See
   [Runtime shader hooks](#runtime-shader-hooks).
 - Kernels taking pointers, scalars, vectors and structs; structs in buffers
   are laid out exactly as on the host.
@@ -1266,6 +1267,29 @@ koi_hook_bind(surface, NULL); /* the default again */
   built the first time it runs with it (milliseconds; `koi_hook_prepare`
   builds it ahead). Setting a uniform, a texture or a buffer never
   rebuilds.
+- **Hook lists**: a hook point marked `koi_hook_many(sel)`, `sel` one of
+  its `int` or `unsigned` parameters, runs one of a list of hooks per call:
+
+  ```c
+  __hook__ koi_hook_many(which) koi_hook_buffers(params) koi_hook_uniforms(64)
+  koi_f32_4 shade(unsigned which, koi_f32_2 p, int at) { return koi_f32_4_splat(0.0f); }
+  ```
+
+  The selector stays in the signature (each hook defines the same
+  function). `koi_hook_bind_many(shade, hooks, n)` binds a list on the
+  context; `koi_hook_list_create(shade, hooks, n, &list)` makes a list hook
+  that goes wherever a hook goes (`koi_hook_bind`, a launch's or draw's
+  hooks, `koi_hook_prepare`). A call with `which == i` runs `hooks[i]`;
+  out of range, or with no hooks, the default body. Up to
+  `KOI_HOOK_LIST_MAX` (256) hooks, and a list counts as one of the 32 hook
+  points a context binds. Kernels and shaders are built once per list,
+  known by its hooks in order: binding a list seen before builds nothing,
+  another order builds anew. Each hook keeps its own uniforms
+  (`koi_hook_uniforms` bytes per hook, in a buffer Koi fills when they
+  change, which can't happen inside the program's own render pass; that
+  buffer takes the eighth buffer slot). The list's hooks share each buffer
+  slot's binding (one hook binds it, or all bind the same memory). Texture
+  slots and children aren't supported on such a point yet.
 
 ## WebAssembly
 

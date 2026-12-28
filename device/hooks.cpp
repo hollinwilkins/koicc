@@ -139,11 +139,41 @@ void collectHooks(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T) {
                    hasAnnotation(CF, NHookBuffers)) {
           err(L, "child '" + C + "' has slots or children of its own, which children can't have");
           Ok = false;
+        } else if (hasAnnotation(CF, NHookMany)) {
+          err(L, "child '" + C + "' is a many-hook point (koi_hook_many), which can't be a child");
+          Ok = false;
         } else if (CF == FD) {
           err(L, "a hook point can't be its own child");
           Ok = false;
         }
       }
+    }
+    // koi_hook_many(sel): the point takes a list of hooks, sel (an int or
+    // unsigned parameter) choosing one per call. Its hooks' uniforms are in
+    // an implicit read-only buffer slot, koi_hu, that the runtime fills (N
+    // hooks, uniform_bytes apart), not in the argument block.
+    if (hasAnnotation(FD, NHookMany, &A)) {
+      std::string Sel = StringRef(A).drop_front(strlen(NHookMany) + 1).trim().str();
+      for (unsigned i = 0; i < FD->getNumParams(); ++i)
+        if (FD->getParamDecl(i)->getName() == Sel) H.Many = i + 1;
+      if (!H.Many) {
+        err(L, "koi_hook_many takes the name of the parameter that chooses the hook ('" + Sel + "' isn't one)");
+        Ok = false;
+      } else if (H.Params[H.Many - 1] != ht(HI, 1, false) && H.Params[H.Many - 1] != ht(HU, 1, false)) {
+        err(FD->getParamDecl(H.Many - 1)->getLocation(), "a many-hook point's selector is an int or unsigned parameter");
+        Ok = false;
+      }
+      if (!H.Slots.empty())
+        err(L, "a many-hook point (koi_hook_many) can't have texture slots yet"), Ok = false;
+      if (!H.Children.empty())
+        err(L, "a many-hook point (koi_hook_many) can't have children yet"), Ok = false;
+      for (auto &S : H.Buffers)
+        if (S == "koi_hu") err(L, "'koi_hu' is the uniforms' slot of a many-hook point: name the slot otherwise"), Ok = false;
+      if (H.UBytes && H.Buffers.size() > 7)
+        err(L, "a many-hook point with uniforms has at most 7 buffer slots (its uniforms take the eighth)"), Ok = false;
+      H.ManyBytes = H.UBytes;
+      H.UBytes = 0;
+      if (H.ManyBytes) H.Buffers.push_back("koi_hu");
     }
     // The default body, as hook source: checked by the hook compiler.
     if (Ok && FD->doesThisDeclarationHaveABody()) {
@@ -261,6 +291,7 @@ void hookParams(const TuOutput &T, const FunctionDecl *Entry, uint64_t &End, uns
       B.Kind = PBuffer;
       Kind EK = kindOf(Entry); // (hooks there don't store: koi__stage_no_stores)
       B.Flags = EK == KVertex || EK == KTessControl || EK == KTessEval || EK == KGeometry ? PFConst : 0;
+      if (H.Many && S == "koi_hu") B.Flags = PFConst; // (a many-hook point's uniforms: read-only)
       B.WgslType = "u32";
       B.CType = "void *";
       B.Size = B.Align = 4;

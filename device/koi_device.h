@@ -33,7 +33,7 @@ extern const char NDevice[], NHost[], NCompute[], NWorkgroupSize[], NWorkgroup[]
     NFragDepth[], NSampleMask[], NTextureFormat[], NVertexFormat[], NArena[], NWgslFile[], NBinding[], NTextureType[],
     NStorageTextureType[], NSamplerType[], NBackend[], NGeometry[], NTessControl[], NTessEval[], NGeometryOutput[],
     NTessLayout[], NTask[], NMesh[], NMeshOutput[], NPayload[], NTile[], NPixelLocal[], NPixelPrivate[], NHook[], NHookTextures[],
-    NHookUniforms[], NHookChildren[], NHookBuffers[], NUniform[];
+    NHookUniforms[], NHookChildren[], NHookBuffers[], NHookMany[], NUniform[];
 
 enum Kind { KHost, KDevice, KHostDevice, KCompute, KVertex, KFragment, KGeometry, KTessControl, KTessEval, KTask,
             KMesh, KTile };
@@ -118,7 +118,9 @@ struct HookPoint {
   unsigned Ret = 0;
   std::vector<unsigned> Params;
   std::vector<std::string> Slots, Children, Buffers; // Buffers: koi_hook_buffers
-  unsigned UBytes = 0;  // koi_hook_uniforms, rounded up to 16
+  unsigned UBytes = 0;  // koi_hook_uniforms, rounded up to 16 (0 on a many-hook point: see ManyBytes)
+  unsigned Many = 0;    // koi_hook_many: the selector parameter's index + 1, or 0
+  unsigned ManyBytes = 0; // a many-hook point's koi_hook_uniforms per hook, in the implicit slot "koi_hu"
   std::string Source;   // the default body as hook source; "" if defined in another file
 };
 // A hook point an entry reaches, and where its hidden parameters are

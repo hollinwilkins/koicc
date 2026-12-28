@@ -17,6 +17,15 @@ __hook__ koi_hook_children(h_bufs) float h_kid3(float x) { return x; } // expect
 __hook__ koi_hook_buffers(2b) float h_buf(float x) { return x; }    // expected-error {{the buffer slots' names}}
 __hook__ koi_hook_textures(a) koi_hook_buffers(a) float h_both(float x) { return x; } // expected-error {{named twice}}
 __hook__ koi_hook_buffers(a, b, c, d, e, f, g, h, i) float h_nine(float x) { return x; } // expected-error {{at most 8 buffer slots}}
+// Many-hook points (koi_hook_many).
+__hook__ koi_hook_many(w) float h_many(int w, float x) { return x; }
+__hook__ koi_hook_many(nope) float h_many_name(int w, float x) { return x; } // expected-error {{isn't one}}
+__hook__ koi_hook_many(w) float h_many_float(float w, float x) { return x; } // expected-error {{an int or unsigned parameter}}
+__hook__ koi_hook_many(w) koi_hook_textures(t) float h_many_tex(int w) { return 0.0f; } // expected-error {{can't have texture slots yet}}
+__hook__ koi_hook_many(w) koi_hook_children(h_ok) float h_many_kid(int w) { return 0.0f; } // expected-error {{can't have children yet}}
+__hook__ koi_hook_children(h_many) float h_many_parent(float x) { return x; } // expected-error {{is a many-hook point}}
+__hook__ koi_hook_many(w) koi_hook_buffers(koi_hu) float h_many_hu(int w) { return 0.0f; } // expected-error {{the uniforms' slot}}
+__hook__ koi_hook_many(w) koi_hook_uniforms(16) koi_hook_buffers(a, b, c, d, e, f, g, h) float h_many_8(int w) { return 0.0f; } // expected-error {{at most 7 buffer slots}}
 __hook__ float h_body(float x) {
   float a[2];                                                   // expected-error {{default body must be hook source}}
   a[0] = x;

@@ -6819,7 +6819,7 @@ typedef struct koi_draw_config {
   koi_viewport viewport;
   koi_scissor scissor;
   /* Hooks for this draw only (see "hooks"), NULL-terminated: each replaces
-   * the one bound to its hook point (koi_hook_bind). */
+   * the one bound to its hook point (koi_hook_bind), list hooks included. */
   struct koi_hook *const *hooks;
 } koi_draw_config;
 #define koi_draw_config(...) (&(const koi_draw_config){__VA_ARGS__})
@@ -6891,6 +6891,9 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  *   koi_hook_children(p, ...)     child hooks hook code may call: other
  *                                 hook points, whose hooks the program binds
  *                                 per hook (koi_hook_set_child)
+ *   koi_hook_many(sel)            the point runs one of a list of hooks per
+ *                                 call, chosen by sel, one of its int or
+ *                                 unsigned parameters (see "Hook lists")
  * Its parameters and result are int, unsigned, float, or Koi's 32-bit
  * vectors and square float matrices (koi_f32_4, koi_i32_2, koi_f32_4x4); it
  * has external linkage, and its default body is itself hook source using
@@ -6921,7 +6924,43 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  * on OpenGL ES 2.0 words are floats (koi_hook_load and _f32_4 only). No
  * pointers, arrays, structs, recursion or bitwise operators. Uniforms are
  * float based: an int or unsigned uniform holds a float value (exact to
- * 2^24). */
+ * 2^24).
+ *
+ * Hook lists: a hook point marked koi_hook_many(sel) runs one of a list of
+ * hooks per call:
+ *
+ *   __hook__ koi_hook_many(which) koi_hook_buffers(params) koi_hook_uniforms(64)
+ *   koi_f32_4 shade(unsigned which, koi_f32_2 p, int at) { return koi_f32_4_splat(0.0f); }
+ *
+ * The selector stays in the signature: each hook defines the same function,
+ * which (as `which`) it may read or ignore. With a list of n hooks bound
+ * (koi_hook_bind_many, or a list hook from koi_hook_list_create wherever a
+ * hook goes), a call with which == i runs hooks[i]; a selector out of range
+ * (negative, or n or more) runs the default body, as do all calls when n is
+ * 0. koi_hook_bind and koi_hook_create's hooks work too, as a list of one.
+ *   - Building: the kernels and shaders reaching the point are built per
+ *     list, with each hook's code renamed apart and a switch on the
+ *     selector in place of the default body (on every backend; the CPU
+ *     interpreter chooses the same way). A list is known by its hooks, in
+ *     order: binding a list seen before (another list object holding the
+ *     same hooks included) builds nothing; another order builds anew.
+ *     koi_hook_prepare on a list hook builds ahead of time. A uniform's
+ *     value never rebuilds; a hook's children don't apply (see below).
+ *   - Lists hold at most KOI_HOOK_LIST_MAX (256) hooks, and count as one
+ *     hook point toward the 32 bound per context.
+ *   - Uniforms: each hook has its own, set by name on it as usual, with
+ *     koi_hook_uniforms(bytes) of room per hook (at most 1024). They aren't
+ *     in the argument block but in a buffer Koi fills when a launch or draw
+ *     runs a list whose uniforms changed since the last (n x bytes, with
+ *     the point's eighth buffer slot, so such a point has at most 7 of its
+ *     own). That fill is a copy into device memory: it can't happen inside
+ *     the program's own render pass (koiw_set_render_pass), so set a list's
+ *     uniforms before one, and on WebGPU it ends Koi's open render pass.
+ *   - Buffer slots: the list's hooks share each slot's binding, which the
+ *     first hook binding it gives; the others bind the same memory or none
+ *     (else the launch or draw fails with KOI_ERROR_UNSUPPORTED).
+ *   - Not yet: texture slots and children (koicc rejects them on such a
+ *     point), or a many-hook point as another point's child. */
 typedef struct koi_hook koi_hook;
 typedef struct koi_hook_error {
   int line, column; /* in the source, from 1; 0 when the error has no place */
@@ -6934,12 +6973,14 @@ struct koi__hookpoint;
 #  define koi_hook_uniforms(bytes) __attribute__((koi_hook_uniforms(#bytes)))
 #  define koi_hook_children(...) __attribute__((koi_hook_children(#__VA_ARGS__)))
 #  define koi_hook_buffers(...) __attribute__((koi_hook_buffers(#__VA_ARGS__)))
+#  define koi_hook_many(selector) __attribute__((koi_hook_many(#selector)))
 #else
 #  define __hook__ __attribute__((weak, unused))
 #  define koi_hook_textures(...)
 #  define koi_hook_uniforms(bytes)
 #  define koi_hook_children(...)
 #  define koi_hook_buffers(...)
+#  define koi_hook_many(selector)
 #endif
 /* Hook source compiled as Koi C: uniforms are file-scope floats, and a slot
  * is only a name (sampling it on the host gives zero). */
@@ -7002,15 +7043,33 @@ koi_result koi_hook_set_child(koi_hook *hook, const char *child, koi_hook *child
  * so their first use with it doesn't stall (optional). */
 koi_result koi_hook_prepare(koi_hook *hook);
 /* Binds `hook` to hook point `point` on the current context, for later
- * launches and draws; NULL restores the default body. */
+ * launches and draws; NULL restores the default body. On a many-hook point
+ * (koi_hook_many) hook may be a list hook, or a hook alone, a list of one. */
 #define koi_hook_bind(point, hook) koi__hook_bind(KOI__HOOKPOINT(point), (hook))
 koi_result koi__hook_bind(const struct koi__hookpoint *point, koi_hook *hook);
+/* The most hooks a list holds. */
+#define KOI_HOOK_LIST_MAX 256
+/* A list hook for many-hook point `point` (see "Hook lists"): hooks[0..n),
+ * each a hook of that point (not a list), copied; n may be 0 (every call
+ * runs the default). It goes wherever a hook goes: koi_hook_bind,
+ * koi_launch_hooks' array, a draw's hooks, koi_hook_prepare. The hooks must
+ * outlive it; koi_hook_destroy destroys it, not them. It has no uniforms or
+ * slots of its own (koi_hook_set_* fail): set its hooks'. */
+#define koi_hook_list_create(point, hooks, n, list) koi__hook_list_create(KOI__HOOKPOINT(point), (hooks), (n), (list))
+koi_result koi__hook_list_create(const struct koi__hookpoint *point, koi_hook *const *hooks, unsigned n,
+                                 koi_hook **list);
+/* Binds hooks[0..n) as a list to many-hook point `point` on the current
+ * context (koi_hook_bind of a list Koi makes and keeps); n 0 with hooks
+ * NULL restores the default body. */
+#define koi_hook_bind_many(point, hooks, n) koi__hook_bind_many(KOI__HOOKPOINT(point), (hooks), (n))
+koi_result koi__hook_bind_many(const struct koi__hookpoint *point, koi_hook *const *hooks, unsigned n);
 /* The total loop iterations a hook (with its helpers) may run per call,
  * checked when compiling: 4096 by default. For later koi_hook_create calls
  * on this thread. */
 void koi_hook_set_loop_cap(unsigned iterations);
 /* koi_launch with hooks for this launch only, a NULL-terminated array: each
- * replaces the one bound to its hook point. */
+ * replaces the one bound to its hook point (a list hook for a many-hook
+ * point's list). */
 void koi__set_launch_hooks(koi_hook *const *hooks);
 #define koi_launch_hooks(kernel, groups, hooks, ...)        \
   (__extension__({                                           \
@@ -7304,7 +7363,9 @@ typedef struct koi__hookpoint {
   const struct koi__hookpoint *const *child_points;
   unsigned uniform_bytes; /* koi_hook_uniforms, a multiple of 16 */
   const char *source;     /* the default body, as hook source */
-  const char *buffers;    /* koi_hook_buffers: comma-separated, or "" (NULL: none) */
+  const char *buffers;    /* koi_hook_buffers: comma-separated, or "" (NULL: none); a many-hook point's with
+                           * uniforms ends with "koi_hu", its hooks' uniforms (uniform_bytes per hook) */
+  unsigned many;          /* koi_hook_many: its selector's parameter index + 1, or 0 */
 } koi__hookpoint;
 
 /* A hook point a kernel or shader reaches, and its hidden parameters: the
@@ -7320,6 +7381,9 @@ typedef struct koi__hookuse {
  * the current launch or draw, if any, with the arguments args (pointers to
  * each) into *ret, and returns 1; else 0, and the default body runs. */
 int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *ret);
+/* The kernels and shaders built with hooks so far, in all contexts (tests:
+ * what a bind built). */
+unsigned koi__hook_variants(void);
 
 /* Generated files hold every backend's code; these keep what the build
  * has (KOI_NO_<NAME> and the platform decide, above): x when the backend
@@ -9237,6 +9301,7 @@ typedef struct koi__hctx {
    * 1.00, else unsigned; past the end 0); <bufs>v<s>(i), words 4i.. as a float vector; <bufs>s<s>(i, word)
    * and <bufs>w<s>(i, vector), stores (nothing past the end); <bufs>n<s>(), the words */
   const char *bufs;
+  const char *ubuf; /* a many-hook point's hook: its uniforms' vector i is ubuf(i) (with extra_arg first), not ubase[i] */
 } koi__hctx;
 
 typedef struct koi__hemit {
@@ -9363,19 +9428,27 @@ static void koi__hcast(koi__hemit *e, unsigned t, int a) {
 }
 
 /* A uniform's value: from the array of 4-float vectors. */
+static void koi__huvec(koi__hemit *e, unsigned k) {
+  const koi__hctx *x = e->x;
+  if (x->ubuf) koi__hput(e->o, "%s(%s%s%u)", x->ubuf, x->extra_arg ? x->extra_arg : "", x->extra_arg ? ", " : "", k);
+  else koi__hput(e->o, "%s[%u]", x->ubase, k);
+}
 static void koi__huniform(koi__hemit *e, const koi__hn *n) {
   const koi__huni *u = &e->g->uni[n->a];
   char b[32];
   char l = e->x->lang;
-  if (!e->x->ubase) {
+  if (!e->x->ubase && !e->x->ubuf) {
     koi__hefail(e, n, "this hook point has no uniforms");
     return;
   }
   unsigned k = e->x->uoff + u->off / 16, c = (u->off % 16) / 4, N = KOI__HN(u->t);
   if (KOI__HM(u->t)) {
     koi__hput(e->o, "%s(", koi__hty(l, u->t, b, sizeof b));
-    for (unsigned i = 0; i < N; ++i)
-      koi__hput(e->o, "%s%s[%u]%s", i ? ", " : "", e->x->ubase, k + i, N == 4 ? "" : N == 3 ? ".xyz" : ".xy");
+    for (unsigned i = 0; i < N; ++i) {
+      koi__hput(e->o, "%s", i ? ", " : "");
+      koi__huvec(e, k + i);
+      koi__hput(e->o, "%s", N == 4 ? "" : N == 3 ? ".xyz" : ".xy");
+    }
     koi__hput(e->o, ")");
     return;
   }
@@ -9385,7 +9458,8 @@ static void koi__huniform(koi__hemit *e, const koi__hn *n) {
     for (unsigned i = 0; i < N; ++i) strcat(swz, sw[c + i]);
   int conv = KOI__HK(u->t) != KOI__HF;
   if (conv) koi__hput(e->o, l == 'h' ? "((%s)(" : "%s(", koi__hty(l, u->t, b, sizeof b));
-  koi__hput(e->o, "%s[%u]%s%s", e->x->ubase, k, N < 4 ? "." : "", swz);
+  koi__huvec(e, k);
+  koi__hput(e->o, "%s%s", N < 4 ? "." : "", swz);
   if (conv) koi__hput(e->o, l == 'h' ? "))" : ")");
 }
 
@@ -10782,6 +10856,7 @@ typedef struct koi__hsp {
   uint32_t uidx, tuv, tlod;           /* the current function's temporaries for the helpers' arguments */
   uint32_t tbi, tbw;                  /* ... a word's index and value */
   unsigned uoff;                      /* its uniforms' first vector */
+  unsigned ubuf;                      /* a many-hook point's: the uniforms' buffer slot + 1 (else 0: uhelp) */
   unsigned stage;
   int dead; /* the current block has ended */
   uint32_t lmerge[16], lcont[16];
@@ -10964,13 +11039,22 @@ static uint32_t koi__hscast(koi__hsp *s, unsigned to, unsigned from, uint32_t x)
 /* Uniform vector i (of the 4-float vectors). */
 static uint32_t koi__hsuvec(koi__hsp *s, unsigned i) {
   uint32_t it = koi__hsty_of(s, KOI__HT(KOI__HI, 1, 0));
+  if (s->ubuf) { /* words 4i.. of the uniforms' buffer slot */
+    uint32_t ut = koi__hsty_of(s, KOI__HT(KOI__HU, 1, 0)), ft = koi__hsty_of(s, KOI__HT(KOI__HF, 1, 0)), c[4];
+    if (!s->tbi) s->tbi = koi__hsvar(s, it);
+    for (unsigned q = 0; q < 4; ++q) {
+      koi__hsi(&s->body, 62, 2, s->tbi, koi__hsk(s, KOI__HT(KOI__HI, 1, 0), 4 * i + q));
+      c[q] = koi__hsr(s, 124, ft, 1, koi__hscall(s, ut, s->bl[s->ubuf - 1], 1, &s->tbi));
+    }
+    return koi__hsr(s, 80, koi__hsty_of(s, KOI__HT(KOI__HF, 4, 0)), 4, c[0], c[1], c[2], c[3]);
+  }
   if (!s->uidx) s->uidx = koi__hsvar(s, it);
   koi__hsi(&s->body, 62, 2, s->uidx, koi__hsk(s, KOI__HT(KOI__HI, 1, 0), i));
   return koi__hscall(s, koi__hsty_of(s, KOI__HT(KOI__HF, 4, 0)), s->uhelp, 1, &s->uidx);
 }
 static uint32_t koi__hsuniform(koi__hsp *s, const koi__hn *n) {
   const koi__huni *u = &s->g->uni[n->a];
-  if (!s->uhelp) {
+  if (!s->uhelp && !s->ubuf) {
     koi__hsfail(s, n, "this hook point has no uniforms");
     return 0;
   }
@@ -11411,11 +11495,63 @@ static int koi__hsname(const uint32_t *w, unsigned wc, const char *prefix) {
   return n < max && !strncmp(str, prefix, n);
 }
 
+/* A many-hook point's choice, from the open block (as koi__hookswitch in
+ * the other languages): hooks [lo, hi) of fns (fns[n] the default), called
+ * with vals, a switch per KOI__HOOK_CASES under a tree of selections on the
+ * selector, vals[sel] of type selt. Every path returns. */
+#define KOI__HOOK_CASES 32u
+static void koi__hsdisp(koi__hsp *s, koi__hsw *o, const uint32_t *fns, unsigned n, const uint32_t *vals, unsigned np,
+                        unsigned sel, unsigned selt, uint32_t rt, unsigned lo, unsigned hi) {
+  uint32_t merge = koi__hsid(s);
+  if (hi - lo > KOI__HOOK_CASES) {
+    unsigned mid = lo + ((hi - lo) / 2 + KOI__HOOK_CASES - 1) / KOI__HOOK_CASES * KOI__HOOK_CASES;
+    uint32_t c = koi__hsid(s), lt = koi__hsid(s), ge = koi__hsid(s);
+    koi__hsi(o, KOI__HK(selt) == KOI__HU ? 176u : 177u, 4, koi__hsty_of(s, KOI__HT(KOI__HB, 1, 0)), c, vals[sel],
+             koi__hsk(s, selt, mid)); /* OpULessThan / OpSLessThan */
+    koi__hsi(o, 247, 2, merge, 0u);
+    koi__hsi(o, 250, 3, c, lt, ge); /* OpBranchConditional */
+    koi__hsi(o, 248, 1, lt);
+    koi__hsdisp(s, o, fns, n, vals, np, sel, selt, rt, lo, mid);
+    koi__hsi(o, 248, 1, ge);
+    koi__hsdisp(s, o, fns, n, vals, np, sel, selt, rt, mid, hi);
+  } else {
+    uint32_t dflt = koi__hsid(s), lab0 = s->bound;
+    s->bound += hi - lo;
+    koi__hsi(o, 247, 2, merge, 0u); /* OpSelectionMerge */
+    koi__hsw_add(o, ((3u + 2u * (hi - lo)) << 16) | 251u); /* OpSwitch selector default (literal label)* */
+    koi__hsw_add(o, vals[sel]);
+    koi__hsw_add(o, dflt);
+    for (unsigned m = lo; m < hi; ++m) koi__hsw_add(o, m), koi__hsw_add(o, lab0 + (m - lo));
+    for (unsigned m = lo; m <= hi; ++m) {
+      koi__hsi(o, 248, 1, m < hi ? lab0 + (m - lo) : dflt);
+      uint32_t id = koi__hsid(s);
+      koi__hsw_add(o, ((4u + np) << 16) | 57u); /* OpFunctionCall */
+      koi__hsw_add(o, rt);
+      koi__hsw_add(o, id);
+      koi__hsw_add(o, fns[m < hi ? m : n]);
+      koi__hsw_cat(o, vals, np);
+      koi__hsi(o, 254, 1, id); /* OpReturnValue */
+    }
+  }
+  koi__hsi(o, 248, 1, merge);
+  koi__hsi(o, 255, 0); /* OpUnreachable */
+}
+
+/* A many-hook point's list (koi__hspirv): its hooks, the parameter that
+ * chooses one, and where their uniforms are: buffer slot uslot, ustride
+ * bytes apart. */
+typedef struct koi__hsmany {
+  const koi__hprog *const *hooks;
+  unsigned n, sel, uslot, ustride;
+} koi__hsmany;
+
 /* SPIR-V module w (n words) with point's hook function replaced by program
- * g's hook, and g's children kids (their uniforms from byte coff[j]).
- * Returns malloc'd words (*nout of them), or NULL with err. */
+ * g's hook, and g's children kids (their uniforms from byte coff[j]); or,
+ * with many, by a switch on its selector among many's hooks, with g the
+ * default body. Returns malloc'd words (*nout of them), or NULL with err. */
 uint32_t *koi__hspirv(const uint32_t *w, size_t n, const char *point, unsigned stage, const koi__hprog *g,
-                      const koi__hprog *const *kids, const unsigned *coff, unsigned nkids, size_t *nout, koi__herr *err) {
+                      const koi__hprog *const *kids, const unsigned *coff, unsigned nkids, const koi__hsmany *many,
+                      size_t *nout, koi__herr *err) {
   koi__hsp s;
   memset(&s, 0, sizeof s);
   memset(err, 0, sizeof *err);
@@ -11485,7 +11621,37 @@ uint32_t *koi__hspirv(const uint32_t *w, size_t n, const char *point, unsigned s
     for (int f = 0; f < kids[j]->nfn && f < 64 && !s.failed; ++f) koi__hsfn(&s, f, NULL, NULL, &s.fns);
   }
   koi__hsw hbuf = {0};
-  if (!s.failed) {
+  if (!s.failed && many) {
+    /* each hook (and the default) a function of its own, then the switch */
+    uint32_t *fns = (uint32_t *)malloc((many->n + 1) * sizeof *fns);
+    if (!fns) {
+      snprintf(err->msg, sizeof err->msg, "out of memory");
+      free(s.ty);
+      free(s.glob.w), free(s.fns.w), free(s.vars.w), free(s.body.w);
+      return NULL;
+    }
+    for (unsigned m = 0; m <= many->n && !s.failed; ++m) {
+      const koi__hprog *hp = m < many->n ? many->hooks[m] : g;
+      s.g = hp, s.child = NULL;
+      s.ubuf = m < many->n && hp->nuni ? many->uslot + 1 : 0;
+      s.uoff = m * many->ustride / 16;
+      for (int f = 0; f < hp->nfn && f < 64; ++f) s.fnid[f] = koi__hsid(&s);
+      fns[m] = s.fnid[hp->hook];
+      for (int f = 0; f < hp->nfn && f < 64 && !s.failed; ++f) koi__hsfn(&s, f, NULL, NULL, &s.fns);
+    }
+    s.ubuf = 0;
+    uint32_t rt = koi__hsty_of(&s, hf->ret), vals[16];
+    koi__hsi(&hbuf, 248, 1, koi__hsid(&s));
+    for (unsigned i = 0; i < np; ++i) {
+      vals[i] = pids[i];
+      if (koi__hsisptr(&s, ptys[i])) {
+        vals[i] = koi__hsid(&s);
+        koi__hsi(&hbuf, 61, 3, koi__hsty_of(&s, hf->pt[i]), vals[i], pids[i]);
+      }
+    }
+    koi__hsdisp(&s, &hbuf, fns, many->n, vals, np, many->sel, hf->pt[many->sel], rt, 0, many->n);
+    free(fns);
+  } else if (!s.failed) {
     s.g = g, s.uoff = 0, s.child = child;
     for (int f = 0; f < g->nfn && f < 64; ++f) s.fnid[f] = f == g->hook ? hook : koi__hsid(&s);
     for (int f = 0; f < g->nfn && f < 64 && !s.failed; ++f) {
@@ -11738,7 +11904,9 @@ struct koi_context {
    * texture and sampler of empty texture slots. */
   const koi__hookpoint *hook_point[32];
   koi_hook *hook_bound[32];
+  unsigned char hook_owned[32]; /* hook_bound is a list koi_hook_bind_many made */
   unsigned nhooks;
+  struct koi__hubuf *hook_ubufs; /* many-hook points' uniforms in device memory */
   koi_texture *hook_texture;
   koi_sampler hook_sampler;
   void *hook_buffer, *hook_buffer_w; /* (16 bytes each: empty buffer slots, read-only and written; WebGPU binds no
@@ -13035,6 +13203,7 @@ koi_result koiw_context_create(WGPUDevice device, koi_context **out) {
 WGPUDevice koiw_context_get_device(koi_context *c) { return c ? c->device : NULL; }
 #endif /* KOI_WEBGPU */
 
+static void koi__hook_forget(koi_context *c);
 void koi_context_destroy(koi_context *c) {
   if (!c) return;
   c->prof.on = 0;
@@ -13046,6 +13215,7 @@ void koi_context_destroy(koi_context *c) {
   c->ndbg = c->cap_dbg = 0;
   koi__unmade(c);
   koi__gobj_forget(c);
+  koi__hook_forget(c);
 #ifdef KOI_VULKAN
   if (c->vk) {
     koiv__free_context(c);
@@ -16058,7 +16228,11 @@ struct koi_hook {
   koi_hook *child[8];
   void *buf[8]; /* buffer slots: device pointers, and their bytes */
   size_t bufb[8];
-  unsigned nslots, nchildren, nbufs;
+  unsigned nslots, nchildren, nbufs; /* (nbufs: the program's, not a many-hook point's koi_hu) */
+  koi_hook **list; /* a list hook (koi_hook_list_create): its hooks */
+  unsigned nlist;
+  int is_list;
+  char *ubufs; /* a many-hook point's buffer slots without koi_hu (sig.buffers) */
 #ifdef KOI_HOOKS
   koi__hprog *prog;
   koi__hcsig sig, csig[8];
@@ -16078,6 +16252,10 @@ typedef struct koi__hookrun {
   koi__hrun run[KOI__HOOK_MAX_USES];
   const void *tex[KOI__HOOK_MAX_USES][8], *smp[KOI__HOOK_MAX_USES][8];
   uint32_t *buf[KOI__HOOK_MAX_USES][8], bufn[KOI__HOOK_MAX_USES][8];
+  /* a many-hook point's: its list's runs (nmany of them; run unused), and their uniforms */
+  unsigned nmany[KOI__HOOK_MAX_USES];
+  koi__hrun *many[KOI__HOOK_MAX_USES];
+  float *mu[KOI__HOOK_MAX_USES];
 } koi__hookrun;
 #else
 typedef struct koi__hookrun { unsigned n; } koi__hookrun;
@@ -16166,6 +16344,18 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
   h->nslots = koi__hook_count(point->slots);
   h->nchildren = koi__hook_count(point->children);
   h->nbufs = koi__hook_count(point->buffers);
+  if (point->many && point->uniform_bytes && h->nbufs) { /* (the last is koi_hu, which hook code doesn't name) */
+    --h->nbufs;
+    const char *b = point->buffers, *last = strrchr(b, ',');
+    size_t len = last ? (size_t)(last - b) : 0;
+    h->ubufs = malloc(len + 1);
+    if (!h->ubufs) {
+      free(h);
+      return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    }
+    memcpy(h->ubufs, b, len);
+    h->ubufs[len] = 0;
+  }
   if (h->nslots > 8) h->nslots = 8;
   if (h->nchildren > 8) h->nchildren = 8;
   if (h->nbufs > 8) h->nbufs = 8;
@@ -16188,7 +16378,7 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
   h->sig.children = point->children;
   h->sig.child_sigs = h->csigp;
   h->sig.uniform_max = point->uniform_bytes;
-  h->sig.buffers = point->buffers;
+  h->sig.buffers = h->ubufs ? h->ubufs : point->buffers;
   h->sig.loop_cap = koi__tls_loop_cap ? koi__tls_loop_cap : 4096;
   koi__herr e;
   h->prog = koi__hcompile(&h->sig, source, &e);
@@ -16198,6 +16388,7 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
       error->column = e.col;
       snprintf(error->message, sizeof error->message, "%s", e.msg);
     }
+    free(h->ubufs);
     free(h);
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_create: hook for %s: %d:%d: %s", point->name, e.line, e.col,
                      e.msg);
@@ -16212,6 +16403,8 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
 
 void koi_hook_destroy(koi_hook *h) {
   if (!h) return;
+  free(h->list);
+  free(h->ubufs);
 #ifdef KOI_HOOKS
   koi__hprog_free(h->prog);
   koi__hbc_free(h->bc);
@@ -16222,6 +16415,8 @@ void koi_hook_destroy(koi_hook *h) {
 
 koi_result koi_hook_set_uniform(koi_hook *h, const char *name, const float *v, unsigned n) {
   if (!h || !name || (!v && n)) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_uniform: NULL argument");
+  if (h->is_list)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_uniform: a list hook has no uniforms: set its hooks'");
 #ifdef KOI_HOOKS
   for (int i = 0; i < h->prog->nuni; ++i) {
     const koi__huni *u = &h->prog->uni[i];
@@ -16262,6 +16457,7 @@ koi_result koi_hook_set_f32_4x4(koi_hook *h, const char *name, koi_f32_4x4 v) {
 
 koi_result koi_hook_set_texture(koi_hook *h, const char *slot, koi_texture *texture, koi_sampler sampler) {
   if (!h || !slot) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_texture: NULL argument");
+  if (h->is_list) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_texture: a list hook has no slots");
   int i = koi__hook_find(h->point->slots, slot);
   if (i < 0 || (unsigned)i >= h->nslots)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_texture: hook point %s has no texture slot '%s' (its slots: "
@@ -16277,10 +16473,11 @@ koi_result koi_hook_set_texture(koi_hook *h, const char *slot, koi_texture *text
 
 koi_result koi_hook_set_buffer(koi_hook *h, const char *slot, void *ptr, size_t bytes) {
   if (!h || !slot) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_buffer: NULL argument");
+  if (h->is_list) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_buffer: a list hook has no slots: set its hooks'");
   int i = koi__hook_find(h->point->buffers, slot);
   if (i < 0 || (unsigned)i >= h->nbufs)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_buffer: hook point %s has no buffer slot '%s' (its slots: "
-                     "%s)", h->point->name, slot, h->point->buffers && h->point->buffers[0] ? h->point->buffers : "none");
+                     "%s)", h->point->name, slot, h->ubufs ? (h->ubufs[0] ? h->ubufs : "none") : h->point->buffers && h->point->buffers[0] ? h->point->buffers : "none");
   if ((uintptr_t)ptr % 4 || bytes % 4)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_buffer: a buffer slot is 32-bit words: ptr and bytes are "
                      "multiples of 4");
@@ -16295,11 +16492,12 @@ koi_result koi_hook_set_buffer(koi_hook *h, const char *slot, void *ptr, size_t 
 
 koi_result koi_hook_set_child(koi_hook *h, const char *child, koi_hook *c) {
   if (!h || !child) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_child: NULL argument");
+  if (h->is_list) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_child: a list hook has no children");
   int i = koi__hook_find(h->point->children, child);
   if (i < 0 || (unsigned)i >= h->nchildren)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_child: hook point %s has no child '%s' (its children: %s)",
                      h->point->name, child, h->point->children[0] ? h->point->children : "none");
-  if (c && c->point != h->point->child_points[i])
+  if (c && (c->is_list || c->point != h->point->child_points[i]))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_set_child: that hook is for hook point %s, not %s",
                      c->point->name, child);
   pthread_mutex_lock(&koi__hook_lock);
@@ -16317,14 +16515,44 @@ koi_result koi_hook_set_child(koi_hook *h, const char *child, koi_hook *c) {
   return KOI_SUCCESS;
 }
 
-koi_result koi__hook_bind(const koi__hookpoint *point, koi_hook *h) {
-  koi_result r = KOI_SUCCESS;
-  koi_context *c = koi__current(&r);
-  if (!c) return r;
-  if (!point) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_bind: no hook point");
-  if (h && h->point != point)
-    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_bind: the hook is for hook point %s, not %s", h->point->name,
-                     point->name);
+koi_result koi__hook_list_create(const koi__hookpoint *point, koi_hook *const *hooks, unsigned n, koi_hook **out) {
+  if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_list_create: list is NULL");
+  *out = NULL;
+  if (!point || (n && !hooks)) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_list_create: NULL argument");
+  if (!point->many)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_list_create: hook point %s takes one hook, not a list (mark it "
+                     "koi_hook_many)", point->name);
+  if (n > KOI_HOOK_LIST_MAX)
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_hook_list_create: %u hooks; a list holds at most %u", n,
+                     KOI_HOOK_LIST_MAX);
+  for (unsigned i = 0; i < n; ++i) {
+    if (!hooks[i] || hooks[i]->is_list)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_list_create: hooks[%u] is %s", i,
+                       hooks[i] ? "a list hook" : "NULL");
+    if (hooks[i]->point != point)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_list_create: hooks[%u] is for hook point %s, not %s", i,
+                       hooks[i]->point->name, point->name);
+  }
+  koi_hook *h = calloc(1, sizeof *h);
+  if (!h || (n && !(h->list = malloc(n * sizeof *h->list)))) {
+    free(h);
+    return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  }
+  h->point = point;
+  h->is_list = 1;
+  h->nlist = n;
+  if (n) memcpy(h->list, hooks, n * sizeof *h->list);
+  pthread_mutex_lock(&koi__hook_lock);
+#ifdef KOI_HOOKS
+  h->id = ++koi__hook_ids;
+#endif
+  pthread_mutex_unlock(&koi__hook_lock);
+  *out = h;
+  return KOI_SUCCESS;
+}
+
+/* Binds h (NULL: the default) to point on c; owned: a list Koi made, freed when replaced. */
+static koi_result koi__hook_bind_on(koi_context *c, const koi__hookpoint *point, koi_hook *h, int owned) {
   pthread_mutex_lock(&koi__hook_lock);
   unsigned i = 0;
   while (i < c->nhooks && c->hook_point[i] != point) ++i;
@@ -16335,18 +16563,69 @@ koi_result koi__hook_bind(const koi__hookpoint *point, koi_hook *h) {
     }
     if (c->nhooks == sizeof c->hook_point / sizeof *c->hook_point) {
       pthread_mutex_unlock(&koi__hook_lock);
+      if (owned) koi_hook_destroy(h);
       return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "koi_hook_bind: at most 32 hook points have hooks bound per context");
     }
-    c->hook_point[c->nhooks++] = point;
+    c->hook_point[c->nhooks] = point;
+    c->hook_bound[c->nhooks] = NULL;
+    c->hook_owned[c->nhooks++] = 0;
   }
-  if (h) c->hook_bound[i] = h;
-  else { /* back to the default */
+  if (c->hook_owned[i]) koi_hook_destroy(c->hook_bound[i]);
+  if (h) {
+    c->hook_bound[i] = h;
+    c->hook_owned[i] = (unsigned char)owned;
+  } else { /* back to the default */
     c->hook_point[i] = c->hook_point[c->nhooks - 1];
     c->hook_bound[i] = c->hook_bound[c->nhooks - 1];
+    c->hook_owned[i] = c->hook_owned[c->nhooks - 1];
     --c->nhooks;
   }
   pthread_mutex_unlock(&koi__hook_lock);
   return KOI_SUCCESS;
+}
+
+koi_result koi__hook_bind(const koi__hookpoint *point, koi_hook *h) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!point) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_bind: no hook point");
+  if (h && h->point != point)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_bind: the hook is for hook point %s, not %s", h->point->name,
+                     point->name);
+  return koi__hook_bind_on(c, point, h, 0);
+}
+
+koi_result koi__hook_bind_many(const koi__hookpoint *point, koi_hook *const *hooks, unsigned n) {
+  koi_result r = KOI_SUCCESS;
+  koi_context *c = koi__current(&r);
+  if (!c) return r;
+  if (!point) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_bind_many: no hook point");
+  if (!n && !hooks) return koi__hook_bind_on(c, point, NULL, 0);
+  koi_hook *l = NULL;
+  if ((r = koi__hook_list_create(point, hooks, n, &l)) != KOI_SUCCESS) return r;
+  return koi__hook_bind_on(c, point, l, 1);
+}
+
+/* Frees what c's hooks hold (context teardown). */
+typedef struct koi__hubuf {
+  struct koi__hubuf *next;
+  const koi__hookpoint *point;
+  void *d;              /* device memory (c's, freed with it) */
+  size_t cap, n;        /* its bytes, and those last written */
+  unsigned char *shadow; /* what was last written */
+} koi__hubuf;
+static void koi__hook_forget(koi_context *c) {
+  pthread_mutex_lock(&koi__hook_lock);
+  for (unsigned i = 0; i < c->nhooks; ++i)
+    if (c->hook_owned[i]) koi_hook_destroy(c->hook_bound[i]);
+  c->nhooks = 0;
+  pthread_mutex_unlock(&koi__hook_lock);
+  for (koi__hubuf *b = c->hook_ubufs, *nx; b; b = nx) {
+    nx = b->next;
+    free(b->shadow);
+    free(b);
+  }
+  c->hook_ubufs = NULL;
 }
 
 /* The hook for point in this call: the call's own, else the context's.
@@ -16363,7 +16642,7 @@ static koi_hook *koi__hook_for(koi_context *c, const koi__hookpoint *point) {
 typedef struct koi__hvariant {
   struct koi__hvariant *next;
   const koi__kernel *base;
-  char key[256];
+  unsigned *key, nkey; /* koi__hook_key's */
   koi__kernel k;
   void *state;
   const koi__linked *link;
@@ -16374,6 +16653,13 @@ typedef struct koi__hvariant {
   int stores; /* its hooks store into their buffer slots */
 } koi__hvariant;
 static koi__hvariant *koi__hvariants;
+static unsigned koi__hvariant_count;
+unsigned koi__hook_variants(void) {
+  pthread_mutex_lock(&koi__hook_lock);
+  unsigned n = koi__hvariant_count;
+  pthread_mutex_unlock(&koi__hook_lock);
+  return n;
+}
 /* Whether parameter q of k may be written: a buffer slot's words only in a
  * variant whose hooks store (else a draw's pass would end for nothing,
  * pixel-local storage with it). */
@@ -16397,6 +16683,24 @@ static unsigned char *koid12__dxc(const char *src, unsigned stage, int int16, un
                                   koi_result *r);
 #endif
 #ifdef KOI_HOOKS
+/* Hook point p's default body, compiled (a many-hook point's, called by
+ * the switch). */
+static koi__hprog *koi__hook_default(const koi__hookpoint *p, koi__herr *e) {
+  static const char none[] = "";
+  koi__hcsig sig;
+  memset(&sig, 0, sizeof sig);
+  sig.name = p->name;
+  sig.ret = p->ret;
+  sig.nparams = p->nparams;
+  sig.params = p->params;
+  sig.slots = none;
+  sig.children = none;
+  sig.loop_cap = 1u << 30; /* (koicc checked it) */
+  koi__hprog *g = koi__hcompile(&sig, p->source, e);
+  if (g) g->sig = NULL; /* (sig is gone with this frame) */
+  return g;
+}
+
 /* The code of hook h (NULL: the default) for use ui of kernel k, in
  * language lang: its helpers, children and function. */
 static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, const char *fn, koi_result *r);
@@ -16441,22 +16745,62 @@ static char *koi__hook_splice(char lang, const koi__kernel *k, koi_hook *const *
 }
 #endif
 
+/* The hooks a many-hook point runs for h (bound at *hp): a list's, or h
+ * alone; none for NULL. */
+static unsigned koi__hook_members(koi_hook *const *hp, koi_hook *const **out) {
+  koi_hook *h = *hp;
+  if (!h) return *out = NULL, 0u;
+  if (h->is_list) return *out = h->list, h->nlist;
+  *out = hp;
+  return 1;
+}
+
+/* What tells k's variants for hooks hs apart: the backend, then per use 0
+ * (the default), or 1 and the hook's id and generation and its children's,
+ * or (a many-hook point) 2, the count, and each hook's id and generation.
+ * Malloc'd, *n words; NULL: out of memory. */
+static unsigned *koi__hook_key(const koi__kernel *k, koi_hook *const *hs, unsigned bk, unsigned *n) {
+  size_t cap = 1;
+  for (unsigned u = 0; u < k->nhooks; ++u) {
+    koi_hook *const *m;
+    cap += 3 + 2 * (hs[u] ? (k->hooks[u].point->many ? koi__hook_members(&hs[u], &m) : 1 + hs[u]->nchildren) : 0);
+  }
+  unsigned *key = malloc(cap * sizeof *key), w = 0;
+  if (!key) return NULL;
+  key[w++] = bk;
+  for (unsigned u = 0; u < k->nhooks; ++u) {
+    koi_hook *h = hs[u];
+    if (!h) key[w++] = 0;
+    else if (k->hooks[u].point->many) {
+      koi_hook *const *m;
+      unsigned nm = koi__hook_members(&hs[u], &m);
+      key[w++] = 2, key[w++] = nm;
+      for (unsigned i = 0; i < nm; ++i) key[w++] = m[i]->id, key[w++] = m[i]->gen;
+    } else {
+      key[w++] = 1, key[w++] = h->id, key[w++] = h->gen;
+      for (unsigned j = 0; j < h->nchildren; ++j)
+        key[w++] = h->child[j] ? h->child[j]->id : 0u, key[w++] = h->child[j] ? h->child[j]->gen : 0u;
+    }
+  }
+  *n = w;
+  return key;
+}
+
 /* The variant of k for the hooks hs (per use; some NULL). Caller holds
  * koi__hook_lock. */
 static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *const *hs, unsigned bk, koi_result *r) {
-  char key[256];
-  size_t n = (size_t)snprintf(key, sizeof key, "%u:", bk);
-  for (unsigned i = 0; i < k->nhooks && n < sizeof key - 64; ++i) {
-    koi_hook *h = hs[i];
-    n += (size_t)snprintf(key + n, sizeof key - n, "%u.%u", h ? h->id : 0u, h ? h->gen : 0u);
-    for (unsigned j = 0; h && j < h->nchildren && n < sizeof key - 32; ++j)
-      n += (size_t)snprintf(key + n, sizeof key - n, "/%u.%u", h->child[j] ? h->child[j]->id : 0u,
-                            h->child[j] ? h->child[j]->gen : 0u);
-    n += (size_t)snprintf(key + n, sizeof key - n, ";");
+  unsigned nkey = 0, *key = koi__hook_key(k, hs, bk, &nkey);
+  if (!key) {
+    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
   }
   for (koi__hvariant *v = koi__hvariants; v; v = v->next)
-    if (v->base == k && !strcmp(v->key, key)) return &v->k;
+    if (v->base == k && v->nkey == nkey && !memcmp(v->key, key, nkey * sizeof *key)) {
+      free(key);
+      return &v->k;
+    }
 #ifndef KOI_HOOKS
+  free(key);
   *r = koi__fail(KOI_ERROR_INTERNAL, "a hook without KOI_HOOKS");
   return NULL;
 #else
@@ -16470,16 +16814,21 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
   if (!l) l = &none;
   koi__hvariant *v = calloc(1, sizeof *v);
   if (!v) {
+    free(key);
     *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     return NULL;
   }
   v->base = k;
-  snprintf(v->key, sizeof v->key, "%s", key);
+  v->key = key, v->nkey = nkey;
   for (unsigned i = 0; i < k->nhooks; ++i) {
-    koi_hook *h = hs[i];
-    v->stores |= h && h->prog && (h->prog->used & KOI__HUSE_STORE);
-    for (unsigned j = 0; h && j < h->nchildren; ++j)
-      v->stores |= h->child[j] && h->child[j]->prog && (h->child[j]->prog->used & KOI__HUSE_STORE);
+    koi_hook *const *m;
+    unsigned nm = koi__hook_members(&hs[i], &m);
+    for (unsigned x = 0; x < nm; ++x) {
+      koi_hook *h = m[x];
+      v->stores |= h->prog && (h->prog->used & KOI__HUSE_STORE);
+      for (unsigned j = 0; j < h->nchildren; ++j)
+        v->stores |= h->child[j] && h->child[j]->prog && (h->child[j]->prog->used & KOI__HUSE_STORE);
+    }
   }
   v->k = *k;
   v->k.state = &v->state;
@@ -16536,6 +16885,33 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
       koi_hook *h = hs[u];
       if (!h) continue;
       const koi__hookpoint *p = k->hooks[u].point;
+      if (p->many) { /* the list's hooks, and the default body, chosen by a switch */
+        koi_hook *const *m;
+        unsigned nm = koi__hook_members(&hs[u], &m);
+        koi__herr e;
+        koi__hprog *def = koi__hook_default(p, &e);
+        const koi__hprog **progs = (const koi__hprog **)malloc((nm ? nm : 1) * sizeof *progs);
+        size_t nn = 0;
+        uint32_t *nw2 = NULL;
+        if (!def) *r = koi__fail(KOI_ERROR_INTERNAL, "hook point %s's default body: %s", p->name, e.msg);
+        else if (!progs) *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+        else {
+          for (unsigned i = 0; i < nm; ++i) progs[i] = m[i]->prog;
+          koi__hsmany many = {progs, nm, p->many - 1, koi__hook_count(p->buffers) - 1, p->uniform_bytes};
+          nw2 = koi__hspirv(w, nw, p->name, k->stage, def, NULL, NULL, 0, &many, &nn, &e);
+          if (!nw2)
+            *r = e.line ? koi__fail(e.unsupported ? KOI_ERROR_UNSUPPORTED : KOI_ERROR_INVALID_VALUE, "hook for %s: %d:%d: %s",
+                                    p->name, e.line, e.col, e.msg)
+                        : koi__fail(KOI_ERROR_INVALID_VALUE, "hooks for %s in %s %s: %s", p->name, koi__what(k), k->name,
+                                    e.msg);
+        }
+        free(progs);
+        koi__hprog_free(def);
+        if (*r != KOI_SUCCESS) break;
+        free(own);
+        own = nw2, w = nw2, nw = nn;
+        continue;
+      }
       const koi__hprog *kids[8];
       koi__hprog *mine[8] = {0};
       unsigned coff[8];
@@ -16547,7 +16923,7 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
         if (!kids[j]) *r = koi__fail(KOI_ERROR_INTERNAL, "hook point %s's default body: %s", p->child_points[j]->name, e.msg);
       }
       size_t nn = 0;
-      uint32_t *nw2 = *r == KOI_SUCCESS ? koi__hspirv(w, nw, p->name, k->stage, h->prog, kids, coff, h->nchildren, &nn, &e)
+      uint32_t *nw2 = *r == KOI_SUCCESS ? koi__hspirv(w, nw, p->name, k->stage, h->prog, kids, coff, h->nchildren, NULL, &nn, &e)
                                         : NULL;
       for (unsigned j = 0; j < h->nchildren; ++j) koi__hprog_free(mine[j]);
       if (*r != KOI_SUCCESS) break;
@@ -16617,11 +16993,13 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
   }
   if (*r != KOI_SUCCESS) {
     for (unsigned i = 0; i < v->nmem; ++i) free(v->mem[i]);
+    free(v->key);
     free(v);
     return NULL;
   }
   v->next = koi__hvariants;
   koi__hvariants = v;
+  ++koi__hvariant_count;
   return &v->k;
 #endif
 }
@@ -16680,7 +17058,23 @@ typedef struct koi__hookcall {
   koi_hook *h[KOI__HOOK_MAX_USES];
   int any;
   struct koi__hookrun *run; /* CPU contexts: the interpreter's (malloc'd) */
+  /* many-hook points' uniforms to put in device memory (koi__hook_fill): the point, its koi_hu pointer's index,
+   * where its words go in args, and the bytes (malloc'd) */
+  struct {
+    const koi__hookpoint *p;
+    unsigned ord, words_at;
+    unsigned char *bytes;
+    size_t n;
+  } fill[KOI__HOOK_MAX_USES];
+  unsigned nfill;
 } koi__hookcall;
+
+static void koi__hookrun_free(struct koi__hookrun *run) {
+#ifdef KOI_HOOKS
+  for (unsigned i = 0; run && i < run->n; ++i) free(run->many[i]), free(run->mu[i]);
+#endif
+  free(run);
+}
 
 /* The texture and sampler of empty texture slots, made once per context. */
 static koi_result koi__hook_empty(koi_context *c) {
@@ -16767,6 +17161,56 @@ static int koi__hook_stores(const koi_hook *h) {
 #endif
 }
 
+/* Puts a call's many-hook points' uniforms in device memory, a buffer per
+ * context and point rewritten when they change (copies are ordered with
+ * launches and draws; one outgrown stays until the context goes, as
+ * launches made may still read it), and binds them. */
+static pthread_mutex_t koi__hook_fill_lock = PTHREAD_MUTEX_INITIALIZER;
+static koi_result koi__hook_fill(koi_context *c, koi__hookcall *hc) {
+  if (!hc->nfill) return KOI_SUCCESS;
+  koi_result r = KOI_SUCCESS;
+  koi_context *prev = koi__tls_ctx;
+  koi__tls_ctx = c;
+  pthread_mutex_lock(&koi__hook_fill_lock);
+  for (unsigned i = 0; i < hc->nfill && r == KOI_SUCCESS; ++i) {
+    size_t n = hc->fill[i].n;
+    koi__hubuf *b = c->hook_ubufs;
+    while (b && b->point != hc->fill[i].p) b = b->next;
+    if (!b) {
+      if (!(b = calloc(1, sizeof *b))) {
+        r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+        break;
+      }
+      b->point = hc->fill[i].p;
+      b->next = c->hook_ubufs;
+      c->hook_ubufs = b;
+    }
+    if (b->cap < n) {
+      size_t cap = n > 2 * b->cap ? n : 2 * b->cap;
+      void *d = NULL;
+      unsigned char *sh = malloc(cap);
+      r = sh ? koi_malloc(&d, cap) : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      if (r != KOI_SUCCESS) {
+        free(sh);
+        break;
+      }
+      free(b->shadow);
+      b->d = d, b->cap = cap, b->shadow = sh, b->n = 0;
+    }
+    if (b->n != n || memcmp(b->shadow, hc->fill[i].bytes, n)) {
+      if ((r = koi_memcpy(b->d, hc->fill[i].bytes, n)) != KOI_SUCCESS) break;
+      memcpy(b->shadow, hc->fill[i].bytes, n);
+      b->n = n;
+    }
+    hc->ptrs[hc->fill[i].ord] = b->d;
+    uint32_t words = (uint32_t)(n / 4);
+    memcpy(hc->args + hc->fill[i].words_at, &words, sizeof words);
+  }
+  pthread_mutex_unlock(&koi__hook_fill_lock);
+  koi__tls_ctx = prev;
+  return r;
+}
+
 static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args,
                                    void *const *handles, int variant, koi__hookcall *hc) {
   memset(hc, 0, sizeof *hc);
@@ -16810,8 +17254,11 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
     const koi__hookuse *use = &k->hooks[u];
     const koi__hookpoint *p = use->point;
     koi_hook *h = hc->h[u] = koi__hook_for(c, p);
+    if (h && h->is_list && !h->nlist) h = hc->h[u] = NULL; /* (an empty list: the default) */
     hc->any |= h != NULL;
-    if (p->uniform_bytes && use->uoff + p->uniform_bytes <= k->args_size) {
+    koi_hook *const *ms = NULL; /* a many-hook point's hooks */
+    unsigned nms = p->many ? koi__hook_members(&hc->h[u], &ms) : 0;
+    if (!p->many && p->uniform_bytes && use->uoff + p->uniform_bytes <= k->args_size) {
       unsigned char *dst = hc->args + use->uoff;
       memset(dst, 0, p->uniform_bytes);
       if (h) {
@@ -16833,26 +17280,55 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
     unsigned nb = koi__hook_count(p->buffers);
     char pn[200];
     uint32_t words[8] = {0};
+    snprintf(pn, sizeof pn, "koi_hn_%s", p->name);
+    int li = nb ? koi__param_named(k, pn, 0, NULL) : -1;
+    int stores = 0;
+    if (p->many)
+      for (unsigned i = 0; i < nms; ++i) stores |= koi__hook_stores(ms[i]);
+    else stores = koi__hook_stores(h);
     for (unsigned s = 0; s < nb && s < 8; ++s) {
       char sn[128];
       unsigned ord;
       koi__hook_slot_name(p->buffers, s, sn, sizeof sn);
       snprintf(pn, sizeof pn, "koi_hb_%s_%s", p->name, sn);
       if (koi__param_named(k, pn, 1, &ord) < 0 || ord >= sizeof hc->ptrs / sizeof *hc->ptrs) continue;
-      void *bp = h ? h->buf[s] : NULL;
-      size_t bytes = bp ? koi__hook_reach(c, bp, h->bufb[s]) : 0;
+      if (p->many && p->uniform_bytes && s == nb - 1) { /* koi_hu: the list's uniforms, put in device memory below */
+        hc->ptrs[ord] = c->hook_buffer;
+        if (!nms || !variant || li < 0 || hc->nfill == KOI__HOOK_MAX_USES) continue;
+        size_t n = (size_t)nms * p->uniform_bytes;
+        unsigned char *b = calloc(1, n);
+        if (!b) {
+          if (r == KOI_SUCCESS) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+          continue;
+        }
+        for (unsigned i = 0; i < nms; ++i) memcpy(b + (size_t)i * p->uniform_bytes, ms[i]->u, koi__hook_ubytes(ms[i]));
+        unsigned f = hc->nfill++;
+        hc->fill[f].p = p, hc->fill[f].ord = ord, hc->fill[f].bytes = b, hc->fill[f].n = n;
+        hc->fill[f].words_at = k->params[li].offset + 4 * s;
+        continue;
+      }
+      void *bp = h && !p->many ? h->buf[s] : NULL;
+      size_t bb = bp ? h->bufb[s] : 0;
+      for (unsigned i = 0; i < nms; ++i) { /* a list shares each slot's binding */
+        void *mp = ms[i]->buf[s];
+        if (!mp) continue;
+        if (!bp) bp = mp, bb = ms[i]->bufb[s];
+        else if ((mp != bp || ms[i]->bufb[s] != bb) && r == KOI_SUCCESS)
+          r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s: the hooks of a list for hook point %s bind buffer slot '%s' to "
+                        "different memory (%p and %p); a list's hooks share each slot's binding", koi__what(k), k->name,
+                        p->name, sn, bp, mp);
+      }
+      size_t bytes = bp ? koi__hook_reach(c, bp, bb) : 0;
       if (bytes == SIZE_MAX) { /* (not this context's memory: freed, another context's, or no device pointer) */
         if (r == KOI_SUCCESS)
           r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: buffer slot '%s' of hook point %s is bound to %p, which isn't "
                         "memory of this context (freed, or another context's?)", koi__what(k), k->name, sn, p->name, bp);
         bp = NULL, bytes = 0;
       }
-      int w = koi__hook_stores(h) && !koi__stage_no_stores(k->stage); /* (as koi__param_writes) */
+      int w = stores && !koi__stage_no_stores(k->stage); /* (as koi__param_writes) */
       hc->ptrs[ord] = bp ? bp : w ? c->hook_buffer_w : c->hook_buffer;
       words[s] = (uint32_t)(bp ? bytes / 4 : 0);
     }
-    snprintf(pn, sizeof pn, "koi_hn_%s", p->name);
-    int li = nb ? koi__param_named(k, pn, 0, NULL) : -1;
     if (li >= 0 && k->params[li].offset + 32 <= k->args_size) memcpy(hc->args + k->params[li].offset, words, 32);
 
   }
@@ -16869,6 +17345,38 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
       if (!h) continue;
       unsigned i = hc->run->n++;
       hc->run->point[i] = k->hooks[u].point;
+      if (k->hooks[u].point->many) { /* each hook's run, sharing the list's buffer slots */
+        const koi__hookpoint *p = k->hooks[u].point;
+        koi_hook *const *ms;
+        unsigned nm = koi__hook_members(&hc->h[u], &ms), ub = p->uniform_bytes;
+        hc->run->many[i] = calloc(nm, sizeof *hc->run->many[i]);
+        hc->run->mu[i] = ub ? calloc(nm, ub) : NULL;
+        if (!hc->run->many[i] || (ub && !hc->run->mu[i])) {
+          r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+          break;
+        }
+        hc->run->nmany[i] = nm;
+        for (unsigned sl = 0; sl < 8; ++sl)
+          for (unsigned x = 0; x < nm && !hc->run->buf[i][sl]; ++x) {
+            if (sl >= ms[x]->nbufs || !ms[x]->buf[sl]) continue;
+            size_t bytes = koi__hook_reach(c, ms[x]->buf[sl], ms[x]->bufb[sl]);
+            if (bytes == SIZE_MAX) bytes = 0;
+            hc->run->buf[i][sl] = bytes ? (uint32_t *)ms[x]->buf[sl] : NULL;
+            hc->run->bufn[i][sl] = (uint32_t)(bytes / 4);
+          }
+        for (unsigned x = 0; x < nm && r == KOI_SUCCESS; ++x) {
+          koi__hrun *run = &hc->run->many[i][x];
+          float *mu = ub ? hc->run->mu[i] + (size_t)x * ub / 4 : NULL;
+          if (mu) memcpy(mu, ms[x]->u, koi__hook_ubytes(ms[x]));
+          run->b = koi__hook_bc(ms[x], &r);
+          run->u = mu;
+          run->tex = hc->run->tex[i];
+          run->smp = hc->run->smp[i];
+          run->buf = hc->run->buf[i];
+          run->bufn = hc->run->bufn[i];
+        }
+        continue;
+      }
       hc->run->run[i].b = koi__hook_bc(h, &r);
       hc->run->run[i].u = k->hooks[u].point->uniform_bytes ? (const float *)(void *)(hc->args + k->hooks[u].uoff) : NULL;
       for (unsigned sl = 0; sl < h->nslots; ++sl) hc->run->tex[i][sl] = h->tex[sl], hc->run->smp[i][sl] = h->smp[sl];
@@ -16886,8 +17394,11 @@ static koi_result koi__hooks_apply(koi_context *c, const koi__kernel *k, void *c
   }
 #endif
   pthread_mutex_unlock(&koi__hook_lock);
+  if (r == KOI_SUCCESS) r = koi__hook_fill(c, hc);
+  for (unsigned i = 0; i < hc->nfill; ++i) free(hc->fill[i].bytes);
+  hc->nfill = 0;
   if (r != KOI_SUCCESS) {
-    free(hc->run);
+    koi__hookrun_free(hc->run);
     free(hc->args);
     hc->run = NULL;
     hc->args = NULL;
@@ -16920,14 +17431,17 @@ koi_result koi_hook_prepare(koi_hook *h) {
     for (unsigned u = 0; u < k->nhooks; ++u) {
       hit |= k->hooks[u].point == h->point;
       hs[u] = k->hooks[u].point == h->point ? h : koi__hook_for(c, k->hooks[u].point);
+      if (hs[u] && hs[u]->is_list && !hs[u]->nlist) hs[u] = NULL; /* (as koi__hooks_apply) */
     }
     if (!hit) continue;
     if (c->host && k->stage == KOI__STAGE_COMPUTE) { /* the interpreter's bytecode */
 #ifdef KOI_HOOKS
-      koi__hook_bc(h, &r);
+      koi_hook *const *m;
+      for (unsigned i = 0, nm = koi__hook_members(&h, &m); i < nm && r == KOI_SUCCESS; ++i) koi__hook_bc(m[i], &r);
 #endif
       continue;
     }
+    if (h->is_list && !h->nlist) continue; /* (the default: no variant) */
     const koi__kernel *v = koi__hook_variant(k, hs, bk, &r);
     if (v && k->stage == KOI__STAGE_COMPUTE && nb < 64) built[nb++] = v;
   }
@@ -16978,9 +17492,16 @@ int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *re
   if (!hr) return 0;
   for (unsigned i = 0; i < hr->n; ++i) {
     if (hr->point[i] != point) continue;
+    const koi__hrun *run = &hr->run[i];
+    if (point->many) { /* the selector's hook (an int below 0 is above any count as unsigned); else the default */
+      uint32_t which;
+      memcpy(&which, args[point->many - 1], sizeof which);
+      if (which >= hr->nmany[i]) return 0;
+      run = &hr->many[i][which];
+    }
     koi__hv a[16], r;
     for (unsigned p = 0; p < point->nparams && p < 16; ++p) koi__hook_to_reg(point->params[p], args[p], &a[p]);
-    if (koi__hcall(&hr->run[i], a, &r)) return 0;
+    if (koi__hcall(run, a, &r)) return 0;
     koi__hook_from_reg(point->ret, &r, ret);
     return 1;
   }
@@ -16991,6 +17512,45 @@ int koi__hook_cpu(const koi__hookpoint *point, const void *const *args, void *re
 }
 
 #ifdef KOI_HOOKS
+/* GLSL ES 1.00's switch: hooks [lo, hi) of fn chosen by ifs, halving the
+ * range down to 4 cases. */
+static void koi__hookif(koi__hstr *o, const char *fn, const char *args, unsigned sel, unsigned lo, unsigned hi) {
+  if (hi - lo <= 4) {
+    for (unsigned i = lo; i < hi; ++i) koi__hput(o, "  if (koi_a%u == %u) return %s_k%u(%s);\n", sel, i, fn, i, args);
+    return;
+  }
+  unsigned mid = lo + (hi - lo) / 2;
+  koi__hput(o, "  if (koi_a%u < %u) {\n", sel, mid);
+  koi__hookif(o, fn, args, sel, lo, mid);
+  koi__hput(o, "  } else {\n");
+  koi__hookif(o, fn, args, sel, mid, hi);
+  koi__hput(o, "  }\n");
+}
+
+/* The other languages': a switch per KOI__HOOK_CASES hooks, chosen by a
+ * tree of ifs (Mesa's lavapipe miscompiles switches of 128 cases and
+ * more); each returns the hook's result, and a selector matching no case
+ * goes on to the default. */
+static void koi__hookswitch(koi__hstr *o, char lang, const char *fn, const char *args, unsigned sel, int usel,
+                            unsigned lo, unsigned hi) {
+  const char *u = usel ? "u" : lang == 'w' ? "i" : "";
+  if (hi - lo > KOI__HOOK_CASES) {
+    unsigned mid = lo + ((hi - lo) / 2 + KOI__HOOK_CASES - 1) / KOI__HOOK_CASES * KOI__HOOK_CASES;
+    koi__hput(o, "  if (koi_a%u < %u%s) {\n", sel, mid, u);
+    koi__hookswitch(o, lang, fn, args, sel, usel, lo, mid);
+    koi__hput(o, "  } else {\n");
+    koi__hookswitch(o, lang, fn, args, sel, usel, mid, hi);
+    koi__hput(o, "  }\n");
+    return;
+  }
+  koi__hput(o, "  switch (koi_a%u) {\n", sel);
+  for (unsigned i = lo; i < hi; ++i) {
+    if (lang == 'w') koi__hput(o, "    case %u%s: { return %s_k%u(%s); }\n", i, u, fn, i, args);
+    else koi__hput(o, "    case %u%s: return %s_k%u(%s);\n", i, u, fn, i, args);
+  }
+  koi__hput(o, lang == 'w' ? "    default: { }\n  }\n" : "    default: break;\n  }\n");
+}
+
 static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_hook *h, const char *fnname, koi_result *r) {
   const koi__hookuse *use = &k->hooks[ui];
   const koi__hookpoint *p = use->point;
@@ -17066,7 +17626,11 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
       free(out.p);
       return NULL;
     }
-    int vert = koi__stage_no_stores(k->stage), stores = h->prog && (h->prog->used & KOI__HUSE_STORE);
+    int vert = koi__stage_no_stores(k->stage), stores = 0;
+    koi_hook *const *ms;
+    for (unsigned i = 0, nm = koi__hook_members(&h, &ms); i < nm; ++i)
+      stores |= ms[i]->prog && (ms[i]->prog->used & KOI__HUSE_STORE);
+    if (p->many && p->uniform_bytes && sl == nb - 1) stores = 0; /* (koi_hu: read-only) */
     if (lang == 'w') {
       for (int i = 0; i < pi; ++i) /* its storage: $bK$, K its index among the bound buffers */
         ord += k->params[i].kind == KOI__PARAM_BUFFER && !(k->params[i].flags & KOI__P_EXPLICIT);
@@ -17118,6 +17682,66 @@ static char *koi__hook_text(char lang, const koi__kernel *k, unsigned ui, koi_ho
                   "  %ss%u(koi_c, 4 * i + 3, w.w);\n}\n", T, bufs, sl, bufs, sl, bufs, sl, bufs, sl, bufs, sl);
       }
     }
+  }
+  if (p->many) { /* each hook renamed apart, the default body, and a switch on the selector choosing one */
+    koi_hook *const *m;
+    unsigned nm = koi__hook_members(&h, &m);
+    char ub[48], mfn[200], mpre[40];
+    snprintf(ub, sizeof ub, "%sv%u", bufs, nb - 1);
+    const char *extra = lang == 'm' ? "thread KoiC &koi_c" : NULL, *xarg = lang == 'm' ? "koi_c" : NULL;
+    koi__hprog *def = koi__hook_default(p, &e);
+    if (!def) {
+      *r = koi__fail(KOI_ERROR_INTERNAL, "hook point %s's default body: %s", p->name, e.msg);
+      free(out.p);
+      return NULL;
+    }
+    for (unsigned i = 0; i <= nm; ++i) {
+      snprintf(mfn, sizeof mfn, i < nm ? "%s_k%u" : "%s_kd", fn, i);
+      if (i < nm) snprintf(mpre, sizeof mpre, "koi_hk%um%u_", ui, i);
+      else snprintf(mpre, sizeof mpre, "koi_hk%ud_", ui);
+      const koi__hprog *g = i < nm ? m[i]->prog : def;
+      koi__hctx x = {lang, k->stage, mfn, mpre, NULL, i * p->uniform_bytes / 16, NULL, NULL, NULL, extra, xarg,
+                     nb && i < nm ? bufs : NULL, i < nm && p->uniform_bytes ? ub : NULL};
+      char *t = koi__hemit_text(g, &x, &e);
+      if (!t) {
+        koi__hprog_free(def);
+        *r = koi__fail(e.unsupported ? KOI_ERROR_UNSUPPORTED : KOI_ERROR_INVALID_VALUE, "hook %u for %s: %d:%d: %s", i,
+                       p->name, e.line, e.col, e.msg);
+        free(out.p);
+        return NULL;
+      }
+      koi__hput(&out, "%s", t);
+      free(t);
+    }
+    koi__hprog_free(def);
+    /* the switch: GLSL ES 1.00 has none, so there a tree of ifs */
+    char b[32], args[600] = "";
+    unsigned sel = p->many - 1, usel = KOI__HK(p->params[sel]) == KOI__HU && lang != 'e';
+    size_t al = 0;
+    if (xarg) al += (size_t)snprintf(args + al, sizeof args - al, "%s%s", xarg, p->nparams ? ", " : "");
+    for (unsigned i = 0; i < p->nparams && al < sizeof args; ++i)
+      al += (size_t)snprintf(args + al, sizeof args - al, "%skoi_a%u", i ? ", " : "", i);
+    if (lang == 'm') koi__hput(&out, "template <class KoiC>\n");
+    if (lang == 'w') koi__hput(&out, "fn %s(", fn);
+    else koi__hput(&out, "%s %s(", koi__hty(lang, p->ret, b, sizeof b), fn);
+    if (extra) koi__hput(&out, "%s%s", extra, p->nparams ? ", " : "");
+    for (unsigned i = 0; i < p->nparams; ++i) {
+      if (lang == 'w') koi__hput(&out, "%skoi_a%u: %s", i ? ", " : "", i, koi__hty(lang, p->params[i], b, sizeof b));
+      else koi__hput(&out, "%s%s koi_a%u", i ? ", " : "", koi__hty(lang, p->params[i], b, sizeof b), i);
+    }
+    koi__hput(&out, ")");
+    if (lang == 'w') koi__hput(&out, " -> %s", koi__hty(lang, p->ret, b, sizeof b));
+    koi__hput(&out, " {\n");
+    if (lang == 'e') koi__hookif(&out, fn, args, sel, 0, nm);
+    else if (nm) koi__hookswitch(&out, lang, fn, args, sel, usel, 0, nm);
+    koi__hput(&out, "  return %s_kd(%s);\n}\n", fn, args);
+    if (out.oom) {
+      free(out.p);
+      *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      return NULL;
+    }
+    if (getenv("KOI_DUMP_HOOKS")) fprintf(stderr, "koi: hook code for %s in %s:\n%s\n", p->name, k->name, out.p);
+    return out.p;
   }
   for (unsigned j = 0; j < h->nchildren; ++j) {
     snprintf(cpre[j], sizeof cpre[j], "koi_hk%uc%u_", ui, j);
@@ -17208,7 +17832,7 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
     c->hook_run = NULL;
     pthread_mutex_unlock(&c->lock);
   }
-  free(hc.run);
+  koi__hookrun_free(hc.run);
   free(hc.args);
   koi__tls_hooks = NULL;
   koi__tls_indirect_on = 0;
