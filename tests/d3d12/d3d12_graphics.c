@@ -477,8 +477,9 @@ void test_d3d12_graphics_builtins_print(void) {
   for (int i = 0; i < W * H; ++i) TEST_ASSERT_EQUAL_UINT(1, h[i]);
   OK(koid12_draw(d12vs_full, d12fs_builtins, koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 3), (0.0f), ()));
   OK(koid12_texture_read(&rt, 0, 0, img, 0));
-  DPX(img, 0, 0, 255, 8, 0, 255);
-  DPX(img, 8, 3, 255, 136, 0, 255);
+  /* d12vs_full winds clockwise: a back face, as on the other backends */
+  DPX(img, 0, 0, 0, 8, 0, 255);
+  DPX(img, 8, 3, 0, 136, 0, 255);
   D12Big m;
   memset(&m, 0, sizeof m);
   m.b.c[1].y = 0.5f;

@@ -223,7 +223,8 @@ void test_gdraw_indexed(void) {
   gd_read(rt, img);
   GPX(img, 3, 8, 255, 255, 0, 255);
   GPX(img, 12, 8, 0, 0, 0, 0);
-  /* the same quad as a strip, culled: its triangles are counter-clockwise, so culling back faces keeps them */
+  /* the same quad as a strip, culled: its triangles are clockwise, so they are back faces (counter-clockwise is
+   * front, as on WebGPU) and culling front faces keeps them */
   OK(koi_draw(gdvs_attr, gdfs_yellow,
               koi_draw_config(.color = {{rt, .clear = 1}}, .vertex_count = 4, .primitive = KOI_PRIMITIVE_TRIANGLE_STRIP,
                               .cull_mode = KOI_CULL_FRONT),
@@ -236,7 +237,7 @@ void test_gdraw_indexed(void) {
               (dv), ()));
   gd_read(rt, img);
   int culled_back = img[(8 * W + 3) * 4 + 1] == 0;
-  CHECK(culled_front != culled_back); /* one of the two culls the strip */
+  CHECK(!culled_front && culled_back);
   OK(koi_free(dv));
   OK(koi_free(di));
   koi_texture_destroy(rt);

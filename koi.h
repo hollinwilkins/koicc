@@ -30277,9 +30277,9 @@ static koid12__gpipe *koid12__gpipeline(koi_context *c, const koid12__gkey *key,
   pd.SampleMask = 0xffffffffu;
   pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
   pd.RasterizerState.CullMode = key->cull ? (D3D12_CULL_MODE)key->cull : D3D12_CULL_MODE_NONE;
-  /* (WebGPU's and Vulkan's counter-clockwise is in framebuffer coordinates,
-   * y down: clockwise as D3D sees it) */
-  pd.RasterizerState.FrontCounterClockwise = key->clockwise != 0;
+  /* (Koi's winding is WebGPU's, counter-clockwise as the triangle appears
+   * in its target, which is how D3D's rasterizer sees it too) */
+  pd.RasterizerState.FrontCounterClockwise = key->clockwise == 0;
   pd.RasterizerState.DepthClipEnable = TRUE;
   if (key->depth) {
     pd.DSVFormat = (DXGI_FORMAT)key->depth;

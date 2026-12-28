@@ -287,9 +287,9 @@ void test_d3d12_stages_geometry_hook(void) {
   koid12_texture_destroy(&rt);
 }
 
-/* Tessellation of a full-screen triangle; a level of 0; back faces culled
- * (the patch is front-facing, as the triangle is without tessellation);
- * then with a geometry shader after it. */
+/* Tessellation of a full-screen triangle; a level of 0; culling (the patch
+ * faces as the triangle does without tessellation); then with a geometry
+ * shader after it. */
 void test_d3d12_stages_tessellation(void) {
   D12_ONLY();
   unsigned char img[W * H * 4];
@@ -312,17 +312,30 @@ void test_d3d12_stages_tessellation(void) {
                       koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 3), (0.0f), (lv), (0.0f), ()));
   OK(koid12_texture_read(&rt, 0, 0, img, 0));
   SPX(img, 8, 8, 0, 0, 255, 255);
-  /* the winding: the counter-clockwise layout keeps the front faces front */
+  /* the winding, as on the other backends: d12s_vs_full's triangle is
+   * clockwise, a back face, so culling back faces drops it and culling
+   * front faces keeps it; the counter-clockwise layout keeps it a back face
+   * when it is tessellated */
   sclear(&rt, 0, 0, 1, 1);
   OK(koi_memcpy(lv, &three, sizeof three));
   OK(koid12_draw(d12s_vs_full, d12s_fs_color,
                  koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 3, .cull_mode = D3D12_CULL_MODE_BACK), (0.0f),
                  (koi_f32_4_make(1, 0, 0, 1))));
   OK(koid12_texture_read(&rt, 0, 0, img, 0));
+  SPX(img, 8, 8, 0, 0, 255, 255);
+  OK(koid12_draw(d12s_vs_full, d12s_fs_color,
+                 koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 3, .cull_mode = D3D12_CULL_MODE_FRONT), (0.0f),
+                 (koi_f32_4_make(1, 0, 0, 1))));
+  OK(koid12_texture_read(&rt, 0, 0, img, 0));
   SPX(img, 8, 8, 255, 0, 0, 255);
   sclear(&rt, 0, 0, 1, 1);
   OK(koid12_draw_tess(d12s_vs_full, d12s_hs, d12s_ds, d12s_fs_uv,
                       koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 3, .cull_mode = D3D12_CULL_MODE_BACK),
+                      (0.0f), (lv), (0.0f), ()));
+  OK(koid12_texture_read(&rt, 0, 0, img, 0));
+  SPX(img, 8, 8, 0, 0, 255, 255);
+  OK(koid12_draw_tess(d12s_vs_full, d12s_hs, d12s_ds, d12s_fs_uv,
+                      koid12_draw_config(.color = {{rt.rtv}}, .vertex_count = 3, .cull_mode = D3D12_CULL_MODE_FRONT),
                       (0.0f), (lv), (0.0f), ()));
   OK(koid12_texture_read(&rt, 0, 0, img, 0));
   SPX(img, 8, 8, suv(8, W), suv(8, H), 0, 255);
