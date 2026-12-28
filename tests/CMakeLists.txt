@@ -56,7 +56,7 @@ if(APPLE)
 else()
   set(NOWEBGPU_SETS cpu gles20,cpu vulkan,cpu)
 endif()
-set(NOWEBGPU_EXAMPLES vecadd reduce matmul inplace triangle)
+set(NOWEBGPU_EXAMPLES vecadd reduce matmul inplace scan triangle)
 list(TRANSFORM NOWEBGPU_EXAMPLES PREPEND ${PROJECT_SOURCE_DIR}/examples/basics/)
 list(TRANSFORM NOWEBGPU_EXAMPLES APPEND .c)
 foreach(set ${NOWEBGPU_SETS})
@@ -323,7 +323,7 @@ endif()
 # runtime binary's shards on CPU-runtime contexts (KOI_ADAPTER=host),
 # without the tests that need graphics or a WebGPU device.
 set(HOST_ENV --env KOI_ADAPTER=host
-    --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_vformats)
+    --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle,test_example_cube,test_vformats)
 function(koi_host_suite variant tc shards labels)
   foreach(i RANGE 1 ${shards})
     koi_unity_test(run.${i}of${shards}.${variant} ${tc} runtime "${labels}" ${ARGN} ${HOST_ENV}

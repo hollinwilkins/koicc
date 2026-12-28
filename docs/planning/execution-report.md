@@ -79,7 +79,7 @@ current stable, on pull requests labeled `gfx`) was the user's.
 
 ### Licensing
 
-35. **LICENSE**: zlib, "Copyright (c) 2026 Hollin Wilkins" (from the git author name) (Claude).
+35. **LICENSE**: zlib (MIT since 2026-12-27, User), "Copyright (c) 2026 Hollin Wilkins" (from the git author name) (Claude).
 36. **THIRD_PARTY_NOTICES.md** lists Dawn, LLVM/Clang, zstd and emdawnwebgpu with their licenses and links. The full license texts are deferred to release packaging (Claude).
 
 ## M2: Runtime core
