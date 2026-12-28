@@ -12,7 +12,7 @@
 #   KOI_SYNC_TRAILER   lines appended to both commit messages (optional)
 #
 # The copies carry hw's license convention (an SPDX line at the top and,
-# in koi.h, the Zlib license at the end); their code is koicc's unchanged.
+# in koi.h, Koi's MIT license at the end); their code is koicc's unchanged.
 # hw's koi.h and koi/ are only ever written by this script: edit Koi here,
 # not in hw.
 set -euo pipefail
@@ -38,13 +38,13 @@ git -C "$hw" fetch -q origin main
 git -C "$hw" checkout -q -B main origin/main
 
 spdx='// Copyright (C) 2026 Hollin Wilkins
-// SPDX-License-Identifier: Zlib
+// SPDX-License-Identifier: MIT
 '
 mkdir -p "$hw/koi"
 {
   printf '%s\n' "$spdx"
   cat koi.h
-  printf '\n#ifndef KOI_LICENSE\n#define KOI_LICENSE\n\n/*\nZlib License\n\n'
+  printf '\n#ifndef KOI_LICENSE\n#define KOI_LICENSE\n\n/*\n'
   cat LICENSE
   printf '*/\n\n#endif // KOI_LICENSE\n'
 } > "$hw/koi.h"

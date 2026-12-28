@@ -455,5 +455,5 @@ Other advanced features, all in [`docs/reference.md`](docs/reference.md):
 
 ## License
 
-zlib; see [`LICENSE`](LICENSE). Programs built with Koi for WebGPU include
+MIT; see [`LICENSE`](LICENSE). Programs built with Koi for WebGPU include
 Dawn (BSD-3-Clause); see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

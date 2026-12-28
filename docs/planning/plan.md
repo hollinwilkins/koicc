@@ -135,7 +135,7 @@ int main(void) {
 - **Native and web from one source.** Native builds use Dawn; web builds use Emscripten and wasm. (User)
 - **CUDA-like semantics.** Memory is allocated separately on the GPU and copied explicitly. Launches are asynchronous and device → host copies block, as in CUDA. An async API is available for power users. (User)
 - **No surprises.** Anything in device code that WebGPU can't do the same way C does is a compile error with a C source location, not a silent change in behavior. (User, a theme across several decisions)
-- **An eventual public release** with documentation, under the zlib license. (User)
+- **An eventual public release** with documentation, under the MIT license (zlib until 2026-12-27). (User)
 
 **Non-goals for now**
 
@@ -201,7 +201,7 @@ The milestones run in order (Claude → User). M9 fixes the small problems found
 - A minimal WGSL emitter, about the level of the R1 spike: scalars, structs, loops, kernel pointer parameters, calls between device functions.
 - A minimal runtime, just enough to run a kernel and read results (registry, device link, launch, blocking readback). M2 builds the real runtime.
 - Test harness and Gitea Actions CI ([Build, tests and CI](#build-tests-and-ci)).
-- zlib `LICENSE` file, plus third-party notices for Dawn and LLVM (User).
+- MIT `LICENSE` file (zlib until 2026-12-27), plus third-party notices for Dawn and LLVM (User).
 
 **Done when**
 
@@ -1019,7 +1019,7 @@ Decided (User, from the design discussion; Claude's suggestions marked):
 
 **Compiler: written from scratch** (Claude → User; User: "Maybe even look at minicc if we could just plug our own backends into it, or if making it from scratch is easier" / "Look at tinycc too"). The two small C compilers meant (User: "I was thinking chibicc and tinycc") were checked:
 - **chibicc** (MIT, about 8,500 lines; parser, types and tokenizer about 4,500): a clean recursive-descent parser that builds an AST with structured `if` and `for` nodes, which suits WGSL, MSL and GLSL ES text and structured SPIR-V. But it is a command-line compiler, not a library: errors call `exit(1)`, it never frees memory (by design), and its state is global, so it can't compile twice in one process or on two threads. It lowers arrays and member access to pointer arithmetic, which the shader languages can't express. It has no vector types, swizzles or matrices, and its preprocessor and most of C (pointers, unions, `goto`, varargs) would be removed.
-- **TinyCC** (LGPL 2.1, about 22,000 lines including x86-64 and arm64 code generators; only some authors agreed to relicense under MIT): a real library (`tcc_new`, `tcc_compile_string`, `tcc_delete`, errors by `longjmp`). But it compiles in one pass with no AST: the parser calls the code generator directly, and loops and `if`s arrive at the backend as conditional jumps (`gvtst`, `gjmp`, `gsym`). SPIR-V and the text languages need structured control flow, so a backend would have to rebuild the structure from jumps. The LGPL also doesn't fit `koi.h`, a single header under zlib, and TinyCC lacks vector types too. As a JIT for CPU hooks (instead of the interpreter) it would be fast, but only as an opt-in library loaded at run time, and not on wasm.
+- **TinyCC** (LGPL 2.1, about 22,000 lines including x86-64 and arm64 code generators; only some authors agreed to relicense under MIT): a real library (`tcc_new`, `tcc_compile_string`, `tcc_delete`, errors by `longjmp`). But it compiles in one pass with no AST: the parser calls the code generator directly, and loops and `if`s arrive at the backend as conditional jumps (`gvtst`, `gjmp`, `gsym`). SPIR-V and the text languages need structured control flow, so a backend would have to rebuild the structure from jumps. The LGPL also doesn't fit `koi.h`, a single header under MIT, and TinyCC lacks vector types too. As a JIT for CPU hooks (instead of the interpreter) it would be fast, but only as an opt-in library loaded at run time, and not on wasm.
 
 The hook language is small (declarations, expressions, `if`, bounded `for`, `return`, calls to the math library, vector constructors and swizzles), so a tokenizer, parser and type checker written for it, structured like chibicc's, is less work than cutting either compiler down and adding vectors. It builds an AST that every emitter (WGSL, MSL, GLSL ES, SPIR-V, bytecode) walks.
 
@@ -1231,7 +1231,7 @@ Decided (User, from the design questions; Claude's suggestions):
 
 ### M32: Release packaging and public documentation
 
-**Goal:** the first public release under the zlib license (User: an eventual public release with documentation).
+**Goal:** the first public release under the MIT license (User: an eventual public release with documentation).
 
 Not planned yet (User).
 
@@ -1313,7 +1313,7 @@ Generated names are prefixed by kind (`f_` functions, `S_` structs, `v_` locals,
 
 ```
 CMakeLists.txt
-LICENSE                     zlib (User), plus THIRD_PARTY_NOTICES for Dawn and LLVM
+LICENSE                     MIT (User; zlib until 2026-12-27), plus THIRD_PARTY_NOTICES for Dawn and LLVM
 koi.h                      the whole C side: API, definitions and runtime (M16)
 device/                     koi-device: plugin + standalone main + WGSL emitter (C++)
 driver/                     koicc (C++)

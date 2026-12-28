@@ -1350,5 +1350,5 @@ docs/           research notes and the project plan
 
 ## License
 
-zlib; see [`LICENSE`](../LICENSE). Programs built with Koi for WebGPU include Dawn
+MIT; see [`LICENSE`](../LICENSE). Programs built with Koi for WebGPU include Dawn
 (BSD-3-Clause); see [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).

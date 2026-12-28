@@ -1,6 +1,6 @@
 # Third-party notices
 
-Koi's source is under the zlib license (`LICENSE`). Builds of Koi contain
+Koi's source is under the MIT license (`LICENSE`). Builds of Koi contain
 or link the following third-party software, each under its own license.
 
 | Component | Used in | License |
