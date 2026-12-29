@@ -1,6 +1,7 @@
-<img src="assets/icon.png" width="64" alt="">
-
-# koicc
+<p align="center">
+    <img src="assets/icon.png" width="128px" style="margin: auto" alt="">
+    <h1 align="center">koicc</h1>
+</p>
 
 **Write your host and device code in C11! Works on WebGPU, Metal, Vulkan, and WebGL.**
 
