@@ -15,7 +15,7 @@ option(KOI_FETCH_DEPS "Run tools/fetch-deps.sh when configuring (only what's mis
 option(KOI_WEBGPU "Build with the WebGPU backend (Dawn)" ON)
 if(KOI_FETCH_DEPS)
   # The script's default set (LLVM, zstd, Dawn, emsdk, node, Unity; Vulkan
-  # headers, glslang, DXC and vkd3d-proton on Linux; CMake and ANGLE on
+  # headers, glslang, DXC, vkd3d-proton, DXVK and vkd3d-shader on Linux; CMake and ANGLE on
   # macOS), and the
   # browsers for browser tests.
   set(KOI_FETCH_WHAT "")
@@ -24,13 +24,13 @@ if(KOI_FETCH_DEPS)
     if(APPLE)
       set(KOI_FETCH_WHAT llvm zstd emsdk unity cmake angle)
     else()
-      set(KOI_FETCH_WHAT llvm zstd emsdk unity vulkan d3d12)
+      set(KOI_FETCH_WHAT llvm zstd emsdk unity vulkan d3d12 d3d11)
     endif()
   elseif(KOI_BROWSER_TESTS)
     if(APPLE)
       set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity cmake angle)
     else()
-      set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity vulkan d3d12 wgpu)
+      set(KOI_FETCH_WHAT llvm zstd dawn emsdk node unity vulkan d3d12 d3d11 wgpu)
       # (the browsers are the current stable ones: checked online, so only fetched once here)
       if(NOT EXISTS "${KOI_DEPS_DIR}/chrome-stable" OR NOT EXISTS "${KOI_DEPS_DIR}/firefox-stable")
         list(APPEND KOI_FETCH_WHAT browsers)
@@ -152,6 +152,21 @@ else()
   set(KOI_D3D12 OFF)
   set(KOI_VKD3D_PROTON_DIR "")
   message(STATUS "D3D12: off (tools/fetch-deps.sh d3d12)")
+endif()
+
+# Direct3D 11 (Linux, M32): DXVK built as Linux libraries (D3D11 on Vulkan),
+# whose headers programs compile against and whose libraries they load at
+# run time, and vkd3d's libvkd3d-shader, which compiles HLSL to DXBC.
+# Optional: without them koicc has no d3d11 backend.
+set(KOI_DXVK_DIR "${KOI_DEPS_DIR}/dxvk-2.7.1" CACHE PATH "DXVK (tools/fetch-deps.sh d3d11)")
+set(KOI_VKD3D_SHADER_DIR "${KOI_DEPS_DIR}/vkd3d-shader-2.2" CACHE PATH "vkd3d-shader (tools/fetch-deps.sh d3d11)")
+if(NOT APPLE AND EXISTS "${KOI_DXVK_DIR}/include/dxvk/d3d11.h" AND EXISTS "${KOI_VKD3D_SHADER_DIR}/lib/libvkd3d-shader.so")
+  set(KOI_D3D11 ON)
+  message(STATUS "D3D11: ${KOI_DXVK_DIR}")
+else()
+  set(KOI_D3D11 OFF)
+  set(KOI_DXVK_DIR "")
+  message(STATUS "D3D11: off (tools/fetch-deps.sh d3d11)")
 endif()
 
 # koi.h is the whole C side: API, definitions and (with KOI_IMPLEMENTATION)

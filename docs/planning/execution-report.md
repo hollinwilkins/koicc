@@ -1883,3 +1883,46 @@ koivg asked (the user approving the full request) for block-compressed texture f
 - **Results**: the tests pass, skipping formats where the device lacks them.
   - On the Mac: Metal (every format), Vulkan (MoltenVK), WebGPU (Dawn), OpenGL ES 2.0 and 3.0 (ANGLE) and the CPU.
   - On Linux: Vulkan (the RTX 2080: BC; lavapipe: all), WebGPU (Dawn and wgpu-native, both adapters), OpenGL ES 2.0 and 3.0 (Mesa), Direct3D 12 (vkd3d-proton: BC) and the CPU, with the rest of the full `ctest`.
+
+## M32: Direct3D 11 backend
+
+### Decisions
+
+- **DXVK, SDL3 and vkd3d-shader are built with CMake** (User: "Linux/DXVK now, port later"): `tools/fetch-deps.sh d3d11` fetches DXVK 2.7.1, SDL3 3.2.28 and vkd3d 2.2.
+  - `tools/dxvk/CMakeLists.txt` stands in for DXVK's Meson build. It reads each target's source list out of its `meson.build` and builds `libdxvk_dxgi.so` and `libdxvk_d3d11.so`.
+  - SDL3 is a console build with only its offscreen video driver. DXVK's DXGI needs a window system to start, and finds `libSDL3.so.0` beside itself through an rpath of `$ORIGIN`.
+  - `tools/vkd3d-shader/CMakeLists.txt` builds `libvkd3d-shader.so` alone, without vkd3d's autotools. It replaces the plan's `libvkd3d-utils`: `vkd3d_shader_compile` is the compiler, and the link step needs nothing more.
+  - `koicc.cfg`'s `d3d11_dir` points at DXVK. Programs `koicc` links with `d3d11` find it through an rpath.
+- **Quiet DXVK** (Claude): Koi sets `DXVK_LOG_LEVEL=none` before loading DXVK, unless `KOI_DEBUG` is set or the program has set it. It also sets `DXVK_WSI_DRIVER=SDL3` and `SDL_VIDEO_DRIVER=offscreen` unless the program has set them. `KOI_D3D11_LIBRARY` names another D3D11 library.
+- **Device pointers are WebGPU's** (Claude): SM 5.0 has no dynamic resources, so pointers are not slots as on Direct3D 12.
+  - Each allocation is an `ID3D11Buffer` at an address in the context's reserved range (`koi__alloc`), and a launch binds each allocation it uses once.
+  - The 4 GiB host slots of M31 would buy nothing: a shader can't index buffers by address.
+  - An allocation is at most 512 MiB, the reach of a typed view's 2^27 elements.
+- **Memory is always staged** (Claude): D3D11 can't map `DEFAULT` buffers.
+  - Writes use `UpdateSubresource`. Reads go through up to 4 cached `STAGING` buffers, at most 64 MiB each.
+  - `koi_memset` uploads a pattern filled on the host. A copy within one allocation goes through the host.
+  - `koi_host_acquire` always copies into the program's buffer.
+- **Events are `D3D11_QUERY_EVENT` queries** (Claude): `koi_event_record` ends a query, and a wait polls `GetData`. `koi_memcpy_async` to the host copies into its own `STAGING` buffer, which is mapped when the event is waited on.
+- **Koi flushes only its own device** (Claude): on the program's device (`koid11_context_create`), `koi_submit` and the command limit don't call `Flush`. A wait's `GetData` flushes only when the program asks for finished work.
+- **`d3d12` and `d3d11` can't share a program on Linux** (Claude, found building): vkd3d-proton's `vkd3d_windows.h` and DXVK's `windows_base.h` both define the Windows types (`WCHAR`, `INT8`, `GUID`), and differently, so `koi.h` can't include both. `koicc` rejects `--koi-backends` naming both, and `koi.h` leaves `KOI_D3D11` off when `KOI_D3D12` is on. On Windows both use the one SDK, so the Windows milestone can lift this.
+- **The device pass leaves `d3d11` out until the SM 5.0 emitter** (Claude, as M31 did): koicc takes `d3d11` in `--koi-backends` and builds the runtime for it, and launches report `KOI_ERROR_UNSUPPORTED`. The plan's test with a hand-written HLSL kernel moves to the second pull request, with the emitter.
+- **Feature levels** (User: "11.0, 64 UAVs at 11.1"): `koid11_init` asks for 11_1, then 11_0. DXVK gives 11_1 on both the RTX 2080 and lavapipe. `KOI_ADAPTER=cpu` points the Vulkan loader at lavapipe before DXVK makes its instance.
+
+### Investigations
+
+- **I32.1** (Finding): vkd3d-shader's HLSL parser needs bison and flex, and their build needs m4. m4 1.4.19 doesn't build from source against glibc 2.42 (gnulib's `_Generic` macros). `fetch-deps.sh` therefore takes pinned prebuilt conda-forge packages of m4 1.4.21, bison 3.8.2 and flex 2.6.4, used only while building. The release tarball ships `spirv_grammar.h`, so perl isn't needed. The CMake build's DXBC is byte-identical to the autotools build's for the spike's kernel.
+- **The spike** (Finding, before the plan): through DXVK, a `RWBuffer<uint>` kernel compiled by vkd3d-shader ran at 11_1 on the RTX 2080 and on lavapipe. Three things bound the emitter's design:
+  - vkd3d-shader has no `RWByteAddressBuffer.InterlockedAdd`.
+  - With one UAV bound to two slots, nothing ran.
+  - A buffer's SRV and UAV can't be bound at once.
+
+### Built (first pull request)
+
+- `tools/fetch-deps.sh d3d11`, `tools/dxvk/CMakeLists.txt` and `tools/vkd3d-shader/CMakeLists.txt`.
+- CMake's `KOI_D3D11`, on when DXVK and vkd3d-shader are fetched (Linux only), and the install's `lib/koi/dxvk` and `lib/koi/vkd3d-shader`.
+- `driver/koicc.cpp`: the `d3d11` backend (opt-in), `KOI_NO_D3D11`, DXVK's headers and rpath.
+- `koi.h`:
+  - `KOI_D3D11` and `KOI_BACKEND_D3D11`.
+  - The runtime: loading DXVK, buffers, staging, copies, `koi_memset`, events, host access and arenas.
+  - `koid11_init`, `koid11_context_create`, `koid11_context_get_device`, `koid11_context_get_context`, `koid11_get_buffer` and the `koid11_` memory functions.
+- Tests: `tests/d3d11/d3d11_memory.c` as `run.d3d11.gpu` and `run.d3d11.cpu`. It covers contexts (Koi's own, and on the program's device with and without its context), copies, 3M words, 200 allocations' pointers, the size limit, host access, events, and a launch's `KOI_ERROR_UNSUPPORTED`.

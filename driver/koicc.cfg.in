@@ -11,4 +11,5 @@ link_libs=@CFG_LINK_LIBS@
 webgpu_libs=@CFG_WEBGPU_LIBS@
 angle_dir=@CFG_ANGLE_DIR@
 d3d12_dir=@CFG_D3D12_DIR@
+d3d11_dir=@CFG_D3D11_DIR@
 dxc=@CFG_DXC@

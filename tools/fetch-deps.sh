@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Downloads Koi's pinned build dependencies into a shared cache.
 #   KOI_DEPS   cache directory (default: ~/.cache/koi-deps)
-# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [wgpu] [vulkan] [d3d12] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
+# Usage: tools/fetch-deps.sh [llvm] [zstd] [dawn] [wgpu] [vulkan] [d3d12] [d3d11] [emsdk] [node] [unity] [cmake] [angle] [arm64] [browsers]
 #   (default: all but arm64 and browsers; cmake and angle only on macOS, d3d12
-#   only on Linux).
+#   and d3d11 only on Linux).
 #   `angle` (macOS only) takes ANGLE's libEGL.dylib
 #   and libGLESv2.dylib, for OpenGL ES 2.0, from Chrome for Testing
 #   $ANGLE_CHROME, the last release to ship them as libraries (Chrome links
@@ -17,7 +17,11 @@
 #   (whose widl turns D3D12's IDL into C headers) into llvm-mingw-<version>/,
 #   and vkd3d-proton's source, which it builds with CMake
 #   (tools/vkd3d-proton) into vkd3d-proton-<version>/: D3D12 on Vulkan as
-#   Linux libraries, which Koi's D3D12 backend loads. Linux x86_64
+#   Linux libraries, which Koi's D3D12 backend loads. `d3d11` (Linux only,
+#   after `vulkan`) builds DXVK (D3D11 on Vulkan, tools/dxvk) with SDL3
+#   beside it into dxvk-<version>/, and vkd3d's libvkd3d-shader (HLSL to
+#   DXBC, tools/vkd3d-shader) into vkd3d-shader-<version>/, with bison and
+#   flex from conda-forge for its parsers. Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
 #   cmake-<version>/. `arm64` (Linux only) fetches qemu-user and an
@@ -33,6 +37,12 @@ DXC_VERSION=1.10.2611
 DXC_ASSET=linux_dxc_2026_11_25.x86_x64.tar.gz
 LLVM_MINGW_VERSION=20261215
 VKD3D_PROTON_VERSION=3.2
+DXVK_VERSION=2.7.1
+SDL3_VERSION=3.2.28
+VKD3D_VERSION=2.2
+# bison and flex for vkd3d-shader's parsers: conda-forge's Linux builds.
+CONDA_FORGE=https://conda.anaconda.org/conda-forge/linux-64
+CONDA_TOOLS="m4-1.4.21-hebe6cf0_0.conda bison-3.8.2-h59595ed_0.conda flex-2.6.4-h58526e2_1004.tar.bz2"
 DAWN_TAG=v20261105.214757
 DAWN_SHA=dfc836b2dea35488fd0488302b27cd47f0ffcec1
 EMSDK_VERSION=7.0.4
@@ -65,7 +75,7 @@ what=("$@")
 if [ ${#what[@]} -eq 0 ]; then
   what=(llvm zstd dawn wgpu emsdk node unity)
   what+=(vulkan)
-  [ "$OS" = linux ] && what+=(d3d12)
+  [ "$OS" = linux ] && what+=(d3d12 d3d11)
   [ "$OS" = macos ] && what+=(cmake angle)
 fi
 
@@ -183,6 +193,68 @@ for w in "${what[@]}"; do
       rm -rf "$src" "$d.build"; done_ "$d"
     fi
     echo "vkd3d-proton: $d" ;;
+  d3d11)
+    [ "$OS" = linux ] || { echo "d3d11: Linux only (D3D11 on Windows comes with a later milestone)" >&2; exit 1; }
+    glslang="$DEPS/glslang-$GLSLANG_VERSION/bin/glslang"
+    vkh="$DEPS/vulkan-headers-$VULKAN_HEADERS_VERSION/include"
+    [ -x "$glslang" ] && [ -d "$vkh" ] || { echo "d3d11: needs glslang and the Vulkan headers (tools/fetch-deps.sh vulkan)" >&2; exit 1; }
+    gen=; command -v ninja >/dev/null && gen="-G Ninja"
+    d="$DEPS/dxvk-$DXVK_VERSION"
+    v="$DEPS/vkd3d-shader-$VKD3D_VERSION"
+    if ! have "$d" || ! have "$v"; then
+      work="$DEPS/d3d11.tmp"; rm -rf "$work"; mkdir -p "$work"
+      echo "building SDL3 $SDL3_VERSION (headers, and the library DXVK loads)"
+      git clone -q --depth 1 --branch "release-$SDL3_VERSION" https://github.com/libsdl-org/SDL.git "$work/sdl" 2>/dev/null
+      # A console build: DXVK's DXGI needs a window system only to start, and
+      # SDL's offscreen video driver is enough for that.
+      cmake -S "$work/sdl" -B "$work/sdl.build" $gen -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$work/sdl.inst" \
+        -DCMAKE_INSTALL_LIBDIR=lib -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_AUDIO=OFF \
+        -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF >/dev/null
+      cmake --build "$work/sdl.build" -j"$JOBS" >/dev/null
+      cmake --install "$work/sdl.build" >/dev/null
+      echo "fetching DXVK $DXVK_VERSION"
+      git clone -q --depth 1 --branch "v$DXVK_VERSION" --recurse-submodules --shallow-submodules \
+        https://github.com/doitsujin/dxvk.git "$work/dxvk" 2>/dev/null
+      if ! have "$d"; then
+        echo "building DXVK $DXVK_VERSION"
+        rm -rf "$d"
+        cmake -S "$TOOLS/dxvk" -B "$work/dxvk.build" $gen -DCMAKE_BUILD_TYPE=Release -DDXVK_SOURCE="$work/dxvk" \
+          -DDXVK_VERSION="$DXVK_VERSION" -DSDL3_INCLUDE="$work/sdl.inst/include" -DGLSLANG="$glslang" \
+          -DCMAKE_INSTALL_PREFIX="$d" >/dev/null
+        cmake --build "$work/dxvk.build" -j"$JOBS" >/dev/null
+        cmake --install "$work/dxvk.build" >/dev/null
+        cp -P "$work/sdl.inst/lib"/libSDL3.so* "$d/lib/"
+        cp "$work/dxvk/LICENSE" "$d/LICENSE"; cp "$work/sdl/LICENSE.txt" "$d/LICENSE.SDL3"
+        done_ "$d"
+      fi
+      if ! have "$v"; then
+        echo "fetching vkd3d $VKD3D_VERSION and bison and flex"
+        mkdir -p "$work/tools" "$work/vkd3d"
+        for p in $CONDA_TOOLS; do
+          curl -fsSL -o "$work/$p" "$CONDA_FORGE/$p"
+          case "$p" in
+            *.conda) python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$work/$p" "$work/c"
+                     zstd -qdc "$work/c"/pkg-*.tar.zst | tar x -C "$work/tools"; rm -rf "$work/c" ;;
+            *) tar xjf "$work/$p" -C "$work/tools" ;;
+          esac
+        done
+        curl -fsSL "https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VERSION.tar.xz" | tar xJ -C "$work/vkd3d" --strip-components=1
+        echo "building vkd3d-shader $VKD3D_VERSION"
+        rm -rf "$v"
+        M4="$work/tools/bin/m4" BISON_PKGDATADIR="$work/tools/share/bison" \
+          cmake -S "$TOOLS/vkd3d-shader" -B "$work/vkd3d.build" $gen -DCMAKE_BUILD_TYPE=Release \
+          -DVKD3D_SOURCE="$work/vkd3d" -DVKD3D_VERSION="$VKD3D_VERSION" -DSPIRV_HEADERS="$work/dxvk/include/spirv/include" \
+          -DVULKAN_HEADERS="$vkh" -DBISON="$work/tools/bin/bison" -DFLEX="$work/tools/bin/flex" \
+          -DCMAKE_INSTALL_PREFIX="$v" >/dev/null
+        M4="$work/tools/bin/m4" BISON_PKGDATADIR="$work/tools/share/bison" cmake --build "$work/vkd3d.build" -j"$JOBS" >/dev/null
+        cmake --install "$work/vkd3d.build" >/dev/null
+        cp "$work/vkd3d/COPYING" "$v/COPYING"
+        done_ "$v"
+      fi
+      rm -rf "$work"
+    fi
+    echo "dxvk: $d"
+    echo "vkd3d-shader: $v" ;;
   emsdk)
     d="$DEPS/emsdk-$EMSDK_VERSION"
     if ! have "$d"; then

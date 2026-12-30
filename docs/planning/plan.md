@@ -1265,7 +1265,7 @@ Decided (User, from the feasibility questions; Claude's suggestions):
   - No subgroups (`KOI_FEATURE_SUBGROUPS` is 0, and koivg takes its non-subgroup path) and no `koi_f16`.
   - `double` only where `D3D11_FEATURE_DOUBLES` says so; no 64-bit integers or atomics in device code.
   - Storage textures as WebGPU's: typed stores in any storage format, loads in the `r32` ones only, and no sRGB storage textures (D3D11 has no sRGB UAVs).
-- **DXBC at the link step**: koicc compiles each kernel's HLSL with `D3DCompile` (`cs_5_0`, `vs_5_0`, `ps_5_0`), through `libvkd3d-utils` on Linux and `d3dcompiler_47.dll` on Windows. Programs then carry DXBC.
+- **DXBC at the link step**: koicc compiles each kernel's HLSL with `D3DCompile` (`cs_5_0`, `vs_5_0`, `ps_5_0`), through `libvkd3d-shader` on Linux and `d3dcompiler_47.dll` on Windows. Programs then carry DXBC.
 - **Hooks**: a program built with `KOI_HOOKS` loads the same library at run time to compile kernels with hooks in them, and caches their DXBC in `~/.cache/koi/dxbc`.
 - **Raw layer**:
   - `koid11_init` (Koi's own device, `D3D11CreateDevice`) and `koid11_context_create(ID3D11Device *, ID3D11DeviceContext *)` for the program's device and immediate context.
@@ -1277,7 +1277,7 @@ Decided (User, from the feasibility questions; Claude's suggestions):
   - Koi records its work on the context in order, in the program's frame. It never calls `Flush` or `Present`, and waits only where a call needs finished work (`koi_memcpy` to the host, `koi_synchronize`).
   - Koi leaves the program's pipeline state as it found it by swapping its own `ID3DDeviceContextState` in and out around each call (`ID3D11DeviceContext1::SwapDeviceContextState`, D3D11.1's runtime), so the program's state cache stays right. I32.3 measures this against saving and restoring what Koi touches.
 - **Wrapping the program's textures**: `koi_texture_from_koid11` takes an `ID3D11Texture2D` or `ID3D11Resource` (Unity's `GetNativeTexturePtr`) and a `koi_format`, which a typeless resource needs. Koi makes the views the format and the resource's bind flags allow: an RTV, an SRV, and a UAV only where the format isn't sRGB. BC textures are sampled, as M31's compressed formats are.
-- **Memory**: `DEFAULT` buffers with SRV, UAV, vertex, index and indirect-argument use, read back through cached `STAGING` buffers and written with `UpdateSubresource` or staging. Device pointers are addresses in host slots, as Direct3D 12's ([M31](#m31-direct3d-12-backend)), so `koi_memcpy` tells them from host memory.
+- **Memory**: `DEFAULT` buffers with SRV, UAV, vertex, index and indirect-argument use, read back through cached `STAGING` buffers and written with `UpdateSubresource` or staging. Device pointers are addresses in a range the context reserves, as WebGPU's, so `koi_memcpy` tells them from host memory (SM 5.0 can't index buffers by address, so Direct3D 12's slots would buy nothing). An allocation is at most 512 MiB, a typed view's reach.
 - **Indirect work**: `DispatchIndirect`, `DrawInstancedIndirect` and `DrawIndexedInstancedIndirect`. D3D11 has no multi-draw indirect, and Koi has none elsewhere either.
 - **Graphics**: compute, vertex and pixel shaders, vertex input, textures and samplers in every dimension, blending, depth and stencil, and render passes, with state objects cached by their descriptions. Geometry and tessellation shaders come after the release, if asked for.
 - **The generic API**: D3D11 is one of its backends, through `KOI_BACKEND=d3d11`, and `koi_texture_from_koid11` and `koi_sampler_from_koid11` convert handles.
@@ -1288,7 +1288,7 @@ Decided (User, from the feasibility questions; Claude's suggestions):
 
 **Scope** (Claude, tentative), in four pull requests:
 
-1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d11` and the CMake builds. The `koid11_` context on Koi's own device and on the program's, through `dlopen`. Memory, staging, copies and events, and a test with a hand-written HLSL kernel.
+1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d11` and the CMake builds. The `koid11_` context on Koi's own device and on the program's, through `dlopen`. Memory, staging, copies and events. (The test with a hand-written HLSL kernel moved to the second pull request, as M31's did.)
 2. **The SM 5.0 emitter and compute.** `hlsl.cpp`'s `d3d11` mode, `d3d11` in koicc, `__koid11_` keywords and `koid11_hlsl`. Bindings per allocation, words, byte stores, atomics and their loops, workgroup memory, printf, and `D3DCompile` in the link step. The runtime suite on D3D11, and the device error tests.
 3. **Textures, samplers and draws.** Their raw and high-level layers, `koid11_draw` and its state objects, and the limits. The graphics suite on D3D11.
 4. **The generic API, the program's device, hooks and the done check.** `KOI_BACKEND=d3d11`, wrapping (typeless and compressed textures), `SwapDeviceContextState`, indirect launches and draws, hooks through `D3DCompile` at run time, CI jobs, README, an example and the done check.

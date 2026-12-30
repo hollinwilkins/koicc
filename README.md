@@ -15,6 +15,7 @@ Koi lets you write kernels and shaders in C11 in the same source files as your h
 | OpenGL ES 3.0 / WebGL 2 | Linux, macOS, browser | GLSL ES 3.00 (CPU for compute) |
 | OpenGL ES 2.0 / WebGL 1 | Linux, macOS, browser, SOCs | GLSL ES 1.00 (CPU for compute) |
 | Direct3D 12 | vkd3d-proton, windows needs testing | DXIL |
+| Direct3D 11 | DXVK (in development: M32), windows needs testing | DXBC |
 | CPU | everywhere | simulated on fibers |
 
 Koi is in early development. The API still changes, and there is no release
