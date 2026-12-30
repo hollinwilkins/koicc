@@ -48,6 +48,23 @@ void ke_hlsl_ok(int *p) {
   koid11_hlsl("$p[0] = 1;");
 }
 
-__vertex__ koi_f32_4 ke_vertex(unsigned id) { // expected-error {{shaders are not supported on Direct3D 11 yet (M32's third pull request) (Direct3D 11)}}
-  return koi_f32_4_make((float)id, 0, 0, 1);
+__vertex__ koi_f32_4 ke_vertex(const float *p) {
+  return koi_f32_4_make(p[koi_vertex_index], 0, 0, 1);
+}
+
+__vertex__ koi_f32_4 ke_vertex_writes(float *p) { // expected-error {{a vertex shader's pointers are read-only on Direct3D 11 (make it const, or write from a fragment or compute shader) (Direct3D 11)}}
+  p[0] = 1.0f;
+  return koi_f32_4_make(0, 0, 0, 1);
+}
+
+__vertex__ koi_f32_4 ke_vertex_storage(__texture_format__(rgba8unorm) koi_storage_texture2d t) { // expected-error {{storage textures in vertex shaders are not supported on Direct3D 11 (use a fragment or compute shader) (Direct3D 11)}}
+  return koi_f32_4_make(0, 0, 0, 1);
+}
+
+__device__ static void ke_store_helper(__texture_format__(rgba8unorm) koi_storage_texture2d t) { // expected-error {{storage textures can't be passed to device functions on Direct3D 11 (use them in the kernel or shader that takes them) (Direct3D 11)}}
+  koi_storage_texture2d_store(t, koi_i32_2_make(0, 0), koi_f32_4_make(1, 0, 0, 1));
+}
+__compute__ koi_workgroup_size(1, 1, 1)
+void ke_store_via(__texture_format__(rgba8unorm) koi_storage_texture2d t) {
+  ke_store_helper(t);
 }

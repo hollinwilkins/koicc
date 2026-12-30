@@ -832,7 +832,10 @@ std::string compileDxil(const std::string &Src, unsigned Stage, bool Int16, cons
 // constant buffer, and all are unordered access views. The printf buffer is
 // u0, and buffer n's view is u<n + 1>.
 const char D11Head[] = R"KOIHLSL(static uint3 koi_gid, koi_lid, koi_wid, koi_nwg;
-static uint koi_li;
+static uint koi_li, koi_vid, koi_iid, koi_sid, koi_smi, koi_pid;
+static float4 koi_fc;
+static bool koi_ff;
+#define koi_gather(t, s, c, i) ((i) == 0 ? (t).GatherRed(s, c) : (i) == 1 ? (t).GatherGreen(s, c) : (i) == 2 ? (t).GatherBlue(s, c) : (t).GatherAlpha(s, c))
 #define koi_nullp uint2(0xffffffffu, 0u)
 uint koi_c32(uint o) { return koi_pc[o >> 4u][(o >> 2u) & 3u]; }
 uint koi_c8(uint o) { return (koi_c32(o & ~3u) >> ((o & 3u) * 8u)) & 0xffu; }
@@ -954,8 +957,9 @@ uint koi_atomic_sub(uint2 a, uint op, uint v, uint cmp, uint bits) {
     old = prev;
   }
 }
-// printf: u0; words 0-3 are its header ([2]: the capacity in words).
-RWBuffer<uint> koi_printb : register(u0);
+// printf: u0 (u8 in shaders, past the render targets); words 0-3 are its
+// header ([2]: the capacity in words).
+RWBuffer<uint> koi_printb : register(KOI_PRINT_REG);
 uint koi_print_reserve(uint n) {
   uint o;
   InterlockedAdd(koi_printb[0], n, o);
@@ -1010,9 +1014,13 @@ std::string assembleD11(const Kernel &K, const Resolved &R, bool Dyn) {
   S += "uint4 koi_prow(uint b) { return b < koi_nb ? koi_pc[" + std::to_string(Rows) + "u + b] : uint4(0u, 0u, 0u, 0u); }\n";
   S += "uint2 koi_pbase(uint b) { return koi_prow(b).xy; }\n";
   auto srv = [&](unsigned n) { return !Dyn && Mask[n] == 'r'; };
+  // (unordered access views: u1 on in kernels; u9 on in shaders, where u0-u7
+  // are the render targets' slots and u8 printf's)
+  const unsigned UB = K.Stage ? 9 : 1;
+  S += "#define KOI_PRINT_REG u" + std::to_string(UB - 1) + "\n";
   for (unsigned n = 0; n < N; ++n)
     S += srv(n) ? "Buffer<uint> koi_b" + std::to_string(n) + " : register(t" + std::to_string(n) + ");\n"
-                : "RWBuffer<uint> koi_b" + std::to_string(n) + " : register(u" + std::to_string(n + 1) + ");\n";
+                : "RWBuffer<uint> koi_b" + std::to_string(n) + " : register(u" + std::to_string(n + UB) + ");\n";
   S += Dyn ? "#define koi_cptr(o, n) uint2(koi_c32(o), koi_c32((o) + 4u))\n"
            : "#define koi_cptr(o, n) uint2(koi_c32(o) == 0xffffffffu ? 0xffffffffu : n, koi_c32((o) + 4u))\n";
   std::string I = "[a.y >> 2u]";
@@ -1063,10 +1071,11 @@ using Vkd3dFreeMessages = void (*)(char *);
 #endif
 
 // HLSL to DXBC (from Cache when there), or an error message.
-std::string compileDxbc(const std::string &Src, const std::string &Lib, const std::string &Cache,
+std::string compileDxbc(const std::string &Src, unsigned Stage, const std::string &Lib, const std::string &Cache,
                         std::vector<unsigned char> &Out) {
+  const char *Profile = Stage == 1 ? "vs_5_0" : Stage == 2 ? "ps_5_0" : "cs_5_0";
   // (the library's path names its version and patches: tools/fetch-deps.sh)
-  uint64_t H = fnv(Src, fnv("koi-link-1/cs_5_0/" + Lib));
+  uint64_t H = fnv(Src, fnv(std::string("koi-link-1/") + Profile + "/" + Lib));
   char Name[64];
   snprintf(Name, sizeof Name, "/dxbc-%016llx.dxbc", (unsigned long long)H);
   if (!Cache.empty()) {
@@ -1092,7 +1101,7 @@ std::string compileDxbc(const std::string &Src, const std::string &Lib, const st
       LoadErr = "cannot load vkd3d-shader (" + Lib + "): " + (dlerror() ? dlerror() : "no vkd3d_shader_compile");
   }
   if (!Compile) return LoadErr;
-  struct vkd3d_shader_hlsl_source_info HI = {VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO, nullptr, "main", {}, "cs_5_0"};
+  struct vkd3d_shader_hlsl_source_info HI = {VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO, nullptr, "main", {}, Profile};
   struct vkd3d_shader_compile_info CI = {VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO, &HI, {Src.data(), Src.size()},
                                          VKD3D_SHADER_SOURCE_HLSL, VKD3D_SHADER_TARGET_DXBC_TPF, nullptr, 0,
                                          VKD3D_SHADER_LOG_ERROR, "kernel.hlsl"};
@@ -1251,13 +1260,14 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
           L >> Rows >> R[k].XBind;
           if (R[k].XBind == "-") R[k].XBind.clear();
         }
-        for (int Dyn = 0; Dyn < 2; ++Dyn) {
+        // (a vertex shader's pointers are all views, so it has the static form only)
+        for (int Dyn = 0; Dyn < (K.Stage == 1 ? 1 : 2); ++Dyn) {
           std::string Src = assembleD11(K, R[k].X, Dyn);
           if (!O.DumpHlsl.empty()) {
             std::ofstream D(O.DumpHlsl + "/" + K.Name + (Dyn ? ".d11dyn.hlsl" : ".d11.hlsl"), std::ios::binary);
             D << Src;
           }
-          std::string Err = compileDxbc(Src, O.Vkd3d, O.Cache, Dyn ? R[k].DxbcDyn : R[k].Dxbc);
+          std::string Err = compileDxbc(Src, K.Stage, O.Vkd3d, O.Cache, Dyn ? R[k].DxbcDyn : R[k].Dxbc);
           if (!Err.empty()) {
             fprintf(stderr, "%s: error: kernel %s (Direct3D 11): %s\n", K.Source.c_str(), K.Name.c_str(), Err.c_str());
             ++Errors;
