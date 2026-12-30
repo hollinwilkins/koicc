@@ -256,6 +256,9 @@ static koi_result cx_wrap(koi_texture *t, koi_texture **out) {
     return koi_texture_from_koid12(&d, out);
   }
 #endif
+#ifdef KOI_D3D11
+  case KOI_BACKEND_D3D11: return koi_texture_from_koid11(koi_texture_get_koid11(t).resource, koi_texture_get_desc(t).format, out);
+#endif
 #ifdef KOI__GL
   case KOI_BACKEND_GLES20: case KOI_BACKEND_GLES30: {
     koigles20_texture g = koi_texture_get_koigles20(t);
@@ -306,7 +309,7 @@ void test_compressed_formats(void) {
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_texture_create(koi_texture_desc(.width = 4, .height = 4,
                                                                       .format = KOI_FORMAT_ASTC_4X4_UNORM), &t));
   }
-  if (be == KOI_BACKEND_D3D12) /* (no DXGI formats for these) */
+  if (be == KOI_BACKEND_D3D12 || be == KOI_BACKEND_D3D11) /* (no DXGI formats for these) */
     EXPECT(KOI_ERROR_UNSUPPORTED, koi_format_supported(KOI_FORMAT_ETC2_RGB8_UNORM));
   /* Every format answers. */
   for (int f = KOI_FORMAT_BC1_RGBA_UNORM; f < KOI_FORMAT_COUNT; ++f) {

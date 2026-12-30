@@ -292,7 +292,8 @@ if(KOI_D3D11 AND D3D11_TESTS)
   set(TEST_BACKENDS_NATIVE --koi-backends=${TEST_NATIVE_LIST})
   # Koi's own D3D11 declarations against DXVK's headers (compiled only).
   add_test(NAME abi.d3d11 COMMAND ${CMAKE_C_COMPILER} -std=gnu11 -fsyntax-only -w -I${PROJECT_SOURCE_DIR}
-           -I${KOI_DXVK_DIR}/include/dxvk ${CMAKE_CURRENT_SOURCE_DIR}/abi/d3d11_abi.c)
+           -I${KOI_DXVK_DIR}/include/dxvk -I${KOI_VKD3D_SHADER_DIR}/include/vkd3d -DKOI_HOOKS
+           ${CMAKE_CURRENT_SOURCE_DIR}/abi/d3d11_abi.c)
 endif()
 
 # koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
@@ -401,7 +402,7 @@ if(KOI_D3D11 AND D3D11_TESTS)
   # The runtime binary's shards and the threads test, without textures and
   # draws (M32's third pull request) and hooks (its fourth).
   set(D3D11_ENV --env KOI_BACKEND=d3d11
-      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats,test_gdraw,test_gtextures,test_debug_textures,test_pixel_private,test_compressed,test_hooks,test_example_cube,test_example_triangle,test_example_hooks,test_attachread,test_pixellocal,test_transient,test_uniformity_uniform_fragment,test_example_words)
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats)
   foreach(adapter gpu cpu)
     set(aenv)
     if(adapter STREQUAL "cpu")
@@ -739,10 +740,15 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       continue()
     endif()
     koi_adapter_arg(aarg ${adapter})
-    # (and M31's: built for Vulkan and Direct3D 12 too, it runs on either)
+    # (and M31's and M32's: built for Vulkan and Direct3D 12 and 11 too, it
+    # runs on each)
     set(d3d12arg)
-    if(KOI_D3D12)
+    if(KOI_D3D12 AND KOI_D3D11)
+      set(d3d12arg --koi-backends=default,d3d12,d3d11)
+    elseif(KOI_D3D12)
       set(d3d12arg --koi-backends=default,d3d12)
+    elseif(KOI_D3D11)
+      set(d3d12arg --koi-backends=default,d3d11)
     endif()
     add_test(NAME example.backends.${adapter}
       COMMAND ${RUNNER} backends --bin ${BIN} --work ${WORK}/example.backends.${adapter} ${aarg} ${d3d12arg}
@@ -765,6 +771,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(APPEND BACKEND_EXAMPLES vulkan gles)
   if(KOI_D3D12)
     list(APPEND BACKEND_EXAMPLES d3d12)
+  endif()
+  if(KOI_D3D11)
+    list(APPEND BACKEND_EXAMPLES d3d11)
   endif()
 elseif(APPLE)
   list(APPEND BACKEND_EXAMPLES metal)
