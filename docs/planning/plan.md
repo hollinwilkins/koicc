@@ -1,7 +1,7 @@
 # Koi Plan
 
 **Last updated:** 2026-12-22
-**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (an OpenGL ES 3.0 and WebGL 2 backend) is built (with its Metal and ANGLE runs on the Mac); M31 (a Direct3D 12 backend, developed on Linux) is built; M32 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
+**Status:** M1–M26 are planned and built, and the final Mac cleanup is done (the full suites, ANGLE, I22.2 and the list of unsupported features are in the execution report). M27 (optional WebGPU) is built; M28 (builds without koicc) is built; M29 (runtime shader hooks) is built; M30 (an OpenGL ES 3.0 and WebGL 2 backend) is built (with its Metal and ANGLE runs on the Mac); M31 (a Direct3D 12 backend, developed on Linux) is built; M32 (a Direct3D 11 backend, developed on Linux) is planned; M33 (the release) is not planned yet. Execution decisions are in the [execution report](execution-report.md).
 
 This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will be built, milestone by milestone, and the design decisions behind it. It draws on the research documents in [`docs/research/`](../research/), listed in [Appendix A](#appendix-a-research-documents).
 
@@ -44,7 +44,8 @@ This plan describes how Koi (formerly C/WebGPU Unified Architecture, CWUA) will 
   - [M29: Runtime shader hooks](#m29-runtime-shader-hooks)
   - [M30: OpenGL ES 3.0 and WebGL 2 backend](#m30-opengl-es-30-and-webgl-2-backend)
   - [M31: Direct3D 12 backend](#m31-direct3d-12-backend)
-  - [M32: Release packaging and public documentation](#m32-release-packaging-and-public-documentation)
+  - [M32: Direct3D 11 backend](#m32-direct3d-11-backend)
+  - [M33: Release packaging and public documentation](#m33-release-packaging-and-public-documentation)
 - [Design](#design)
   - [Toolchain](#toolchain)
     - [Components](#components)
@@ -184,9 +185,9 @@ Open questions are numbered by phase (`Q1.1` is M1's first question). Investigat
 
 ## Phases
 
-![Milestones M1 to M32 in order](diagrams/phases.svg)
+![Milestones M1 to M33 in order](diagrams/phases.svg)
 
-The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M32 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). M29 lets a program's users plug their own shader code into its kernels and shaders at run time (User: before the release). M30 adds OpenGL ES 3.0 and WebGL 2 beside OpenGL ES 2.0 (Claude → User: before the release, from koivg's request). M31 adds Direct3D 12, built and tested on Linux through vkd3d-proton until a Windows milestone ports Koi to Windows (User: before the release). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
+The milestones run in order (Claude → User). M9 fixes the small problems found so far (User: first). M10–M13 and M33 (the release) are the former backlog, in the order agreed (User); M14–M26 were added after (User: before the release). M22–M26 add backends beside WebGPU: native Dawn features, then Vulkan, Metal and OpenGL ES 2.0, each with its own API, and last a unified API over them (User). M27 makes WebGPU optional like the others (User). M28 lets a Koi library or program be built with any C compiler from generated sources (User). M29 lets a program's users plug their own shader code into its kernels and shaders at run time (User: before the release). M30 adds OpenGL ES 3.0 and WebGL 2 beside OpenGL ES 2.0 (Claude → User: before the release, from koivg's request). M31 adds Direct3D 12, built and tested on Linux through vkd3d-proton until a Windows milestone ports Koi to Windows (User: before the release). M32 adds Direct3D 11 the same way, through DXVK on Linux, for programs that draw on the program's D3D11 device, as Unity on Windows does by default (User, from koivg's request). wasm comes third so every later milestone is built and tested on both native and wasm from the start. Each milestone ends with something that runs. Execution happens one milestone at a time (User).
 
 ### M1: Toolchain foundation
 
@@ -1176,7 +1177,7 @@ Decided while building (Claude):
 ![The Direct3D 12 backend: koicc emits HLSL and compiles it to DXIL with DXC in its link step, and the runtime runs it through D3D12, on Linux through vkd3d-proton](diagrams/d3d12.svg)
 
 Decided (User, from the design questions; Claude's suggestions):
-- **Its own milestone, M31, before the release**, which becomes M32.
+- **Its own milestone, M31, before the release**, which becomes M32 (and M33 after [M32](#m32-direct3d-11-backend)).
 - **Linux only in this milestone**, through a pinned vkd3d-proton built as a Linux library, and **opt-in there**: a program asks for it with `KOI_BACKEND=d3d12` or the `koid12_` API, and it isn't in Linux's default backend order, since it runs on Vulkan, which Koi uses directly.
 - **Windows is its own milestone after this one**, planned in its own plan pull request: koicc building for Windows, the runtime ported, the tests under Wine, and D3D12 first in Windows' default order. It supports both ABIs (User: "use llvm-mingw and MSVC ABI", "It means support both"): the mingw ABI through llvm-mingw, and the MSVC ABI. Where it falls against the release is settled in that plan.
 - **Done on vkd3d-proton**: M31 is done when its tests pass through vkd3d-proton; the first run on Windows itself (a machine or a CI runner) belongs to the Windows milestone.
@@ -1229,7 +1230,91 @@ Decided (User, from the design questions; Claude's suggestions):
 
 **Depends on:** M23 (the pointer model and address reservation), M26, M29.
 
-### M32: Release packaging and public documentation
+### M32: Direct3D 11 backend
+
+**Goal:** device code runs on Direct3D 11 as HLSL compiled to DXBC (shader model 5.0), with its own `koid11_` API like the other backends, and on the program's own D3D11 device and immediate context, as Unity on Windows gives a native plugin (User: "Feasibility, then build", from koivg's request: koivg's Unity integration draws on Unity's device, on Unity's render thread, and Unity on Windows defaults to D3D11). It is developed and tested on Linux, as M31 was.
+
+**Background** (Claude, from a spike on 2026-12-29): D3D11 can be developed on Linux. DXVK 2.7.1 (D3D11 on Vulkan) builds as Linux libraries (`libdxvk_d3d11.so`, `libdxvk_dxgi.so`), which take D3D11 calls from a Linux C program with no Wine. Its DXGI factory needs a window system: SDL3 built as a console build, with SDL's `offscreen` video driver, is enough. vkd3d 2.2's `vkd3d-shader` compiles HLSL to SM 5.0 DXBC, and `libvkd3d-utils` exports `D3DCompile`, the same entry point as Windows' `d3dcompiler_47.dll`.
+- **The spike kernel:** shaped as the emitter would write it. It has a read-only buffer as a `Buffer<uint>` SRV and written buffers as `RWBuffer<uint>` UAVs (`R32_UINT` views, element offsets in the constant buffer). It also uses `InterlockedAdd`, zeroed `groupshared` memory with barriers, `SampleLevel` on an `R8G8B8A8_UNORM` view of a typeless texture, and a store to an `RWTexture2D<float4>`.
+- **Results:** it ran correctly through DXVK at feature level 11_1 on the RTX 2080 and on lavapipe.
+- **Three findings:**
+  - vkd3d-shader can't compile the atomic methods of `RWByteAddressBuffer`, while typed `RWBuffer<uint>` atomics work.
+  - One UAV bound to two slots of a dispatch makes it do nothing, so a launch must bind each allocation once, as WebGPU's bindings already do.
+  - D3D11 doesn't allow a buffer's SRV and UAV to be bound together.
+
+![The Direct3D 11 backend: koicc emits SM 5.0 HLSL and compiles it to DXBC with D3DCompile in its link step, and the runtime runs it on D3D11, on Linux through DXVK](diagrams/d3d11.svg)
+
+Decided (User, from the feasibility questions; Claude's suggestions):
+- **A native backend**: not WebGPU through Dawn's D3D11 backend (`RequestAdapterOptionsD3D11Device`), which would bring Dawn back into programs that left it out (koivg's Unity plugin went from 26 MB to 13.6 MB without it), would need feature level 11_1, and would put a second renderer's state on the program's immediate context.
+- **Feature level 11_0 at least, with 11_1's limits where the device has them**: 8 UAVs per stage at 11_0 and 64 at 11_1. Past the cap a launch or draw returns `KOI_ERROR_UNSUPPORTED` with the counts, as WebGPU's storage-buffer cap does. koivg counted its 85 kernels: at most 6 writable pointers.
+- **Linux through DXVK in this milestone**, and **opt-in there**, as Direct3D 12 is. **The Windows port is a later milestone**, covering Direct3D 12 and 11 together on a Windows machine or runner; koivg's Unity build on Windows waits for it.
+
+**Also proposed** (Claude, tentative):
+- **The prefix `koid11_`**:
+  - Shaders and kernels are `__koid11_compute__`, `__koid11_vertex__`, `__koid11_fragment__` and `__koid11_device__`, and inline HLSL is `koid11_hlsl`.
+  - The backend is `d3d11` in `--koi-backends` and `KOI_BACKEND`, its macro is `__KOI_BACKEND_D3D11__`, and `KOI_NO_D3D11` leaves it out.
+- **SM 5.0 HLSL from `device/hlsl.cpp`**: a `d3d11` mode of M31's emitter, sharing its expressions, types, textures and hooks. It has no `ResourceDescriptorHeap`, wave operations or 16-bit types.
+- **Pointers follow WebGPU's model, not Direct3D 12's.** SM 5.0 has no dynamic resources, so `koid11_` code has the generic rules, as on WebGPU: no stored pointers (except arenas), and no pointer casts or NULL. Koi's generic code already keeps to them.
+  - A launch binds each allocation it uses once: a `Buffer<uint>` SRV if the launch only reads it, a `RWBuffer<uint>` UAV if it writes it. Each pointer is its allocation's binding plus an element offset in the constant buffer.
+  - Other types are loaded and stored as words (`asfloat`, `asint`). Byte and 16-bit stores are atomic AND and OR on their word, and float atomics are compare-and-swap loops, as WGSL's are.
+  - Typed `R32_UINT` views rather than raw ones: vkd3d-shader compiles their atomics, and the same buffer can also be a vertex, index or indirect-argument buffer.
+- **Arguments in a constant buffer at `b0`**, updated per launch (`D3D11_USAGE_DYNAMIC`, `MAP_WRITE_DISCARD`), with the printf buffer's binding and the workgroup counts after them. A constant buffer holds 64 KiB, so no separate argument block is needed.
+- **Limits**:
+  - UAVs: writable allocations, storage textures, the printf buffer when the program prints, and hook buffer slots. Vertex shaders have none at 11_0, and a pixel shader's share the 8 with its render targets (`OMSetRenderTargetsAndUnorderedAccessViews`).
+  - 128 SRVs, 16 samplers and 14 constant buffers per stage.
+  - No subgroups (`KOI_FEATURE_SUBGROUPS` is 0, and koivg takes its non-subgroup path) and no `koi_f16`.
+  - `double` only where `D3D11_FEATURE_DOUBLES` says so; no 64-bit integers or atomics in device code.
+  - Storage textures as WebGPU's: typed stores in any storage format, loads in the `r32` ones only, and no sRGB storage textures (D3D11 has no sRGB UAVs).
+- **DXBC at the link step**: koicc compiles each kernel's HLSL with `D3DCompile` (`cs_5_0`, `vs_5_0`, `ps_5_0`), through `libvkd3d-utils` on Linux and `d3dcompiler_47.dll` on Windows. Programs then carry DXBC.
+- **Hooks**: a program built with `KOI_HOOKS` loads the same library at run time to compile kernels with hooks in them, and caches their DXBC in `~/.cache/koi/dxbc`.
+- **Raw layer**:
+  - `koid11_init` (Koi's own device, `D3D11CreateDevice`) and `koid11_context_create(ID3D11Device *, ID3D11DeviceContext *)` for the program's device and immediate context.
+  - `koid11_get_buffer` (`ID3D11Buffer *` and offset).
+  - Texture and sampler parameters as views: `koid11_texture2d` is an `ID3D11ShaderResourceView *`, `koid11_storage_texture2d` an `ID3D11UnorderedAccessView *`, `koid11_sampler` an `ID3D11SamplerState *`.
+  - `koid11_draw` with a `koid11_draw_config` whose targets are RTVs and a DSV.
+- **High-level layer**: `koid11_texture` and `koid11_sampler` (create, read, write, clear), `koid11_launch`, `koid11_malloc`, `koid11_memcpy` and the other per-backend calls, on the one `koi_context`.
+- **The program's device and immediate context**:
+  - Koi records its work on the context in order, in the program's frame. It never calls `Flush` or `Present`, and waits only where a call needs finished work (`koi_memcpy` to the host, `koi_synchronize`).
+  - Koi leaves the program's pipeline state as it found it by swapping its own `ID3DDeviceContextState` in and out around each call (`ID3D11DeviceContext1::SwapDeviceContextState`, D3D11.1's runtime), so the program's state cache stays right. I32.3 measures this against saving and restoring what Koi touches.
+- **Wrapping the program's textures**: `koi_texture_from_koid11` takes an `ID3D11Texture2D` or `ID3D11Resource` (Unity's `GetNativeTexturePtr`) and a `koi_format`, which a typeless resource needs. Koi makes the views the format and the resource's bind flags allow: an RTV, an SRV, and a UAV only where the format isn't sRGB. BC textures are sampled, as M31's compressed formats are.
+- **Memory**: `DEFAULT` buffers with SRV, UAV, vertex, index and indirect-argument use, read back through cached `STAGING` buffers and written with `UpdateSubresource` or staging. Device pointers are addresses in host slots, as Direct3D 12's ([M31](#m31-direct3d-12-backend)), so `koi_memcpy` tells them from host memory.
+- **Indirect work**: `DispatchIndirect`, `DrawInstancedIndirect` and `DrawIndexedInstancedIndirect`. D3D11 has no multi-draw indirect, and Koi has none elsewhere either.
+- **Graphics**: compute, vertex and pixel shaders, vertex input, textures and samplers in every dimension, blending, depth and stencil, and render passes, with state objects cached by their descriptions. Geometry and tessellation shaders come after the release, if asked for.
+- **The generic API**: D3D11 is one of its backends, through `KOI_BACKEND=d3d11`, and `koi_texture_from_koid11` and `koi_sampler_from_koid11` convert handles.
+- **Dependencies, built with CMake**: `tools/fetch-deps.sh d3d11` fetches DXVK, SDL3 and vkd3d at pinned tags and builds each through Koi's own CMake projects (`tools/dxvk/`, `tools/vkd3d-shader/`). DXVK has only a Meson build and vkd3d only autotools. vkd3d-shader's HLSL parser needs bison and flex (I32.1).
+- **CI** runs the runtime and graphics suites on D3D11 through DXVK on the RTX 2080 and on lavapipe.
+
+**Open questions:** none.
+
+**Scope** (Claude, tentative), in four pull requests:
+
+1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d11` and the CMake builds. The `koid11_` context on Koi's own device and on the program's, through `dlopen`. Memory, staging, copies and events, and a test with a hand-written HLSL kernel.
+2. **The SM 5.0 emitter and compute.** `hlsl.cpp`'s `d3d11` mode, `d3d11` in koicc, `__koid11_` keywords and `koid11_hlsl`. Bindings per allocation, words, byte stores, atomics and their loops, workgroup memory, printf, and `D3DCompile` in the link step. The runtime suite on D3D11, and the device error tests.
+3. **Textures, samplers and draws.** Their raw and high-level layers, `koid11_draw` and its state objects, and the limits. The graphics suite on D3D11.
+4. **The generic API, the program's device, hooks and the done check.** `KOI_BACKEND=d3d11`, wrapping (typeless and compressed textures), `SwapDeviceContextState`, indirect launches and draws, hooks through `D3DCompile` at run time, CI jobs, README, an example and the done check.
+
+**Investigations**
+
+| ID | Investigation |
+|---|---|
+| I32.1 | Building vkd3d-shader with CMake: where its build gets bison and flex (pinned prebuilt packages, or Koi's own build of them) |
+| I32.2 | vkd3d-shader against FXC: HLSL the emitter writes that one compiles and the other doesn't, as a list for the Windows milestone |
+| I32.3 | `SwapDeviceContextState` per call against saving and restoring the state Koi touches: cost per launch and draw |
+| I32.4 | `SV_VertexID` and `SV_InstanceID` through DXVK: whether they include the first vertex, base vertex and first instance, as M31 measured for D3D12 |
+| I32.5 | Where DXVK is more lenient than Windows drivers (hazards between views, validation), as a list for the Windows milestone |
+| I32.6 | Launch overhead and small-kernel throughput on D3D11 through DXVK against Vulkan directly |
+
+**Done when** (Claude, tentative):
+- The runtime and graphics suites pass on D3D11 through DXVK on the RTX 2080 and on lavapipe, in CI.
+- `koid11_` has its raw and high-level layers, with namespaced code compiled for `d3d11` only.
+- Koi draws on the program's device and immediate context, into a wrapped typeless `R8G8B8A8` texture, sampling a wrapped BC texture, and leaves the program's state as it was (koivg's `engine_tests` pattern).
+- A program compiled for Vulkan and D3D11 runs on either.
+- Generic code, hooks included, runs on D3D11.
+- The existing suites pass as before.
+
+**Depends on:** M26, M29, M31 (`device/hlsl.cpp`, the host address slots).
+
+### M33: Release packaging and public documentation
 
 **Goal:** the first public release under the MIT license (User: an eventual public release with documentation).
 

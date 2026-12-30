@@ -98,7 +98,8 @@ ms = [("m1", "M1", "Toolchain"), ("m2", "M2", "Runtime core"), ("m3", "M3", "was
       ("m25", "M25", "OpenGL ES 2.0", "backend"), ("m26", "M26", "Unified API"),
       ("m27", "M27", "Optional WebGPU"), ("m28", "M28", "Builds without", "koicc"),
       ("m29", "M29", "Runtime shader", "hooks"), ("m30", "M30", "OpenGL ES 3.0,", "WebGL 2"),
-      ("m31", "M31", "Direct3D 12", "backend"), ("m32", "M32", "Release + docs")]
+      ("m31", "M31", "Direct3D 12", "backend"), ("m32", "M32", "Direct3D 11", "backend"),
+      ("m33", "M33", "Release + docs")]
 s = Svg(980, 30 + (len(ms) + 3) // 4 * 120)  # one 120-pixel row per four milestones
 for i, m in enumerate(ms):
     row, col = divmod(i, 4)
@@ -321,3 +322,30 @@ s.arrow("api", "b", "vkd", "t")
 s.line([(505, 305), (825, 305), (825, 340)], dashed=True)
 s.arrow("vkd", "b", "gpu", "t")
 s.save("d3d12.svg")
+
+# ---------------------------------------------------------------- Direct3D 11 backend (M32)
+s = Svg(1000, 520)
+s.group(10, 10, 300, 500, "build time (koicc)")
+s.box("src", 30, 45, 260, 75, ["device code", "__koid11_ and generic", "kernels and shaders"], kind="file")
+s.box("emit", 30, 160, 260, 60, ["HLSL emitter (SM 5.0)", "device/hlsl.cpp, d3d11 mode"], kind="tool")
+s.box("link", 30, 260, 260, 75, ["link step (devlink.cpp)", "assembles each kernel's HLSL"], kind="tool")
+s.box("fxc", 30, 375, 260, 60, ["D3DCompile", "vkd3d-utils / d3dcompiler_47"], kind="ext")
+s.box("dxbc", 30, 455, 260, 45, ["DXBC in the program"], kind="file")
+s.group(340, 10, 650, 500, "run time (koi.h)")
+s.box("ctx", 360, 45, 290, 80, ["koid11_ context", "a binding per allocation", "the program's device and context"], kind="rt")
+s.box("hook", 680, 45, 290, 80, ["hooks (KOI_HOOKS)", "D3DCompile at run time", "DXBC cached on disk"], kind="later", dashed=True)
+s.box("api", 360, 200, 290, 70, ["Direct3D 11 API", "ID3D11Device, immediate context"], kind="rt")
+s.box("dxvk", 360, 340, 290, 70, ["DXVK (Linux library)", "D3D11 on Vulkan"], kind="ext")
+s.box("win", 680, 340, 290, 70, ["d3d11.dll on Windows", "a later milestone"], kind="later", dashed=True)
+s.box("gpu", 360, 440, 290, 55, ["Vulkan: RTX 2080, lavapipe"], kind="ext")
+s.arrow("src", "b", "emit", "t")
+s.arrow("emit", "b", "link", "t")
+s.arrow("link", "b", "fxc", "t")
+s.arrow("fxc", "b", "dxbc", "t")
+s.arrow("dxbc", "r", "ctx", "l", via=[(325, 477), (325, 85)], dashed=True)
+s.arrow("hook", "l", "ctx", "r", dashed=True)
+s.arrow("ctx", "b", "api", "t")
+s.arrow("api", "b", "dxvk", "t")
+s.line([(505, 305), (825, 305), (825, 340)], dashed=True)
+s.arrow("dxvk", "b", "gpu", "t")
+s.save("d3d11.svg")
