@@ -96,6 +96,11 @@ void test_indirect_backend_api(void) {
   TEST_ASSERT_EQUAL_INT(koitest_d3d12() ? KOI_SUCCESS : KOI_ERROR_INVALID_VALUE, d);
   if (d != KOI_SUCCESS) koi_get_last_error();
 #endif
+#ifdef KOI_D3D11
+  koi_result d11 = koid11_launch_indirect(ind_mark, args, out, 64u, grid);
+  TEST_ASSERT_EQUAL_INT(koitest_d3d11() ? KOI_SUCCESS : KOI_ERROR_INVALID_VALUE, d11);
+  if (d11 != KOI_SUCCESS) koi_get_last_error();
+#endif
   unsigned h[64];
   OK(koi_memcpy(h, out, sizeof h));
   if (!koitest_cpu()) TEST_ASSERT_EQUAL_UINT(64, h[63]);

@@ -76,11 +76,15 @@ static inline int koitest_cpu(void) {
 }
 /* CALL, a launch, succeeds, or the test is skipped when a Direct3D 12 device
  * lacks a feature of the kernel's (vkd3d-proton on lavapipe has shader
- * model 6.0: no 16-bit types or doubles). */
+ * model 6.0: no 16-bit types or doubles), or on Direct3D 11 when the kernel
+ * uses what shader model 5.0 hasn't (16-bit and 64-bit types). */
 #define KOITEST_OK_UNLESS_D3D12_LACKS(call)                                                        \
   do {                                                                                             \
     koi_result koitest_r_ = (call);                                                                \
     if (koitest_r_ == KOI_ERROR_UNSUPPORTED && koitest_d3d12() && strstr(koi_get_error_string(), "lacks")) \
+      TEST_IGNORE_MESSAGE(koi_get_error_string());                                                 \
+    if (koitest_r_ == KOI_ERROR_UNSUPPORTED && koitest_d3d11() &&                                  \
+        strstr(koi_get_error_string(), "not available on Direct3D 11"))                            \
       TEST_IGNORE_MESSAGE(koi_get_error_string());                                                 \
     OK(koitest_r_);                                                                                \
   } while (0)

@@ -10,6 +10,7 @@ struct DevLinkOptions {
   std::string DumpGlsl; // KOI_DUMP_GLSL: save each kernel's assembled GLSL here
   std::string Dxc;      // DXC's libdxcompiler: compile each kernel's HLSL to DXIL (Direct3D 12 is one of the backends)
   std::string DumpHlsl; // KOI_DUMP_HLSL: save each kernel's assembled HLSL here
+  std::string Vkd3d;    // vkd3d-shader's library: compile each kernel's HLSL to DXBC (Direct3D 11 is one of the backends)
   unsigned *Kernels = nullptr; // if set, gets the number of kernels and shaders linked
   bool Complete = false; // the inputs are a whole library (koicc --koi-emit): a missing device item is an error
   std::string Header;    // the file's opening comment, if not the default

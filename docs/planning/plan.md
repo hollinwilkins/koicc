@@ -1258,7 +1258,7 @@ Decided (User, from the feasibility questions; Claude's suggestions):
   - A launch binds each allocation it uses once: a `Buffer<uint>` SRV if the launch only reads it, a `RWBuffer<uint>` UAV if it writes it. Each pointer is its allocation's binding plus an element offset in the constant buffer.
   - Other types are loaded and stored as words (`asfloat`, `asint`). Byte and 16-bit stores are atomic AND and OR on their word, and float atomics are compare-and-swap loops, as WGSL's are.
   - Typed `R32_UINT` views rather than raw ones: vkd3d-shader compiles their atomics, and the same buffer can also be a vertex, index or indirect-argument buffer.
-- **Arguments in a constant buffer at `b0`**, updated per launch (`D3D11_USAGE_DYNAMIC`, `MAP_WRITE_DISCARD`), with the printf buffer's binding and the workgroup counts after them. A constant buffer holds 64 KiB, so no separate argument block is needed.
+- **Arguments in a constant buffer at `b0`**, updated per launch with `UpdateSubresource` (a `DEFAULT` buffer, so an indirect launch can copy its counts in after), with the workgroup counts after them; printf's buffer is UAV `u0`. A constant buffer holds 64 KiB, so no separate argument block is needed.
 - **Limits**:
   - UAVs: writable allocations, storage textures, the printf buffer when the program prints, and hook buffer slots. Vertex shaders have none at 11_0, and a pixel shader's share the 8 with its render targets (`OMSetRenderTargetsAndUnorderedAccessViews`).
   - 128 SRVs, 16 samplers and 14 constant buffers per stage.
@@ -1289,9 +1289,9 @@ Decided (User, from the feasibility questions; Claude's suggestions):
 **Scope** (Claude, tentative), in four pull requests:
 
 1. **Dependencies and the runtime's base.** `fetch-deps.sh d3d11` and the CMake builds. The `koid11_` context on Koi's own device and on the program's, through `dlopen`. Memory, staging, copies and events. (The test with a hand-written HLSL kernel moved to the second pull request, as M31's did.)
-2. **The SM 5.0 emitter and compute.** `hlsl.cpp`'s `d3d11` mode, `d3d11` in koicc, `__koid11_` keywords and `koid11_hlsl`. Bindings per allocation, words, byte stores, atomics and their loops, workgroup memory, printf, and `D3DCompile` in the link step. The runtime suite on D3D11, and the device error tests.
+2. **The SM 5.0 emitter and compute.** `hlsl.cpp`'s `d3d11` mode, `d3d11` in koicc, `__koid11_` keywords and `koid11_hlsl`. Bindings per allocation, words, byte stores, atomics and their loops, workgroup memory, printf, indirect launches, and `vkd3d_shader_compile` in the link step. The runtime suite on D3D11, and the device error tests. (Koi declares the D3D11 it uses itself, so `d3d12` and `d3d11` share a program.)
 3. **Textures, samplers and draws.** Their raw and high-level layers, `koid11_draw` and its state objects, and the limits. The graphics suite on D3D11.
-4. **The generic API, the program's device, hooks and the done check.** `KOI_BACKEND=d3d11`, wrapping (typeless and compressed textures), `SwapDeviceContextState`, indirect launches and draws, hooks through `D3DCompile` at run time, CI jobs, README, an example and the done check.
+4. **The generic API, the program's device, hooks and the done check.** `KOI_BACKEND=d3d11`, wrapping (typeless and compressed textures), `SwapDeviceContextState`, indirect draws, hooks through `D3DCompile` at run time, CI jobs, README, an example and the done check.
 
 **Investigations**
 

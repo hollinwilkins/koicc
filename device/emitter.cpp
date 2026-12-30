@@ -268,7 +268,7 @@ const std::map<std::string, HandleInfo> &handleMap() {
     std::vector<std::pair<std::string, HandleInfo>> W;
     for (auto &[N, H] : R)
       if (StringRef(N).starts_with("koi_"))
-        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30, BkD3d12}) {
+        for (unsigned Bk : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30, BkD3d12, BkD3d11}) {
           HandleInfo B = H;
           B.Api = Bk;
           W.push_back({std::string(backendPrefix(Bk)) + "_" + N.substr(4), B});
@@ -2863,6 +2863,10 @@ public:
     }
     if (FD->getName() == "__koi_hlsl") {
       err(L, "koid12_hlsl is Direct3D 12-only: use it in __koid12_ code or under #ifdef __KOI_BACKEND_D3D12__");
+      return "0i";
+    }
+    if (FD->getName() == "__koi_hlsl11") {
+      err(L, "koid11_hlsl is Direct3D 11-only: use it in __koid11_ code or under #ifdef __KOI_BACKEND_D3D11__");
       return "0i";
     }
     if (FD->getName() == "printf" || FD->getName() == "__assert_fail" || FD->getName() == "__assert_rtn") {
@@ -5924,12 +5928,13 @@ public:
       // for none of them is an error.
       unsigned Have = (avail("webgpu") ? BkWebgpu : 0) | (avail("vulkan") ? BkVulkan : 0) |
                       (avail("metal") ? BkMetal : 0) | (avail("gles20") ? BkGles20 : 0) |
-                      (avail("gles30") ? BkGles30 : 0) | (avail("d3d12") ? BkD3d12 : 0);
+                      (avail("gles30") ? BkGles30 : 0) | (avail("d3d12") ? BkD3d12 : 0) |
+                      (avail("d3d11") ? BkD3d11 : 0);
       if (!(M & Have))
         D.Report(FD->getLocation(), D.getCustomDiagID(DiagnosticsEngine::Error, "%0"))
             << "this is " + backendList(M) + " code (__" +
                    backendPrefix(M & BkWebgpu ? BkWebgpu : M & BkVulkan ? BkVulkan : M & BkMetal ? BkMetal
-                                 : M & BkGles30 ? BkGles30 : M & BkGles20 ? BkGles20 : BkD3d12) +
+                                 : M & BkGles30 ? BkGles30 : M & BkGles20 ? BkGles20 : M & BkD3d12 ? BkD3d12 : BkD3d11) +
                    "_), but this target has no " + backendList(M) + " backend";
     }
     return Used;
@@ -5951,12 +5956,13 @@ public:
     bool Gles = has("gles20") || ((Ns & BkGles20) && avail("gles20"));
     bool Gles3 = has("gles30") || ((Ns & BkGles30) && avail("gles30"));
     bool Hlsl = has("d3d12") || ((Ns & BkD3d12) && avail("d3d12"));
+    bool Hlsl11 = has("d3d11") || ((Ns & BkD3d11) && avail("d3d11"));
     T.Backends = (Wgsl ? BkWebgpu : 0) | (Cpu ? BkCpu : 0);
     // With no WebGPU, Vulkan or Metal pass to describe the kernels (cpu,
     // gles20,cpu: compute on a GLES 2.0 context runs on the CPU), the WGSL
     // emitter still does, with the checks a default build has; its WGSL is
     // dropped below.
-    bool Describe = Wgsl || (Cpu && !Glsl && !Msl && !Hlsl);
+    bool Describe = Wgsl || (Cpu && !Glsl && !Msl && !Hlsl && !Hlsl11);
     Emitter Em(Ctx, CI.getDiagnostics(), T);
     HostChecker HC(Em);
     HandlePass AP;
@@ -6032,6 +6038,7 @@ public:
     if (Gles && !backendPass(Ctx, T, "gles20", emitGles20)) return;
     if (Gles3 && !backendPass(Ctx, T, "gles30", emitGles30)) return;
     if (Hlsl && !backendPass(Ctx, T, "d3d12", emitHlsl)) return;
+    if (Hlsl11 && !backendPass(Ctx, T, "d3d11", emitHlsl11)) return;
     if (OutPath.empty()) return;
     if (Wgsl) {
       DrawFinder DF(Em);

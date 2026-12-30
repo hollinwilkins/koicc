@@ -1140,6 +1140,10 @@ public:
       err(L, "koid12_hlsl is Direct3D 12-only: use it in __koid12_ code or under #ifdef __KOI_BACKEND_D3D12__");
       return "0";
     }
+    if (N == "__koi_hlsl11") {
+      err(L, "koid11_hlsl is Direct3D 11-only: use it in __koid11_ code or under #ifdef __KOI_BACKEND_D3D11__");
+      return "0";
+    }
     if (N.compare(0, 23, "__koim_simdgroup_matrix") == 0) return simdgroupCall(C, N.substr(24), L);
     // koi.h's half packing: Metal's float -> half conversion rounds to
     // nearest even, as koi.h's integer code (for the other backends) does.

@@ -1904,9 +1904,32 @@ koivg asked (the user approving the full request) for block-compressed texture f
   - `koi_host_acquire` always copies into the program's buffer.
 - **Events are `D3D11_QUERY_EVENT` queries** (Claude): `koi_event_record` ends a query, and a wait polls `GetData`. `koi_memcpy_async` to the host copies into its own `STAGING` buffer, which is mapped when the event is waited on.
 - **Koi flushes only its own device** (Claude): on the program's device (`koid11_context_create`), `koi_submit` and the command limit don't call `Flush`. A wait's `GetData` flushes only when the program asks for finished work.
-- **`d3d12` and `d3d11` can't share a program on Linux** (Claude, found building): vkd3d-proton's `vkd3d_windows.h` and DXVK's `windows_base.h` both define the Windows types (`WCHAR`, `INT8`, `GUID`), and differently, so `koi.h` can't include both. `koicc` rejects `--koi-backends` naming both, and `koi.h` leaves `KOI_D3D11` off when `KOI_D3D12` is on. On Windows both use the one SDK, so the Windows milestone can lift this.
-- **The device pass leaves `d3d11` out until the SM 5.0 emitter** (Claude, as M31 did): koicc takes `d3d11` in `--koi-backends` and builds the runtime for it, and launches report `KOI_ERROR_UNSUPPORTED`. The plan's test with a hand-written HLSL kernel moves to the second pull request, with the emitter.
+- **`d3d12` and `d3d11` share a program** (Claude, found building; lifted in the second pull request):
+  - The problem: vkd3d-proton's `vkd3d_windows.h` and DXVK's `windows_base.h` both define the Windows types (`WCHAR`, `INT8`, `GUID`), and differently, so `koi.h` can't include both.
+  - The first pull request made the two exclusive.
+  - The second instead has `koi.h` declare the D3D11 it uses itself: the vtable slots of the 26 methods it calls, six structs and the constants, all in `koid11__` names. It includes no D3D11 header.
+  - `tests/abi/d3d11_abi.c` (`abi.d3d11`) checks every slot, struct layout and constant against DXVK's headers with static assertions.
+  - DXVK's `<d3d11_1.h>` on the include path still turns the backend on, as koicc's `--koi-backends=…,d3d11` gives it.
+- **The device pass left `d3d11` out until the SM 5.0 emitter** (Claude, as M31 did): in the first pull request, koicc took `d3d11` and built the runtime for it, and launches reported `KOI_ERROR_UNSUPPORTED`.
 - **Feature levels** (User: "11.0, 64 UAVs at 11.1"): `koid11_init` asks for 11_1, then 11_0. DXVK gives 11_1 on both the RTX 2080 and lavapipe. `KOI_ADAPTER=cpu` points the Vulkan loader at lavapipe before DXVK makes its instance.
+
+- **Pointers are (binding, byte offset) pairs, in two forms of each kernel** (Claude): the link step compiles both forms to DXBC, and a launch picks one.
+  - The static form gives pointer parameter *n* binding *n*: an SRV `t<n>` if it's `const`, else UAV `u<n+1>`. The `switch` over bindings then folds away.
+  - A launch uses the static form unless an allocation that a writable parameter takes is also taken by another parameter. In that case it uses the dynamic form: each pointer's binding is read from the constant buffer, and the launch's allocations are UAVs `u1`, `u2`, … in order of first use. This follows from the spike: an allocation is bound once, and never as an SRV and a UAV together.
+  - NULL is binding `0xffffffff` in both forms. Unbound slots read 0 and drop writes.
+  - Loads, stores and atomics go through per-kernel `switch` functions on the binding (`koi_ldw`, `koi_stw`, `koi_atomw`, `koi_casw`).
+- **vkd3d-shader 2.2's gaps at SM 5.0** (Finding): it compiles no doubles (casts, arithmetic or `asdouble`), and has no `reversebits`, `isnan`, `isinf` or HLSL 2021 `select`. So on D3D11:
+  - Doubles, 16-bit and 64-bit types, subgroups, pointers in arguments' structs and integer-to-pointer casts are device-pass errors (`tests/errors/d3d11.c`). Under a lenient `d3d11?` they only take the kernel off D3D11.
+  - `reversebits`, `isinf` and `select` are in the prelude. NaN tests were already bit tests.
+  - It allows no `continue` inside a `switch` (the emitter sets a flag and breaks), and no fall off the last case (the emitter ends it with `break`).
+  - Its `&&`, `||` and `?:` evaluate both sides. The emitter lowers sides with side effects to `if` statements, as it already did for sides with pre-statements.
+- **vkd3d-shader 2.2 merged casts of one value to different types** (Finding): its vectorizer (`is_same_vectorizable_expr`) took `uint(i)` and `float(i)` for the same expression, so `float(i)` gave `i`'s bits. `tools/vkd3d-shader/vectorize-cast-type.patch` compares the result types too; `fetch-deps.sh` builds the patched library as `vkd3d-shader-2.2-p1`. To report upstream.
+- **Pointers in memory are 64-bit addresses** (Claude, the plan's "except arenas"): after the arguments, the constant buffer has a row per binding with its allocation's address and size.
+  - A pointer stored is its binding's address plus its offset.
+  - A pointer loaded is looked up: the binding it was read from first, then the launch's others. So arenas, lists built on the host, and arena pointers stored into other buffers all work.
+  - printf's `%p` prints the same addresses as the other backends.
+- **Arguments go in a `DEFAULT` constant buffer, updated with `UpdateSubresource`** (Claude, against the plan's `DYNAMIC` buffer): an indirect launch copies its counts into the buffer after the update, so `koi_num_workgroups` is right. Constant buffers are updated whole. With the program's context, the compute stage's views are unbound after each launch.
+- **Indirect launches came in the second pull request** (Claude): `DispatchIndirect`, with `koid11_launch_indirect`. Indirect draws stay in the fourth.
 
 ### Investigations
 
@@ -1926,3 +1949,32 @@ koivg asked (the user approving the full request) for block-compressed texture f
   - The runtime: loading DXVK, buffers, staging, copies, `koi_memset`, events, host access and arenas.
   - `koid11_init`, `koid11_context_create`, `koid11_context_get_device`, `koid11_context_get_context`, `koid11_get_buffer` and the `koid11_` memory functions.
 - Tests: `tests/d3d11/d3d11_memory.c` as `run.d3d11.gpu` and `run.d3d11.cpu`. It covers contexts (Koi's own, and on the program's device with and without its context), copies, 3M words, 200 allocations' pointers, the size limit, host access, events, and a launch's `KOI_ERROR_UNSUPPORTED`.
+
+### Built (second pull request)
+
+- `device/hlsl.cpp`'s Direct3D 11 mode (`emitHlsl11`):
+  - `uint2` pointers, and word loads and stores.
+  - Byte stores, as AND and OR on their word.
+  - Atomics: signed min and max, and float atomics, as compare-and-swap loops.
+  - Zeroed workgroup memory and printf.
+  - `continue` in a `switch`, `&&`, `||` and `?:` with side effects, `%p`, stored pointers, `const` atomics (loads from an SRV), and pointer differences (an `int`).
+  - Textures, samplers, non-compute shaders and hook points are reported "not supported on Direct3D 11 yet" (the third and fourth pull requests).
+- `__koid11_compute__` and `__koid11_device__`, `koid11_hlsl`, `koid11_launch`, `koid11_launch_indirect`, and `d3d11` in the device pass.
+- `driver/devlink.cpp`:
+  - The SM 5.0 prelude (`D3D11Head`, sharing the libm part with Direct3D 12's).
+  - Each kernel in both forms, with its bindings and their `switch` functions.
+  - DXBC through `vkd3d_shader_compile`, `dlopen`ed from `koicc.cfg`'s `vkd3d_shader` and cached as `dxbc-<hash>.dxbc`.
+- `koi.h`:
+  - Koi's own D3D11 declarations.
+  - `koid11__check` and launches: shaders cached per kernel and form, views made per allocation on first use, the constant buffer, printf at `u0` and its drain, the UAV limit, 65535 groups per dimension, and `DispatchIndirect`.
+  - `KOI__ABI_VERSION` 20.
+- Fixed: the first pull request's install of DXVK and vkd3d-shader sat in the build tree's configuration, not the install's.
+- Tests:
+  - `tests/d3d11/d3d11_compute.c`: structs, inline HLSL, both binding forms and offsets, NULL, bytes, atomics, workgroup memory, the grid and indirect launches, printf, and argument errors.
+  - The memory test's kernel now runs.
+  - `tests/errors/d3d11.c` and `abi.d3d11`.
+  - The runtime binary built with `d3d11?`, run as `run.<i>of<n>.d3d11-{gpu,cpu}` and `run.threads.d3d11-{gpu,cpu}`. Tests of textures, draws and hooks are excluded until the third and fourth pull requests. 148 run on both adapters; 56 are ignored, mostly other backends' APIs.
+- Gaps found, left out of the plan's scope: GPU timestamps (`D3D11_QUERY_TIMESTAMP` would give them), and 16-bit types (SM 5.0 has none; they could be emulated in 32-bit words).
+- Found by the runtime suite: unguarded WebGPU paths (`koiw_get_command_encoder` and others) ran on a D3D11 context, and one hung. They now check for D3D11 too.
+- Found by `run.threads.d3d11-gpu`: with four threads each making and destroying its own context, NVIDIA's driver (620.73) deadlocked inside DXVK's device destruction. D3D11 devices are now made and released under `koi__device_lock`, as Vulkan's are.
+- Fixed: `koi__alloc`'s initializers missed the new view fields (`driver.header`'s `-Wextra`).

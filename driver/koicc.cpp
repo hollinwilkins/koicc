@@ -241,6 +241,7 @@ struct Config {
   // which programs find through an rpath. Empty: no d3d12 backend.
   std::string d3d12Dir;
   std::string dxc; // DXC's libdxcompiler, for the link step (d3d12)
+  std::string vkd3d; // vkd3d-shader's library, for the link step (d3d11)
   // Linux: DXVK (D3D11 on Vulkan): include/dxvk for koi.h, and lib/ (with
   // SDL3 beside it), which programs find through an rpath. Empty: no d3d11
   // backend.
@@ -294,6 +295,7 @@ Config loadConfig() {
   if (!kv["angle_dir"].empty()) c.angleDir = pathOf("angle_dir");
   if (!kv["d3d12_dir"].empty()) c.d3d12Dir = pathOf("d3d12_dir");
   if (!kv["dxc"].empty()) c.dxc = pathOf("dxc");
+  if (!kv["vkd3d_shader"].empty()) c.vkd3d = pathOf("vkd3d_shader");
   if (!kv["d3d11_dir"].empty()) c.d3d11Dir = pathOf("d3d11_dir");
   c.linkLibs = splitWords(kv["link_libs"]);
   c.webgpuLibs = splitWords(kv["webgpu_libs"]);
@@ -668,9 +670,6 @@ Args backendsFor(const Config &cfg, const Toolchain &tc, const Invocation &inv) 
     if (!dup) got.push_back(b);
   }
   if (got.empty()) die("--koi-backends: no backends");
-  if (hasBackend(got, "d3d12") && hasBackend(got, "d3d11"))
-    die("--koi-backends: d3d12 and d3d11 can't be in one program here (vkd3d-proton's and DXVK's Windows headers "
-        "conflict); choose one");
   return got;
 }
 
@@ -811,7 +810,6 @@ std::string compileOne(const Config &cfg, const Toolchain &tc, const Invocation 
   // so neither is their namespaced code (__koiv_compute__, ...).
   std::string blist, first;
   for (auto &b : backends) {
-    if (b == "d3d11") continue; // (the device pass has no SM 5.0 HLSL yet: M32's second pull request)
     blist += (blist.empty() ? "" : ",") + b + (lenientBackend(inv, b) ? "?" : "");
     if (first.empty() && b != "cpu") first = b;
   }
@@ -1025,6 +1023,7 @@ std::string linkObject(const Config &cfg, const Toolchain &tc, const Invocation 
   koi::DevLinkOptions o;
   o.Spirv = hasBackend(backends, "vulkan") && !tc.emcc;
   if (hasBackend(backends, "d3d12") && !tc.emcc) o.Dxc = cfg.dxc;
+  if (hasBackend(backends, "d3d11") && !tc.emcc) o.Vkd3d = cfg.vkd3d;
   o.Cache = cacheDir(tmp);
   o.DumpGlsl = env("KOI_DUMP_GLSL");
   o.DumpHlsl = env("KOI_DUMP_HLSL");
@@ -1159,6 +1158,7 @@ int emitFiles(const Config &cfg, const Toolchain &tc, const Invocation &inv, con
   koi::DevLinkOptions o;
   o.Spirv = hasBackend(backends, "vulkan");
   if (hasBackend(backends, "d3d12")) o.Dxc = cfg.dxc;
+  if (hasBackend(backends, "d3d11")) o.Vkd3d = cfg.vkd3d;
   o.Cache = cacheDir(tmp);
   o.DumpGlsl = env("KOI_DUMP_GLSL");
   o.DumpHlsl = env("KOI_DUMP_HLSL");
