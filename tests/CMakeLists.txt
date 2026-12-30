@@ -134,10 +134,15 @@ set(WGPU_INCLUDE --koi-webgpu-include=${KOI_WGPU_NATIVE_DIR}/include)
 set(TEST_BACKENDS --koi-backends=default,gles20?)
 # Natively, Direct3D 12 too (Linux, M31), where Koi has it: its suites run
 # the same binaries.
-set(TEST_BACKENDS_NATIVE ${TEST_BACKENDS})
+# And Direct3D 11 (Linux, M32), lenient the same way.
+set(TEST_NATIVE_LIST default,gles20?)
 if(KOI_D3D12)
-  set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
+  string(APPEND TEST_NATIVE_LIST ",d3d12?")
 endif()
+if(KOI_D3D11)
+  string(APPEND TEST_NATIVE_LIST ",d3d11?")
+endif()
+set(TEST_BACKENDS_NATIVE --koi-backends=${TEST_NATIVE_LIST})
 
 # koi_test_obj(<out var> <kind> <name> <src> [flags...]): compiles <src> with
 # koicc for <kind> (native or wasm) into obj/<kind>/<name>.o.
@@ -275,7 +280,7 @@ file(GLOB D3D12_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3d12/*.c)
 if(KOI_D3D12 AND D3D12_TESTS)
   set(TEST_BACKENDS_NATIVE --koi-backends=d3d12,cpu)
   koi_test_binary(d3d12 TOOLCHAINS native TESTS ${D3D12_TESTS} LINK -DKOI_HOOKS)
-  set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
+  set(TEST_BACKENDS_NATIVE --koi-backends=${TEST_NATIVE_LIST})
 endif()
 
 # Direct3D 11 (Linux, through DXVK; M32): its own tests, in a binary
@@ -284,7 +289,10 @@ file(GLOB D3D11_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3d11/*.c)
 if(KOI_D3D11 AND D3D11_TESTS)
   set(TEST_BACKENDS_NATIVE --koi-backends=d3d11,cpu)
   koi_test_binary(d3d11 TOOLCHAINS native TESTS ${D3D11_TESTS} LINK -DKOI_HOOKS)
-  set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
+  set(TEST_BACKENDS_NATIVE --koi-backends=${TEST_NATIVE_LIST})
+  # Koi's own D3D11 declarations against DXVK's headers (compiled only).
+  add_test(NAME abi.d3d11 COMMAND ${CMAKE_C_COMPILER} -std=gnu11 -fsyntax-only -w -I${PROJECT_SOURCE_DIR}
+           -I${KOI_DXVK_DIR}/include/dxvk ${CMAKE_CURRENT_SOURCE_DIR}/abi/d3d11_abi.c)
 endif()
 
 # koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
@@ -390,6 +398,21 @@ endif()
 if(KOI_D3D11 AND D3D11_TESTS)
   koi_unity_test(run.d3d11.gpu native d3d11 "run;d3d11" --env KOI_BACKEND=d3d11)
   koi_unity_test(run.d3d11.cpu native d3d11 "run;d3d11" --adapter cpu --env KOI_BACKEND=d3d11)
+  # The runtime binary's shards and the threads test, without textures and
+  # draws (M32's third pull request) and hooks (its fourth).
+  set(D3D11_ENV --env KOI_BACKEND=d3d11
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats,test_gdraw,test_gtextures,test_debug_textures,test_pixel_private,test_compressed,test_hooks,test_example_cube,test_example_triangle,test_example_hooks,test_attachread,test_pixellocal,test_transient,test_uniformity_uniform_fragment)
+  foreach(adapter gpu cpu)
+    set(aenv)
+    if(adapter STREQUAL "cpu")
+      set(aenv --adapter cpu)
+    endif()
+    foreach(i RANGE 1 ${SHARDS})
+      koi_unity_test(run.${i}of${SHARDS}.d3d11-${adapter} native runtime "run;d3d11" ${aenv} ${D3D11_ENV}
+                    --args "--shard ${i}/${SHARDS}")
+    endforeach()
+    koi_unity_test(run.threads.d3d11-${adapter} native threads "run;d3d11" ${aenv} --env KOI_BACKEND=d3d11)
+  endforeach()
 endif()
 
 if(KOI_D3D12 AND D3D12_TESTS)

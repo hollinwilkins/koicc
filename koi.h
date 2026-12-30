@@ -114,12 +114,12 @@
 #endif
 /* The Direct3D 11 backend (M32): on Linux, D3D11 on Vulkan through DXVK,
  * whose headers (<d3d11_1.h>) koicc gives programs that name d3d11 in
- * --koi-backends (it isn't a default backend there). DXVK is loaded when a
- * context is made. The public API takes D3D11's objects as void *. Not
- * with KOI_D3D12 there: vkd3d-proton's Windows headers and DXVK's conflict. */
-#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_D3D11) && !defined(KOI_D3D12) && \
-    defined(__has_include)
-#  if __has_include(<d3d11_1.h>) && __has_include(<windows_base.h>)
+ * --koi-backends (it isn't a default backend there): their presence turns
+ * it on, but Koi declares the parts of D3D11 it uses itself, so it can be
+ * in one program with D3D12. DXVK is loaded when a context is made. The
+ * public API takes D3D11's objects as void *. */
+#if defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(KOI_NO_D3D11) && defined(__has_include)
+#  if __has_include(<d3d11_1.h>)
 #    define KOI_D3D11 1
 #  endif
 #endif
@@ -2784,6 +2784,10 @@ extern "C" {
 #define __koid12_amplification__ KOI__BK_ATTR(koi_task, "d3d12")
 #define __koid12_mesh__          KOI__BK_ATTR(koi_mesh, "d3d12")
 #define __koid12_device__   KOI__BK_ATTR(koi_device, "d3d12")
+/* Direct3D 11 (M32): compute for now; vertex and pixel shaders come with its
+ * third pull request. */
+#define __koid11_compute__  KOI__BK_ATTR(koi_compute, "d3d11")
+#define __koid11_device__   KOI__BK_ATTR(koi_device, "d3d11")
 
 /* ------------------------------------------------------------- sizes */
 /* 32-bit size and pointer-difference types, the same on the host and the
@@ -3504,16 +3508,21 @@ koi_result koi_get_last_error(void);
  * copied into the generated HLSL (shader model 6.6). $name works as in
  * koiv_glsl; a pointer $p to global memory is its 64-bit address (read
  * $p[i]; write with koi_gstore<T>($p + offset, value)). Struct fields are
- * named m_<field>. */
+ * named m_<field>. koid11_hlsl("text") is the same for Direct3D 11 code
+ * (shader model 5.0), where a pointer $p is a uint2, its binding and its
+ * byte offset (read $p[i]; write with koi_gstore_T($p + uint2(0u, offset),
+ * value), T float, int, uint or one of their vectors). */
 #ifdef __KOI_DEVICE__
 __attribute__((koi_device, koi_host)) void __koi_wgsl(const char *text);
 __attribute__((koi_device, koi_host)) void __koi_glsl(const char *text);
 __attribute__((koi_device, koi_host)) void __koi_msl(const char *text);
 __attribute__((koi_device, koi_host)) void __koi_hlsl(const char *text);
+__attribute__((koi_device, koi_host)) void __koi_hlsl11(const char *text);
 #  define koiw_wgsl(text) __koi_wgsl(text)
 #  define koiv_glsl(text) __koi_glsl(text)
 #  define koim_msl(text) __koi_msl(text)
 #  define koid12_hlsl(text) __koi_hlsl(text)
+#  define koid11_hlsl(text) __koi_hlsl11(text)
 #  define koiw_wgsl_file(path) __attribute__((koiw_wgsl_file(path)))
 #  define koiw_binding(group, binding) __attribute__((koiw_binding(group, binding)))
 #else
@@ -3522,6 +3531,7 @@ void koi__wgsl_host(const char *file, int line);
 #  define koiv_glsl(text) koi__wgsl_host(__FILE__, __LINE__)
 #  define koim_msl(text) koi__wgsl_host(__FILE__, __LINE__)
 #  define koid12_hlsl(text) koi__wgsl_host(__FILE__, __LINE__)
+#  define koid11_hlsl(text) koi__wgsl_host(__FILE__, __LINE__)
 #  define koiw_wgsl_file(path)
 #  define koiw_binding(group, binding)
 #endif
@@ -4278,6 +4288,7 @@ void koi__set_launch_on(koi_dim3 groups, unsigned backend);
 #define koiv_launch(kernel, groups, ...) KOI__LAUNCH_ON(2u /* KOI__BK_VULKAN */, kernel, groups, __VA_ARGS__)
 #define koim_launch(kernel, groups, ...) KOI__LAUNCH_ON(8u /* KOI__BK_METAL */, kernel, groups, __VA_ARGS__)
 #define koid12_launch(kernel, groups, ...) KOI__LAUNCH_ON(64u /* KOI__BK_D3D12 */, kernel, groups, __VA_ARGS__)
+#define koid11_launch(kernel, groups, ...) KOI__LAUNCH_ON(128u /* KOI__BK_D3D11 */, kernel, groups, __VA_ARGS__)
 #define KOI__LAUNCH_INDIRECT_ON(bk, kernel, indirect, ...)   \
   (__extension__({                                           \
     extern __typeof__(kernel) __koi_stub_##kernel;          \
@@ -4291,6 +4302,7 @@ void koi__set_launch_on(koi_dim3 groups, unsigned backend);
 #define koiv_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(2u, kernel, indirect, __VA_ARGS__)
 #define koim_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(8u, kernel, indirect, __VA_ARGS__)
 #define koid12_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(64u, kernel, indirect, __VA_ARGS__)
+#define koid11_launch_indirect(kernel, indirect, ...) KOI__LAUNCH_INDIRECT_ON(128u, kernel, indirect, __VA_ARGS__)
 #ifdef KOI_WEBGPU
 /* A WebGPU context (the adapter KOI_ADAPTER selects), whatever KOI_BACKEND says. */
 koi_result koiw_init(koi_context **out);
@@ -7187,7 +7199,7 @@ void koi__set_launch_hooks(koi_hook *const *hooks);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 19
+#define KOI__ABI_VERSION 20
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -7313,6 +7325,14 @@ typedef struct koi__linked {
   int hlsl_error;
   const char *hlsl_why;
   const char *hlsl; /* Direct3D 12, a kernel with hook slots: its HLSL, which hooks compile again (DXC at run time) */
+  const unsigned char *dxbc; /* Direct3D 11: the kernel's DXBC, its static form (each pointer its own binding) */
+  unsigned ndxbc;            /* bytes */
+  const unsigned char *dxbc_dyn; /* ... and its dynamic form (bindings in the constant buffer: pointers sharing allocations) */
+  unsigned ndxbc_dyn;
+  unsigned d11_flags; /* koi__flags of the kernel and its items */
+  int d11_error;
+  const char *d11_why;
+  const char *d11_bind; /* its bindings: 'r' or 'w' per pointer parameter (the static form's SRVs and UAVs) */
 } koi__linked;
 
 /* The link file of a program or library registers one table. */
@@ -7437,6 +7457,7 @@ typedef struct koi__kernel {
   const struct koi__kcode *gles; /* OpenGL ES 2.0 (shaders: GLSL ES 1.00), or NULL */
   const struct koi__kcode *gles3; /* OpenGL ES 3.0 (shaders: GLSL ES 3.00), or NULL */
   const struct koi__kcode *hlsl;  /* Direct3D 12, or NULL */
+  const struct koi__kcode *d11;   /* Direct3D 11, or NULL */
   const struct koi__hookuse *hooks; /* the hook points it reaches */
   unsigned nhooks;
 } koi__kernel;
@@ -7513,6 +7534,11 @@ unsigned koi__hook_variants(void);
 #  define KOI__IF_D3D12(x) x
 #else
 #  define KOI__IF_D3D12(x) 0
+#endif
+#ifdef KOI_D3D11
+#  define KOI__IF_D3D11(x) x
+#else
+#  define KOI__IF_D3D11(x) 0
 #endif
 #ifdef __KOI_BACKEND_CPU__
 #  define KOI__IF_CPU(x) x
@@ -11913,6 +11939,7 @@ typedef struct koi__alloc {
   struct koigles20__abuf *gl; /* ... and its GL buffers and data textures */
   unsigned uniform;  /* koi_malloc2's .uniform: may bind __uniform__ parameters (WebGPU's Uniform usage) */
   void *d11;         /* Direct3D 11 contexts: its ID3D11Buffer (size rounded up to a multiple of 4) */
+  void *d11_uav, *d11_srv; /* ... and its R32_UINT views, made when a launch first binds it */
 } koi__alloc;
 
 /* The device limits Koi checks: WebGPU's, and CPU contexts' (set like
@@ -12529,6 +12556,8 @@ koi_result koi__queue_idle(koi_context *c);
     if ((c)->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is WebGPU-only (this is a Metal context)", what);  \
     if ((c)->dx)                                                                                           \
       return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is WebGPU-only (this is a Direct3D 12 context)", what);      \
+    if ((c)->d11)                                                                                          \
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s is WebGPU-only (this is a Direct3D 11 context)", what);      \
   } while (0)
 
 /* ------------------------------------------------------------- runtime: koi
@@ -12968,6 +12997,9 @@ static int koi__select_lavapipe(void) {
  * creates a device while another destroys one. Both are rare and cost
  * nothing to avoid. */
 static pthread_mutex_t koi__device_lock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef KOI_D3D11
+static koi_result koid11__init(koi_context **out);
+#endif
 
 #ifdef KOI_WEBGPU
 static koi_result koi__init_default(koi_context **out);
@@ -13063,7 +13095,7 @@ static koi_result koi__init_one(koi_backend b, koi_context **out) {
   case KOI_BACKEND_D3D12: r = koid12_init(&c); break;
 #endif
 #ifdef KOI_D3D11
-  case KOI_BACKEND_D3D11: r = koid11_init(&c); break;
+  case KOI_BACKEND_D3D11: r = koid11__init(&c); break; /* (koi_init holds koi__device_lock) */
 #endif
 #ifdef KOI_GLES20
   case KOI_BACKEND_GLES20: r = koigles20_init(&c); break;
@@ -13362,7 +13394,9 @@ void koi_context_destroy(koi_context *c) {
 #endif
 #ifdef KOI_D3D11
   if (c->d11) {
+    pthread_mutex_lock(&koi__device_lock); /* (see koid11__init) */
     koid11__free_context(c);
+    pthread_mutex_unlock(&koi__device_lock);
     return;
   }
 #endif
@@ -13631,7 +13665,7 @@ koi_result koi_wait_frame(void) {
 #else
 #ifdef KOI_WEBGPU
   koi_context *c = koi__tls_ctx;
-  if (c && !c->host && !c->vk && !c->mt && !c->dx) wgpuInstanceProcessEvents(c->instance);
+  if (c && !c->host && !c->vk && !c->mt && !c->dx && !c->d11) wgpuInstanceProcessEvents(c->instance);
 #endif
 #endif
   return KOI_SUCCESS;
@@ -13931,7 +13965,7 @@ koi_result koiw_set_command_encoder(WGPUCommandEncoder enc) {
 
 WGPUCommandEncoder koiw_get_command_encoder(void) {
   koi_context *c = koi_get_context();
-  if (!c || c->host || c->vk || c->mt || c->dx) return NULL;
+  if (!c || c->host || c->vk || c->mt || c->dx || c->d11) return NULL;
   pthread_mutex_lock(&c->lock);
   WGPUCommandEncoder e = NULL;
   if (koi__cmd_prep(c, KOI__CMD_USE, "koiw_get_command_encoder") == KOI_SUCCESS) {
@@ -14731,7 +14765,7 @@ static koi_result koi__malloc(void **dptr, size_t size, unsigned flags, const ch
       return r != KOI_SUCCESS ? r : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "%s: buffer creation failed", what);
     }
   }
-  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b, wlen, 0, 0, NULL, (flags & KOI__MALLOC_UNIFORM) != 0, NULL};
+  c->allocs[c->nallocs++] = (koi__alloc){addr, size, b, wlen, 0, 0, NULL, (flags & KOI__MALLOC_UNIFORM) != 0, NULL, NULL, NULL};
   c->va_next = next;
   pthread_mutex_unlock(&c->lock);
   *dptr = (void *)addr;
@@ -15410,9 +15444,9 @@ koi_result koiw_get_buffer(const void *ptr, WGPUBuffer *buffer, uint64_t *offset
   *offset = 0;
   koi_context *c = koi__current(&r);
   if (!c) return r;
-  if (c->host || c->vk || c->mt || c->dx)
+  if (c->host || c->vk || c->mt || c->dx || c->d11)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_get_buffer: a %s context has no WebGPU buffers",
-                     c->host ? "CPU" : c->vk ? "Vulkan" : c->mt ? "Metal" : "Direct3D 12");
+                     c->host ? "CPU" : c->vk ? "Vulkan" : c->mt ? "Metal" : c->dx ? "Direct3D 12" : "Direct3D 11");
   pthread_mutex_lock(&c->lock);
   size_t off;
   koi__alloc *a = koi__lookup(c, ptr, &off);
@@ -17995,9 +18029,10 @@ void koi__launch(const koi__kernel *k, void *const *ptrs, const void *args, void
   koi__tls_launch_bk = 0;
   const char *fn = koi__tls_indirect_on ? (bk == KOI__BK_WEBGPU ? "koiw_launch_indirect" : bk == KOI__BK_VULKAN
                                            ? "koiv_launch_indirect" : bk == KOI__BK_D3D12 ? "koid12_launch_indirect"
-                                                                                          : "koim_launch_indirect")
+                                           : bk == KOI__BK_D3D11 ? "koid11_launch_indirect" : "koim_launch_indirect")
                                         : bk == KOI__BK_WEBGPU ? "koiw_launch" : bk == KOI__BK_VULKAN ? "koiv_launch"
-                                        : bk == KOI__BK_D3D12 ? "koid12_launch" : "koim_launch";
+                                        : bk == KOI__BK_D3D12 ? "koid12_launch" : bk == KOI__BK_D3D11 ? "koid11_launch"
+                                                                                                    : "koim_launch";
   koi_context *c = bk ? koi__current_on(bk, fn, &r) : koi__current(&r);
   if (c && koi__tls_indirect_on && !koi__tls_indirect) {
     r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s: indirect is NULL", bk ? fn : "koi_launch_indirect");
@@ -20146,6 +20181,7 @@ koi_result koi__draw_finish(void) {
   if (c->vk) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Vulkan context; use koiv_draw)");
   if (c->mt) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Metal context)");
   if (c->dx) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Direct3D 12 context)");
+  if (c->d11) return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw is WebGPU-only (this is a Direct3D 11 context)");
 #ifndef KOI_WEBGPU
   (void)mode;
   return koi__fail(KOI_ERROR_UNSUPPORTED, "koiw_draw: this build of Koi has no WebGPU backend");
@@ -22694,7 +22730,7 @@ koi_result koi__host_malloc(koi_context *c, void **dptr, size_t size, unsigned f
   size_t i = c->nallocs;
   while (i && c->allocs[i - 1].addr > (uintptr_t)p) --i;
   memmove(c->allocs + i + 1, c->allocs + i, (c->nallocs - i) * sizeof *c->allocs);
-  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL, 0, 0, 0, NULL, (flags & KOI__MALLOC_UNIFORM) != 0, NULL};
+  c->allocs[i] = (koi__alloc){(uintptr_t)p, size, NULL, 0, 0, 0, NULL, (flags & KOI__MALLOC_UNIFORM) != 0, NULL, NULL, NULL};
   c->nallocs++;
   pthread_mutex_unlock(&c->lock);
   *dptr = p;
@@ -32067,27 +32103,95 @@ koi_result koid12_get_buffer(const void *ptr, void **buffer, uint64_t *offset) {
 
 #include <dlfcn.h>
 #include <time.h>
-#ifndef NOMINMAX
-#define NOMINMAX 1
-#endif
-#include <windows_base.h> /* (DXVK's: the Windows types its headers use) */
-#include <d3d11_1.h>
-#undef interface
 
-#define KOID11__CALL(o, m, ...) ((o)->lpVtbl->m((o), __VA_ARGS__))
-#define KOID11__CALL0(o, m) ((o)->lpVtbl->m((o)))
+/* D3D11's COM interfaces, as the few methods Koi calls: vtable slots in
+ * declaration order (d3d11.h; tests/d3d11/d3d11_abi.c checks them, and the
+ * structs and constants below, against DXVK's headers). Koi doesn't include
+ * D3D11's headers, so a program may have D3D12 (vkd3d-proton's Windows
+ * headers) too. Methods are __stdcall: nothing on x86-64. */
+typedef int32_t koid11__hr_t;
+#define KOID11__FAILED(h) ((koid11__hr_t)(h) < 0)
+#define KOID11__S_OK 0
+#define KOID11__E_OUTOFMEMORY ((koid11__hr_t)0x8007000eu)
+#if defined(_WIN32) && !defined(_WIN64)
+#  define KOID11__CC __stdcall
+#else
+#  define KOID11__CC
+#endif
+#define KOID11__VT(o, i) ((*(void *const *const *)(o))[i])
+/* Method slot i of o, of type R (void *, ...). */
+#define KOID11__M(o, i, R, ...) ((R(KOID11__CC *)(void *, __VA_ARGS__))KOID11__VT(o, i))
+#define KOID11__M0(o, i, R) ((R(KOID11__CC *)(void *))KOID11__VT(o, i))
+enum {
+  /* IUnknown */
+  KOID11__ADDREF = 1, KOID11__RELEASE_ = 2,
+  /* ID3D11Device */
+  KOID11__CREATE_BUFFER = 3, KOID11__CREATE_SRV = 7, KOID11__CREATE_UAV = 8, KOID11__CREATE_CS = 18,
+  KOID11__CREATE_QUERY = 24, KOID11__CHECK_FEATURE = 33, KOID11__GET_FEATURE_LEVEL = 37, KOID11__GET_REMOVED = 39,
+  KOID11__GET_IMMEDIATE = 40,
+  /* ID3D11DeviceContext */
+  KOID11__MAP = 14, KOID11__UNMAP = 15, KOID11__END = 28, KOID11__GET_DATA = 29, KOID11__DISPATCH = 41,
+  KOID11__DISPATCH_INDIRECT = 42, KOID11__COPY_REGION = 46, KOID11__UPDATE = 48, KOID11__CS_SRVS = 67,
+  KOID11__CS_UAVS = 68, KOID11__CS_SHADER = 69, KOID11__CS_CBS = 71, KOID11__FLUSH = 111
+};
+/* D3D11_BUFFER_DESC, D3D11_BOX, D3D11_MAPPED_SUBRESOURCE, D3D11_QUERY_DESC,
+ * and buffer views' D3D11_SHADER_RESOURCE_VIEW_DESC (24 bytes: format,
+ * dimension, first element, count) and D3D11_UNORDERED_ACCESS_VIEW_DESC
+ * (20: format, dimension, first element, count, flags). */
+typedef struct koid11__buffer_desc {
+  uint32_t width, usage, bind, cpu, misc, stride;
+} koid11__buffer_desc;
+typedef struct koid11__box {
+  uint32_t left, top, front, right, bottom, back;
+} koid11__box;
+typedef struct koid11__mapped {
+  void *data;
+  uint32_t row_pitch, depth_pitch;
+} koid11__mapped;
+typedef struct koid11__query_desc {
+  uint32_t query, misc;
+} koid11__query_desc;
+typedef struct koid11__srv_desc {
+  uint32_t format, dim, u[4];
+} koid11__srv_desc;
+typedef struct koid11__uav_desc {
+  uint32_t format, dim, u[3];
+} koid11__uav_desc;
+enum {
+  KOID11__USAGE_DEFAULT = 0, KOID11__USAGE_STAGING = 3,
+  KOID11__BIND_VERTEX = 0x1, KOID11__BIND_INDEX = 0x2, KOID11__BIND_CONSTANT = 0x4, KOID11__BIND_SRV = 0x8,
+  KOID11__BIND_UAV = 0x80,
+  KOID11__CPU_READ = 0x20000,
+  KOID11__MISC_DRAWINDIRECT = 0x10,
+  KOID11__MAP_READ = 1,
+  KOID11__QUERY_EVENT = 0,
+  KOID11__ASYNC_DONOTFLUSH = 1,
+  KOID11__FEATURE_DOUBLES = 1,
+  KOID11__FL_11_0 = 0xb000, KOID11__FL_11_1 = 0xb100,
+  KOID11__DRIVER_HARDWARE = 1,
+  KOID11__SDK_VERSION = 7,
+  KOID11__R32_UINT = 42, /* DXGI_FORMAT_R32_UINT */
+  KOID11__SRV_BUFFER = 1, KOID11__UAV_BUFFER = 1,
+  KOID11__MAX_GROUPS = 65535, /* D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION */
+  KOID11__MAX_PTRS = 64       /* pointer parameters (at most 63 bind) */
+};
+/* D3D11CreateDevice */
+typedef koid11__hr_t(KOID11__CC *koid11__create_fn)(void *adapter, int32_t driver, void *software, uint32_t flags,
+                                                    const int32_t *levels, uint32_t nlevels, uint32_t sdk, void **dev,
+                                                    int32_t *got, void **imm);
+
+static uint32_t koid11__addref(void *o) { return KOID11__M0(o, KOID11__ADDREF, uint32_t)(o); }
 #define KOID11__RELEASE(o)                                                                                              \
   do {                                                                                                                 \
-    if (o) (o)->lpVtbl->Release(o);                                                                                    \
+    if (o) KOID11__M0((o), KOID11__RELEASE_, uint32_t)(o);                                                             \
     (o) = NULL;                                                                                                        \
   } while (0)
-/* The largest allocation: D3D11's buffer limit (2^27 elements of 32 bits
- * per view is a view's; a buffer may be bigger, but no view could reach
- * past 512 MiB, so allocations stop there). */
+/* The largest allocation: a buffer view reaches 2^27 32-bit elements
+ * (512 MiB), so allocations stop there. */
 #define KOID11__MAX_BUFFER ((uint64_t)1 << 29)
 
 static void *koid11__lib;
-static PFN_D3D11_CREATE_DEVICE koid11__create_device;
+static koid11__create_fn koid11__create_device;
 
 /* Loads DXVK once: KOI_D3D11_LIBRARY, else the library path (koicc gives
  * programs an rpath to Koi's). DXVK's DXGI needs a window system to start:
@@ -32102,7 +32206,7 @@ static koi_result koid11__load(void) {
     const char *env = getenv("KOI_D3D11_LIBRARY");
     koid11__lib = dlopen(env && *env ? env : "libdxvk_d3d11.so", RTLD_NOW | RTLD_LOCAL);
     if (!koid11__lib) koid11__lib = dlopen("libdxvk_d3d11.so.0", RTLD_NOW | RTLD_LOCAL);
-    if (koid11__lib) koid11__create_device = (PFN_D3D11_CREATE_DEVICE)dlsym(koid11__lib, "D3D11CreateDevice");
+    if (koid11__lib) *(void **)&koid11__create_device = dlsym(koid11__lib, "D3D11CreateDevice");
   }
   pthread_mutex_unlock(&m);
   if (!koid11__create_device)
@@ -32114,24 +32218,101 @@ static koi_result koid11__load(void) {
 
 /* A cached STAGING buffer for reads back. */
 struct koid11__stage {
-  ID3D11Buffer *buf;
+  void *buf;
   size_t size;
+};
+
+/* A kernel's compute shaders: its static and dynamic forms (made when a
+ * launch first needs one). */
+struct koid11__cs {
+  const koi__kernel *k;
+  const koi__linked *l;
+  unsigned flags;
+  void *cs[2];
+  struct koid11__cs *next;
 };
 
 struct koid11__ctx {
   koi_context *ctx;
-  ID3D11Device *dev;
-  ID3D11DeviceContext *imm; /* the immediate context Koi records on */
-  int owned;                /* Koi made the device (and may flush its context) */
-  D3D_FEATURE_LEVEL level;
-  unsigned uavs;            /* UAV slots per stage: 8 at 11_0, 64 at 11_1 */
-  int f64;                  /* D3D11_FEATURE_DOUBLES */
-  unsigned ncmds;           /* commands since the last wait */
+  void *dev;               /* ID3D11Device */
+  void *imm;               /* ID3D11DeviceContext: the immediate context Koi records on */
+  int owned;               /* Koi made the device (and may flush its context) */
+  int32_t level;           /* D3D_FEATURE_LEVEL */
+  unsigned uavs;           /* UAV slots per stage: 8 at 11_0, 64 at 11_1 */
+  int f64;                 /* D3D11_FEATURE_DOUBLES */
+  unsigned ncmds;          /* commands since the last wait */
   struct koid11__stage stages[4];
-  ID3D11Buffer *scratch;    /* 4 bytes for in-buffer copies (koi_arena_allocator_reset) */
+  void *scratch;           /* 4 bytes for in-buffer copies (koi_arena_allocator_reset) */
+  struct koid11__cs *css;
+  void *cb;                /* the arguments' constant buffer (DEFAULT: each launch's are an update, in order) */
+  size_t cb_size;
+  void *print, *print_uav; /* the printf buffer, at u0 */
+  unsigned nuav, nsrv;     /* views bound by the last launch (unbound by the next) */
 };
 
-static koi_result koid11__hr(koi_context *c, HRESULT hr, const char *what) {
+/* The methods, typed. */
+static koid11__hr_t koid11__CreateBuffer(void *dev, const koid11__buffer_desc *bd, void **out) {
+  return KOID11__M(dev, KOID11__CREATE_BUFFER, koid11__hr_t, const koid11__buffer_desc *, const void *, void **)(
+      dev, bd, NULL, out);
+}
+static koid11__hr_t koid11__CreateSRV(void *dev, void *res, const koid11__srv_desc *vd, void **out) {
+  return KOID11__M(dev, KOID11__CREATE_SRV, koid11__hr_t, void *, const koid11__srv_desc *, void **)(dev, res, vd, out);
+}
+static koid11__hr_t koid11__CreateUAV(void *dev, void *res, const koid11__uav_desc *vd, void **out) {
+  return KOID11__M(dev, KOID11__CREATE_UAV, koid11__hr_t, void *, const koid11__uav_desc *, void **)(dev, res, vd, out);
+}
+static koid11__hr_t koid11__CreateCS(void *dev, const void *code, size_t n, void **out) {
+  return KOID11__M(dev, KOID11__CREATE_CS, koid11__hr_t, const void *, size_t, void *, void **)(dev, code, n, NULL, out);
+}
+static koid11__hr_t koid11__CreateQuery(void *dev, const koid11__query_desc *qd, void **out) {
+  return KOID11__M(dev, KOID11__CREATE_QUERY, koid11__hr_t, const koid11__query_desc *, void **)(dev, qd, out);
+}
+static koid11__hr_t koid11__CheckFeature(void *dev, int32_t f, void *data, uint32_t n) {
+  return KOID11__M(dev, KOID11__CHECK_FEATURE, koid11__hr_t, int32_t, void *, uint32_t)(dev, f, data, n);
+}
+static int32_t koid11__GetFeatureLevel(void *dev) { return KOID11__M0(dev, KOID11__GET_FEATURE_LEVEL, int32_t)(dev); }
+static koid11__hr_t koid11__GetRemovedReason(void *dev) { return KOID11__M0(dev, KOID11__GET_REMOVED, koid11__hr_t)(dev); }
+static void koid11__GetImmediate(void *dev, void **out) {
+  KOID11__M(dev, KOID11__GET_IMMEDIATE, void, void **)(dev, out);
+}
+static koid11__hr_t koid11__Map(void *imm, void *res, uint32_t type, uint32_t flags, koid11__mapped *m) {
+  return KOID11__M(imm, KOID11__MAP, koid11__hr_t, void *, uint32_t, uint32_t, uint32_t, koid11__mapped *)(imm, res, 0,
+                                                                                                         type, flags, m);
+}
+static void koid11__Unmap(void *imm, void *res) { KOID11__M(imm, KOID11__UNMAP, void, void *, uint32_t)(imm, res, 0); }
+static void koid11__End(void *imm, void *q) { KOID11__M(imm, KOID11__END, void, void *)(imm, q); }
+static koid11__hr_t koid11__GetData(void *imm, void *q, void *data, uint32_t n, uint32_t flags) {
+  return KOID11__M(imm, KOID11__GET_DATA, koid11__hr_t, void *, void *, uint32_t, uint32_t)(imm, q, data, n, flags);
+}
+static void koid11__Dispatch(void *imm, uint32_t x, uint32_t y, uint32_t z) {
+  KOID11__M(imm, KOID11__DISPATCH, void, uint32_t, uint32_t, uint32_t)(imm, x, y, z);
+}
+static void koid11__DispatchIndirect(void *imm, void *buf, uint32_t off) {
+  KOID11__M(imm, KOID11__DISPATCH_INDIRECT, void, void *, uint32_t)(imm, buf, off);
+}
+static void koid11__CopyRegion(void *imm, void *dst, uint32_t doff, void *src, const koid11__box *box) {
+  KOID11__M(imm, KOID11__COPY_REGION, void, void *, uint32_t, uint32_t, uint32_t, uint32_t, void *, uint32_t,
+            const koid11__box *)(imm, dst, 0, doff, 0, 0, src, 0, box);
+}
+static void koid11__Update(void *imm, void *dst, const koid11__box *box, const void *src) {
+  KOID11__M(imm, KOID11__UPDATE, void, void *, uint32_t, const koid11__box *, const void *, uint32_t, uint32_t)(
+      imm, dst, 0, box, src, 0, 0);
+}
+static void koid11__CSSetSRVs(void *imm, uint32_t n, void *const *v) {
+  KOID11__M(imm, KOID11__CS_SRVS, void, uint32_t, uint32_t, void *const *)(imm, 0, n, v);
+}
+static void koid11__CSSetUAVs(void *imm, uint32_t n, void *const *v) {
+  KOID11__M(imm, KOID11__CS_UAVS, void, uint32_t, uint32_t, void *const *, const uint32_t *)(imm, 0, n, v, NULL);
+}
+static void koid11__CSSetShader(void *imm, void *cs) {
+  KOID11__M(imm, KOID11__CS_SHADER, void, void *, void *const *, uint32_t)(imm, cs, NULL, 0);
+}
+static void koid11__CSSetCB(void *imm, void *cb) {
+  KOID11__M(imm, KOID11__CS_CBS, void, uint32_t, uint32_t, void *const *)(imm, 0, 1, &cb);
+}
+static void koid11__Flush(void *imm) { KOID11__M0(imm, KOID11__FLUSH, void)(imm); }
+
+static koi_result koid11__hr(koi_context *c, koid11__hr_t hr, const char *what) {
   /* DXGI_ERROR_DEVICE_REMOVED, _HUNG and _RESET */
   if ((uint32_t)hr == 0x887a0005u || (uint32_t)hr == 0x887a0006u || (uint32_t)hr == 0x887a0007u) {
     if (c) {
@@ -32140,38 +32321,37 @@ static koi_result koid11__hr(koi_context *c, HRESULT hr, const char *what) {
     }
     return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: Direct3D 11 %s failed (0x%08x)", what, (unsigned)hr);
   }
-  if (hr == E_OUTOFMEMORY) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Direct3D 11: out of memory (%s)", what);
+  if (hr == KOID11__E_OUTOFMEMORY) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Direct3D 11: out of memory (%s)", what);
   return koi__fail(KOI_ERROR_INTERNAL, "Direct3D 11: %s failed (0x%08x)", what, (unsigned)hr);
 }
 
 /* ---- waiting (caller holds the lock) */
 
 /* An event query ended after the work recorded so far. */
-static koi_result koid11__query(koi_context *c, ID3D11Query **out) {
+static koi_result koid11__query(koi_context *c, void **out) {
   struct koid11__ctx *d = c->d11;
-  D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-  HRESULT hr = KOID11__CALL(d->dev, CreateQuery, &qd, out);
-  if (FAILED(hr)) return koid11__hr(c, hr, "CreateQuery");
-  KOID11__CALL(d->imm, End, (ID3D11Asynchronous *)*out);
+  koid11__query_desc qd = {KOID11__QUERY_EVENT, 0};
+  koid11__hr_t hr = koid11__CreateQuery(d->dev, &qd, out);
+  if (KOID11__FAILED(hr)) return koid11__hr(c, hr, "CreateQuery");
+  koid11__End(d->imm, *out);
   return KOI_SUCCESS;
 }
 
 /* 1 if q has passed (flush: GetData may submit the work before it), 0 if
  * not; *r on a lost device. */
-static int koid11__passed(koi_context *c, ID3D11Query *q, int flush, koi_result *r) {
-  BOOL done = FALSE;
-  HRESULT hr = KOID11__CALL(c->d11->imm, GetData, (ID3D11Asynchronous *)q, &done, sizeof done,
-                            flush ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH);
-  if (FAILED(hr)) {
-    HRESULT why = KOID11__CALL0(c->d11->dev, GetDeviceRemovedReason);
-    *r = koid11__hr(c, FAILED(why) ? why : hr, "waiting for the GPU");
+static int koid11__passed(koi_context *c, void *q, int flush, koi_result *r) {
+  int32_t done = 0; /* (BOOL) */
+  koid11__hr_t hr = koid11__GetData(c->d11->imm, q, &done, sizeof done, flush ? 0 : KOID11__ASYNC_DONOTFLUSH);
+  if (KOID11__FAILED(hr)) {
+    koid11__hr_t why = koid11__GetRemovedReason(c->d11->dev);
+    *r = koid11__hr(c, KOID11__FAILED(why) ? why : hr, "waiting for the GPU");
     return 1;
   }
-  return hr == S_OK && done;
+  return hr == KOID11__S_OK && done;
 }
 
 /* Waits for q. */
-static koi_result koid11__wait(koi_context *c, ID3D11Query *q) {
+static koi_result koid11__wait(koi_context *c, void *q) {
   koi_result r = KOI_SUCCESS;
   for (unsigned spins = 0; !koid11__passed(c, q, 1, &r); ++spins) {
     if (spins < 64) continue;
@@ -32185,7 +32365,7 @@ static koi_result koid11__wait(koi_context *c, ID3D11Query *q) {
 static koi_result koid11__idle(koi_context *c) {
   if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
   if (!c->busy) return KOI_SUCCESS;
-  ID3D11Query *q = NULL;
+  void *q = NULL;
   koi_result r = koid11__query(c, &q);
   if (r == KOI_SUCCESS) r = koid11__wait(c, q);
   KOID11__RELEASE(q);
@@ -32197,22 +32377,22 @@ static koi_result koid11__idle(koi_context *c) {
 
 /* A buffer of size bytes (rounded up to 4): an allocation's (every use Koi
  * binds it for), or a STAGING buffer the host reads. */
-static koi_result koid11__buffer(koi_context *c, size_t size, int staging, ID3D11Buffer **out) {
+static koi_result koid11__buffer(koi_context *c, size_t size, int staging, void **out) {
   struct koid11__ctx *d = c->d11;
-  D3D11_BUFFER_DESC bd = {0};
-  bd.ByteWidth = (UINT)(size ? (size + 3) & ~(size_t)3 : 4);
+  koid11__buffer_desc bd = {0};
+  bd.width = (uint32_t)(size ? (size + 3) & ~(size_t)3 : 4);
   if (staging) {
-    bd.Usage = D3D11_USAGE_STAGING;
-    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    bd.usage = KOID11__USAGE_STAGING;
+    bd.cpu = KOID11__CPU_READ;
   } else {
-    bd.Usage = D3D11_USAGE_DEFAULT;
-    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_VERTEX_BUFFER |
-                   D3D11_BIND_INDEX_BUFFER;
-    bd.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+    bd.usage = KOID11__USAGE_DEFAULT;
+    bd.bind = KOID11__BIND_SRV | KOID11__BIND_UAV | KOID11__BIND_VERTEX | KOID11__BIND_INDEX;
+    bd.misc = KOID11__MISC_DRAWINDIRECT;
   }
-  HRESULT hr = KOID11__CALL(d->dev, CreateBuffer, &bd, NULL, out);
-  if (FAILED(hr)) {
-    if (hr == E_OUTOFMEMORY) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Direct3D 11: out of memory (%zu bytes)", size);
+  koid11__hr_t hr = koid11__CreateBuffer(d->dev, &bd, out);
+  if (KOID11__FAILED(hr)) {
+    if (hr == KOID11__E_OUTOFMEMORY)
+      return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Direct3D 11: out of memory (%zu bytes)", size);
     return koid11__hr(c, hr, "CreateBuffer");
   }
   return KOI_SUCCESS;
@@ -32233,7 +32413,7 @@ static koi_result koid11__alloc_locked(koi_context *c, size_t size, koi__alloc *
     c->allocs = p;
     c->cap_allocs = n;
   }
-  ID3D11Buffer *b = NULL;
+  void *b = NULL;
   koi_result r = koid11__buffer(c, size, 0, &b);
   if (r != KOI_SUCCESS) return r;
   koi__alloc *a = &c->allocs[c->nallocs++];
@@ -32256,6 +32436,12 @@ static koi_result koid11__malloc(koi_context *c, void **dptr, size_t size) {
   return r;
 }
 
+static void koid11__alloc_release(koi__alloc *a) {
+  KOID11__RELEASE(a->d11_uav); /* (D3D11 keeps them while recorded work uses them) */
+  KOID11__RELEASE(a->d11_srv);
+  KOID11__RELEASE(a->d11);
+}
+
 static koi_result koid11__free(koi_context *c, void *dptr) {
   pthread_mutex_lock(&c->lock);
   size_t off;
@@ -32263,8 +32449,7 @@ static koi_result koid11__free(koi_context *c, void *dptr) {
   koi_result r = KOI_SUCCESS;
   if (!a || off) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_free: %p is not the start of a device allocation", dptr);
   else {
-    ID3D11Buffer *b = a->d11;
-    KOID11__RELEASE(b); /* (D3D11 keeps it while recorded work uses it) */
+    koid11__alloc_release(a);
     size_t i = (size_t)(a - c->allocs);
     memmove(a, a + 1, (c->nallocs - i - 1) * sizeof *a);
     c->nallocs--;
@@ -32275,19 +32460,18 @@ static koi_result koid11__free(koi_context *c, void *dptr) {
 
 /* ---- copies (caller holds the lock) */
 
-static void koid11__copy(koi_context *c, ID3D11Buffer *dst, size_t doff, ID3D11Buffer *src, size_t soff, size_t n) {
-  D3D11_BOX box = {(UINT)soff, 0, 0, (UINT)(soff + n), 1, 1};
-  KOID11__CALL(c->d11->imm, CopySubresourceRegion, (ID3D11Resource *)dst, 0, (UINT)doff, 0, 0, (ID3D11Resource *)src, 0,
-               &box);
+static void koid11__copy(koi_context *c, void *dst, size_t doff, void *src, size_t soff, size_t n) {
+  koid11__box box = {(uint32_t)soff, 0, 0, (uint32_t)(soff + n), 1, 1};
+  koid11__CopyRegion(c->d11->imm, dst, (uint32_t)doff, src, &box);
   c->busy = 1;
   c->d11->ncmds++;
 }
 
-/* Writes n bytes at offset off of a, after the work recorded so far. */
-static koi_result koid11__write(koi_context *c, koi__alloc *a, size_t off, const void *src, size_t n) {
+/* Writes n bytes at offset off of buffer b, after the work recorded so far. */
+static koi_result koid11__write(koi_context *c, void *b, size_t off, const void *src, size_t n) {
   if (!n) return KOI_SUCCESS;
-  D3D11_BOX box = {(UINT)off, 0, 0, (UINT)(off + n), 1, 1};
-  KOID11__CALL(c->d11->imm, UpdateSubresource, (ID3D11Resource *)a->d11, 0, &box, src, 0, 0);
+  koid11__box box = {(uint32_t)off, 0, 0, (uint32_t)(off + n), 1, 1};
+  koid11__Update(c->d11->imm, b, &box, src);
   c->busy = 1;
   c->d11->ncmds++;
   return KOI_SUCCESS;
@@ -32295,7 +32479,7 @@ static koi_result koid11__write(koi_context *c, koi__alloc *a, size_t off, const
 
 /* A STAGING buffer of at least n bytes (from the cache when one fits: reads
  * back wait, so none is in use). */
-static koi_result koid11__stage(koi_context *c, size_t n, ID3D11Buffer **out, int *cached) {
+static koi_result koid11__stage(koi_context *c, size_t n, void **out, int *cached) {
   struct koid11__ctx *d = c->d11;
   struct koid11__stage *best = NULL, *small = NULL;
   for (int i = 0; i < 4; ++i) {
@@ -32322,22 +32506,82 @@ static koi_result koid11__stage(koi_context *c, size_t n, ID3D11Buffer **out, in
   return KOI_SUCCESS;
 }
 
-/* Reads n bytes at offset off of a, after all work so far. */
-static koi_result koid11__read(koi_context *c, koi__alloc *a, size_t off, void *dst, size_t n) {
+/* Reads n bytes at offset off of buffer b, after all work so far. */
+static koi_result koid11__read(koi_context *c, void *b, size_t off, void *dst, size_t n) {
   if (!n) return KOI_SUCCESS;
-  ID3D11Buffer *s = NULL;
+  void *s = NULL;
   int cached = 0;
   koi_result r = koid11__stage(c, n, &s, &cached);
   if (r != KOI_SUCCESS) return r;
-  koid11__copy(c, s, 0, a->d11, off, n);
-  D3D11_MAPPED_SUBRESOURCE m;
-  HRESULT hr = KOID11__CALL(c->d11->imm, Map, (ID3D11Resource *)s, 0, D3D11_MAP_READ, 0, &m); /* (waits) */
-  if (FAILED(hr)) r = koid11__hr(c, hr, "mapping a buffer");
+  koid11__copy(c, s, 0, b, off, n);
+  koid11__mapped m;
+  koid11__hr_t hr = koid11__Map(c->d11->imm, s, KOID11__MAP_READ, 0, &m); /* (waits) */
+  if (KOID11__FAILED(hr)) r = koid11__hr(c, hr, "mapping a buffer");
   else {
-    memcpy(dst, m.pData, n);
-    KOID11__CALL(c->d11->imm, Unmap, (ID3D11Resource *)s, 0);
+    memcpy(dst, m.data, n);
+    koid11__Unmap(c->d11->imm, s);
   }
   if (!cached) KOID11__RELEASE(s);
+  return r;
+}
+
+/* ---- printf (caller holds the lock) */
+
+static koi_result koid11__print_buffer(koi_context *c) {
+  struct koid11__ctx *d = c->d11;
+  if (d->print) return KOI_SUCCESS;
+  if (!c->print_size) c->print_size = KOI__PRINT_DEFAULT;
+  koi_result r = koid11__buffer(c, c->print_size, 0, &d->print);
+  if (r != KOI_SUCCESS) return r;
+  koid11__uav_desc vd = {KOID11__R32_UINT, KOID11__UAV_BUFFER, {0, (uint32_t)(c->print_size / 4), 0}};
+  koid11__hr_t hr = koid11__CreateUAV(d->dev, d->print, &vd, &d->print_uav);
+  if (KOID11__FAILED(hr)) {
+    KOID11__RELEASE(d->print);
+    return koid11__hr(c, hr, "CreateUnorderedAccessView");
+  }
+  uint32_t h[4] = {0, 0, (uint32_t)(c->print_size / 4) - 4, 0};
+  return koid11__write(c, d->print, 0, h, sizeof h);
+}
+
+/* Prints the records written so far (after all work has finished). */
+static koi_result koid11__print_drain(koi_context *c) {
+  struct koid11__ctx *d = c->d11;
+  koi_result r = KOI_SUCCESS;
+  if (d->print && c->print_dirty && !c->lost) {
+    c->print_dirty = 0;
+    uint32_t h[4];
+    if ((r = koid11__read(c, d->print, 0, h, sizeof h)) != KOI_SUCCESS) return r;
+    size_t cap = (size_t)(c->print_size / 4) - 4, used = h[0] < cap ? h[0] : cap;
+    uint32_t *w = NULL;
+    if (used) {
+      if (!(w = malloc(used * 4))) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      else r = koid11__read(c, d->print, 16, w, used * 4);
+    }
+    static const uint32_t zero[2] = {0, 0};
+    koi_result wr = koid11__write(c, d->print, 0, zero, sizeof zero);
+    if (r == KOI_SUCCESS) r = wr;
+    if (r == KOI_SUCCESS) {
+      for (size_t i = 0; i < used;) {
+        const koi__fmt *f = koi__find_fmt(w[i]);
+        if (!f) {
+          fprintf(KOI__ERR, "koi: unknown printf record %08x; the rest of the printf output is lost\n", w[i]);
+          break;
+        }
+        size_t n = koi__record_words(f);
+        if (i + 1 + n > used) break;
+        if (f->kind == KOI__FMT_ASSERT) koi__assert_record(c, f, w + i + 1);
+        else koi__print_record(KOI__OUT, f->text, w + i + 1, n);
+        i += 1 + n;
+      }
+      fflush(KOI__OUT);
+      if (h[1])
+        fprintf(KOI__ERR, "koi: %u printf record%s dropped: the printf buffer (%llu bytes) is full; see "
+                          "koi_set_printf_buffer_size\n",
+                h[1], h[1] == 1 ? " was" : "s were", (unsigned long long)c->print_size);
+    }
+    free(w);
+  }
+  if (r == KOI_SUCCESS && c->assert_failed) r = koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s", c->assert_msg);
   return r;
 }
 
@@ -32352,20 +32596,22 @@ static koi_result koid11__memcpy(koi_context *c, void *dst, const void *src, siz
   } else if (!da && !sa)
     memmove(dst, src, n);
   else if (da && !sa)
-    r = koid11__write(c, da, doff, src, n);
-  else if (!da && sa)
-    r = koid11__read(c, sa, soff, dst, n);
-  else if (n && da == sa) { /* within one buffer: through the host (no overlap rules to meet) */
+    r = koid11__write(c, da->d11, doff, src, n);
+  else if (!da && sa) {
+    r = koid11__read(c, sa->d11, soff, dst, n);
+    koi_result pr = koid11__print_drain(c);
+    if (r == KOI_SUCCESS) r = pr;
+  } else if (n && da == sa) { /* within one buffer: through the host (no overlap rules to meet) */
     void *tmp = malloc(n);
     if (!tmp) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     else {
-      if ((r = koid11__read(c, sa, soff, tmp, n)) == KOI_SUCCESS) r = koid11__write(c, da, doff, tmp, n);
+      if ((r = koid11__read(c, sa->d11, soff, tmp, n)) == KOI_SUCCESS) r = koid11__write(c, da->d11, doff, tmp, n);
       free(tmp);
     }
   } else if (n)
     koid11__copy(c, da->d11, doff, sa->d11, soff, n);
   if (r == KOI_SUCCESS && c->submit_commands && c->d11->ncmds >= c->submit_commands && c->d11->owned) {
-    KOID11__CALL0(c->d11->imm, Flush);
+    koid11__Flush(c->d11->imm);
     c->d11->ncmds = 0;
   }
   pthread_mutex_unlock(&c->lock);
@@ -32385,7 +32631,7 @@ static koi_result koid11__memset(koi_context *c, void *dptr, int value, size_t n
     if (!tmp) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     else {
       memset(tmp, value, n);
-      r = koid11__write(c, a, off, tmp, n);
+      r = koid11__write(c, a->d11, off, tmp, n);
       free(tmp);
     }
   }
@@ -32409,10 +32655,11 @@ static koi_result koid11__host_acquire(koi_context *c, const void *src, size_t l
     if (!buf || buf_len < len)
       r = koi__fail(KOI_ERROR_BUFFER_TOO_SMALL, "koi_host_acquire: a copy is needed, and buf %s (%zu bytes needed)",
                     buf ? "is too small" : "is NULL", len);
-    else if (!(flags & KOI_HOST_READ) || (r = koid11__read(c, a, off, buf, len)) == KOI_SUCCESS) {
+    else if (!(flags & KOI_HOST_READ) || (r = koid11__read(c, a->d11, off, buf, len)) == KOI_SUCCESS) {
       a->acquired++;
       *out = buf;
     }
+    if (r == KOI_SUCCESS && (flags & KOI_HOST_READ)) r = koid11__print_drain(c);
   }
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -32430,7 +32677,7 @@ static koi_result koid11__host_release(koi_context *c, void *src, const void *ou
     a->acquired--;
     if (flags & KOI_HOST_WRITE) {
       if (!out) r = koi__fail(KOI_ERROR_INVALID_VALUE, "koi_host_release: out is NULL");
-      else r = koid11__write(c, a, off, out, len);
+      else r = koid11__write(c, a->d11, off, out, len);
     }
   }
   pthread_mutex_unlock(&c->lock);
@@ -32460,6 +32707,9 @@ static koi_result koid11__arena_reset(koi_context *c, const void *state) {
 static koi_result koid11__set_print_size(koi_context *c, size_t bytes) {
   pthread_mutex_lock(&c->lock);
   koi_result r = koid11__idle(c);
+  koid11__print_drain(c); /* (an assert stays sticky; the size still changes) */
+  KOID11__RELEASE(c->d11->print_uav);
+  KOID11__RELEASE(c->d11->print);
   c->print_size = bytes & ~(size_t)3;
   pthread_mutex_unlock(&c->lock);
   return r;
@@ -32470,6 +32720,8 @@ static koi_result koid11__set_print_size(koi_context *c, size_t bytes) {
 static koi_result koid11__synchronize(koi_context *c) {
   pthread_mutex_lock(&c->lock);
   koi_result r = koid11__idle(c);
+  koi_result pr = koid11__print_drain(c);
+  if (r == KOI_SUCCESS) r = pr;
   pthread_mutex_unlock(&c->lock);
   return r;
 }
@@ -32478,7 +32730,7 @@ static koi_result koid11__synchronize(koi_context *c) {
  * program's to flush. */
 static koi_result koid11__submit_locked(koi_context *c) {
   pthread_mutex_lock(&c->lock);
-  if (c->d11->owned) KOID11__CALL0(c->d11->imm, Flush);
+  if (c->d11->owned) koid11__Flush(c->d11->imm);
   c->d11->ncmds = 0;
   pthread_mutex_unlock(&c->lock);
   return KOI_SUCCESS;
@@ -32486,7 +32738,7 @@ static koi_result koid11__submit_locked(koi_context *c) {
 
 static koi_result koid11__event_record(koi_context *c, koi_event *e) {
   pthread_mutex_lock(&c->lock);
-  ID3D11Query *q = NULL;
+  void *q = NULL;
   koi_result r = koid11__query(c, &q);
   if (r == KOI_SUCCESS) e->d11_query = q;
   pthread_mutex_unlock(&c->lock);
@@ -32502,8 +32754,7 @@ static koi_result koid11__memcpy_async(koi_context *c, void *dst, const void *sr
   if (sa && !da && n) {
     koi_result r = koi__check_range_v(sa->size, soff, n, "koi_memcpy_async");
     if (r == KOI_SUCCESS && c->lost) r = koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
-    ID3D11Buffer *s = NULL;
-    ID3D11Query *q = NULL;
+    void *s = NULL, *q = NULL;
     if (r == KOI_SUCCESS && (r = koid11__buffer(c, n, 1, &s)) == KOI_SUCCESS) {
       koid11__copy(c, s, 0, sa->d11, soff, n);
       if ((r = koid11__query(c, &q)) == KOI_SUCCESS) {
@@ -32527,21 +32778,21 @@ static koi_result koid11__memcpy_async(koi_context *c, void *dst, const void *sr
 /* Delivers a completed event's results. Caller holds the lock. */
 static koi_result koid11__event_finish(koi_context *c, koi_event *e) {
   if (e->finished) return e->result;
-  ID3D11Query *q = e->d11_query;
-  ID3D11Buffer *s = e->d11_stage;
+  void *q = e->d11_query, *s = e->d11_stage;
   koi_result r = q ? koid11__wait(c, q) : KOI_SUCCESS;
   if (r == KOI_SUCCESS && s) {
-    D3D11_MAPPED_SUBRESOURCE m;
-    HRESULT hr = KOID11__CALL(c->d11->imm, Map, (ID3D11Resource *)s, 0, D3D11_MAP_READ, 0, &m);
-    if (FAILED(hr)) r = koid11__hr(c, hr, "mapping a buffer");
+    koid11__mapped m;
+    koid11__hr_t hr = koid11__Map(c->d11->imm, s, KOID11__MAP_READ, 0, &m);
+    if (KOID11__FAILED(hr)) r = koid11__hr(c, hr, "mapping a buffer");
     else {
-      memcpy(e->dst, m.pData, e->n);
-      KOID11__CALL(c->d11->imm, Unmap, (ID3D11Resource *)s, 0);
+      memcpy(e->dst, m.data, e->n);
+      koid11__Unmap(c->d11->imm, s);
     }
   }
   KOID11__RELEASE(q);
   KOID11__RELEASE(s);
   e->d11_query = e->d11_stage = NULL;
+  if (r == KOI_SUCCESS) r = koid11__print_drain(c);
   e->result = r;
   e->finished = 1;
   return e->result;
@@ -32557,7 +32808,7 @@ static koi_result koid11__event_wait(koi_context *c, koi_event *e) {
 static koi_result koid11__event_query(koi_context *c, koi_event *e) {
   pthread_mutex_lock(&c->lock);
   koi_result r = KOI_SUCCESS;
-  if (!e->finished && e->d11_query && !koid11__passed(c, (ID3D11Query *)e->d11_query, 0, &r))
+  if (!e->finished && e->d11_query && !koid11__passed(c, e->d11_query, 0, &r))
     r = KOI_NOT_READY;
   else
     r = r == KOI_SUCCESS ? koid11__event_finish(c, e) : r;
@@ -32565,18 +32816,278 @@ static koi_result koid11__event_query(koi_context *c, koi_event *e) {
   return r;
 }
 
-/* ---- kernels: SM 5.0's emitter is M32's second pull request. */
+/* ---- kernels
+ * The DXBC comes from koicc's link step (driver/devlink.cpp), which
+ * assembles each kernel's HLSL (device/hlsl.cpp's Direct3D 11 mode) in two
+ * forms and compiles them with vkd3d-shader (SM 5.0). Pointers are (binding,
+ * byte offset) pairs: arguments are in constant buffer b0 at their offsets;
+ * printf's buffer is UAV u0.
+ *  - The static form gives pointer parameter n its own binding n: a shader
+ *    resource view t<n> if it's const, else UAV u<n+1>. A launch uses it
+ *    when no allocation a writable parameter takes is taken by another.
+ *  - The dynamic form reads each pointer's binding from the constant buffer:
+ *    the launch's allocations are UAVs u1, u2, ... in order of first use. */
+
+/* Why k can't run on Direct3D 11, as an error, or KOI_SUCCESS; *out gets
+ * its shaders' record when out isn't NULL. */
+static koi_result koid11__check_k(koi_context *c, const koi__kernel *k, struct koid11__cs **out) {
+  struct koid11__ctx *d = c->d11;
+  for (struct koid11__cs *p = d->css; p; p = p->next)
+    if (p->k == k) {
+      if (out) *out = p;
+      return KOI_SUCCESS;
+    }
+  if (!(k->backends & KOI__BK_D3D11)) {
+    if (k->d11 && (k->d11->flags & KOI__BROKEN))
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s is not available on Direct3D 11: %s", koi__what(k), k->name,
+                       k->d11->body);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s was not compiled for Direct3D 11 (see koicc --koi-backends)",
+                     koi__what(k), k->name);
+  }
+  if (k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "shader %s: Direct3D 11 runs kernels only, for now (M32)", k->name);
+  const koi__linked *l = koi__linked_of(k);
+  if (!l)
+    return koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s has no DXBC: no link step linked it (link the program with "
+                     "koicc)", koi__what(k), k->name);
+  if (l->d11_error) return koi__fail((koi_result)l->d11_error, "%s", l->d11_why);
+  if (!l->ndxbc_dyn)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s has no DXBC: it was linked without Direct3D 11", koi__what(k),
+                     k->name);
+  unsigned f = l->d11_flags;
+  koi_result r = koi__check_flags(c, k, f);
+  if (r == KOI_SUCCESS && (f & KOI__FLOAT64) && !d->f64)
+    r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s uses doubles, which the Direct3D 11 device lacks "
+                  "(DoublePrecisionFloatShaderOps)", koi__what(k), k->name);
+  if (r != KOI_SUCCESS) return r;
+  struct koid11__cs *p = calloc(1, sizeof *p);
+  if (!p) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  p->k = k;
+  p->l = l;
+  p->flags = f;
+  p->next = d->css;
+  d->css = p;
+  if (out) *out = p;
+  return KOI_SUCCESS;
+}
 
 static koi_result koid11__check(koi_context *c, const koi__kernel *k) {
-  (void)c;
-  return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s: kernels and shaders don't run on Direct3D 11 yet (M32)", koi__what(k),
-                   k->name);
+  pthread_mutex_lock(&c->lock);
+  koi_result r = koid11__check_k(c, k, NULL);
+  pthread_mutex_unlock(&c->lock);
+  return r;
+}
+
+/* p's shader in form dyn (0 static, 1 dynamic). */
+static void *koid11__shader(koi_context *c, struct koid11__cs *p, int dyn, koi_result *r) {
+  if (p->cs[dyn]) return p->cs[dyn];
+  const unsigned char *code = dyn ? p->l->dxbc_dyn : p->l->dxbc;
+  unsigned n = dyn ? p->l->ndxbc_dyn : p->l->ndxbc;
+  koid11__hr_t hr = koid11__CreateCS(c->d11->dev, code, n, &p->cs[dyn]);
+  if (KOID11__FAILED(hr)) {
+    p->cs[dyn] = NULL;
+    *r = koid11__hr(c, hr, "CreateComputeShader");
+  }
+  return p->cs[dyn];
+}
+
+/* a's view (uav, else its shader resource view), made on first use. */
+static void *koid11__view(koi_context *c, koi__alloc *a, int uav, koi_result *r) {
+  void **v = uav ? &a->d11_uav : &a->d11_srv;
+  if (*v) return *v;
+  uint32_t words = (uint32_t)((a->size + 3) / 4);
+  if (!words) words = 1;
+  koid11__hr_t hr;
+  if (uav) {
+    koid11__uav_desc vd = {KOID11__R32_UINT, KOID11__UAV_BUFFER, {0, words, 0}};
+    hr = koid11__CreateUAV(c->d11->dev, a->d11, &vd, v);
+  } else {
+    koid11__srv_desc vd = {KOID11__R32_UINT, KOID11__SRV_BUFFER, {0, words, 0, 0}};
+    hr = koid11__CreateSRV(c->d11->dev, a->d11, &vd, v);
+  }
+  if (KOID11__FAILED(hr)) {
+    *v = NULL;
+    *r = koid11__hr(c, hr, uav ? "CreateUnorderedAccessView" : "CreateShaderResourceView");
+  }
+  return *v;
+}
+
+/* The constant buffer, at least n bytes. */
+static koi_result koid11__cbuf(koi_context *c, size_t n) {
+  struct koid11__ctx *d = c->d11;
+  if (d->cb && d->cb_size >= n) return KOI_SUCCESS;
+  size_t size = 256;
+  while (size < n) size *= 2;
+  KOID11__RELEASE(d->cb);
+  koid11__buffer_desc bd = {(uint32_t)size, KOID11__USAGE_DEFAULT, KOID11__BIND_CONSTANT, 0, 0, 0};
+  koid11__hr_t hr = koid11__CreateBuffer(d->dev, &bd, &d->cb);
+  if (KOID11__FAILED(hr)) {
+    d->cb = NULL;
+    return koid11__hr(c, hr, "CreateBuffer (constants)");
+  }
+  d->cb_size = size;
+  return KOI_SUCCESS;
+}
+
+static koi_result koid11__launch_locked(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
+                                        koi_dim3 g) {
+  struct koid11__ctx *d = c->d11;
+  if (c->lost) return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
+  if (c->assert_failed) return koi__fail(KOI_ERROR_DEVICE_ASSERT, "%s (koi_get_last_error clears it)", c->assert_msg);
+  if (k->stage != KOI__STAGE_COMPUTE)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s is a shader; kernels are launched", k->name);
+  koi__alloc *ib = NULL;
+  size_t ioff = 0;
+  if (koi__tls_indirect_on) { /* (counts above the limit are undefined behavior in D3D11: not checked) */
+    ib = koi__lookup(c, koi__tls_indirect, &ioff);
+    if (!ib || ioff % 4 || ioff + 12 > ib->size)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_launch_indirect: indirect (%p) is not 12 bytes of device "
+                       "memory, 4-byte aligned", koi__tls_indirect);
+  }
+  if (!ib && (g.x > KOID11__MAX_GROUPS || g.y > KOID11__MAX_GROUPS || g.z > KOID11__MAX_GROUPS))
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "kernel %s: grid (%u, %u, %u) exceeds the device limit of %u workgroups "
+                     "per dimension", k->name, g.x, g.y, g.z, (unsigned)KOID11__MAX_GROUPS);
+  struct koid11__cs *p = NULL;
+  koi_result r = koid11__check_k(c, k, &p);
+  if (r != KOI_SUCCESS) return r;
+  const koi__kcode *kc = k->d11;
+  const char *mask = p->l->d11_bind ? p->l->d11_bind : "";
+  unsigned np = (unsigned)strlen(mask);
+  if (np > KOID11__MAX_PTRS)
+    return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s has %u pointer parameters; Direct3D 11 takes %u", koi__what(k),
+                     k->name, np, (unsigned)KOID11__MAX_PTRS);
+  /* The constant buffer's contents: each pointer argument is its binding
+   * and its byte offset, set below once the form is chosen. */
+  koi__alloc *pa[KOID11__MAX_PTRS];
+  unsigned pat[KOID11__MAX_PTRS];
+  const unsigned char *args = args_in;
+  /* (after the arguments' rows: a row per binding: its allocation's address
+   * and size, for printf's %p and for pointers read from memory) */
+  size_t bases = kc->push_size ? (size_t)(kc->push_size + 15) / 16 * 16 : 16; /* (devlink's rows: at least 1) */
+  size_t cbn = bases + 16 * (np ? np : 1);
+  if (cbn < kc->print_offset + 20) cbn = kc->print_offset + 20;
+  cbn = (cbn + 15) & ~(size_t)15;
+  unsigned char pc[1024];
+  unsigned char *cbd = cbn <= sizeof pc ? pc : malloc(cbn);
+  if (!cbd) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+  memset(cbd, 0, cbn);
+  unsigned n = 0;
+  for (unsigned i = 0; i < k->nparams && r == KOI_SUCCESS; ++i) {
+    const koi__param *q = &k->params[i];
+    unsigned at = kc->push[i];
+    if (q->kind == KOI__PARAM_BUFFER) {
+      void *ptr = ptrs[n];
+      size_t off = 0;
+      koi__alloc *a = ptr ? koi__lookup(c, ptr, &off) : NULL;
+      if (ptr && !a)
+        r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument %s (%p) is not a device pointer", koi__what(k), k->name,
+                      q->name, ptr);
+      else if (q->align > 1 && (uintptr_t)ptr % q->align)
+        r = koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is not aligned to its %u-byte element type",
+                      koi__what(k), k->name, q->name, q->align);
+      else if (n < np) {
+        uint32_t o = (uint32_t)off;
+        pa[n] = a, pat[n] = at;
+        if (at != ~0u) memcpy(cbd + at + 4, &o, 4);
+      }
+      ++n;
+    } else if (q->kind == KOI__PARAM_SCALAR) {
+      if (at != ~0u) memcpy(cbd + at, args + q->offset, q->size);
+    } else if (q->kind == KOI__PARAM_TEXTURE || q->kind == KOI__PARAM_STORAGE_TEXTURE || q->kind == KOI__PARAM_SAMPLER)
+      r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s takes textures or samplers, which Direct3D 11 doesn't run yet (M32)",
+                    koi__what(k), k->name);
+  }
+  if (r == KOI_SUCCESS && n != np)
+    r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s: its Direct3D 11 code has %u pointer bindings, not %u (relink it)",
+                  koi__what(k), k->name, np, n);
+  /* The static form unless an allocation a writable parameter takes is
+   * taken by another parameter too (or the static form has no DXBC). */
+  int dyn = !p->l->ndxbc;
+  for (unsigned i = 0; i < np && !dyn && r == KOI_SUCCESS; ++i)
+    if (mask[i] == 'w' && pa[i])
+      for (unsigned j = 0; j < np; ++j)
+        if (j != i && pa[j] == pa[i]) dyn = 1;
+  void *uav[KOID11__MAX_PTRS + 1] = {0}, *srv[KOID11__MAX_PTRS] = {0};
+  koi__alloc *dist[KOID11__MAX_PTRS]; /* (the dynamic form's bindings: allocations in order of first use) */
+  unsigned nuav = 1, nsrv = 0, nd = 0;
+  for (unsigned i = 0; i < np && r == KOI_SUCCESS; ++i) {
+    uint32_t b = 0xffffffffu; /* (NULL) */
+    if (pa[i] && !dyn && mask[i] == 'r') {
+      b = i;
+      if ((srv[i] = koid11__view(c, pa[i], 0, &r)) && i + 1 > nsrv) nsrv = i + 1;
+    } else if (pa[i]) {
+      if (dyn) {
+        for (b = 0; b < nd && dist[b] != pa[i]; ++b) {
+        }
+        if (b == nd) dist[nd++] = pa[i];
+      } else
+        b = i;
+      if (b + 1 >= d->uavs)
+        r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: its pointer arguments need UAV u%u, but the Direct3D 11 device "
+                      "has %u UAV slots (u0 is printf's; feature level 11_1 has 64)", koi__what(k), k->name, b + 1,
+                      d->uavs);
+      else if ((uav[b + 1] = koid11__view(c, pa[i], 1, &r)) && b + 2 > nuav)
+        nuav = b + 2;
+    }
+    if (pat[i] != ~0u) memcpy(cbd + pat[i], &b, 4);
+    if (b != 0xffffffffu && b < np) {
+      uint64_t base = (uint64_t)pa[i]->addr;
+      uint32_t size = pa[i]->size > 0xffffffffu ? 0xffffffffu : (uint32_t)pa[i]->size;
+      memcpy(cbd + bases + 16 * b, &base, 8);
+      memcpy(cbd + bases + 16 * b + 8, &size, 4);
+    }
+  }
+  unsigned pof = kc->print_offset;
+  if (r == KOI_SUCCESS && (p->flags & KOI__PRINT)) {
+    if ((r = koid11__print_buffer(c)) == KOI_SUCCESS) {
+      uav[0] = d->print_uav;
+      c->print_dirty = 1;
+    }
+  }
+  memcpy(cbd + pof + 8, &g, 12); /* the grid size (an indirect launch's: copied from its counts) */
+  void *cs = r == KOI_SUCCESS ? koid11__shader(c, p, dyn, &r) : NULL;
+  if (r == KOI_SUCCESS) r = koid11__cbuf(c, cbn);
+  if (r != KOI_SUCCESS || (!ib && (!g.x || !g.y || !g.z))) {
+    if (cbd != pc) free(cbd);
+    return r;
+  }
+  koid11__Update(d->imm, d->cb, NULL, cbd); /* (constant buffers update whole) */
+  if (cbd != pc) free(cbd);
+  if (ib) {
+    koid11__box nb = {(uint32_t)ioff, 0, 0, (uint32_t)ioff + 12, 1, 1};
+    koid11__CopyRegion(d->imm, d->cb, pof + 8, ib->d11, &nb);
+  }
+  /* UAVs first: a shader resource view of a buffer bound for output would
+   * be dropped (the static form's views are of other allocations). */
+  unsigned nu = nuav > d->nuav ? nuav : d->nuav, ns = nsrv > d->nsrv ? nsrv : d->nsrv;
+  koid11__CSSetUAVs(d->imm, nu, uav);
+  if (ns) koid11__CSSetSRVs(d->imm, ns, srv);
+  d->nuav = nuav, d->nsrv = nsrv;
+  koid11__CSSetCB(d->imm, d->cb);
+  koid11__CSSetShader(d->imm, cs);
+  if (ib) koid11__DispatchIndirect(d->imm, ib->d11, (uint32_t)ioff);
+  else koid11__Dispatch(d->imm, g.x, g.y, g.z);
+  if (!d->owned) {
+    /* (the program's context: its compute stage left as Koi found nothing
+     * bound) */
+    void *none[KOID11__MAX_PTRS + 1] = {0};
+    koid11__CSSetUAVs(d->imm, d->nuav, none);
+    if (d->nsrv) koid11__CSSetSRVs(d->imm, d->nsrv, none);
+    d->nuav = d->nsrv = 0;
+  }
+  c->busy = 1;
+  d->ncmds++;
+  if (c->submit_commands && d->ncmds >= c->submit_commands && d->owned) {
+    koid11__Flush(d->imm);
+    d->ncmds = 0;
+  }
+  return KOI_SUCCESS;
 }
 
 static koi_result koid11__launch(koi_context *c, const koi__kernel *k, void *const *ptrs, const void *args_in,
                                  void *const *handles, koi_dim3 g) {
-  (void)ptrs, (void)args_in, (void)handles, (void)g;
-  return koid11__check(c, k);
+  (void)handles; /* (koi__launch_kernel holds the lock) */
+  return koid11__launch_locked(c, k, ptrs, args_in, g);
 }
 
 /* ---- contexts */
@@ -32585,13 +33096,19 @@ static void koid11__destroy(koi_context *c) {
   struct koid11__ctx *d = c->d11;
   if (!d) return;
   if (d->imm && !c->lost) koid11__idle(c);
-  for (size_t i = 0; i < c->nallocs; ++i) {
-    ID3D11Buffer *b = c->allocs[i].d11;
-    KOID11__RELEASE(b);
-  }
+  for (size_t i = 0; i < c->nallocs; ++i) koid11__alloc_release(&c->allocs[i]);
   c->nallocs = 0;
+  for (struct koid11__cs *p = d->css, *n; p; p = n) {
+    n = p->next;
+    KOID11__RELEASE(p->cs[0]);
+    KOID11__RELEASE(p->cs[1]);
+    free(p);
+  }
   for (int i = 0; i < 4; ++i) KOID11__RELEASE(d->stages[i].buf);
   KOID11__RELEASE(d->scratch);
+  KOID11__RELEASE(d->cb);
+  KOID11__RELEASE(d->print_uav);
+  KOID11__RELEASE(d->print);
   KOID11__RELEASE(d->imm);
   KOID11__RELEASE(d->dev);
   free(d);
@@ -32606,7 +33123,7 @@ static void koid11__free_context(koi_context *c) {
   free(c);
 }
 
-static koi_result koid11__new(ID3D11Device *dev, ID3D11DeviceContext *imm, int owned, koi_context **out) {
+static koi_result koid11__new(void *dev, void *imm, int owned, koi_context **out) {
   koi_context *c = calloc(1, sizeof *c);
   struct koid11__ctx *d = c ? calloc(1, sizeof *d) : NULL;
   if (!d) {
@@ -32617,21 +33134,21 @@ static koi_result koid11__new(ID3D11Device *dev, ID3D11DeviceContext *imm, int o
   d->ctx = c;
   d->owned = owned;
   pthread_mutex_init(&c->lock, NULL);
-  KOID11__CALL0(dev, AddRef);
+  koid11__addref(dev);
   d->dev = dev;
   if (imm) {
-    KOID11__CALL0(imm, AddRef);
+    koid11__addref(imm);
     d->imm = imm;
   } else
-    KOID11__CALL(dev, GetImmediateContext, &d->imm);
+    koid11__GetImmediate(dev, &d->imm);
   koi_result r = KOI_SUCCESS;
-  d->level = KOID11__CALL0(dev, GetFeatureLevel);
-  if (d->level < D3D_FEATURE_LEVEL_11_0)
+  d->level = koid11__GetFeatureLevel(dev);
+  if (d->level < KOID11__FL_11_0)
     r = koi__fail(KOI_ERROR_NO_DEVICE, "Direct3D 11: the device has feature level %x; Koi needs 11_0", (unsigned)d->level);
-  d->uavs = d->level >= D3D_FEATURE_LEVEL_11_1 ? 64 : 8;
-  D3D11_FEATURE_DATA_DOUBLES fd = {0};
-  if (r == KOI_SUCCESS && SUCCEEDED(KOID11__CALL(dev, CheckFeatureSupport, D3D11_FEATURE_DOUBLES, &fd, sizeof fd)))
-    d->f64 = fd.DoublePrecisionFloatShaderOps != 0;
+  d->uavs = d->level >= KOID11__FL_11_1 ? 64 : 8;
+  int32_t fd = 0; /* (D3D11_FEATURE_DATA_DOUBLES) */
+  if (r == KOI_SUCCESS && !KOID11__FAILED(koid11__CheckFeature(dev, KOID11__FEATURE_DOUBLES, &fd, sizeof fd)))
+    d->f64 = fd != 0;
   if (r == KOI_SUCCESS && !koi__reserve_va(c))
     r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Direct3D 11: cannot reserve device address space");
   if (r != KOI_SUCCESS) {
@@ -32649,6 +33166,15 @@ static koi_result koid11__new(ID3D11Device *dev, ID3D11DeviceContext *imm, int o
 }
 
 koi_result koid11_init(koi_context **out) {
+  pthread_mutex_lock(&koi__device_lock);
+  koi_result r = koid11__init(out);
+  pthread_mutex_unlock(&koi__device_lock);
+  return r;
+}
+
+/* (under koi__device_lock: as on Vulkan, and NVIDIA's driver deadlocked
+ * with DXVK devices made and destroyed on several threads at once) */
+static koi_result koid11__init(koi_context **out) {
   if (!out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koid11_init: out is NULL");
   *out = NULL;
   /* KOI_ADAPTER: high-performance and low-power take DXVK's default
@@ -32662,17 +33188,17 @@ koi_result koid11_init(koi_context **out) {
     return koi__fail(KOI_ERROR_NO_DEVICE, "KOI_ADAPTER=cpu: no lavapipe Vulkan driver for DXVK");
   koi_result r = koid11__load();
   if (r != KOI_SUCCESS) return r;
-  static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-  ID3D11Device *dev = NULL;
-  ID3D11DeviceContext *imm = NULL;
-  D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
+  static const int32_t levels[] = {KOID11__FL_11_1, KOID11__FL_11_0};
+  void *dev = NULL, *imm = NULL;
+  int32_t got = KOID11__FL_11_0;
   /* A GPU device after a CPU context pointed the Vulkan loader at lavapipe:
    * without that, for DXVK's instance. */
   int unset = !want_cpu && koi__lvp_path && getenv("VK_DRIVER_FILES") && !strcmp(getenv("VK_DRIVER_FILES"), koi__lvp_path);
   if (unset) unsetenv("VK_DRIVER_FILES");
-  HRESULT hr = koid11__create_device(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, levels, 2, D3D11_SDK_VERSION, &dev, &got, &imm);
+  koid11__hr_t hr = koid11__create_device(NULL, KOID11__DRIVER_HARDWARE, NULL, 0, levels, 2, KOID11__SDK_VERSION, &dev,
+                                          &got, &imm);
   if (unset) setenv("VK_DRIVER_FILES", koi__lvp_path, 1);
-  if (FAILED(hr) || !dev)
+  if (KOID11__FAILED(hr) || !dev)
     return koi__fail(KOI_ERROR_NO_DEVICE, "Direct3D 11: no device at feature level 11_0 or above (0x%08x)", (unsigned)hr);
   r = koid11__new(dev, imm, 1, out);
   KOID11__RELEASE(imm); /* (the context holds its own references) */
@@ -32684,7 +33210,7 @@ koi_result koid11_context_create(void *device, void *context, koi_context **out)
   if (!out || !device)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "koid11_context_create: device and out must not be NULL");
   *out = NULL;
-  return koid11__new((ID3D11Device *)device, (ID3D11DeviceContext *)context, 0, out);
+  return koid11__new(device, context, 0, out);
 }
 
 void *koid11_context_get_device(koi_context *c) { return c && c->d11 ? (void *)c->d11->dev : NULL; }

@@ -36,20 +36,20 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
 
 unsigned backendBit(llvm::StringRef Name) {
   return Name == "webgpu" ? BkWebgpu : Name == "vulkan" ? BkVulkan : Name == "metal" ? BkMetal
-         : Name == "gles20" ? BkGles20 : Name == "gles30" ? BkGles30 : Name == "d3d12" ? BkD3d12 : 0;
+         : Name == "gles20" ? BkGles20 : Name == "gles30" ? BkGles30 : Name == "d3d12" ? BkD3d12 : Name == "d3d11" ? BkD3d11 : 0;
 }
 const char *backendName(unsigned Bit) {
   return Bit == BkWebgpu ? "WebGPU" : Bit == BkVulkan ? "Vulkan" : Bit == BkMetal ? "Metal"
-         : Bit == BkGles20 ? "OpenGL ES 2.0" : Bit == BkGles30 ? "OpenGL ES 3.0" : Bit == BkD3d12 ? "Direct3D 12"
+         : Bit == BkGles20 ? "OpenGL ES 2.0" : Bit == BkGles30 ? "OpenGL ES 3.0" : Bit == BkD3d12 ? "Direct3D 12" : Bit == BkD3d11 ? "Direct3D 11"
          : Bit == BkCpu ? "CPU" : "?";
 }
 const char *backendPrefix(unsigned Bit) {
   return Bit == BkWebgpu ? "koiw" : Bit == BkVulkan ? "koiv" : Bit == BkMetal ? "koim" : Bit == BkGles20 ? "koigles20"
-         : Bit == BkGles30 ? "koigles30" : Bit == BkD3d12 ? "koid12" : "koi";
+         : Bit == BkGles30 ? "koigles30" : Bit == BkD3d12 ? "koid12" : Bit == BkD3d11 ? "koid11" : "koi";
 }
 std::string backendList(unsigned M) {
   std::vector<std::string> N;
-  for (unsigned B : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30, BkD3d12})
+  for (unsigned B : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30, BkD3d12, BkD3d11})
     if (M & B) N.push_back(backendName(B));
   std::string R;
   for (size_t i = 0; i < N.size(); ++i) R += (i ? (i + 1 == N.size() ? " and " : ", ") : "") + N[i];
@@ -61,7 +61,7 @@ std::string crossBackendCall(const FunctionDecl *FD, unsigned Bit) {
   unsigned M = entryBackends(FD);
   if (!M || (M & Bit)) return "";
   unsigned First = 0;
-  for (unsigned B : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30, BkD3d12})
+  for (unsigned B : {BkWebgpu, BkVulkan, BkMetal, BkGles20, BkGles30, BkD3d12, BkD3d11})
     if (!First && (M & B)) First = B;
   return "'" + FD->getName().str() + "' is a " + backendList(M) + " device function (__" + backendPrefix(First) +
          "_device__); " + backendName(Bit) + " code can't call it";

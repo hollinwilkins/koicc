@@ -1,7 +1,7 @@
 /* Direct3D 11 contexts and memory (M32's first pull request): the tests run
  * with KOI_BACKEND=d3d11, on DXVK (the RTX 2080's driver, and lavapipe:
  * KOI_ADAPTER=cpu). D3D11 can't map DEFAULT buffers, so memory is always
- * staged. Kernels come with the SM 5.0 emitter (the second pull request). */
+ * staged. Kernels: d3d11_compute.c. */
 #include "koitest.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -179,10 +179,14 @@ void test_d3d11_memory_events(void) {
   OK(koi_free(d));
 }
 
-/* Kernels: not yet (the SM 5.0 emitter is the next pull request). */
+/* A kernel's write, read back. */
 void test_d3d11_memory_kernel(void) {
   koi_dptr(int) p;
+  int v = 0;
   OK(koi_malloc(&p, 4));
-  EXPECT(KOI_ERROR_UNSUPPORTED, koi_launch(d3d11_touch, koi_dim3_make(1, 1, 1), p));
+  OK(koi_memset(p, 0, 4));
+  OK(koi_launch(d3d11_touch, koi_dim3_make(1, 1, 1), p));
+  OK(koi_memcpy(&v, p, 4));
+  TEST_ASSERT_EQUAL_INT(1, v);
   OK(koi_free(p));
 }

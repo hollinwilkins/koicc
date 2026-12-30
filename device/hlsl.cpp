@@ -66,6 +66,27 @@ public:
   TuOutput &Out;
   SourceManager &SM;
   bool Strict; // the user asked for Direct3D 12: errors are errors
+  // Direct3D 11 (shader model 5.0, M32): no 64-bit integers, so a global
+  // pointer is a uint2, the binding (an index into the kernel's buffers,
+  // 0xffffffff for null) and the byte offset in it. Memory is read and
+  // written through the prelude's functions, which switch on the binding
+  // (devlink's assembleD11); a launch whose pointers each have their own
+  // allocation passes literal bindings, so the switches fold away.
+  bool D11 = false;
+  unsigned bk() const { return D11 ? BkD3d11 : BkD3d12; }
+  const char *bkName() const { return D11 ? "Direct3D 11" : "Direct3D 12"; }
+  std::string PT() const { return D11 ? "uint2" : "uint64_t"; }
+  std::string nullP() const { return D11 ? "koi_nullp" : "0ull"; }
+  // A byte offset added to a global address.
+  std::string goff(uint64_t O) const { return D11 ? "uint2(0u, " + std::to_string(O) + "u)" : std::to_string(O) + "ull"; }
+  std::string gld(const std::string &T, const std::string &A) const {
+    return D11 ? "koi_gload_" + mangle(T) + "(" + A + ")" : "koi_gload<" + T + ">(" + A + ")";
+  }
+  std::string gst(const std::string &T, const std::string &A, const std::string &V) const {
+    return D11 ? "koi_gstore_" + mangle(T) + "(" + A + ", " + V + ")" : "koi_gstore<" + T + ">(" + A + ", " + V + ")";
+  }
+  std::vector<Item> &items() { return D11 ? Out.D11Items : Out.HlslItems; }
+  std::map<std::string, Item> &structs() { return D11 ? Out.D11Structs : Out.HlslStructs; }
 
   HlslEmitter(ASTContext &C, DiagnosticsEngine &D, TuOutput &O, bool Strict)
       : Ctx(C), Diags(D), Out(O), SM(C.getSourceManager()), Strict(Strict) {}
@@ -74,13 +95,18 @@ public:
   // user asked for it: the kernels using it just aren't available there.
   std::set<std::pair<unsigned, std::string>> Reported;
   std::string CurErr;
+  SourceLocation StmtLoc; // the statement being emitted: errors without a location of their own get its
   void err(SourceLocation L, const std::string &M) {
-    std::string Msg = M + " (Direct3D 12)";
+    std::string Msg = M + " (" + bkName() + ")";
+    if (L.isInvalid()) L = StmtLoc;
     if (!Strict) {
       if (CurErr.empty()) CurErr = locStr(L) + ": " + Msg;
       return;
     }
-    if (!Reported.insert({L.getRawEncoding(), Msg}).second) return;
+    // (once per line: a statement's own error and one placed at it are one)
+    SourceLocation X = L.isValid() ? SM.getExpansionLoc(L) : L;
+    unsigned Key = L.isValid() ? SM.getFileID(X).getHashValue() * 1000003u + SM.getExpansionLineNumber(X) : 0;
+    if (!Reported.insert({Key, Msg}).second) return;
     Diags.Report(L, Diags.getCustomDiagID(DiagnosticsEngine::Error, "%0")) << Msg;
   }
   void addItem(std::vector<Item> *V, const std::string &Name, const std::string &Deps, const std::string &Text,
@@ -88,11 +114,11 @@ public:
     Item I{Name, Deps, Text, Flags, Loc};
     if (!CurErr.empty()) I.Flags |= FlagBroken, I.Wgsl = CurErr;
     if (V) V->push_back(I);
-    else Out.HlslStructs[Name] = I;
+    else structs()[Name] = I;
   }
   bool haveItem(const std::string &N) {
-    if (Out.HlslStructs.count(N)) return true;
-    for (auto &I : Out.HlslItems)
+    if (structs().count(N)) return true;
+    for (auto &I : items())
       if (I.Name == N) return true;
     return false;
   }
@@ -207,17 +233,29 @@ public:
       case BuiltinType::Int: return "int";
       case BuiltinType::UInt: return "uint";
       case BuiltinType::Float: return "float";
-      case BuiltinType::Double: return "double";
+      case BuiltinType::Double:
+        if (D11) err(L, "doubles are not supported yet (vkd3d-shader compiles no double arithmetic at shader model 5.0)");
+        return "double";
       case BuiltinType::Float16:
-      case BuiltinType::Half: CurFlags |= FlagF16 | FlagInt16; return "float16_t";
+      case BuiltinType::Half:
+        if (D11) err(L, "koi_f16 is not supported (shader model 5.0 has no 16-bit types)");
+        CurFlags |= FlagF16 | FlagInt16; return "float16_t";
       case BuiltinType::Bool: return "bool";
       case BuiltinType::Void: return "void";
-      case BuiltinType::Long: case BuiltinType::LongLong: return Ctx.getTypeSize(T) == 32 ? "int" : "int64_t";
-      case BuiltinType::ULong: case BuiltinType::ULongLong: return Ctx.getTypeSize(T) == 32 ? "uint" : "uint64_t";
+      case BuiltinType::Long: case BuiltinType::LongLong:
+        if (D11 && Ctx.getTypeSize(T) != 32) err(L, "64-bit integers are not supported (shader model 5.0 has none)");
+        return Ctx.getTypeSize(T) == 32 ? "int" : "int64_t";
+      case BuiltinType::ULong: case BuiltinType::ULongLong:
+        if (D11 && Ctx.getTypeSize(T) != 32) err(L, "64-bit integers are not supported (shader model 5.0 has none)");
+        return Ctx.getTypeSize(T) == 32 ? "uint" : "uint64_t";
       case BuiltinType::Char_S: case BuiltinType::SChar: return "int";
       case BuiltinType::Char_U: case BuiltinType::UChar: return "uint";
-      case BuiltinType::Short: CurFlags |= FlagInt16; return "int16_t";
-      case BuiltinType::UShort: CurFlags |= FlagInt16; return "uint16_t";
+      case BuiltinType::Short:
+        if (D11) err(L, "16-bit integers are not supported (shader model 5.0 has none)");
+        CurFlags |= FlagInt16; return "int16_t";
+      case BuiltinType::UShort:
+        if (D11) err(L, "16-bit integers are not supported (shader model 5.0 has none)");
+        CurFlags |= FlagInt16; return "uint16_t";
       case BuiltinType::LongDouble: err(L, "'long double' is not supported in device code"); return "double";
       default: err(L, "type '" + QT.getAsString() + "' is not supported in device code"); return "int";
       }
@@ -226,6 +264,8 @@ public:
     if (auto *RT = T->getAs<RecordType>()) {
       std::string V = vecName(RT->getDecl());
       if (!V.empty()) {
+        if (D11 && V.find("16_t") != std::string::npos)
+          err(L, "16-bit vectors are not supported (shader model 5.0 has no 16-bit types)");
         if (V.find("16_t") != std::string::npos) CurFlags |= FlagInt16 | (V[0] == 'f' ? FlagF16 : 0);
         return V;
       }
@@ -250,7 +290,7 @@ public:
       err(L, "textures and samplers can't be stored or copied in device code");
       return "int";
     }
-    if (T->isPointerType()) return "uint64_t";
+    if (T->isPointerType()) return PT();
     if (auto *AT = T->getAs<AtomicType>()) return type(AT->getValueType(), L);
     err(L, "type '" + QT.getAsString() + "' is not supported in device code");
     return "int";
@@ -342,7 +382,9 @@ public:
   std::string direct(QualType T, SourceLocation L) {
     T = T.getCanonicalType().getUnqualifiedType();
     if (auto *ET = T->getAs<EnumType>()) T = ET->getDecl()->getIntegerType();
-    if (T->isPointerType()) return "uint64_t";
+    if (T->isPointerType()) {
+      return PT(); // (on Direct3D 11, read and written by koi_ldp and koi_stp: see load)
+    }
     if (auto *AT = T->getAs<AtomicType>()) return direct(AT->getValueType(), L);
     if (T->getAs<BuiltinType>()) return type(T, L);
     if (const VecInfo *V = vec(T); V && !V->Matrix) return type(T, L);
@@ -364,7 +406,7 @@ public:
     std::string A = Sp == 'c' ? "o" : "a", Body;
     auto at = [&](uint64_t Off) -> std::string {
       if (!Off) return A;
-      return "(" + A + " + " + std::to_string(Off) + (Sp == 'c' ? "u)" : "ull)");
+      return "(" + A + " + " + (Sp == 'c' ? std::to_string(Off) + "u" : goff(Off)) + ")";
     };
     auto part = [&](QualType PT, const std::string &Dst, uint64_t Off) {
       if (isa<ConstantArrayType>(PT.getCanonicalType().getTypePtr())) { // (arrays: by out parameter)
@@ -383,8 +425,8 @@ public:
       std::string CT = "float" + std::to_string(N);
       for (unsigned c = 0; c < N; ++c) {
         std::string Src = at(c * Stride);
-        if (Sp == 's') Body += "  koi_gstore<" + CT + ">(" + Src + ", v[" + std::to_string(c) + "]);\n";
-        else if (Sp == 'g') Body += "  r[" + std::to_string(c) + "] = koi_gload<" + CT + ">(" + Src + ");\n";
+        if (Sp == 's') Body += "  " + gst(CT, Src, "v[" + std::to_string(c) + "]") + ";\n";
+        else if (Sp == 'g') Body += "  r[" + std::to_string(c) + "] = " + gld(CT, Src) + ";\n";
         else {
           std::string X;
           for (unsigned k = 0; k < N; ++k) X += std::string(k ? ", " : "") + "asfloat(koi_c32(" + Src + " + " + std::to_string(4 * k) + "u))";
@@ -394,7 +436,8 @@ public:
     } else if (auto *CA = dyn_cast<ConstantArrayType>(T.getTypePtr())) {
       QualType E = CA->getElementType();
       uint64_t S = sizeOf(E), N = CA->getSize().getZExtValue();
-      std::string I = Sp == 'c' ? "i * " + std::to_string(S) + "u" : "uint64_t(i) * " + std::to_string(S) + "ull";
+      std::string I = Sp == 'c' ? "i * " + std::to_string(S) + "u"
+                      : D11 ? "uint2(0u, i * " + std::to_string(S) + "u)" : "uint64_t(i) * " + std::to_string(S) + "ull";
       Body += "  for (uint i = 0u; i < " + std::to_string(N) + "u; ++i) ";
       if (isa<ConstantArrayType>(E.getCanonicalType().getTypePtr()))
         Body += memFn(E.getCanonicalType(), Sp, L) + "((" + A + " + " + I + "), " + (Sp == 's' ? "v[i]" : "r[i]") + ");\n";
@@ -418,14 +461,14 @@ public:
     size_t B = R.find('[');
     std::string Text;
     if (Sp == 's')
-      Text = "void " + Name + "(uint64_t a, " + Head + ") {\n" + Body + "}\n";
+      Text = "void " + Name + "(" + PT() + " a, " + Head + ") {\n" + Body + "}\n";
     else
-      Text = (B == std::string::npos ? R : "void") + " " + Name + "(" + (Sp == 'c' ? "uint o" : "uint64_t a") +
+      Text = (B == std::string::npos ? R : "void") + " " + Name + "(" + (Sp == 'c' ? "uint o" : PT() + " a") +
              (B == std::string::npos ? ") {\n  " + R + " r;\n" : ", out " + decl(T, "r", L) + ") {\n") + Body +
              (B == std::string::npos ? "  return r;\n" : "") + "}\n";
     // (HLSL functions can't return arrays: an array is read into an out parameter, by a
     // statement; see load)
-    Out.HlslItems.push_back({Name, Deps, Text, 0, ""});
+    items().push_back({Name, Deps, Text, 0, ""});
     return Name;
   }
   // T read from memory at address A (Sp 'g') or from the root constants at
@@ -447,14 +490,19 @@ public:
     std::string D = direct(U, L);
     if (D.empty()) return memFn(U, Sp, L) + "(" + A + ")";
     if (char B = byteVec(U)) {
-      std::string W = Sp == 'g' ? "koi_gload<uint>(" + A + ")" : "koi_c32(" + A + ")";
+      std::string W = Sp == 'g' ? gld("uint", A) : "koi_c32(" + A + ")";
       return std::string(B == 'u' ? "koi_unpack_u8(" : "koi_unpack_i8(") + W + ")";
     }
     if (isByte(U)) {
       bool S = U->isSignedIntegerType() || (U->getAs<EnumType>() && U->getAs<EnumType>()->getDecl()->getIntegerType()->isSignedIntegerType());
       return std::string(Sp == 'g' ? (S ? "koi_g8s(" : "koi_g8(") : (S ? "koi_c8s(" : "koi_c8(")) + A + ")";
     }
-    if (Sp == 'g') return "koi_gload<" + D + ">(" + A + ")";
+    if (D11 && U->isPointerType()) {
+      if (Sp == 'g') return "koi_ldp(" + A + ")";
+      err(L, "pointers in arguments' structs aren't supported on Direct3D 11 (pass them as parameters)");
+      return nullP();
+    }
+    if (Sp == 'g') return gld(D, A);
     // root constants: words
     auto w = [&](unsigned K) { return "koi_c32(" + (K ? A + " + " + std::to_string(K) + "u" : A) + ")"; };
     std::string Base = D;
@@ -502,7 +550,8 @@ public:
     }
     if (char B = byteVec(U)) return std::string(B == 'u' ? "koi_gst_u8x4(" : "koi_gst_i8x4(") + A + ", " + V + ")";
     if (isByte(U)) return std::string(U->isSignedIntegerType() ? "koi_gst8s(" : "koi_gst8(") + A + ", " + V + ")";
-    return "koi_gstore<" + D + ">(" + A + ", " + V + ")";
+    if (D11 && U->isPointerType()) return "koi_stp(" + A + ", " + V + ")";
+    return gst(D, A, V);
   }
   // The store functions of structs and matrices return the value (koi_stv_):
   // made with the store function.
@@ -514,7 +563,7 @@ public:
     if (!FnDone.insert(N).second) return;
     std::string Deps = F;
     if (TY.compare(0, 2, "s_") == 0) Deps += "," + TY;
-    Out.HlslItems.push_back({N, Deps, TY + " " + N + "(uint64_t a, " + TY + " v) {\n  " + F + "(a, v);\n  return v;\n}\n", 0, ""});
+    items().push_back({N, Deps, TY + " " + N + "(" + PT() + " a, " + TY + " v) {\n  " + F + "(a, v);\n  return v;\n}\n", 0, ""});
   }
   std::string storeExpr(QualType T, const std::string &A, const std::string &V) {
     std::string S = store(T, A, V);
@@ -524,6 +573,16 @@ public:
 
   // ---- literals
   std::string intLit(const llvm::APSInt &V, QualType T) {
+    if (D11 && T->isIntegerType() && !T->isEnumeralType() && Ctx.getTypeSize(T) == 64) {
+      // (shader model 5.0: a 64-bit constant, as sizeof's are, that fits 32 bits is a 32-bit one)
+      bool S = T->isSignedIntegerType();
+      if (S ? V.getSExtValue() >= INT32_MIN && V.getSExtValue() <= INT32_MAX : V.getZExtValue() <= UINT32_MAX) {
+        llvm::SmallString<32> Txt;
+        V.toString(Txt, 10);
+        if (S && V.getSExtValue() == INT32_MIN) return "(-2147483647 - 1)";
+        return std::string(Txt) + (S ? "" : "u");
+      }
+    }
     std::string TY = type(T, SourceLocation());
     llvm::SmallString<32> S;
     V.toString(S, 10);
@@ -568,7 +627,7 @@ public:
   std::string zero(QualType QT, SourceLocation L) {
     QualType T = QT.getCanonicalType().getUnqualifiedType();
     std::string TY = type(T, L);
-    if (T->isPointerType()) return "0ull";
+    if (T->isPointerType()) return nullP();
     if (TY == "bool") return "false";
     if (TY == "float") return "0.0f";
     if (TY == "int") return "0";
@@ -597,8 +656,15 @@ public:
     if (T->isSignedIntegerType()) return "((int)((uint)(" + V + ") << 24u) >> 24)";
     return "((uint)(" + V + ") & 0xffu)";
   }
+  // A pointer difference (ptrdiff_t: an int on Direct3D 11).
+  static bool isPtrDiff(const Expr *E) {
+    auto *BO = dyn_cast<BinaryOperator>(E->IgnoreParens());
+    return BO && BO->getOpcode() == BO_Sub && BO->getLHS()->getType()->isPointerType() &&
+           BO->getRHS()->getType()->isPointerType();
+  }
   std::string castTo(QualType To, const Expr *From) {
-    std::string TY = type(To, From->getExprLoc()), FT = type(From->getType(), From->getExprLoc()), S = expr(From);
+    std::string TY = type(To, From->getExprLoc()),
+                FT = D11 && isPtrDiff(From) ? "int" : type(From->getType(), From->getExprLoc()), S = expr(From);
     if (FT == TY && (!isByte(To) || isByte(From->getType()))) return S;
     if (isByte(To)) {
       std::string C = FT == "int" || FT == "uint" ? S : "int(" + S + ")";
@@ -626,7 +692,7 @@ public:
     if (T->isBooleanType()) return expr(E);
     if (T->isPointerType()) {
       HPtr P = ptr(E);
-      if (P.S == HPtr::Global) return "(" + P.Off + " != 0ull)";
+      if (P.S == HPtr::Global) return D11 ? "(" + P.Off + ".x != 0xffffffffu)" : "(" + P.Off + " != 0ull)";
       return "true";
     }
     std::string TY = type(T, E->getExprLoc());
@@ -641,7 +707,10 @@ public:
     Saved.swap(Pre);
     std::string B = cond(BO->getRHS());
     Saved.swap(Pre);
-    if (Saved.empty()) return "(" + A + (And ? " && " : " || ") + B + ")";
+    // (Direct3D 11: vkd3d-shader's && and || evaluate both sides, so a right
+    // side with side effects is lowered too)
+    if (Saved.empty() && !(D11 && BO->getRHS()->HasSideEffects(Ctx)))
+      return "(" + A + (And ? " && " : " || ") + B + ")";
     std::string T = tmp();
     pre("bool " + T + " = " + A + ";");
     pre(std::string("if (") + (And ? "" : "!") + T + ") {");
@@ -662,6 +731,7 @@ public:
     return RL.getFieldOffset(F->getFieldIndex()) / 8;
   }
   std::string scaled(const std::string &I, QualType IT, uint64_t Size) {
+    if (D11) return "uint2(0u, uint(" + I + ")" + (Size == 1 ? std::string() : " * " + std::to_string(Size) + "u") + ")";
     std::string W = IT->isSignedIntegerType() ? "uint64_t(int64_t(" + I + "))" : "uint64_t(" + I + ")";
     return Size == 1 ? W : W + " * " + std::to_string(Size) + "ull";
   }
@@ -699,7 +769,7 @@ public:
       if (!F) return false;
       if (F->isBitField()) {
         err(ME->getMemberLoc(), "bit fields are not supported in device code");
-        A = "0ull";
+        A = nullP();
         return true;
       }
       std::string BA;
@@ -710,7 +780,7 @@ public:
       } else if (!globalAddr(ME->getBase(), BA))
         return false;
       uint64_t O = fieldOffset(F);
-      A = O ? "(" + BA + " + " + std::to_string(O) + "ull)" : BA;
+      A = O ? "(" + BA + " + " + goff(O) + ")" : BA;
       return true;
     }
     return false;
@@ -781,7 +851,7 @@ public:
       }
       case CK_NullToPointer:
         R.S = HPtr::Global;
-        R.Off = "0ull";
+        R.Off = nullP();
         return R;
       case CK_BitCast: case CK_NoOp: {
         HPtr P = ptr(IC->getSubExpr());
@@ -795,7 +865,8 @@ public:
       case CK_LValueToRValue: break;
       case CK_IntegralToPointer:
         R.S = HPtr::Global;
-        R.Off = "uint64_t(" + expr(IC->getSubExpr()) + ")";
+        if (D11) err(E->getExprLoc(), "integers can't be converted to pointers (pointers aren't addresses on Direct3D 11)");
+        R.Off = D11 ? nullP() : "uint64_t(" + expr(IC->getSubExpr()) + ")";
         return R;
       default: break;
       }
@@ -803,12 +874,13 @@ public:
     if (auto *CE = dyn_cast<CStyleCastExpr>(E)) {
       if (CE->getCastKind() == CK_IntegralToPointer) {
         R.S = HPtr::Global;
-        R.Off = "uint64_t(" + expr(CE->getSubExpr()) + ")";
+        if (D11) err(E->getExprLoc(), "integers can't be converted to pointers (pointers aren't addresses on Direct3D 11)");
+        R.Off = D11 ? nullP() : "uint64_t(" + expr(CE->getSubExpr()) + ")";
         return R;
       }
       if (CE->getCastKind() == CK_NullToPointer) {
         R.S = HPtr::Global;
-        R.Off = "0ull";
+        R.Off = nullP();
         return R;
       }
       HPtr P = ptr(CE->getSubExpr());
@@ -838,7 +910,8 @@ public:
             return bad();
           }
         }
-      // a pointer loaded from memory (a struct field, an array element): an address
+      // a pointer loaded from memory (a struct field, an array element): an
+      // address (on Direct3D 11, koi_ldp's binding and offset: see load)
       R.S = HPtr::Global;
       R.Off = lvalue(S);
       return R;
@@ -944,7 +1017,7 @@ public:
     }
     if (isa<IntegerLiteral>(E)) {
       R.S = HPtr::Global;
-      R.Off = "0ull";
+      R.Off = nullP();
       return R;
     }
     err(E->getExprLoc(), "unsupported pointer expression in device code");
@@ -1004,7 +1077,7 @@ public:
     std::string D = sharedDecl(VD, N);
     std::string Deps = joinDeps();
     Saved.swap(CurDeps);
-    if (!Have) addItem(&Out.HlslItems, N, Deps, D, FlagWgZero, "");
+    if (!Have) addItem(&items(), N, Deps, D, FlagWgZero, "");
     SavedErr.swap(CurErr);
     CurDeps.insert(N);
     return N;
@@ -1028,7 +1101,7 @@ public:
       SavedPre.swap(Pre);
       std::string Deps = joinDeps();
       Saved.swap(CurDeps);
-      addItem(&Out.HlslItems, N, Deps, D, 0, locStr(VD->getLocation()));
+      addItem(&items(), N, Deps, D, 0, locStr(VD->getLocation()));
       SavedErr.swap(CurErr);
     }
     CurDeps.insert(N);
@@ -1050,10 +1123,12 @@ public:
     auto It = M.find(N);
     if (It == M.end()) {
       if (N.compare(0, 14, "__koi_builtin_") == 0)
-        err(SourceLocation(), "'" + N.substr(14) + "' is not available in Direct3D 12 kernels yet");
+        err(SourceLocation(), "'" + N.substr(14) + "' is not available in " + std::string(bkName()) + " kernels yet");
       return "";
     }
     if (N.find("subgroup") != std::string::npos) CurFlags |= FlagSubgroups;
+    if (D11 && N.find("subgroup") != std::string::npos)
+      err(SourceLocation(), "subgroups are not supported (shader model 5.0 has none)");
     return It->second;
   }
 
@@ -1182,7 +1257,10 @@ public:
         SB = Saved;
       }
       bool Value = T->getAs<BuiltinType>() || T->getAs<EnumType>() || (vec(T) != nullptr);
-      if (Value && SA.empty() && SB.empty()) return "(" + C + " ? " + A + " : " + B + ")";
+      // (Direct3D 11: vkd3d-shader's ?: evaluates both sides, so sides with
+      // side effects are lowered too)
+      bool Eff = D11 && (CO->getTrueExpr()->HasSideEffects(Ctx) || CO->getFalseExpr()->HasSideEffects(Ctx));
+      if (Value && SA.empty() && SB.empty() && !Eff) return "(" + C + " ? " + A + " : " + B + ")";
       std::string Tm = tmp();
       pre(decl(T, Tm, E->getExprLoc()) + ";");
       pre("if (" + C + ") {");
@@ -1216,11 +1294,11 @@ public:
   }
   std::string ptrValue(const Expr *E) {
     HPtr P = ptr(E);
-    if (P.Bad) return "0ull";
+    if (P.Bad) return nullP();
     if (P.S != HPtr::Global) {
       err(E->getExprLoc(), "pointers to local or workgroup memory can only be used directly in device code (not "
                            "stored, returned or converted)");
-      return "0ull";
+      return nullP();
     }
     return P.Off;
   }
@@ -1230,7 +1308,7 @@ public:
     std::string GA;
     if (!globalAddr(L, GA)) return "";
     std::string A = tmp();
-    pre("uint64_t " + A + " = " + GA + ";");
+    pre(PT() + " " + A + " = " + GA + ";");
     return A;
   }
 
@@ -1284,11 +1362,18 @@ public:
     }
     HPtr &P = PtrVars[VD];
     std::string V = name(VD), Op = UO->isIncrementOp() ? "+" : "-";
-    std::string Step = P.S == HPtr::Global ? std::to_string(sizeOf(VD->getType()->getPointeeType())) + "ull" : "1";
+    std::string Step = P.S == HPtr::Global ? goff(sizeOf(VD->getType()->getPointeeType())) : "1";
     if (UO->isPrefix()) return "(" + V + " " + Op + "= " + Step + ")";
     return "((" + V + " " + Op + "= " + Step + ") " + (Op == "+" ? "-" : "+") + " " + Step + ")";
   }
 
+  // Direct3D 11: two pointers compared (uint2: equal if both parts are,
+  // ordered by offset).
+  std::string ptrCmp(const std::string &X, const std::string &Y, BinaryOperatorKind Op) {
+    if (Op == BO_EQ) return "int(all(" + X + " == " + Y + "))";
+    if (Op == BO_NE) return "int(any(" + X + " != " + Y + "))";
+    return "int(" + X + ".y " + BinaryOperator::getOpcodeStr(Op).str() + " " + Y + ".y)";
+  }
   std::string binary(const BinaryOperator *BO) {
     const Expr *A = BO->getLHS(), *B = BO->getRHS();
     BinaryOperatorKind Op = BO->getOpcode();
@@ -1307,17 +1392,22 @@ public:
         return "0";
       }
       if (Op == BO_Sub) {
-        std::string RT = type(BO->getType(), BO->getExprLoc());
+        // (Direct3D 11: ptrdiff_t, 64-bit on the host, is an int, as on WebGPU)
+        std::string RT = D11 ? "int" : type(BO->getType(), BO->getExprLoc());
+        if (P.S == HPtr::Global && D11)
+          return RT + "(int(" + P.Off + ".y - " + Q.Off + ".y) / " + std::to_string(sizeOf(A->getType()->getPointeeType())) + ")";
         if (P.S == HPtr::Global)
           return RT + "(int64_t(" + P.Off + " - " + Q.Off + ") / " + std::to_string(sizeOf(A->getType()->getPointeeType())) + "ll)";
         return RT + "(" + P.Off + " - " + Q.Off + ")";
       }
+      if (P.S == HPtr::Global && D11) return ptrCmp(P.Off, Q.Off, Op);
       return "int(" + P.Off + " " + BO->getOpcodeStr().str() + " " + Q.Off + ")";
     }
     if (BO->isComparisonOp()) {
       if (A->getType()->isPointerType() || B->getType()->isPointerType()) {
         std::string X = A->getType()->isPointerType() ? ptrValue(A) : expr(A);
         std::string Y = B->getType()->isPointerType() ? ptrValue(B) : expr(B);
+        if (D11) return ptrCmp(X, Y, Op);
         return "int(" + X + " " + BO->getOpcodeStr().str() + " " + Y + ")";
       }
       return "int(" + expr(A) + " " + BO->getOpcodeStr().str() + " " + expr(B) + ")";
@@ -1584,7 +1674,7 @@ public:
       if (EP.Bad) return false;
       if (EP.S == HPtr::Global) {
         std::string EA = tmp();
-        pre("uint64_t " + EA + " = " + EP.Off + ";");
+        pre(PT() + " " + EA + " = " + EP.Off + ";");
         ELoad = load(VT, 'g', EA, L);
         EStore = [this, EA, VT](const std::string &V) { return storeExpr(VT, EA, V); };
       } else {
@@ -1623,7 +1713,7 @@ public:
       if (VT->isSignedIntegerType() && (Op == 6 || Op == 7)) SOp = Op == 6 ? 10 : 11;
       std::string Bits = std::to_string(Sz * 8) + "u";
       std::string Addr = tmp();
-      pre("uint64_t " + Addr + " = " + P.Off + ";");
+      pre(PT() + " " + Addr + " = " + P.Off + ";");
       auto back = [&](const std::string &W) {
         if (isByte(VT)) return narrow(VT, W);
         return TY + "(" + W + ")";
@@ -1827,7 +1917,7 @@ public:
     else if (Depth && Op == "sample_compare_level") R = t + ".SampleCmpLevelZero(" + s + ", " + C + ", " + a(K) + ")";
     else if (Depth && Op == "gather_compare") R = t + ".GatherCmp(" + s + ", " + C + ", " + a(K) + ")";
     else {
-      err(L, "'" + N + "' is not supported on Direct3D 12");
+      err(L, "'" + N + "' is not supported on " + std::string(bkName()));
       R = "float4(0.0f, 0.0f, 0.0f, 0.0f)";
     }
     return true;
@@ -1920,6 +2010,11 @@ public:
       }
     }
     T = vectorCtors(T);
+    if (D11) { // (shader model 5.0: no wave intrinsics; vkd3d-shader has no reversebits)
+      if (T.find("Wave") != std::string::npos || T.find("koi_wave_") != std::string::npos)
+        err(SourceLocation(), "subgroups are not supported (shader model 5.0 has none)");
+      for (size_t P = 0; (P = T.find("reversebits(", P)) != std::string::npos; P += 16) T.replace(P, 12, "koi_reversebits(");
+    }
     // WGSL's literals: 1.0f is HLSL's too; 1u too; 1i is 1
     for (size_t P = 0; P < T.size(); ++P)
       if (T[P] == 'i' && P > 0 && isdigit((unsigned char)T[P - 1]) && (P + 1 == T.size() || !isalnum((unsigned char)T[P + 1]))) {
@@ -1976,7 +2071,7 @@ public:
       err(L, "kernels and shaders cannot be called from device code");
       return "0";
     }
-    if (std::string X = crossBackendCall(FD, BkD3d12); !X.empty()) {
+    if (std::string X = crossBackendCall(FD, bk()); !X.empty()) {
       err(L, X);
       return "0";
     }
@@ -1993,8 +2088,11 @@ public:
       err(L, "koim_msl is Metal-only: use it in __koim_ code or under #ifdef __KOI_BACKEND_METAL__");
       return "0";
     }
-    if (N == "__koi_hlsl") {
-      err(L, "koid12_hlsl is a statement");
+    if (N == "__koi_hlsl" || N == "__koi_hlsl11") {
+      if (N == (D11 ? "__koi_hlsl" : "__koi_hlsl11"))
+        err(L, D11 ? "koid12_hlsl is Direct3D 12-only: use it in __koid12_ code or under #ifdef __KOI_BACKEND_D3D12__"
+                   : "koid11_hlsl is Direct3D 11-only: use it in __koid11_ code or under #ifdef __KOI_BACKEND_D3D11__");
+      else err(L, std::string(D11 ? "koid11_hlsl" : "koid12_hlsl") + " is a statement");
       return "0";
     }
     if (N.compare(0, 15, "__koiv_coopmat_") == 0 || N == "__koiv_emit_vertex") {
@@ -2052,8 +2150,19 @@ public:
       // The host's koi_arena_alloc, on 64-bit addresses (state: next, end, start).
       std::string AT = type(C->getArg(0)->getType(), L);
       std::string Name = "koi_arena_alloc_" + AT;
-      if (FnDone.insert(Name).second)
-        Out.HlslItems.push_back({Name, AT,
+      if (D11 && FnDone.insert(Name).second) // (the same, on (binding, offset) pointers)
+        items().push_back({Name, AT,
+                           "uint2 " + Name + "(" + AT + " a, uint size) {\n"
+                           "  if (a.m_state.x == 0xffffffffu) return koi_nullp;\n"
+                           "  uint sz = (size + 15u) & ~15u;\n"
+                           "  uint o = koi_atom_add(a.m_state, sz);\n"
+                           "  uint e = koi_atom_or(a.m_state + uint2(0u, 4u), 0u);\n"
+                           "  if (o > e || sz > e - o) return koi_nullp;\n"
+                           "  return a.m_arena + uint2(0u, o - koi_atom_or(a.m_state + uint2(0u, 8u), 0u));\n"
+                           "}\n",
+                           0, ""});
+      else if (FnDone.insert(Name).second)
+        items().push_back({Name, AT,
                                  "uint64_t " + Name + "(" + AT + " a, uint size) {\n"
                                  "  if (a.m_state == 0ull) return 0ull;\n"
                                  "  uint sz = (size + 15u) & ~15u;\n"
@@ -2095,7 +2204,7 @@ public:
       }
       if (N == "koi_discard") return "koi_discard()";
       if (N.rfind("koi_color_attachment_read", 0) == 0) {
-        err(L, "'" + N + "' is not supported on Direct3D 12");
+        err(L, "'" + N + "' is not supported on " + std::string(bkName()));
         return "float4(0.0f, 0.0f, 0.0f, 0.0f)";
       }
       std::string T = translateTemplate(N, Intr.substr(strlen(NIntrinsic) + 1)), R;
@@ -2106,7 +2215,7 @@ public:
       }
       if (T.find("Wave") != std::string::npos || T.find("koi_wave") != std::string::npos) CurFlags |= FlagSubgroups;
       if (T.find("texture") != std::string::npos) {
-        err(L, "'" + N + "' is not supported on Direct3D 12 yet");
+        err(L, "'" + N + "' is not supported on " + std::string(bkName()) + " yet");
         return "0";
       }
       for (size_t i = 0; i < T.size(); ++i) {
@@ -2346,9 +2455,17 @@ public:
       Fmt += Spec;
       if (Conv == 'p') {
         std::string V = tmp();
-        pre("uint64_t " + V + " = " + ptrValue(A) + ";");
-        Words.push_back("uint(" + V + ")");
-        Words.push_back("uint(" + V + " >> 32)");
+        pre(PT() + " " + V + " = " + ptrValue(A) + ";");
+        if (D11) { // (the address: the binding's allocation's, from the constant buffer, plus the offset)
+          std::string B = tmp(), Lo = tmp();
+          pre("uint2 " + B + " = koi_pbase(" + V + ".x);");
+          pre("uint " + Lo + " = " + B + ".x + " + V + ".y;");
+          Words.push_back(Lo);
+          Words.push_back("(" + B + ".y + uint(" + Lo + " < " + V + ".y))");
+        } else {
+          Words.push_back("uint(" + V + ")");
+          Words.push_back("uint(" + V + " >> 32)");
+        }
         continue;
       }
       if (strchr("fFeEgGaA", Conv)) {
@@ -2440,7 +2557,7 @@ public:
         devicePrintf(C);
         return;
       }
-      if (auto *FD = C->getDirectCallee(); FD && FD->getName() == "__koi_hlsl") {
+      if (auto *FD = C->getDirectCallee(); FD && FD->getName() == (D11 ? "__koi_hlsl11" : "__koi_hlsl")) {
         inlineHlsl(C);
         return;
       }
@@ -2518,7 +2635,7 @@ public:
           err(L, "'$" + N + "' is not a device function");
           return "0";
         }
-        if (std::string X = crossBackendCall(FD, BkD3d12); !X.empty()) {
+        if (std::string X = crossBackendCall(FD, bk()); !X.empty()) {
           err(L, X);
           return "0";
         }
@@ -2547,7 +2664,7 @@ public:
     const Expr *A = C->getNumArgs() == 1 ? C->getArg(0)->IgnoreParenImpCasts() : nullptr;
     auto *SL = dyn_cast_or_null<StringLiteral>(A);
     if (!SL) {
-      err(L, "koid12_hlsl takes a string literal");
+      err(L, std::string(D11 ? "koid11_hlsl" : "koid12_hlsl") + " takes a string literal");
       return;
     }
     std::string T = SL->getString().str();
@@ -2621,6 +2738,7 @@ public:
   void line(Lines &O, int D, const std::string &S) { O.push_back(std::string(2 * D, ' ') + S); }
 
   void stmt(const Stmt *S, int D, Lines &O) {
+    if (S->getBeginLoc().isValid()) StmtLoc = S->getBeginLoc();
     if (!S) return;
     if (auto *CS = dyn_cast<CompoundStmt>(S)) {
       line(O, D, "{");
@@ -2743,17 +2861,28 @@ public:
       return;
     }
     if (isa<BreakStmt>(S)) return line(O, D, "break;");
-    if (isa<ContinueStmt>(S)) return line(O, D, "continue;");
+    if (isa<ContinueStmt>(S)) return line(O, D, continueStmt(S));
     if (isa<NullStmt>(S)) return;
     if (auto *SW = dyn_cast<SwitchStmt>(S)) {
       std::string C = expr(SW->getCond());
       flushPre(O, D);
+      // (Direct3D 11: vkd3d-shader allows no continue in a switch, so one
+      // sets a flag and breaks, and the switch continues after)
+      std::string Flag;
+      if (D11) {
+        bool Any = false;
+        std::string F = "t_cont" + std::to_string(TmpN++);
+        for (auto *Ch : SW->getBody()->children()) scanCont(Ch, F, Any);
+        if (Any) Flag = F, line(O, D, "bool " + F + " = false;");
+      }
       line(O, D, "switch (" + C + ") {");
       if (auto *CS = dyn_cast<CompoundStmt>(SW->getBody()))
         for (auto *B : CS->body()) switchItem(B, D + 1, O);
       else
         switchItem(SW->getBody(), D + 1, O);
+      if (D11) line(O, D + 1, "break;"); // (vkd3d-shader: the last case can't fall off the end)
       line(O, D, "}");
+      if (!Flag.empty()) line(O, D, "if (" + Flag + ") " + continueStmt(SW));
       return;
     }
     if (auto *CS = dyn_cast<CaseStmt>(S)) return switchItem(CS, D, O);
@@ -2763,6 +2892,20 @@ public:
       return;
     }
     err(S->getBeginLoc(), std::string("unsupported statement in device code (") + S->getStmtClassName() + ")");
+  }
+  // Direct3D 11's continues in switches: each continue (and switch) in a
+  // switch, outside loops in it, maps to the innermost such switch's flag.
+  std::map<const Stmt *, std::string> ContFlag;
+  void scanCont(const Stmt *S, const std::string &F, bool &Any) {
+    if (!S || isa<ForStmt>(S) || isa<WhileStmt>(S) || isa<DoStmt>(S)) return;
+    if (isa<ContinueStmt>(S) || isa<SwitchStmt>(S)) ContFlag[S] = F;
+    if (isa<ContinueStmt>(S)) Any = true;
+    for (auto *Ch : S->children()) scanCont(Ch, F, Any);
+  }
+  // What continue (or a switch's continue after it) is at S.
+  std::string continueStmt(const Stmt *S) {
+    auto It = ContFlag.find(S);
+    return It == ContFlag.end() ? "continue;" : "{ " + It->second + " = true; break; }";
   }
   void switchItem(const Stmt *S, int D, Lines &O) {
     if (auto *CS = dyn_cast<CaseStmt>(S)) {
@@ -2819,7 +2962,7 @@ public:
       flushPre(O, D);
       PtrVars[VD] = P;
       PtrVars[VD].Elem = T->getPointeeType();
-      if (P.S == HPtr::Global) line(O, D, "uint64_t " + N + " = " + P.Off + ";");
+      if (P.S == HPtr::Global) line(O, D, PT() + " " + N + " = " + P.Off + ";");
       else line(O, D, "int " + N + " = " + P.Off + ";");
       PtrVars[VD].Off = N;
       return;
@@ -2904,7 +3047,7 @@ public:
         V.Elem = T->getPointeeType();
         V.S = A.S;
         if (A.S == HPtr::Global) {
-          Params += (Params.empty() ? "" : ", ") + std::string("uint64_t ") + PN;
+          Params += (Params.empty() ? "" : ", ") + PT() + " " + PN;
           V.Off = PN;
         } else if (A.S == HPtr::Local) {
           std::string AT = A.ArrType, Base = ident("a_" + P->getName().str());
@@ -2932,14 +3075,14 @@ public:
         Params += (Params.empty() ? "" : ", ") + decl(T, PN, P->getLocation());
     }
     QualType RQ = FD->getReturnType();
-    std::string RT = RQ->isPointerType() ? "uint64_t" : type(RQ, FD->getLocation());
+    std::string RT = RQ->isPointerType() ? PT() : type(RQ, FD->getLocation());
     if (RQ->isArrayType()) err(FD->getLocation(), "functions cannot return arrays");
     Lines B;
     if (auto *CS = dyn_cast_or_null<CompoundStmt>(FD->getBody()))
       for (auto *S : CS->body()) stmt(S, 1, B);
     std::string Tail;
     if (RT != "void" && !endsInReturn(FD->getBody()))
-      Tail = "  return " + (RQ->isPointerType() ? std::string("0ull") : zero(RQ, FD->getLocation())) + ";\n";
+      Tail = "  return " + (RQ->isPointerType() ? nullP() : zero(RQ, FD->getLocation())) + ";\n";
     std::string Text = RT + " " + Rq.Name + "(" + Params + ") {\n" + Prologue + join(B) + Tail + "}\n";
     if (isHookPoint(FD)) {
       // A hook point's function, in a slot the runtime replaces with the
@@ -2966,7 +3109,7 @@ public:
       Text = D + "/*koi-hook " + PN + " " + Rq.Name + "{*/\n" + Text + "/*}koi-hook*/\n";
     }
     CurDeps.erase(Rq.Name);
-    addItem(&Out.HlslItems, Rq.Name, joinDeps(), Text, CurFlags, locStr(FD->getLocation()));
+    addItem(&items(), Rq.Name, joinDeps(), Text, CurFlags, locStr(FD->getLocation()));
   }
   void drain() {
     while (!Queue.empty()) {
@@ -2983,9 +3126,9 @@ public:
     if (Strict) return;
     for (auto &E : Out.Kernels)
       if (E.Name == FD->getName()) {
-        E.HasHlsl = true;
-        E.Hlsl.Flags = FlagBroken;
-        E.Hlsl.Body = CurErr;
+        (D11 ? E.HasD11 : E.HasHlsl) = true;
+        (D11 ? E.D11 : E.Hlsl).Flags = FlagBroken;
+        (D11 ? E.D11 : E.Hlsl).Body = CurErr;
       }
     CurErr.clear();
   }
@@ -3105,6 +3248,16 @@ public:
     const unsigned TabIdx = Amp ? 3 : Stage - StageTessControl;
     if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment && !Mid && !Amp && !Mesh)
       return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 12 yet");
+    if (D11 && Stage != StageCompute)
+      return unsupported(FD, "shaders are not supported on Direct3D 11 yet (M32's third pull request)");
+    if (D11)
+      for (auto *P : FD->parameters())
+        if (isHandleType(P->getType()))
+          return unsupported(FD, "textures and samplers are not supported on Direct3D 11 yet (M32's third pull request)");
+    if (D11)
+      for (auto &N : hooksReached(FD))
+        if (Out.Hooks.count(N))
+          return unsupported(FD, "hook points are not supported on Direct3D 11 yet (M32's fourth pull request)");
     beginFn(FD);
     CurKernel = FD->getName().str();
     KernelInfo K;
@@ -3126,8 +3279,12 @@ public:
     };
     std::vector<Arg> Args;
     std::string Prologue, Globals, MainIn, MainSet;
+    // (Direct3D 11: a constant buffer, 64 KiB)
     const unsigned Base = Stage == StageFragment ? 128 : 0,
-                   Limit = Stage == StageCompute ? RootBytes : Stage == StageVertex || Mesh ? 120 : Base + 128;
+                   Limit = D11 ? 65536 : Stage == StageCompute ? RootBytes : Stage == StageVertex || Mesh ? 120 : Base + 128;
+    unsigned NPtr = 0;       // Direct3D 11: pointer parameters so far (their bindings, in a launch's static form)
+    std::string ConstMask;   // ... and for each, 'r' if const (bound as a shader resource view there) or 'w'
+
     uint64_t End = Base, ArgsEnd = 0, MaxA = 4;
     unsigned NSlot = 0, NLoc = 0, NHandle = 0, First = 0;
     int PosIn = -1; // a fragment shader's input's SV_Position field
@@ -3364,7 +3521,7 @@ public:
       if (isHandleType(T)) {
         // A heap index: the runtime copies the handle's descriptor into the
         // shader-visible heap for the launch or draw.
-        if (std::string X = foreignHandle(P, BkD3d12); !X.empty()) err(PL, X);
+        if (std::string X = foreignHandle(P, bk()); !X.empty()) err(PL, X);
         const HandleInfo *H = declHandle(P);
         std::string HT = handleHlsl(P);
         if (!H || !H->Kind) continue;
@@ -3408,8 +3565,10 @@ public:
         KC.Push.push_back({SI.Name, (unsigned)O + 8});
         End = O + 16;
         std::string AT = type(T, PL);
-        Prologue += "  " + AT + " " + PN + ";\n  " + PN + ".m_arena = $A" + std::to_string(O) + "$;\n  " + PN +
-                    ".m_state = $A" + std::to_string(O + 8) + "$;\n";
+        Prologue += "  " + AT + " " + PN + ";\n  " + PN + ".m_arena = $A" + std::to_string(O) + ":" +
+                    std::to_string(NPtr) + "$;\n  " + PN + ".m_state = $A" + std::to_string(O + 8) + ":" +
+                    std::to_string(NPtr + 1) + "$;\n";
+        NPtr += 2, ConstMask += "ww";
         K.Params.push_back(PI);
         K.Params.push_back(SI);
         MaxA = std::max<uint64_t>(MaxA, 8);
@@ -3436,7 +3595,8 @@ public:
         G.Elem = E;
         G.Off = PN;
         PtrVars[P] = G;
-        Prologue += "  uint64_t " + PN + " = $A" + std::to_string(O) + "$;\n";
+        Prologue += "  " + PT() + " " + PN + " = $A" + std::to_string(O) + ":" + std::to_string(NPtr++) + "$;\n";
+        ConstMask += E.isConstQualified() ? 'r' : 'w';
         K.Params.push_back(PI);
         continue;
       }
@@ -3478,7 +3638,8 @@ public:
         KC.Push.push_back({P.Name, (unsigned)O});
         End = O + 8;
         MaxA = std::max<uint64_t>(MaxA, 8);
-        Prologue += "  " + P.Name + " = $A" + std::to_string(O) + "$;\n";
+        Prologue += "  " + P.Name + " = $A" + std::to_string(O) + ":" + std::to_string(NPtr++) + "$;\n";
+        ConstMask += 'w';
       } else if (P.Kind == PScalar) {
         uint64_t O = roundUp(16, End);
         KC.Push.push_back({P.Name, (unsigned)O});
@@ -3526,7 +3687,10 @@ public:
       Pro += Prologue.substr(At, D - At);
       size_t E = Prologue.find('$', D + 1);
       std::string Ref = Prologue.substr(D + 1, E - D - 1);
-      if (Ref[0] == 'A') {
+      if (Ref[0] == 'A' && D11) { // (binding, byte offset); the binding literal in a launch's static form
+        unsigned O = (unsigned)atoi(Ref.c_str() + 1), N = (unsigned)atoi(Ref.c_str() + Ref.find(':') + 1);
+        Pro += "koi_cptr(" + std::to_string(O) + "u, " + std::to_string(N) + "u)";
+      } else if (Ref[0] == 'A') {
         unsigned O = (unsigned)atoi(Ref.c_str() + 1);
         Pro += Block ? "koi_gload<uint64_t>(" + BlockAddr + " + " + std::to_string(O) + "ull)" : "koi_c64(" + std::to_string(O) + "u)";
       } else if (Ref[0] == 'H') {
@@ -3754,6 +3918,21 @@ public:
       KC.Body = GT + " koi_entry() {\n" + Pro + join(B) + Ret + "}\n[RootSignature(KOI_ROOT_SIGNATURE)]\n" + OutT +
                 " main(" + Sys + MainIn + ") {\n" + SysSet +
                 MainSet + (GT == "void" ? "  koi_entry();\n" : "  " + GT + " r = koi_entry();\n" + Writes) + "}\n";
+    } else if (D11) {
+      // The first line tells devlink the kernel's bindings: its constant
+      // buffer's size in 16-byte rows, then 'r' or 'w' for each pointer
+      // parameter (a shader resource view, or an unordered access view, in
+      // a launch's static form).
+      KC.Decls = "// koi-d11: " + std::to_string((KC.PushSize + 15) / 16) + " " + (ConstMask.empty() ? "-" : ConstMask) +
+                 "\n[numthreads(" + std::to_string(K.Wg[0]) + ", " + std::to_string(K.Wg[1]) + ", " +
+                 std::to_string(K.Wg[2]) + ")]\n";
+      KC.Body = "void main(uint3 koi_gid0 : SV_DispatchThreadID, uint3 koi_lid0 : SV_GroupThreadID, uint3 koi_wid0 : "
+                "SV_GroupID, uint koi_li0 : SV_GroupIndex) {\n"
+                "  koi_gid = koi_gid0;\n  koi_lid = koi_lid0;\n  koi_wid = koi_wid0;\n  koi_li = koi_li0;\n"
+                "  koi_nwg = uint3(koi_c32(" + std::to_string(NwgOff) + "u), koi_c32(" + std::to_string(NwgOff + 4) +
+                "u), koi_c32(" + std::to_string(NwgOff + 8) + "u));\n"
+                "  KOI_WG_ZERO(koi_li0, " + std::to_string(K.Wg[0] * K.Wg[1] * K.Wg[2]) + "u)\n" +
+                Pro + join(B) + "}\n";
     } else {
     KC.Decls = "[RootSignature(KOI_ROOT_SIGNATURE)]\n[numthreads(" + std::to_string(K.Wg[0]) + ", " +
                std::to_string(K.Wg[1]) + ", " + std::to_string(K.Wg[2]) + ")]\n";
@@ -3773,12 +3952,12 @@ public:
     K.Flags = CurFlags;
     for (auto &E : Out.Kernels)
       if (E.Name == K.Name) {
-        E.Hlsl = KC;
-        E.HasHlsl = true;
+        (D11 ? E.D11 : E.Hlsl) = KC;
+        (D11 ? E.HasD11 : E.HasHlsl) = true;
         return;
       }
-    K.Hlsl = KC;
-    K.HasHlsl = true;
+    (D11 ? K.D11 : K.Hlsl) = KC;
+    (D11 ? K.HasD11 : K.HasHlsl) = true;
     K.Deps.clear();
     K.Body.clear();
     Out.Kernels.push_back(K);
@@ -3789,11 +3968,19 @@ public:
 
 } // namespace
 
+static void emitHlslFor(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic, bool D11);
 // Runs the HLSL emitter over a translation unit (Consumer, emitter.cpp).
 // Generic: generic code (__compute__, __device__) is compiled for Direct3D
 // 12, not just namespaced __koid12_ code, which is always strict.
 void emitHlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic) {
+  emitHlslFor(Ctx, Diags, T, Strict, Generic, false);
+}
+void emitHlsl11(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic) {
+  emitHlslFor(Ctx, Diags, T, Strict, Generic, true);
+}
+static void emitHlslFor(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Strict, bool Generic, bool D11) {
   HlslEmitter Em(Ctx, Diags, T, Strict);
+  Em.D11 = D11;
   for (Decl *D : Ctx.getTranslationUnitDecl()->decls())
     if (auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->doesThisDeclarationHaveABody() && onDevice(kindOf(FD)))
       Em.collectSharedAddr(FD->getBody());
@@ -3801,7 +3988,7 @@ void emitHlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Stric
     auto *FD = dyn_cast<FunctionDecl>(D);
     if (!FD) continue;
     unsigned M = entryBackends(FD);
-    if (M ? !(M & BkD3d12) : !Generic) continue;
+    if (M ? !(M & Em.bk()) : !Generic) continue;
     Em.Strict = Strict || M;
     if (!FD->doesThisDeclarationHaveABody() && hasOwnAnnotation(FD, NWgslFile)) {
       Kind K = kindOf(FD);
@@ -3831,6 +4018,10 @@ void emitHlsl(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T, bool Stric
   auto mark = [](const std::string &Text, unsigned &F) {
     if (Text.find("16_t") != std::string::npos) F |= FlagInt16;
   };
+  if (D11) {
+    T.Backends |= BkD3d11;
+    return;
+  }
   for (auto &[N, I] : T.HlslStructs) mark(I.Wgsl, I.Flags);
   for (auto &I : T.HlslItems) mark(I.Wgsl, I.Flags);
   for (auto &K : T.Kernels)

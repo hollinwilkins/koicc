@@ -1831,6 +1831,10 @@ public:
       err(L, "koid12_hlsl is Direct3D 12-only: use it in __koid12_ code or under #ifdef __KOI_BACKEND_D3D12__");
       return "0";
     }
+    if (N == "__koi_hlsl11") {
+      err(L, "koid11_hlsl is Direct3D 11-only: use it in __koid11_ code or under #ifdef __KOI_BACKEND_D3D11__");
+      return "0";
+    }
     if (N.compare(0, 15, "__koiv_coopmat_") == 0) return coopmatCall(C, N.substr(15), L);
     if (N == "__koiv_emit_vertex") {
       if (CurStage != StageGeometry || CurFn != CurEntry || C->getNumArgs() != 2) {

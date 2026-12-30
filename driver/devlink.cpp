@@ -30,6 +30,10 @@
 #include "WinAdapter.h"
 #include "dxcapi.h"
 #endif
+#ifdef KOI_LINK_VKD3D
+#include <dlfcn.h>
+#include <vkd3d_shader.h>
+#endif
 #ifdef KOI_LINK_GLSLANG
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
@@ -90,9 +94,9 @@ struct Item {
 };
 
 struct Kernel {
-  std::string Name, Tu, Source, WDeps, GDeps, GDecls, GBody, MDeps, Obj, HDeps, HDecls, HBody;
-  unsigned GFlags = 0, Stage = 0, HFlags = 0;
-  bool HasW = false, HasG = false, HasM = false, HasH = false;
+  std::string Name, Tu, Source, WDeps, GDeps, GDecls, GBody, MDeps, Obj, HDeps, HDecls, HBody, XDeps, XDecls, XBody;
+  unsigned GFlags = 0, Stage = 0, HFlags = 0, XFlags = 0;
+  bool HasW = false, HasG = false, HasM = false, HasH = false, HasX = false;
 };
 
 // One backend's resolution of a kernel: its items, or why it can't run.
@@ -503,7 +507,7 @@ unsigned spirvNeeds(const std::vector<uint32_t> &W) {
 // through each allocation's raw view (koi.h, "Direct3D 12": a pointer's high
 // word names the view, its low word is the offset), and the helpers the
 // emitter's code calls (device/hlsl.cpp).
-const char HlslPrelude[] = R"KOIHLSL(#define KOI_ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED), RootConstants(num32BitConstants=64, b0)"
+const char HlslHead[] = R"KOIHLSL(#define KOI_ROOT_SIGNATURE "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED), RootConstants(num32BitConstants=64, b0)"
 cbuffer KoiRoot : register(b0) { uint4 koi_pc[16]; }
 static uint3 koi_gid, koi_lid, koi_wid, koi_nwg;
 static uint koi_li, koi_vid, koi_iid, koi_sid, koi_smi, koi_cpid, koi_pid;
@@ -622,7 +626,14 @@ uint koi_print_reserve(uint n) {
   return 4u + o;
 }
 void koi_print_word(uint i, uint v) { koi_gstore<uint>(koi_print_addr + uint64_t(i) * 4ull, v); }
-// libm and WGSL's built-ins.
+#define koi_select(f, t, c) select((c), (t), (f))
+#define koi_wave_inclusive_add(x) (WavePrefixSum(x) + (x))
+#define koi_wave_shuffle_xor(x, m) WaveReadLaneAt((x), WaveGetLaneIndex() ^ (m))
+#define koi_wave_shuffle_up(x, d) WaveReadLaneAt((x), WaveGetLaneIndex() - (d))
+#define koi_wave_shuffle_down(x, d) WaveReadLaneAt((x), WaveGetLaneIndex() + (d))
+)KOIHLSL";
+// The part Direct3D 11's prelude shares.
+const char HlslCommon[] = R"KOIHLSL(// libm and WGSL's built-ins.
 float koi_frexp_m(float x, out float e) {
   uint b = asuint(x), ex = (b >> 23u) & 0xffu;
   if (x == 0.0f || ex == 0xffu) { e = 0.0f; return x; }
@@ -657,13 +668,8 @@ uint koi_first_leading_bit(uint x) { return firstbithigh(x); }
 int koi_first_leading_bit(int x) { return int(firstbithigh(x)); }
 uint koi_first_trailing_bit(uint x) { return firstbitlow(x); }
 int koi_first_trailing_bit(int x) { return int(firstbitlow(x)); }
-#define koi_select(f, t, c) select((c), (t), (f))
 #define koi_fwidth_fine(x) (abs(ddx_fine(x)) + abs(ddy_fine(x)))
 #define koi_fwidth_coarse(x) (abs(ddx_coarse(x)) + abs(ddy_coarse(x)))
-#define koi_wave_inclusive_add(x) (WavePrefixSum(x) + (x))
-#define koi_wave_shuffle_xor(x, m) WaveReadLaneAt((x), WaveGetLaneIndex() ^ (m))
-#define koi_wave_shuffle_up(x, d) WaveReadLaneAt((x), WaveGetLaneIndex() - (d))
-#define koi_wave_shuffle_down(x, d) WaveReadLaneAt((x), WaveGetLaneIndex() + (d))
 uint koi_pack4x8unorm(float4 v) { return koi_pack_u8(uint4(round(saturate(v) * 255.0f))); }
 uint koi_pack4x8snorm(float4 v) { return koi_pack_u8(uint4(int4(round(clamp(v, -1.0f, 1.0f) * 127.0f)))); }
 float4 koi_unpack4x8unorm(uint w) { return float4(koi_unpack_u8(w)) / 255.0f; }
@@ -680,8 +686,10 @@ float2 koi_unpack2x16float(uint w) { return float2(f16tof32(w), f16tof32(w >> 16
 // workgroup variables, which HLSL can't initialize, as the kernel starts:
 // the "// koi-wgzero: name count type" lines of the groupshared items) and
 // the kernel.
-std::string assembleHlsl(const Kernel &K, const Resolved &R) {
-  std::string S = HlslPrelude, Zero;
+// KOI_WG_ZERO of a kernel's items (both HLSL backends'), after appending
+// the items to S.
+std::string hlslItems(const Resolved &R, std::string &S) {
+  std::string Zero;
   for (auto *I : R.Items) {
     S += I->Text;
     if (!(I->Flags & FWgZero)) continue;
@@ -703,7 +711,12 @@ std::string assembleHlsl(const Kernel &K, const Resolved &R) {
     if (N == 0) Zero += " if (li == 0u) { " + Inner + Name + Sub + " = (" + Type + ")0; }";
     else Zero += " for (uint i = li; i < " + std::to_string(N) + "u; i += n) { " + Inner + Name + "[i]" + Sub + " = (" + Type + ")0; }";
   }
-  S += "#define KOI_WG_ZERO(li, n) {" + Zero + (Zero.empty() ? "" : " GroupMemoryBarrierWithGroupSync();") + " }\n";
+  return "#define KOI_WG_ZERO(li, n) {" + Zero + (Zero.empty() ? "" : " GroupMemoryBarrierWithGroupSync();") + " }\n";
+}
+std::string assembleHlsl(const Kernel &K, const Resolved &R) {
+  std::string S = std::string(HlslHead) + HlslCommon;
+  std::string Zero = hlslItems(R, S);
+  S += Zero;
   S += K.HDecls;
   S += K.HBody;
   return S;
@@ -808,18 +821,318 @@ std::string compileDxil(const std::string &Src, unsigned Stage, bool Int16, cons
 #endif
 }
 
+
+// ---- Direct3D 11 (M32): HLSL for shader model 5.0, compiled to DXBC by
+// vkd3d-shader (D3DCompile on Windows). A pointer is a uint2, a binding
+// and a byte offset (device/hlsl.cpp); each pointer parameter has a buffer,
+// koi_b<n>, a typed R32_UINT view: in a launch's static form (each pointer
+// its own allocation) parameter n's binding is the literal n, and a const
+// parameter's is a shader resource view (t<n>); in the dynamic form (some
+// pointers share an allocation, or are NULL) each binding is read from the
+// constant buffer, and all are unordered access views. The printf buffer is
+// u0, and buffer n's view is u<n + 1>.
+const char D11Head[] = R"KOIHLSL(static uint3 koi_gid, koi_lid, koi_wid, koi_nwg;
+static uint koi_li;
+#define koi_nullp uint2(0xffffffffu, 0u)
+uint koi_c32(uint o) { return koi_pc[o >> 4u][(o >> 2u) & 3u]; }
+uint koi_c8(uint o) { return (koi_c32(o & ~3u) >> ((o & 3u) * 8u)) & 0xffu; }
+int koi_c8s(uint o) { return int(koi_c8(o) << 24u) >> 24; }
+#define KOI_LD(T, N, C) T koi_gload_##T(uint2 a) { return C; } \
+  T koi_gstore_##T(uint2 a, T v) { N; return v; }
+KOI_LD(uint, koi_stw(a, v), koi_ldw(a))
+KOI_LD(int, koi_stw(a, asuint(v)), asint(koi_ldw(a)))
+KOI_LD(float, koi_stw(a, asuint(v)), asfloat(koi_ldw(a)))
+#define KOI_W(k) (a + uint2(0u, k))
+KOI_LD(uint2, koi_stw(a, v.x); koi_stw(KOI_W(4u), v.y), uint2(koi_ldw(a), koi_ldw(KOI_W(4u))))
+KOI_LD(uint3, koi_stw(a, v.x); koi_stw(KOI_W(4u), v.y); koi_stw(KOI_W(8u), v.z),
+       uint3(koi_ldw(a), koi_ldw(KOI_W(4u)), koi_ldw(KOI_W(8u))))
+KOI_LD(uint4, koi_stw(a, v.x); koi_stw(KOI_W(4u), v.y); koi_stw(KOI_W(8u), v.z); koi_stw(KOI_W(12u), v.w),
+       uint4(koi_ldw(a), koi_ldw(KOI_W(4u)), koi_ldw(KOI_W(8u)), koi_ldw(KOI_W(12u))))
+KOI_LD(int2, koi_gstore_uint2(a, asuint(v)), asint(koi_gload_uint2(a)))
+KOI_LD(int3, koi_gstore_uint3(a, asuint(v)), asint(koi_gload_uint3(a)))
+KOI_LD(int4, koi_gstore_uint4(a, asuint(v)), asint(koi_gload_uint4(a)))
+KOI_LD(float2, koi_gstore_uint2(a, asuint(v)), asfloat(koi_gload_uint2(a)))
+KOI_LD(float3, koi_gstore_uint3(a, asuint(v)), asfloat(koi_gload_uint3(a)))
+KOI_LD(float4, koi_gstore_uint4(a, asuint(v)), asfloat(koi_gload_uint4(a)))
+// Pointers in memory (arenas) are 64-bit addresses: a pointer read is one
+// into the allocation it is read from (its binding, and the address less the
+// binding's allocation's), as arena pointers are.
+// (the binding whose allocation holds the address: the one it is read
+// from, or another of the launch's)
+bool koi_pin(uint lo, uint hi, uint b, out uint o) {
+  uint4 r = koi_prow(b);
+  o = lo - r.x;
+  return hi - r.y - uint(lo < r.x) == 0u && o < r.z;
+}
+uint2 koi_ldp(uint2 a) {
+  uint lo = koi_ldw(a), hi = koi_ldw(a + uint2(0u, 4u)), o;
+  if (lo == 0u && hi == 0u) return koi_nullp;
+  if (koi_pin(lo, hi, a.x, o)) return uint2(a.x, o);
+  for (uint b = 0u; b < koi_nb; ++b)
+    if (koi_pin(lo, hi, b, o)) return uint2(b, o);
+  return uint2(a.x, lo - koi_pbase(a.x).x);
+}
+uint2 koi_stp(uint2 a, uint2 v) {
+  uint2 b = v.x == 0xffffffffu ? uint2(0u, 0u) : koi_pbase(v.x);
+  uint lo = v.x == 0xffffffffu ? 0u : b.x + v.y;
+  koi_stw(a, lo);
+  koi_stw(a + uint2(0u, 4u), v.x == 0xffffffffu ? 0u : b.y + uint(lo < v.y));
+  return v;
+}
+uint koi_g8(uint2 a) { return (koi_ldw(a) >> ((a.y & 3u) * 8u)) & 0xffu; }
+int koi_g8s(uint2 a) { return int(koi_g8(a) << 24u) >> 24; }
+uint koi_atom_and(uint2 a, uint v);
+uint koi_atom_or(uint2 a, uint v);
+void koi_st8(uint2 a, uint v) {
+  uint sh = (a.y & 3u) * 8u;
+  koi_atom_and(a, ~(0xffu << sh));
+  koi_atom_or(a, (v & 0xffu) << sh);
+}
+uint koi_gst8(uint2 a, uint v) { koi_st8(a, v); return v; }
+int koi_gst8s(uint2 a, int v) { koi_st8(a, uint(v)); return v; }
+uint4 koi_unpack_u8(uint w) { return uint4(w & 0xffu, (w >> 8u) & 0xffu, (w >> 16u) & 0xffu, w >> 24u); }
+int4 koi_unpack_i8(uint w) { return int4(int(w << 24u) >> 24, int(w << 16u) >> 24, int(w << 8u) >> 24, int(w) >> 24); }
+uint koi_pack_u8(uint4 v) { v &= 0xffu; return v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u); }
+uint4 koi_gst_u8x4(uint2 a, uint4 v) { koi_gstore_uint(a, koi_pack_u8(v)); return v; }
+int4 koi_gst_i8x4(uint2 a, int4 v) { koi_gstore_uint(a, koi_pack_u8(uint4(v))); return v; }
+// Atomics on memory (koi_atomw: the kernel's switch on the binding): the old value.
+uint koi_atom_add(uint2 a, uint v) { return koi_atomw(a, 0u, v); }
+uint koi_atom_and(uint2 a, uint v) { return koi_atomw(a, 1u, v); }
+uint koi_atom_or(uint2 a, uint v) { return koi_atomw(a, 2u, v); }
+uint koi_atom_xor(uint2 a, uint v) { return koi_atomw(a, 3u, v); }
+uint koi_atom_min(uint2 a, uint v) { return koi_atomw(a, 4u, v); }
+uint koi_atom_max(uint2 a, uint v) { return koi_atomw(a, 5u, v); }
+uint koi_atom_xchg(uint2 a, uint v) { return koi_atomw(a, 6u, v); }
+uint koi_atom_cas(uint2 a, uint c, uint v) { return koi_casw(a, c, v); }
+int koi_atom_add(uint2 a, int v) { return asint(koi_atomw(a, 0u, asuint(v))); }
+int koi_atom_and(uint2 a, int v) { return asint(koi_atomw(a, 1u, asuint(v))); }
+int koi_atom_or(uint2 a, int v) { return asint(koi_atomw(a, 2u, asuint(v))); }
+int koi_atom_xor(uint2 a, int v) { return asint(koi_atomw(a, 3u, asuint(v))); }
+int koi_atom_xchg(uint2 a, int v) { return asint(koi_atomw(a, 6u, asuint(v))); }
+int koi_atom_cas(uint2 a, int c, int v) { return asint(koi_casw(a, asuint(c), asuint(v))); }
+// (signed minimum and maximum on R32_UINT views: by compare-and-swap)
+int koi_atom_min(uint2 a, int v) {
+  int o = asint(koi_ldw(a));
+  for (;;) { if (o <= v) return o; int p = koi_atom_cas(a, o, v); if (p == o) return o; o = p; }
+}
+int koi_atom_max(uint2 a, int v) {
+  int o = asint(koi_ldw(a));
+  for (;;) { if (o >= v) return o; int p = koi_atom_cas(a, o, v); if (p == o) return o; o = p; }
+}
+#define KOI_ATOM_F(N, E) float koi_atom_f##N(uint2 a, float v) { \
+    uint o = koi_ldw(a); \
+    for (;;) { uint p = koi_casw(a, o, asuint(E)); if (p == o) return asfloat(o); o = p; } }
+KOI_ATOM_F(add, asfloat(o) + v)
+KOI_ATOM_F(min, min(asfloat(o), v))
+KOI_ATOM_F(max, max(asfloat(o), v))
+// 8- and 16-bit atomics, by compare-and-swap on the word (as Direct3D 12's).
+uint koi_atomic_sub(uint2 a, uint op, uint v, uint cmp, uint bits) {
+  uint sh = (a.y & 3u) * 8u, m = ((1u << bits) - 1u) << sh;
+  uint old = koi_atom_or(a, 0u);
+  if (op == 9u) return (old & m) >> sh;
+  for (;;) {
+    uint ov = (old & m) >> sh, nv = ov;
+    int so = int(ov << (32u - bits)) >> (32u - bits), sv = int(v << (32u - bits)) >> (32u - bits);
+    switch (op) {
+    case 0u: nv = ov + v; break;
+    case 1u: nv = ov - v; break;
+    case 2u: nv = ov & v; break;
+    case 3u: nv = ov | v; break;
+    case 4u: nv = ov ^ v; break;
+    case 5u: nv = v; break;
+    case 6u: nv = min(ov, v & (m >> sh)); break;
+    case 7u: nv = max(ov, v & (m >> sh)); break;
+    case 8u: nv = ov == cmp ? v : ov; break;
+    case 10u: nv = uint(min(so, sv)); break;
+    case 11u: nv = uint(max(so, sv)); break;
+    default: break;
+    }
+    uint nw = (old & ~m) | ((nv << sh) & m);
+    if (nw == old) return ov;
+    uint prev = koi_casw(a, old, nw);
+    if (prev == old) return ov;
+    old = prev;
+  }
+}
+// printf: u0; words 0-3 are its header ([2]: the capacity in words).
+RWBuffer<uint> koi_printb : register(u0);
+uint koi_print_reserve(uint n) {
+  uint o;
+  InterlockedAdd(koi_printb[0], n, o);
+  if (o + n > koi_printb[2] || o + n < o) {
+    uint d;
+    InterlockedAdd(koi_printb[1], 1u, d);
+    return 0xffffffffu;
+  }
+  return 4u + o;
+}
+void koi_print_word(uint i, uint v) { koi_printb[i] = v; }
+#define koi_select(f, t, c) ((c) ? (t) : (f))
+// (vkd3d-shader has no reversebits)
+uint koi_reversebits(uint x) {
+  x = ((x >> 1u) & 0x55555555u) | ((x & 0x55555555u) << 1u);
+  x = ((x >> 2u) & 0x33333333u) | ((x & 0x33333333u) << 2u);
+  x = ((x >> 4u) & 0x0f0f0f0fu) | ((x & 0x0f0f0f0fu) << 4u);
+  x = ((x >> 8u) & 0x00ff00ffu) | ((x & 0x00ff00ffu) << 8u);
+  return (x >> 16u) | (x << 16u);
+}
+uint2 koi_reversebits(uint2 x) { return uint2(koi_reversebits(x.x), koi_reversebits(x.y)); }
+uint3 koi_reversebits(uint3 x) { return uint3(koi_reversebits(x.x), koi_reversebits(x.y), koi_reversebits(x.z)); }
+uint4 koi_reversebits(uint4 x) { return uint4(koi_reversebits(x.xy), koi_reversebits(x.zw)); }
+// (vkd3d-shader has no isinf at shader model 5.0, and no HLSL 2021 select)
+bool koi_isinf(float x) { return (asuint(x) & 0x7fffffffu) == 0x7f800000u; }
+bool2 koi_isinf(float2 x) { return (asuint(x) & 0x7fffffffu) == 0x7f800000u; }
+bool3 koi_isinf(float3 x) { return (asuint(x) & 0x7fffffffu) == 0x7f800000u; }
+bool4 koi_isinf(float4 x) { return (asuint(x) & 0x7fffffffu) == 0x7f800000u; }
+#define isinf(x) koi_isinf(x)
+#define select(c, t, f) ((c) ? (t) : (f))
+)KOIHLSL";
+
+// A kernel's Direct3D 11 HLSL, in its static (Dyn false) or dynamic form:
+// its bindings and the functions switching on them, the prelude, its items
+// and the kernel. The first line of its declarations is "// koi-d11: <rows>
+// <mask>" (hlsl.cpp): the constant buffer's 16-byte rows and 'r' or 'w' per
+// pointer parameter.
+std::string assembleD11(const Kernel &K, const Resolved &R, bool Dyn) {
+  unsigned Rows = 1;
+  std::string Mask;
+  {
+    std::istringstream L(K.XDecls.substr(K.XDecls.find("// koi-d11: ") + 12));
+    L >> Rows >> Mask;
+    if (Mask == "-") Mask.clear();
+    if (!Rows) Rows = 1;
+  }
+  unsigned N = (unsigned)Mask.size();
+  // (after the arguments, a row per binding: its allocation's address and
+  // size, for %p and for pointers in memory)
+  std::string S = "cbuffer KoiArgs : register(b0) { uint4 koi_pc[" + std::to_string(Rows + (N ? N : 1)) + "]; }\n";
+  S += "static const uint koi_nb = " + std::to_string(N) + "u;\n";
+  S += "uint4 koi_prow(uint b) { return b < koi_nb ? koi_pc[" + std::to_string(Rows) + "u + b] : uint4(0u, 0u, 0u, 0u); }\n";
+  S += "uint2 koi_pbase(uint b) { return koi_prow(b).xy; }\n";
+  auto srv = [&](unsigned n) { return !Dyn && Mask[n] == 'r'; };
+  for (unsigned n = 0; n < N; ++n)
+    S += srv(n) ? "Buffer<uint> koi_b" + std::to_string(n) + " : register(t" + std::to_string(n) + ");\n"
+                : "RWBuffer<uint> koi_b" + std::to_string(n) + " : register(u" + std::to_string(n + 1) + ");\n";
+  S += Dyn ? "#define koi_cptr(o, n) uint2(koi_c32(o), koi_c32((o) + 4u))\n"
+           : "#define koi_cptr(o, n) uint2(koi_c32(o) == 0xffffffffu ? 0xffffffffu : n, koi_c32((o) + 4u))\n";
+  std::string I = "[a.y >> 2u]";
+  S += "uint koi_ldw(uint2 a) {\n  switch (a.x) {\n";
+  for (unsigned n = 0; n < N; ++n) S += "  case " + std::to_string(n) + "u: return koi_b" + std::to_string(n) + I + ";\n";
+  S += "  default: return 0u;\n  }\n}\n";
+  S += "void koi_stw(uint2 a, uint v) {\n  switch (a.x) {\n";
+  for (unsigned n = 0; n < N; ++n)
+    if (!srv(n)) S += "  case " + std::to_string(n) + "u: koi_b" + std::to_string(n) + I + " = v; break;\n";
+  S += "  default: break;\n  }\n}\n";
+  // (op: 0 add, 1 and, 2 or, 3 xor, 4 min, 5 max, 6 exchange)
+  static const char *const Ops[] = {"InterlockedAdd", "InterlockedAnd", "InterlockedOr", "InterlockedXor",
+                                    "InterlockedMin", "InterlockedMax", "InterlockedExchange"};
+  S += "uint koi_atomw(uint2 a, uint op, uint v) {\n  uint o = 0u;\n  switch (a.x) {\n";
+  for (unsigned n = 0; n < N; ++n) {
+    if (srv(n)) { // (a const atomic, a shader resource view in the static form: its loads)
+      S += "  case " + std::to_string(n) + "u: o = koi_b" + std::to_string(n) + I + "; break;\n";
+      continue;
+    }
+    std::string B = "koi_b" + std::to_string(n) + I;
+    S += "  case " + std::to_string(n) + "u:\n    switch (op) {\n";
+    for (unsigned k = 0; k < 7; ++k)
+      S += "    case " + std::to_string(k) + "u: " + Ops[k] + "(" + B + ", v, o); break;\n";
+    S += "    default: break;\n    }\n    break;\n";
+  }
+  S += "  default: break;\n  }\n  return o;\n}\n";
+  S += "uint koi_casw(uint2 a, uint c, uint v) {\n  uint o = 0u;\n  switch (a.x) {\n";
+  for (unsigned n = 0; n < N; ++n)
+    S += srv(n) ? "  case " + std::to_string(n) + "u: o = koi_b" + std::to_string(n) + I + "; break;\n"
+                : "  case " + std::to_string(n) + "u: InterlockedCompareExchange(koi_b" + std::to_string(n) + I +
+                      ", c, v, o); break;\n";
+  S += "  default: break;\n  }\n  return o;\n}\n";
+  S += D11Head;
+  S += HlslCommon;
+  std::string Zero = hlslItems(R, S);
+  S += Zero;
+  S += K.XDecls;
+  S += K.XBody;
+  return S;
+}
+
+#ifdef KOI_LINK_VKD3D
+// vkd3d-shader, loaded by name (koicc.cfg's vkd3d_shader) when a program
+// with d3d11 is linked.
+using Vkd3dCompile = int (*)(const struct vkd3d_shader_compile_info *, struct vkd3d_shader_code *, char **);
+using Vkd3dFreeCode = void (*)(struct vkd3d_shader_code *);
+using Vkd3dFreeMessages = void (*)(char *);
+#endif
+
+// HLSL to DXBC (from Cache when there), or an error message.
+std::string compileDxbc(const std::string &Src, const std::string &Lib, const std::string &Cache,
+                        std::vector<unsigned char> &Out) {
+  // (the library's path names its version and patches: tools/fetch-deps.sh)
+  uint64_t H = fnv(Src, fnv("koi-link-1/cs_5_0/" + Lib));
+  char Name[64];
+  snprintf(Name, sizeof Name, "/dxbc-%016llx.dxbc", (unsigned long long)H);
+  if (!Cache.empty()) {
+    std::string B = readFile(Cache + Name);
+    if (B.size() >= 32 && B.compare(0, 4, "DXBC") == 0) {
+      Out.assign(B.begin(), B.end());
+      return "";
+    }
+  }
+#ifdef KOI_LINK_VKD3D
+  static Vkd3dCompile Compile = nullptr;
+  static Vkd3dFreeCode FreeCode = nullptr;
+  static Vkd3dFreeMessages FreeMessages = nullptr;
+  static std::string LoadErr;
+  if (!Compile && LoadErr.empty()) {
+    void *L = dlopen(Lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (L) {
+      Compile = (Vkd3dCompile)dlsym(L, "vkd3d_shader_compile");
+      FreeCode = (Vkd3dFreeCode)dlsym(L, "vkd3d_shader_free_shader_code");
+      FreeMessages = (Vkd3dFreeMessages)dlsym(L, "vkd3d_shader_free_messages");
+    }
+    if (!Compile || !FreeCode || !FreeMessages)
+      LoadErr = "cannot load vkd3d-shader (" + Lib + "): " + (dlerror() ? dlerror() : "no vkd3d_shader_compile");
+  }
+  if (!Compile) return LoadErr;
+  struct vkd3d_shader_hlsl_source_info HI = {VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO, nullptr, "main", {}, "cs_5_0"};
+  struct vkd3d_shader_compile_info CI = {VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO, &HI, {Src.data(), Src.size()},
+                                         VKD3D_SHADER_SOURCE_HLSL, VKD3D_SHADER_TARGET_DXBC_TPF, nullptr, 0,
+                                         VKD3D_SHADER_LOG_ERROR, "kernel.hlsl"};
+  struct vkd3d_shader_code Code = {};
+  char *Msg = nullptr;
+  int Rc = Compile(&CI, &Code, &Msg);
+  std::string Err;
+  if (Rc < 0) Err = std::string("vkd3d-shader: ") + (Msg && *Msg ? Msg : "compilation failed");
+  else Out.assign((const unsigned char *)Code.code, (const unsigned char *)Code.code + Code.size);
+  if (Msg) FreeMessages(Msg);
+  if (Rc >= 0) FreeCode(&Code);
+  if (!Err.empty()) return Err;
+  if (Out.empty()) return "vkd3d-shader returned no DXBC";
+  if (!Cache.empty()) {
+    std::string Tmp = Cache + Name + "." + std::to_string(getpid());
+    std::ofstream F(Tmp, std::ios::binary);
+    F.write((const char *)Out.data(), Out.size());
+    F.close();
+    if (F) rename(Tmp.c_str(), (Cache + Name).c_str());
+    else remove(Tmp.c_str());
+  }
+  return "";
+#else
+  (void)Lib;
+  return "this koicc was built without vkd3d-shader, so it can't compile Direct3D 11 kernels";
+#endif
+}
+
 } // namespace
 
 int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &Out, const DevLinkOptions &O) {
   std::vector<NoteLine> L = readNotes(Inputs);
-  Table W, G, M, Hl;
+  Table W, G, M, Hl, X11;
   std::vector<Kernel> Ks;
   std::set<std::pair<std::string, std::string>> Seen; // (name, tu)
   int Errors = 0;
   for (auto &X : L) {
     auto &F = X.F;
     if (F[0] == "X" && F.size() >= 6) {
-      Table &T = F[1] == "w" ? W : F[1] == "g" ? G : F[1] == "h" ? Hl : M;
+      Table &T = F[1] == "w" ? W : F[1] == "g" ? G : F[1] == "h" ? Hl : F[1] == "x" ? X11 : M;
       Item I;
       I.Name = F[2], I.Flags = (unsigned)strtoul(F[3].c_str(), nullptr, 10), I.Deps = F[4], I.Text = unesc(F[5]);
       I.Obj = X.Obj;
@@ -838,6 +1151,11 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
       if (K.HasH) {
         K.HFlags = (unsigned)strtoul(F[12].c_str(), nullptr, 10), K.HDeps = F[13];
         K.HDecls = unesc(F[14]), K.HBody = unesc(F[15]);
+      }
+      K.HasX = F[11].find('x') != std::string::npos && F.size() >= 20;
+      if (K.HasX) {
+        K.XFlags = (unsigned)strtoul(F[16].c_str(), nullptr, 10), K.XDeps = F[17];
+        K.XDecls = unesc(F[18]), K.XBody = unesc(F[19]);
       }
       if (Seen.insert({K.Name, K.Tu}).second) Ks.push_back(K);
     }
@@ -870,16 +1188,17 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
   };
   std::vector<const Item *> UsedW, UsedM;
   struct Out1 {
-    Resolved W, M, G, H;
+    Resolved W, M, G, H, X;
     std::vector<uint32_t> Spv;
-    std::vector<unsigned char> Dxil;
+    std::vector<unsigned char> Dxil, Dxbc, DxbcDyn;
+    std::string XBind; // Direct3D 11: 'r' or 'w' per pointer parameter
     std::string Coop;
     std::string HSrc; // the HLSL of a kernel with hook slots, which the runtime compiles again with hooks in them
   };
   std::vector<Out1> R(Ks.size());
   for (size_t k = 0; k < Ks.size(); ++k) {
     Kernel &K = Ks[k];
-    std::set<std::string> SW, SM, SG, SH;
+    std::set<std::string> SW, SM, SG, SH, SX;
     if (K.HasW) closePre(W, K.WDeps, K.Obj, R[k].W, SW);
     if (K.HasM) closePost(M, K.MDeps, K.Obj, R[k].M, SM, "Metal", 0);
     for (auto *I : R[k].W.Items)
@@ -923,11 +1242,35 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
         if (Src.find("/*koi-hook ") != std::string::npos) R[k].HSrc = Src;
       }
     }
+    if (K.HasX && !O.Vkd3d.empty()) {
+      closePost(X11, K.XDeps, K.Obj, R[k].X, SX, "Direct3D 11", 0);
+      if (R[k].X.Why.empty()) {
+        {
+          std::istringstream L(K.XDecls.substr(K.XDecls.find("// koi-d11: ") + 12));
+          unsigned Rows;
+          L >> Rows >> R[k].XBind;
+          if (R[k].XBind == "-") R[k].XBind.clear();
+        }
+        for (int Dyn = 0; Dyn < 2; ++Dyn) {
+          std::string Src = assembleD11(K, R[k].X, Dyn);
+          if (!O.DumpHlsl.empty()) {
+            std::ofstream D(O.DumpHlsl + "/" + K.Name + (Dyn ? ".d11dyn.hlsl" : ".d11.hlsl"), std::ios::binary);
+            D << Src;
+          }
+          std::string Err = compileDxbc(Src, O.Vkd3d, O.Cache, Dyn ? R[k].DxbcDyn : R[k].Dxbc);
+          if (!Err.empty()) {
+            fprintf(stderr, "%s: error: kernel %s (Direct3D 11): %s\n", K.Source.c_str(), K.Name.c_str(), Err.c_str());
+            ++Errors;
+            break;
+          }
+        }
+      }
+    }
   }
   // A library's set of files must hold all its device code.
   if (O.Complete)
     for (size_t k = 0; k < Ks.size(); ++k)
-      for (const Resolved *X : {&R[k].W, &R[k].M, &R[k].G, &R[k].H})
+      for (const Resolved *X : {&R[k].W, &R[k].M, &R[k].G, &R[k].H, &R[k].X})
         if (X->Missing && !X->Absent.empty()) {
           std::string N = X->Absent, What = "device item '" + N + "'";
           if (N.compare(0, 2, "f_") == 0) What = "device function '" + N.substr(2) + "'";
@@ -974,6 +1317,16 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
       }
       S << "\n};\n#endif\n";
     }
+    for (int Dyn = 0; Dyn < 2; ++Dyn) {
+      auto &B = Dyn ? R[k].DxbcDyn : R[k].Dxbc;
+      if (B.empty()) continue;
+      S << "#ifdef KOI_D3D11\nstatic const unsigned char koi__k" << k << (Dyn ? "xd" : "x") << "[] = {";
+      for (size_t i = 0; i < B.size(); ++i) {
+        if (i % 16 == 0) S << "\n ";
+        S << " " << (unsigned)B[i] << ",";
+      }
+      S << "\n};\n#endif\n";
+    }
   }
   // The why of a backend: the error code (0: available) and the message.
   auto why = [&](const Kernel &K, const Resolved &X) {
@@ -997,7 +1350,10 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
       << "u, " << why(K, R[k].G) << ", " << (R[k].Coop.empty() ? "0" : cstr(R[k].Coop)) << ",\n"
       << "   " << on("KOI__IF_D3D12", R[k].Dxil.size(), Kk + "d") << ", " << (K.HFlags | R[k].H.Flags) << "u, "
       << why(K, R[k].H) << ", "
-      << (R[k].HSrc.empty() || R[k].Dxil.empty() ? std::string("0") : "KOI__IF_D3D12(" + cstr(R[k].HSrc) + ")") << "},\n";
+      << (R[k].HSrc.empty() || R[k].Dxil.empty() ? std::string("0") : "KOI__IF_D3D12(" + cstr(R[k].HSrc) + ")") << ",\n"
+      << "   " << on("KOI__IF_D3D11", R[k].Dxbc.size(), Kk + "x") << ", " << on("KOI__IF_D3D11", R[k].DxbcDyn.size(), Kk + "xd")
+      << ", " << (K.XFlags | R[k].X.Flags) << "u, " << why(K, R[k].X) << ", "
+      << (R[k].Dxbc.empty() ? std::string("0") : "KOI__IF_D3D11(" + cstr(R[k].XBind) + ")") << "},\n";
   }
   if (Ks.empty()) S << "  {0},\n";
   S << "};\n"

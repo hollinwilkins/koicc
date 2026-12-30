@@ -1,0 +1,12 @@
+--- a/libs/vkd3d-shader/hlsl_codegen.c
++++ b/libs/vkd3d-shader/hlsl_codegen.c
+@@ -4041,6 +4041,9 @@
+ {
+     if (a->op != b->op)
+         return false;
++    /* (Koi: casts of one source to different types, int(x) and float(x), are different operations) */
++    if (a->node.data_type->e.numeric.type != b->node.data_type->e.numeric.type)
++        return false;
+ 
+     for (size_t j = 0; j < HLSL_MAX_OPERANDS; ++j)
+     {

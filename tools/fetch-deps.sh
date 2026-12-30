@@ -20,8 +20,9 @@
 #   Linux libraries, which Koi's D3D12 backend loads. `d3d11` (Linux only,
 #   after `vulkan`) builds DXVK (D3D11 on Vulkan, tools/dxvk) with SDL3
 #   beside it into dxvk-<version>/, and vkd3d's libvkd3d-shader (HLSL to
-#   DXBC, tools/vkd3d-shader) into vkd3d-shader-<version>/, with bison and
-#   flex from conda-forge for its parsers. Linux x86_64
+#   DXBC, tools/vkd3d-shader, with its patches) into
+#   vkd3d-shader-<version>-p1/, with bison and flex from conda-forge for its
+#   parsers. Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
 #   cmake-<version>/. `arm64` (Linux only) fetches qemu-user and an
@@ -200,7 +201,7 @@ for w in "${what[@]}"; do
     [ -x "$glslang" ] && [ -d "$vkh" ] || { echo "d3d11: needs glslang and the Vulkan headers (tools/fetch-deps.sh vulkan)" >&2; exit 1; }
     gen=; command -v ninja >/dev/null && gen="-G Ninja"
     d="$DEPS/dxvk-$DXVK_VERSION"
-    v="$DEPS/vkd3d-shader-$VKD3D_VERSION"
+    v="$DEPS/vkd3d-shader-$VKD3D_VERSION-p1" # (-p1: with tools/vkd3d-shader's patches)
     if ! have "$d" || ! have "$v"; then
       work="$DEPS/d3d11.tmp"; rm -rf "$work"; mkdir -p "$work"
       echo "building SDL3 $SDL3_VERSION (headers, and the library DXVK loads)"
@@ -239,6 +240,8 @@ for w in "${what[@]}"; do
           esac
         done
         curl -fsSL "https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VERSION.tar.xz" | tar xJ -C "$work/vkd3d" --strip-components=1
+        # Koi's fixes: vkd3d-shader 2.2 vectorizes casts of one value to different types into one.
+        for p in "$TOOLS"/vkd3d-shader/*.patch; do (cd "$work/vkd3d" && git apply "$p"); done
         echo "building vkd3d-shader $VKD3D_VERSION"
         rm -rf "$v"
         M4="$work/tools/bin/m4" BISON_PKGDATADIR="$work/tools/share/bison" \

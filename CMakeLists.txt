@@ -159,7 +159,7 @@ endif()
 # run time, and vkd3d's libvkd3d-shader, which compiles HLSL to DXBC.
 # Optional: without them koicc has no d3d11 backend.
 set(KOI_DXVK_DIR "${KOI_DEPS_DIR}/dxvk-2.7.1" CACHE PATH "DXVK (tools/fetch-deps.sh d3d11)")
-set(KOI_VKD3D_SHADER_DIR "${KOI_DEPS_DIR}/vkd3d-shader-2.2" CACHE PATH "vkd3d-shader (tools/fetch-deps.sh d3d11)")
+set(KOI_VKD3D_SHADER_DIR "${KOI_DEPS_DIR}/vkd3d-shader-2.2-p1" CACHE PATH "vkd3d-shader (tools/fetch-deps.sh d3d11)")
 if(NOT APPLE AND EXISTS "${KOI_DXVK_DIR}/include/dxvk/d3d11.h" AND EXISTS "${KOI_VKD3D_SHADER_DIR}/lib/libvkd3d-shader.so")
   set(KOI_D3D11 ON)
   message(STATUS "D3D11: ${KOI_DXVK_DIR}")
