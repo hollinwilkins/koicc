@@ -2037,6 +2037,16 @@ koivg asked (the user approving the full request) for block-compressed texture f
 - `examples/d3d11` (an arena list a kernel walks, a generic kernel's texture, a draw), the backends example built for `default,d3d12,d3d11` and run on each (the done check), and the README.
 - Tests: `tests/d3d11/d3d11_program.c` (the done check's draw on the program's device into a wrapped typeless `R8G8B8A8` texture, sampling a wrapped BC1 texture, its state checked after; indirect draws), and the runtime suite on Direct3D 11 with only WebGPU's own tests left out (as on Direct3D 12), on the RTX 2080 and on lavapipe.
 
+### After M32: Direct3D 11's kernels compile at run time
+
+koivg's link step hung compiling its kernels for Direct3D 11 (12 minutes and more on kvg__flatten, minutes on its larger segmented-sort kernels), all inside vkd3d-shader.
+
+- **Decision** (User: "Switch D3D11 to run-time HLSL with per-alias-pattern variants"): koicc keeps each kernel's HLSL, its bindings left out; the runtime writes them for each launch's or draw's pattern of allocations (which pointers share one, which are NULL), each parameter's binding a literal so the switches on the binding fold, compiles it with vkd3d-shader on first use, and caches the DXBC in `~/.cache/koi/dxbc`. The static and dynamic forms are gone, and with them the link step's compiles; vkd3d-shader's errors now come at a kernel's first launch. Programs with `d3d11` load `libvkd3d-shader.so.1` at run time (koicc's rpath). `KOI__ABI_VERSION` 22.
+- **`[loop]` on loops and `[branch]` on ifs** (Finding): vkd3d-shader 2.2's tries at unrolling took minutes on big kernels (Wine bug 58622), and it makes ifs selects whose simplification (`fold_conditional_identities`, `evaluate_conditionals_recurse`) walks a chain of them as a tree: 27 ifs in a row compiled in 0.6 s, 36 didn't finish in a minute; with `[branch]`, 0.04 s. To report upstream.
+- **Atomics through a function per operation** (Claude): each a switch on the binding alone, not on the binding and the operation.
+- **vkd3d-shader without trace messages** (Finding): its traces formatted their arguments even when off. `tools/vkd3d-shader/no-trace-channels.patch` fixes vkd3d 2.2's own no-trace build (its `TRACE_` took the wrong form), built as `vkd3d-shader-2.2-p2`.
+- kvg__flatten still compiles in about 70 s, cached after: copy propagation over its size once inlined (2.3 MB of DXBC). koivg's whole D3D11 engine test runs in 94 s from an empty cache, and links in 3 s.
+
 ### Done
 
 M32 is built: the runtime and graphics suites pass on Direct3D 11 through DXVK on the RTX 2080 and on lavapipe, in CI; `koid11_` has its raw and high-level layers; Koi draws on the program's device into its wrapped typeless texture, sampling its BC texture, and leaves its state as it was; the triangle built for Vulkan and Direct3D 11 runs on either; generic code and hooks run on Direct3D 11. The Windows port, for Direct3D 12 and 11 together, is a later milestone.

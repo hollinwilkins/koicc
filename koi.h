@@ -7409,7 +7409,7 @@ void koi__set_launch_hooks(koi_hook *const *hooks);
 extern "C" {
 #endif
 
-#define KOI__ABI_VERSION 21
+#define KOI__ABI_VERSION 22
 #define KOI__MAX_BINDINGS 64 /* pointer parameters per kernel */
 #define KOI__MAX_HANDLES 64  /* texture and sampler parameters per kernel or shader */
 #define KOI__MAX_VERTEX_BUFFERS 16
@@ -7535,16 +7535,12 @@ typedef struct koi__linked {
   int hlsl_error;
   const char *hlsl_why;
   const char *hlsl; /* Direct3D 12, a kernel with hook slots: its HLSL, which hooks compile again (DXC at run time) */
-  const unsigned char *dxbc; /* Direct3D 11: the kernel's DXBC, its static form (each pointer its own binding) */
-  unsigned ndxbc;            /* bytes */
-  const unsigned char *dxbc_dyn; /* ... and its dynamic form (bindings in the constant buffer: pointers sharing allocations) */
-  unsigned ndxbc_dyn;
-  unsigned d11_flags; /* koi__flags of the kernel and its items */
+  unsigned d11_flags; /* Direct3D 11: koi__flags of the kernel and its items */
   int d11_error;
   const char *d11_why;
-  const char *d11_bind; /* its bindings: 'r' or 'w' per pointer parameter (the static form's SRVs and UAVs) */
-  const char *d11_hlsl, *d11_hlsl_dyn; /* a kernel with hook slots: both forms' HLSL, which hooks compile again
-                                           (vkd3d-shader at run time) */
+  const char *d11_bind; /* 'r' or 'w' per pointer parameter (read-only, or written) */
+  const char *d11_src;  /* its HLSL, which the runtime compiles for each launch's pattern of allocations, writing
+                           its bindings where it says koi-d11-bindings (koid11__bindings) */
 } koi__linked;
 
 /* The link file of a program or library registers one table. */
@@ -17121,7 +17117,7 @@ static koi__hseen *koi__hseen_list;
 static unsigned char *koid12__dxc(const char *src, unsigned stage, int int16, unsigned *n, const char *what,
                                   koi_result *r);
 #endif
-#if defined(KOI_HOOKS) && defined(KOI_D3D11)
+#ifdef KOI_D3D11
 static unsigned char *koid11__vkd3d(const char *src, unsigned stage, unsigned *n, const char *what, koi_result *r);
 #endif
 #ifdef KOI_HOOKS
@@ -17414,24 +17410,13 @@ static const koi__kernel *koi__hook_variant(const koi__kernel *k, koi_hook *cons
 #ifdef KOI_D3D11
   /* Direct3D 11: both forms' HLSL with the hooks' code in their slots,
    * compiled by vkd3d-shader (loaded now) */
-  if (*r == KOI_SUCCESS && bk == KOI__BK_D3D11 && l->ndxbc) {
-    if (!l->d11_hlsl)
-      *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s reaches hook points but its link step kept no HLSL for them "
-                     "(link it again with this koicc)", koi__what(k), k->name);
-    for (int dyn = 0; dyn < 2 && *r == KOI_SUCCESS; ++dyn) {
-      const char *base = dyn ? l->d11_hlsl_dyn : l->d11_hlsl;
-      if (!base) continue; /* (a vertex shader has the static form only) */
-      koi__hemit_d11 = 1;
-      char *src = koi__hook_splice('h', k, hs, base, r);
-      koi__hemit_d11 = 0;
-      if (!src) break;
-      unsigned n = 0;
-      unsigned char *dxbc = koid11__vkd3d(src, k->stage, &n, k->name, r);
-      free(src);
-      if (!dxbc) break;
-      if (dyn) v->linked.dxbc_dyn = dxbc, v->linked.ndxbc_dyn = n;
-      else v->linked.dxbc = dxbc, v->linked.ndxbc = n;
-      v->mem[v->nmem++] = dxbc;
+  if (*r == KOI_SUCCESS && bk == KOI__BK_D3D11 && l->d11_src) {
+    koi__hemit_d11 = 1;
+    char *src = koi__hook_splice('h', k, hs, l->d11_src, r);
+    koi__hemit_d11 = 0;
+    if (src) { /* (compiled at launch, for each pattern of allocations: koid11__shader) */
+      v->linked.d11_src = src;
+      v->mem[v->nmem++] = src;
     }
   }
 #endif
@@ -32508,12 +32493,22 @@ struct koid11__stage {
 
 /* A kernel's compute shaders: its static and dynamic forms (made when a
  * launch first needs one). */
+/* A kernel's (or shader's) variants: its HLSL compiled for one pattern of
+ * allocations, which names each pointer parameter's binding (koid11__pack's
+ * key). */
+struct koid11__var {
+  struct koid11__var *next;
+  char *key;
+  void *sh; /* ID3D11ComputeShader, ID3D11VertexShader or ID3D11PixelShader */
+  unsigned char *dxbc;
+  unsigned ndxbc;
+};
 struct koid11__cs {
   const koi__kernel *k;
   const koi__linked *l;
   unsigned flags;
-  void *cs[2]; /* (a vertex shader's or pixel shader's: ID3D11VertexShader, ID3D11PixelShader) */
-  void *il;    /* a vertex shader's input layout (NULL: none) */
+  struct koid11__var *vars;
+  void *il; /* a vertex shader's input layout (NULL: none) */
   int il_done;
   struct koid11__cs *next;
 };
@@ -33358,8 +33353,8 @@ static koi_result koid11__check_k(koi_context *c, const koi__kernel *k, struct k
     return koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s has no DXBC: no link step linked it (link the program with "
                      "koicc)", koi__what(k), k->name);
   if (l->d11_error) return koi__fail((koi_result)l->d11_error, "%s", l->d11_why);
-  if (!(k->stage == KOI__STAGE_VERTEX ? l->ndxbc : l->ndxbc_dyn)) /* (a vertex shader has its static form only) */
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s has no DXBC: it was linked without Direct3D 11", koi__what(k),
+  if (!l->d11_src)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s %s has no HLSL: it was linked without Direct3D 11", koi__what(k),
                      k->name);
   unsigned f = l->d11_flags;
   koi_result r = koi__check_flags(c, k, f);
@@ -33385,21 +33380,140 @@ static koi_result koid11__check(koi_context *c, const koi__kernel *k) {
   return r;
 }
 
-/* p's shader in form dyn (0 static, 1 dynamic). */
-static void *koid11__shader(koi_context *c, struct koid11__cs *p, int dyn, koi_result *r) {
-  if (p->cs[dyn]) return p->cs[dyn];
-  const unsigned char *code = dyn ? p->l->dxbc_dyn : p->l->dxbc;
-  unsigned n = dyn ? p->l->ndxbc_dyn : p->l->ndxbc;
-  unsigned st = p->k->stage;
-  koid11__hr_t hr = st == KOI__STAGE_VERTEX ? koid11__CreateVS(c->d11->dev, code, n, &p->cs[dyn])
-                    : st == KOI__STAGE_FRAGMENT ? koid11__CreatePS(c->d11->dev, code, n, &p->cs[dyn])
-                                                : koid11__CreateCS(c->d11->dev, code, n, &p->cs[dyn]);
-  if (KOID11__FAILED(hr)) {
-    p->cs[dyn] = NULL;
-    *r = koid11__hr(c, hr, st == KOI__STAGE_VERTEX ? "CreateVertexShader" : st == KOI__STAGE_FRAGMENT
-                                                   ? "CreatePixelShader" : "CreateComputeShader");
+/* A kernel's bindings for one pattern of allocations, written where its
+ * HLSL says koi-d11-bindings: binding b's view (a shader resource view t<b>
+ * if only read, else an unordered access view after printf's), each
+ * pointer parameter's binding as a literal (its koi_cptr), and the switches
+ * on the binding that loads, stores and atomics go through (literals at
+ * each access, so they fold). key: a char per parameter ('A' + binding, or
+ * '-' for NULL), '|', then 'r' or 'w' per binding. */
+/* A growing string (koid11__bindings). */
+typedef struct koid11__str {
+  char *p;
+  size_t n, cap;
+  int failed;
+} koid11__str;
+static void koid11__sput(koid11__str *b, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int w = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  if (w < 0 || b->failed) return;
+  if (b->n + (size_t)w + 1 > b->cap) {
+    size_t cap = b->cap ? b->cap : 4096;
+    while (cap < b->n + (size_t)w + 1) cap *= 2;
+    char *p = realloc(b->p, cap);
+    if (!p) {
+      b->failed = 1;
+      return;
+    }
+    b->p = p, b->cap = cap;
   }
-  return p->cs[dyn];
+  va_start(ap, fmt);
+  vsnprintf(b->p + b->n, b->cap - b->n, fmt, ap);
+  va_end(ap);
+  b->n += (size_t)w;
+}
+static char *koid11__bindings(const char *key, unsigned stage) {
+  const char *bar = strchr(key, '|');
+  unsigned np = (unsigned)(bar - key), nd = (unsigned)strlen(bar + 1), ub = stage ? 9 : 1;
+  koid11__str o = {0};
+  for (unsigned b = 0; b < nd; ++b)
+    if (bar[1 + b] == 'r') koid11__sput(&o, "Buffer<uint> koi_b%u : register(t%u);\n", b, b);
+    else koid11__sput(&o, "RWBuffer<uint> koi_b%u : register(u%u);\n", b, b + ub);
+  /* (each parameter's binding, by its index, a literal where the emitter
+   * calls koi_cptr: vkd3d-shader's preprocessor doesn't expand pasted
+   * names, so a function) */
+  koid11__sput(&o, "uint koi_pbind(uint n) {\n  switch (n) {\n");
+  for (unsigned i = 0; i < np; ++i)
+    if (key[i] != '-') koid11__sput(&o, "  case %uu: return %uu;\n", i, (unsigned)(key[i] - 'A'));
+  koid11__sput(&o, "  default: return 0xffffffffu;\n  }\n}\n");
+  koid11__sput(&o, "#define koi_cptr(o, n) uint2(koi_pbind(n), koi_c32((o) + 4u))\n");
+  koid11__sput(&o, "uint koi_ldw(uint2 a) {\n  switch (a.x) {\n");
+  for (unsigned b = 0; b < nd; ++b) koid11__sput(&o, "  case %uu: return koi_b%u[a.y >> 2u];\n", b, b);
+  koid11__sput(&o, "  default: return 0u;\n  }\n}\nvoid koi_stw(uint2 a, uint v) {\n  switch (a.x) {\n");
+  for (unsigned b = 0; b < nd; ++b)
+    if (bar[1 + b] != 'r') koid11__sput(&o, "  case %uu: koi_b%u[a.y >> 2u] = v; break;\n", b, b);
+  koid11__sput(&o, "  default: break;\n  }\n}\n");
+  /* (a function per operation, each a switch on the binding alone) */
+  static const char *const ops[] = {"InterlockedAdd", "InterlockedAnd", "InterlockedOr", "InterlockedXor",
+                                    "InterlockedMin", "InterlockedMax", "InterlockedExchange"};
+  for (unsigned k = 0; k < 7; ++k) {
+    koid11__sput(&o, "uint koi_atomw_%u(uint2 a, uint v) {\n  uint o = 0u;\n  switch (a.x) {\n", k);
+    for (unsigned b = 0; b < nd; ++b)
+      if (bar[1 + b] == 'r') koid11__sput(&o, "  case %uu: o = koi_b%u[a.y >> 2u]; break;\n", b, b); /* (a const atomic: a load) */
+      else koid11__sput(&o, "  case %uu: %s(koi_b%u[a.y >> 2u], v, o); break;\n", b, ops[k], b);
+    koid11__sput(&o, "  default: break;\n  }\n  return o;\n}\n");
+  }
+  koid11__sput(&o, "uint koi_casw(uint2 a, uint c, uint v) {\n  uint o = 0u;\n  switch (a.x) {\n");
+  for (unsigned b = 0; b < nd; ++b)
+    if (bar[1 + b] == 'r') koid11__sput(&o, "  case %uu: o = koi_b%u[a.y >> 2u]; break;\n", b, b);
+    else koid11__sput(&o, "  case %uu: InterlockedCompareExchange(koi_b%u[a.y >> 2u], c, v, o); break;\n", b, b);
+  koid11__sput(&o, "  default: break;\n  }\n  return o;\n}\n");
+  if (o.failed) {
+    free(o.p);
+    return NULL;
+  }
+  return o.p;
+}
+
+/* p's shader for the pattern key (koid11__pack), compiled the first time
+ * (vkd3d-shader, cached on disk), and its variant in *vout. */
+static void *koid11__shader(koi_context *c, struct koid11__cs *p, const char *key, struct koid11__var **vout,
+                            koi_result *r) {
+  for (struct koid11__var *v = p->vars; v; v = v->next)
+    if (!strcmp(v->key, key)) {
+      if (vout) *vout = v;
+      return v->sh;
+    }
+  const char *src = p->l->d11_src, *mark = strstr(src, "/*koi-d11-bindings*/");
+  if (!mark) {
+    *r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s: its HLSL has no bindings mark (link it again with this koicc)",
+                   koi__what(p->k), p->k->name);
+    return NULL;
+  }
+  char *gen = koid11__bindings(key, p->k->stage);
+  size_t pre = (size_t)(mark - src), ng = gen ? strlen(gen) : 0, nrest = strlen(mark);
+  char *full = malloc(pre + ng + nrest + 1);
+  struct koid11__var *v = calloc(1, sizeof *v);
+  if (!full || !v || !gen) {
+    free(full), free(v), free(gen);
+    *r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  memcpy(full, src, pre);
+  memcpy(full + pre, gen, ng);
+  memcpy(full + pre + ng, mark, nrest + 1);
+  free(gen);
+  if (getenv("KOI_DUMP_HLSL")) {
+    char path[256];
+    snprintf(path, sizeof path, "%s/%s.%s.d11.hlsl", getenv("KOI_DUMP_HLSL"), p->k->name, key);
+    FILE *f = fopen(path, "wb");
+    if (f) fputs(full, f), fclose(f);
+  }
+  v->dxbc = koid11__vkd3d(full, p->k->stage, &v->ndxbc, p->k->name, r);
+  free(full);
+  if (!v->dxbc) {
+    free(v);
+    return NULL;
+  }
+  unsigned st = p->k->stage;
+  koid11__hr_t hr = st == KOI__STAGE_VERTEX ? koid11__CreateVS(c->d11->dev, v->dxbc, v->ndxbc, &v->sh)
+                    : st == KOI__STAGE_FRAGMENT ? koid11__CreatePS(c->d11->dev, v->dxbc, v->ndxbc, &v->sh)
+                                                : koid11__CreateCS(c->d11->dev, v->dxbc, v->ndxbc, &v->sh);
+  if (KOID11__FAILED(hr) || !(v->key = strdup(key))) {
+    KOID11__RELEASE(v->sh);
+    free(v->dxbc);
+    free(v);
+    *r = KOID11__FAILED(hr) ? koid11__hr(c, hr, st == KOI__STAGE_VERTEX ? "CreateVertexShader"
+                                              : st == KOI__STAGE_FRAGMENT ? "CreatePixelShader" : "CreateComputeShader")
+                            : koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+    return NULL;
+  }
+  v->next = p->vars;
+  p->vars = v;
+  if (vout) *vout = v;
+  return v->sh;
 }
 
 /* a's view (uav, else its shader resource view), made on first use. */
@@ -34016,7 +34130,7 @@ struct koid11__bind {
   unsigned char pc[1024], *cbd;
   size_t cbn;
   unsigned pof;                                       /* printf's offset in the constant buffer, and the grid's */
-  int dyn;                                            /* the dynamic form */
+  char key[2 * KOID11__MAX_PTRS + 2];                 /* the pattern of allocations (koid11__bindings) */
   void *uav[KOID11__MAX_PTRS + 1 + KOI__MAX_HANDLES]; /* [0] printf's, [1 + b] binding b's, then storage textures */
   unsigned nuav;
   void *srv[64 + KOI__MAX_HANDLES]; /* [n] pointer n's (the static form), [64 + i] texture i's */
@@ -34035,7 +34149,7 @@ static koi_result koid11__pack(koi_context *c, const koi__kernel *k, struct koid
   const koi__kcode *kc = k->d11;
   const char *mask = p->l->d11_bind ? p->l->d11_bind : "";
   unsigned np = (unsigned)strlen(mask);
-  b->cbd = NULL, b->nuav = b->nsrv = b->nsmp = 0, b->dyn = 0;
+  b->cbd = NULL, b->nuav = b->nsrv = b->nsmp = 0, b->key[0] = 0;
   if (np > KOID11__MAX_PTRS)
     return koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s has %u pointer parameters; Direct3D 11 takes %u", koi__what(k),
                      k->name, np, (unsigned)KOID11__MAX_PTRS);
@@ -34109,43 +34223,43 @@ static koi_result koid11__pack(koi_context *c, const koi__kernel *k, struct koid
   if (r == KOI_SUCCESS && n != np)
     r = koi__fail(KOI_ERROR_INVALID_KERNEL, "%s %s: its Direct3D 11 code has %u pointer bindings, not %u (relink it)",
                   koi__what(k), k->name, np, n);
-  /* The static form unless an allocation a writable parameter takes is
-   * taken by another parameter too (or the static form has no DXBC). */
-  int dyn = !p->l->ndxbc;
-  for (unsigned i = 0; i < np && !dyn && r == KOI_SUCCESS; ++i)
-    if (mask[i] == 'w' && pa[i])
-      for (unsigned j = 0; j < np; ++j)
-        if (j != i && pa[j] == pa[i]) dyn = 1;
-  b->dyn = dyn;
-  koi__alloc *dist[KOID11__MAX_PTRS]; /* (the dynamic form's bindings: allocations in order of first use) */
-  unsigned nd = 0;
+  /* The pattern of allocations: binding b is the b-th distinct allocation
+   * the pointers point into, a shader resource view if every parameter
+   * pointing into it is const, else an unordered access view (D3D11 binds
+   * an allocation once: one UAV in two slots does nothing). */
+  koi__alloc *dist[KOID11__MAX_PTRS];
+  int ro[KOID11__MAX_PTRS];
+  unsigned nd = 0, bind[KOID11__MAX_PTRS];
   for (unsigned i = 0; i < np && r == KOI_SUCCESS; ++i) {
-    uint32_t bi = 0xffffffffu; /* (NULL) */
-    if (pa[i] && !dyn && mask[i] == 'r') {
-      bi = i;
-      if ((b->srv[i] = koid11__view(c, pa[i], 0, &r)) && i + 1 > b->nsrv) b->nsrv = i + 1;
-    } else if (pa[i]) {
-      if (dyn) {
-        for (bi = 0; bi < nd && dist[bi] != pa[i]; ++bi) {
-        }
-        if (bi == nd) dist[nd++] = pa[i];
-      } else
-        bi = i;
-      if (ub + bi + 1 >= d->uavs)
-        r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: its pointer arguments need UAV u%u, but the Direct3D 11 device "
-                      "has %u UAV slots (u%u is printf's; feature level 11_1 has 64)", koi__what(k), k->name,
-                      ub + bi + 1, d->uavs, ub);
-      else if ((b->uav[bi + 1] = koid11__view(c, pa[i], 1, &r)) && bi + 2 > b->nuav)
-        b->nuav = bi + 2;
-    }
-    if (pat[i] != ~0u) memcpy(cbd + pat[i], &bi, 4);
-    if (bi != 0xffffffffu && bi < np) {
-      uint64_t base = (uint64_t)pa[i]->addr;
-      uint32_t size = pa[i]->size > 0xffffffffu ? 0xffffffffu : (uint32_t)pa[i]->size;
-      memcpy(cbd + bases + 16 * bi, &base, 8);
-      memcpy(cbd + bases + 16 * bi + 8, &size, 4);
-    }
+    bind[i] = 0xffffffffu; /* (NULL) */
+    if (!pa[i]) continue;
+    unsigned bi = 0;
+    while (bi < nd && dist[bi] != pa[i]) ++bi;
+    if (bi == nd) dist[nd] = pa[i], ro[nd++] = 1;
+    if (mask[i] != 'r') ro[bi] = 0;
+    bind[i] = bi;
   }
+  for (unsigned bi = 0; bi < nd && r == KOI_SUCCESS; ++bi) {
+    if (ro[bi]) {
+      if ((b->srv[bi] = koid11__view(c, dist[bi], 0, &r)) && bi + 1 > b->nsrv) b->nsrv = bi + 1;
+    } else if (ub + bi + 1 >= d->uavs)
+      r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s: its pointer arguments need UAV u%u, but the Direct3D 11 device "
+                    "has %u UAV slots (u%u is printf's; feature level 11_1 has 64)", koi__what(k), k->name,
+                    ub + bi + 1, d->uavs, ub);
+    else if ((b->uav[bi + 1] = koid11__view(c, dist[bi], 1, &r)) && bi + 2 > b->nuav)
+      b->nuav = bi + 2;
+    uint64_t base = (uint64_t)dist[bi]->addr;
+    uint32_t size = dist[bi]->size > 0xffffffffu ? 0xffffffffu : (uint32_t)dist[bi]->size;
+    memcpy(cbd + bases + 16 * bi, &base, 8);
+    memcpy(cbd + bases + 16 * bi + 8, &size, 4);
+  }
+  for (unsigned i = 0; i < np && r == KOI_SUCCESS; ++i) {
+    if (pat[i] != ~0u) memcpy(cbd + pat[i], &bind[i], 4);
+    b->key[i] = bind[i] == 0xffffffffu ? '-' : (char)('A' + bind[i]);
+  }
+  b->key[np] = '|';
+  for (unsigned bi = 0; bi < nd; ++bi) b->key[np + 1 + bi] = ro[bi] ? 'r' : 'w';
+  b->key[np + 1 + nd] = 0;
   if (r == KOI_SUCCESS && (p->flags & KOI__PRINT)) {
     if (ub >= d->uavs)
       r = koi__fail(KOI_ERROR_LIMIT_EXCEEDED, "%s %s prints, which in shaders needs UAV u8 (feature level 11_1)",
@@ -34184,7 +34298,7 @@ static koi_result koid11__launch_locked(koi_context *c, const koi__kernel *k, vo
   struct koid11__bind b;
   if ((r = koid11__pack(c, k, p, ptrs, args_in, handles, 0, &b)) != KOI_SUCCESS) return r;
   memcpy(b.cbd + b.pof + 8, &g, 12); /* the grid size (an indirect launch's: copied from its counts) */
-  void *cs = koid11__shader(c, p, b.dyn, &r);
+  void *cs = koid11__shader(c, p, b.key, NULL, &r);
   if (r == KOI_SUCCESS) r = koid11__cbuf(c, 0, b.cbn);
   if (r != KOI_SUCCESS || (!ib && (!g.x || !g.y || !g.z))) {
     koid11__bind_free(&b);
@@ -34281,7 +34395,7 @@ static uint32_t koid11__vertex_format(const char *f) {
 
 /* p's (a vertex shader's) input layout: KOIA<location>, a buffer slot per
  * record; NULL for none. */
-static void *koid11__layout(koi_context *c, struct koid11__cs *p, koi_result *r) {
+static void *koid11__layout(koi_context *c, struct koid11__cs *p, const struct koid11__var *v, koi_result *r) {
   if (p->il_done) return p->il;
   koid11__input_element ie[32];
   unsigned nie = 0;
@@ -34306,7 +34420,8 @@ static void *koid11__layout(koi_context *c, struct koid11__cs *p, koi_result *r)
     }
   }
   if (nie) {
-    koid11__hr_t hr = koid11__CreateIL(c->d11->dev, ie, nie, p->l->dxbc, p->l->ndxbc, &p->il);
+    /* (any variant's: their inputs are the same) */
+    koid11__hr_t hr = koid11__CreateIL(c->d11->dev, ie, nie, v->dxbc, v->ndxbc, &p->il);
     if (KOID11__FAILED(hr)) {
       p->il = NULL;
       *r = koid11__hr(c, hr, "CreateInputLayout");
@@ -34467,7 +34582,7 @@ static koi_result koid11__draw(koi_context *c, int mode, const void *cfg_) {
   void *bs = koid11__state_get(c, 0, &bd, sizeof bd, &r);
   void *dss = bs ? koid11__state_get(c, 1, &dd, sizeof dd, &r) : NULL;
   void *rs = dss ? koid11__state_get(c, 2, &rd, sizeof rd, &r) : NULL;
-  void *il = rs ? koid11__layout(c, vp, &r) : NULL;
+  void *il = NULL; /* (made from the vertex shader's variant, below) */
   if (r != KOI_SUCCESS) return r;
   /* The shaders' arguments. */
   struct koid11__bind vb, fb;
@@ -34477,7 +34592,10 @@ static koi_result koid11__draw(koi_context *c, int mode, const void *cfg_) {
     koid11__bind_free(&vb);
     return r;
   }
-  void *vso = koid11__shader(c, vp, 0, &r), *pso = fs && r == KOI_SUCCESS ? koid11__shader(c, fp, fb.dyn, &r) : NULL;
+  struct koid11__var *vv = NULL;
+  void *vso = koid11__shader(c, vp, vb.key, &vv, &r),
+       *pso = fs && r == KOI_SUCCESS ? koid11__shader(c, fp, fb.key, NULL, &r) : NULL;
+  if (r == KOI_SUCCESS) il = koid11__layout(c, vp, vv, &r);
   if (r == KOI_SUCCESS) r = koid11__cbuf(c, 1, vb.cbn);
   if (r == KOI_SUCCESS && fs) r = koid11__cbuf(c, 2, fb.cbn);
   /* The vertex and index buffers. */
@@ -34633,7 +34751,6 @@ const koid11_blend koid11_blend_premultiplied_state = {KOID11__BLEND_ONE, KOID11
 
 /* ---- contexts */
 
-#ifdef KOI_HOOKS
 /* vkd3d-shader's vkd3d_shader_compile_info, vkd3d_shader_hlsl_source_info
  * and vkd3d_shader_code (tests/abi checks them against vkd3d_shader.h). */
 typedef struct koid11__vkcode {
@@ -34667,15 +34784,16 @@ static uint64_t koid11__fnv(const void *p, size_t n, uint64_t h) {
   return h;
 }
 
-/* A kernel's or shader's HLSL with its hooks, compiled to DXBC by
- * vkd3d-shader, loaded by name (KOI_VKD3D_SHADER_LIBRARY; koicc's rpath
- * finds Koi's), and cached in ~/.cache/koi/dxbc. */
+/* A kernel's or shader's HLSL for one pattern of allocations (and its
+ * hooks), compiled to DXBC by vkd3d-shader, loaded by name
+ * (KOI_VKD3D_SHADER_LIBRARY; koicc's rpath finds Koi's), and cached in
+ * ~/.cache/koi/dxbc. */
 static unsigned char *koid11__vkd3d(const char *src, unsigned stage, unsigned *n, const char *what, koi_result *r) {
   const char *prof = stage == KOI__STAGE_VERTEX ? "vs_5_0" : stage == KOI__STAGE_FRAGMENT ? "ps_5_0" : "cs_5_0";
   const char *env = getenv("KOI_VKD3D_SHADER_LIBRARY");
   const char *libname = env && *env ? env : "libvkd3d-shader.so.1";
   char key[600];
-  snprintf(key, sizeof key, "vkd3d-shader/koi-hook-1/%s/%s", prof, libname);
+  snprintf(key, sizeof key, "vkd3d-shader/koi-d11-1/%s/%s", prof, libname);
   uint64_t h = koid11__fnv(src, strlen(src), koid11__fnv(key, strlen(key), 0xcbf29ce484222325ull));
   char path[512] = "";
   {
@@ -34689,7 +34807,7 @@ static unsigned char *koid11__vkd3d(const char *src, unsigned stage, unsigned *n
       size_t dl = strlen(dir);
       snprintf(dir + dl, sizeof dir - dl, "/dxbc");
       if (mkdir(dir, 0755) == 0 || errno == EEXIST)
-        snprintf(path, sizeof path, "%s/hook-%016llx.dxbc", dir, (unsigned long long)h);
+        snprintf(path, sizeof path, "%s/%016llx.dxbc", dir, (unsigned long long)h);
     }
   }
   if (path[0]) {
@@ -34722,8 +34840,8 @@ static unsigned char *koid11__vkd3d(const char *src, unsigned stage, unsigned *n
     if (!compile || !freecode || !freemsg) {
       compile = NULL;
       pthread_mutex_unlock(&koid11__vk_lock);
-      *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: hooks on Direct3D 11 compile with vkd3d-shader at run time, and %s "
-                     "can't be loaded (KOI_VKD3D_SHADER_LIBRARY names it)", what, libname);
+      *r = koi__fail(KOI_ERROR_UNSUPPORTED, "%s: Direct3D 11's kernels and shaders compile with vkd3d-shader at run "
+                     "time, and %s can't be loaded (KOI_VKD3D_SHADER_LIBRARY names it)", what, libname);
       return NULL;
     }
   }
@@ -34734,9 +34852,9 @@ static unsigned char *koid11__vkd3d(const char *src, unsigned stage, unsigned *n
   int rc = compile(&ci, &code, &msg);
   unsigned char *out = NULL;
   if (rc < 0) {
-    *r = koi__fail(KOI_ERROR_INTERNAL, "%s: vkd3d-shader can't compile the code with its hooks (a Koi bug; "
-                   "KOI_DUMP_HOOKS=1 shows it): %.1500s", what, msg && *msg ? msg : "");
-    if (getenv("KOI_DUMP_HOOKS")) fprintf(stderr, "koi: the HLSL of %s with its hooks:\n%s\n", what, src);
+    *r = koi__fail(KOI_ERROR_INTERNAL, "%s: vkd3d-shader can't compile its HLSL (a Koi bug; KOI_DUMP_HLSL=1 shows "
+                   "it): %.1500s", what, msg && *msg ? msg : "");
+    if (getenv("KOI_DUMP_HLSL") || getenv("KOI_DUMP_HOOKS")) fprintf(stderr, "koi: the HLSL of %s:\n%s\n", what, src);
   } else if (code.size && (out = malloc(code.size))) {
     memcpy(out, code.code, code.size);
     *n = (unsigned)code.size;
@@ -34757,7 +34875,6 @@ static unsigned char *koid11__vkd3d(const char *src, unsigned stage, unsigned *n
   }
   return out;
 }
-#endif
 
 static void koid11__destroy(koi_context *c) {
   struct koid11__ctx *d = c->d11;
@@ -34767,8 +34884,13 @@ static void koid11__destroy(koi_context *c) {
   c->nallocs = 0;
   for (struct koid11__cs *p = d->css, *n; p; p = n) {
     n = p->next;
-    KOID11__RELEASE(p->cs[0]);
-    KOID11__RELEASE(p->cs[1]);
+    for (struct koid11__var *v = p->vars, *nv; v; v = nv) {
+      nv = v->next;
+      KOID11__RELEASE(v->sh);
+      free(v->dxbc);
+      free(v->key);
+      free(v);
+    }
     KOID11__RELEASE(p->il);
     free(p);
   }

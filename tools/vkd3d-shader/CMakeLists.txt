@@ -81,7 +81,10 @@ add_library(vkd3d-shader SHARED ${common} ${shader_src} ${parsers})
 target_include_directories(vkd3d-shader PRIVATE "${G}" "${G}/private" "${S}/include" "${S}/include/private"
   "${S}/libs/vkd3d-shader" "${SPIRV_HEADERS}" "${VULKAN_HEADERS}")
 target_compile_definitions(vkd3d-shader PRIVATE HAVE_CONFIG_H LIBVKD3D_SHADER_SOURCE
-  VKD3D_DEBUG_ENV=VKD3D_SHADER_DEBUG _WIN32_WINNT=0x0600 _GNU_SOURCE)
+  VKD3D_DEBUG_ENV=VKD3D_SHADER_DEBUG _WIN32_WINNT=0x0600 _GNU_SOURCE
+  # (TRACE formats its arguments, debug strings included, even when nothing
+  # traces: compiled out, as a release build does)
+  VKD3D_NO_TRACE_MESSAGES)
 target_compile_options(vkd3d-shader PRIVATE -w -fvisibility=hidden)
 target_link_libraries(vkd3d-shader PRIVATE Threads::Threads m)
 set_target_properties(vkd3d-shader PROPERTIES OUTPUT_NAME vkd3d-shader VERSION 1 SOVERSION 1)
