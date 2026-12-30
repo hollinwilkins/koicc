@@ -5792,12 +5792,61 @@ typedef enum koi_format {
   KOI_FORMAT_RGB10A2_UNORM, KOI_FORMAT_RG11B10_UFLOAT,
   KOI_FORMAT_STENCIL8, KOI_FORMAT_DEPTH16_UNORM, KOI_FORMAT_DEPTH24_PLUS, KOI_FORMAT_DEPTH24_PLUS_STENCIL8,
   KOI_FORMAT_DEPTH32_FLOAT, KOI_FORMAT_DEPTH32_FLOAT_STENCIL8,
+  /* Block-compressed formats (see "Compressed textures" below). */
+  KOI_FORMAT_BC1_RGBA_UNORM, KOI_FORMAT_BC1_RGBA_UNORM_SRGB, KOI_FORMAT_BC2_RGBA_UNORM, KOI_FORMAT_BC2_RGBA_UNORM_SRGB,
+  KOI_FORMAT_BC3_RGBA_UNORM, KOI_FORMAT_BC3_RGBA_UNORM_SRGB, KOI_FORMAT_BC4_R_UNORM, KOI_FORMAT_BC4_R_SNORM,
+  KOI_FORMAT_BC5_RG_UNORM, KOI_FORMAT_BC5_RG_SNORM, KOI_FORMAT_BC6H_RGB_UFLOAT, KOI_FORMAT_BC6H_RGB_FLOAT,
+  KOI_FORMAT_BC7_RGBA_UNORM, KOI_FORMAT_BC7_RGBA_UNORM_SRGB,
+  KOI_FORMAT_ETC2_RGB8_UNORM, KOI_FORMAT_ETC2_RGB8_UNORM_SRGB, KOI_FORMAT_ETC2_RGB8A1_UNORM,
+  KOI_FORMAT_ETC2_RGB8A1_UNORM_SRGB, KOI_FORMAT_ETC2_RGBA8_UNORM, KOI_FORMAT_ETC2_RGBA8_UNORM_SRGB,
+  KOI_FORMAT_EAC_R11_UNORM, KOI_FORMAT_EAC_R11_SNORM, KOI_FORMAT_EAC_RG11_UNORM, KOI_FORMAT_EAC_RG11_SNORM,
+  KOI_FORMAT_ASTC_4X4_UNORM, KOI_FORMAT_ASTC_4X4_UNORM_SRGB, KOI_FORMAT_ASTC_5X4_UNORM, KOI_FORMAT_ASTC_5X4_UNORM_SRGB,
+  KOI_FORMAT_ASTC_5X5_UNORM, KOI_FORMAT_ASTC_5X5_UNORM_SRGB, KOI_FORMAT_ASTC_6X5_UNORM, KOI_FORMAT_ASTC_6X5_UNORM_SRGB,
+  KOI_FORMAT_ASTC_6X6_UNORM, KOI_FORMAT_ASTC_6X6_UNORM_SRGB, KOI_FORMAT_ASTC_8X5_UNORM, KOI_FORMAT_ASTC_8X5_UNORM_SRGB,
+  KOI_FORMAT_ASTC_8X6_UNORM, KOI_FORMAT_ASTC_8X6_UNORM_SRGB, KOI_FORMAT_ASTC_8X8_UNORM, KOI_FORMAT_ASTC_8X8_UNORM_SRGB,
+  KOI_FORMAT_ASTC_10X5_UNORM, KOI_FORMAT_ASTC_10X5_UNORM_SRGB, KOI_FORMAT_ASTC_10X6_UNORM,
+  KOI_FORMAT_ASTC_10X6_UNORM_SRGB, KOI_FORMAT_ASTC_10X8_UNORM, KOI_FORMAT_ASTC_10X8_UNORM_SRGB,
+  KOI_FORMAT_ASTC_10X10_UNORM, KOI_FORMAT_ASTC_10X10_UNORM_SRGB, KOI_FORMAT_ASTC_12X10_UNORM,
+  KOI_FORMAT_ASTC_12X10_UNORM_SRGB, KOI_FORMAT_ASTC_12X12_UNORM, KOI_FORMAT_ASTC_12X12_UNORM_SRGB,
   KOI_FORMAT_COUNT
 } koi_format;
-/* "rgba8unorm" and so on (WebGPU's spelling); NULL for no format. */
+/* "rgba8unorm", "bc7-rgba-unorm" and so on (WebGPU's spelling); NULL for no format. */
 const char *koi_format_name(koi_format format);
-/* The bytes per texel (0 for depth and stencil formats that can't be copied whole). */
+/* The bytes per texel, or per block for compressed formats (0 for depth and
+ * stencil formats that can't be copied whole). */
 unsigned koi_format_size(koi_format format);
+/* A compressed format's block: its bytes, and its width and height in
+ * texels (width and height may be NULL). Other formats: 0, and 1 by 1. */
+unsigned koi_format_block(koi_format format, uint32_t *block_width, uint32_t *block_height);
+/* Compressed textures. The BC (BC1 to BC7), ETC2 and EAC, and ASTC (LDR)
+ * formats hold blocks of texels (4x4, and 4x4 to 12x12 for ASTC) that the
+ * GPU decodes as it reads them, so kernels and shaders use them as any
+ * other float texture: koi_texture2d parameters (and arrays and cubes),
+ * loads and sampling. They are sampled only: never draw targets, storage
+ * textures or koi_texture_clear's, and koi_texture_create takes them with
+ * usage SAMPLED alone (0 means SAMPLED for them). koi_format_supported says
+ * what the device has; by backend:
+ *   - WebGPU: with the device's texture-compression-bc, -etc2 or -astc
+ *     feature (Koi asks for each the adapter has).
+ *   - Vulkan: with textureCompressionBC, ETC2 or ASTC_LDR (enabled when the
+ *     device has them).
+ *   - Metal: BC on Macs, ETC2, EAC and ASTC on Apple GPUs (Apple silicon
+ *     Macs have all three).
+ *   - Direct3D 12: BC.
+ *   - OpenGL ES 3.0: ETC2 and EAC, and BC and ASTC with their extensions
+ *     (EXT_texture_compression_s3tc, _rgtc and _bptc, and
+ *     KHR_texture_compression_astc_ldr); OpenGL ES 2.0 the BC and ASTC
+ *     ones. Only those the context's GL_COMPRESSED_TEXTURE_FORMATS lists
+ *     (ANGLE's OpenGL ES 3.0 on Metal lists no ETC2). Draws sample them;
+ *     kernels, which run on the host there, can't, and they aren't read
+ *     back.
+ *   - The CPU runtime has none.
+ * koi_texture_write and koi_texture_read (where the backend copies them)
+ * copy blocks: rows of blocks, bytes_per_row apart (0: tightly packed),
+ * each a level's width in blocks (rounded up) across; an extent starts on a
+ * block's corner and is whole blocks, or ends at the level's edge. Wrapping
+ * a backend's compressed texture (koi_texture_from_*) gives its koi_format,
+ * so a program's compressed textures are sampled where they are. */
 
 typedef enum koi_texture_dimension {
   KOI_TEXTURE_2D = 0, /* with depth_or_layers > 1, a 2D array */
@@ -22938,6 +22987,7 @@ struct koiv__ctx {
    * shader). */
   unsigned en_known;
   VkPhysicalDeviceFeatures en10;
+  unsigned tex_compression; /* enabled: 1 textureCompressionBC, 2 ETC2, 4 ASTC_LDR */
   VkPhysicalDeviceVulkan11Features en11;
   VkPhysicalDeviceVulkan12Features en12;
   VkPhysicalDeviceMeshShaderFeaturesEXT enmf;
@@ -24331,7 +24381,12 @@ static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context 
     f2.features.multiDrawIndirect &= v->en10.multiDrawIndirect;
     f2.features.tessellationShader &= v->en10.tessellationShader;
     f2.features.geometryShader &= v->en10.geometryShader;
+    f2.features.textureCompressionBC &= v->en10.textureCompressionBC;
+    f2.features.textureCompressionETC2 &= v->en10.textureCompressionETC2;
+    f2.features.textureCompressionASTC_LDR &= v->en10.textureCompressionASTC_LDR;
   }
+  v->tex_compression = (f2.features.textureCompressionBC ? 1u : 0u) | (f2.features.textureCompressionETC2 ? 2u : 0u) |
+                       (f2.features.textureCompressionASTC_LDR ? 4u : 0u);
   if (v->en_known & 2) f11.storageBuffer16BitAccess &= v->en11.storageBuffer16BitAccess;
   if (v->en_known & 4) {
     f12.shaderFloat16 &= v->en12.shaderFloat16;
@@ -24621,6 +24676,9 @@ static koi_result koiv__device_config(struct koiv__ctx *v, koiv_device_config *c
   e1->multiDrawIndirect = h2.features.multiDrawIndirect;
   e1->tessellationShader = h2.features.tessellationShader;
   e1->geometryShader = h2.features.geometryShader;
+  e1->textureCompressionBC = h2.features.textureCompressionBC;
+  e1->textureCompressionETC2 = h2.features.textureCompressionETC2;
+  e1->textureCompressionASTC_LDR = h2.features.textureCompressionASTC_LDR;
   const char **exts = cfg->extensions;
   uint32_t *ne = &cfg->extension_count;
   /* A portability implementation (MoltenVK) lists VK_KHR_portability_subset,
@@ -25051,6 +25109,27 @@ static unsigned koiv__texel_size(VkFormat f) {
   default: return 0;
   }
 }
+/* A compressed format's block: bytes, and width and height in texels (0:
+ * not compressed). */
+static unsigned koiv__block(VkFormat f, uint32_t *bw, uint32_t *bh) {
+  static const unsigned char astc[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
+                                            {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+  *bw = *bh = 4;
+  if (f >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && f <= VK_FORMAT_EAC_R11G11_SNORM_BLOCK) {
+    if (f <= VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC4_UNORM_BLOCK || f == VK_FORMAT_BC4_SNORM_BLOCK ||
+        (f >= VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK && f <= VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK) ||
+        f == VK_FORMAT_EAC_R11_UNORM_BLOCK || f == VK_FORMAT_EAC_R11_SNORM_BLOCK)
+      return 8;
+    return 16;
+  }
+  if (f >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK) {
+    unsigned i = (unsigned)(f - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) / 2;
+    *bw = astc[i][0], *bh = astc[i][1];
+    return 16;
+  }
+  *bw = *bh = 1;
+  return 0;
+}
 static VkImageAspectFlags koiv__aspect(VkFormat f) {
   switch (f) {
   case VK_FORMAT_D16_UNORM: case VK_FORMAT_D32_SFLOAT: case VK_FORMAT_X8_D24_UNORM_PACK32: return VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -25294,7 +25373,9 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
   struct koiv__tex *t = koiv__texture(texture, what, &c, &r);
   if (!t) return r;
   struct koiv__ctx *v = c->vk;
-  unsigned ts = koiv__texel_size(t->format);
+  uint32_t bw, bh;
+  unsigned ts = koiv__block(t->format, &bw, &bh); /* compressed: rows of blocks */
+  if (!ts) ts = koiv__texel_size(t->format);
   if (!ts) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: format %d is not supported", what, (int)t->format);
   if (level >= t->levels || layer >= t->layers || t->samples != VK_SAMPLE_COUNT_1_BIT)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u or layer %u is out of range (or the texture is "
@@ -25304,7 +25385,11 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the region is outside the level (%ux%u)", what, lw, lh);
   if (!w) w = lw - x;
   if (!h) h = lh - y;
-  size_t row = (size_t)w * ts, pitch = bytes_per_row ? bytes_per_row : row, n = row * h;
+  if (x % bw || y % bh || ((x + w) % bw && x + w != lw) || ((y + h) % bh && y + h != lh))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: a compressed texture's region is whole %ux%u blocks (or ends at the "
+                     "level's edge)", what, bw, bh);
+  uint32_t rows = (h + bh - 1) / bh; /* (of blocks: h for other formats) */
+  size_t row = (size_t)((w + bw - 1) / bw) * ts, pitch = bytes_per_row ? bytes_per_row : row, n = row * rows;
   if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
   pthread_mutex_lock(&c->lock);
   struct koiv__stage *st = koiv__stage(v, n, to_texture ? v->mt_upload : v->mt_readback, &r);
@@ -25313,7 +25398,7 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
   if (r == KOI_SUCCESS && st) s = st->b;
   else if (r == KOI_SUCCESS) r = koiv__buffer(v, n, to_texture ? v->mt_upload : v->mt_readback, 0, &s);
   if (r == KOI_SUCCESS && to_texture)
-    for (uint32_t i = 0; i < h; ++i) memcpy(s.map + i * row, (const unsigned char *)host + i * pitch, row);
+    for (uint32_t i = 0; i < rows; ++i) memcpy(s.map + i * row, (const unsigned char *)host + i * pitch, row);
   if (r == KOI_SUCCESS && (r = koiv__cmd(v, &cb)) == KOI_SUCCESS) {
     koiv__prof_open(v, cb, to_texture ? "texture write" : "texture read", KOI_PROFILE_COPY);
     VkImageAspectFlags a = t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : t->aspect;
@@ -25322,7 +25407,7 @@ static koi_result koiv__texture_copy(const koiv_texture *texture, uint32_t level
     else v->f.vkCmdCopyImageToBuffer(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, s.buf, 1, &rg);
     if (st) koiv__stage_done(v, st);
     if (!to_texture && (r = koiv__idle(c)) == KOI_SUCCESS)
-      for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)host + i * pitch, s.map + i * row, row);
+      for (uint32_t i = 0; i < rows; ++i) memcpy((unsigned char *)host + i * pitch, s.map + i * row, row);
   }
   if (r == KOI_SUCCESS && !st) {
     if (to_texture) koiv__discard(v, s.buf, s.mem, 0, 0);
@@ -28417,6 +28502,19 @@ static koi_context *koim__ctx_for(const char *what, koi_result *r) {
   return c;
 }
 
+/* NULL if the Metal device has textures of compressed format f, else why
+ * not: BC on Macs (and Apple GPUs that say so), ETC2, EAC and ASTC on
+ * Apple GPUs. */
+static const char *koim__compressed_why(koi_context *c, koi_format f) {
+  id<MTLDevice> dev = c->mt->dev;
+  if (f <= KOI_FORMAT_BC7_RGBA_UNORM_SRGB) {
+    int bc = 0;
+    if (@available(macOS 11.0, iOS 16.4, tvOS 16.4, *)) bc = [dev supportsBCTextureCompression];
+    return bc ? NULL : "BC formats need a Mac, or an Apple GPU that supports them";
+  }
+  return [dev supportsFamily:MTLGPUFamilyApple2] ? NULL : "ETC2, EAC and ASTC formats need an Apple GPU";
+}
+
 koi_result koim_texture_create(const koim_texture_desc *d, koim_texture *out) {
   koi_result r = KOI_SUCCESS;
   if (!d || !out) return koi__fail(KOI_ERROR_INVALID_VALUE, "koim_texture_create: desc and out are needed");
@@ -28477,13 +28575,48 @@ void koim_texture_destroy(koim_texture *texture) {
   memset(texture, 0, sizeof *texture);
 }
 
+/* A compressed format's block: bytes, and width and height in texels (0:
+ * not compressed). */
+static unsigned koim__block(MTLPixelFormat f, uint32_t *bw, uint32_t *bh) {
+  *bw = *bh = 4;
+  switch (f) {
+  case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB: case MTLPixelFormatBC4_RUnorm:
+  case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatETC2_RGB8: case MTLPixelFormatETC2_RGB8_sRGB:
+  case MTLPixelFormatETC2_RGB8A1: case MTLPixelFormatETC2_RGB8A1_sRGB: case MTLPixelFormatEAC_R11Unorm:
+  case MTLPixelFormatEAC_R11Snorm:
+    return 8;
+  case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC2_RGBA_sRGB: case MTLPixelFormatBC3_RGBA:
+  case MTLPixelFormatBC3_RGBA_sRGB: case MTLPixelFormatBC5_RGUnorm: case MTLPixelFormatBC5_RGSnorm:
+  case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat: case MTLPixelFormatBC7_RGBAUnorm:
+  case MTLPixelFormatBC7_RGBAUnorm_sRGB: case MTLPixelFormatEAC_RGBA8: case MTLPixelFormatEAC_RGBA8_sRGB:
+  case MTLPixelFormatEAC_RG11Unorm: case MTLPixelFormatEAC_RG11Snorm:
+    return 16;
+  case MTLPixelFormatASTC_4x4_LDR: case MTLPixelFormatASTC_4x4_sRGB: *bw = 4, *bh = 4; return 16;
+  case MTLPixelFormatASTC_5x4_LDR: case MTLPixelFormatASTC_5x4_sRGB: *bw = 5, *bh = 4; return 16;
+  case MTLPixelFormatASTC_5x5_LDR: case MTLPixelFormatASTC_5x5_sRGB: *bw = 5, *bh = 5; return 16;
+  case MTLPixelFormatASTC_6x5_LDR: case MTLPixelFormatASTC_6x5_sRGB: *bw = 6, *bh = 5; return 16;
+  case MTLPixelFormatASTC_6x6_LDR: case MTLPixelFormatASTC_6x6_sRGB: *bw = 6, *bh = 6; return 16;
+  case MTLPixelFormatASTC_8x5_LDR: case MTLPixelFormatASTC_8x5_sRGB: *bw = 8, *bh = 5; return 16;
+  case MTLPixelFormatASTC_8x6_LDR: case MTLPixelFormatASTC_8x6_sRGB: *bw = 8, *bh = 6; return 16;
+  case MTLPixelFormatASTC_8x8_LDR: case MTLPixelFormatASTC_8x8_sRGB: *bw = 8, *bh = 8; return 16;
+  case MTLPixelFormatASTC_10x5_LDR: case MTLPixelFormatASTC_10x5_sRGB: *bw = 10, *bh = 5; return 16;
+  case MTLPixelFormatASTC_10x6_LDR: case MTLPixelFormatASTC_10x6_sRGB: *bw = 10, *bh = 6; return 16;
+  case MTLPixelFormatASTC_10x8_LDR: case MTLPixelFormatASTC_10x8_sRGB: *bw = 10, *bh = 8; return 16;
+  case MTLPixelFormatASTC_10x10_LDR: case MTLPixelFormatASTC_10x10_sRGB: *bw = 10, *bh = 10; return 16;
+  case MTLPixelFormatASTC_12x10_LDR: case MTLPixelFormatASTC_12x10_sRGB: *bw = 12, *bh = 10; return 16;
+  case MTLPixelFormatASTC_12x12_LDR: case MTLPixelFormatASTC_12x12_sRGB: *bw = 12, *bh = 12; return 16;
+  default: *bw = *bh = 1; return 0;
+  }
+}
 static koi_result koim__texture_check(const koim_texture *t, uint32_t level, uint32_t layer, const char *what,
                                       unsigned *bpp) {
   if (!t || !t->texture) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: no texture", what);
   if (level >= t->mip_levels || layer >= t->layers)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: level %u, layer %u is outside the texture", what, level, layer);
   if (t->samples > 1) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: multisampled textures can't be copied", what);
-  *bpp = koim__texel_bytes((MTLPixelFormat)t->format);
+  uint32_t bw, bh;
+  *bpp = koim__block((MTLPixelFormat)t->format, &bw, &bh); /* compressed: per block */
+  if (!*bpp) *bpp = koim__texel_bytes((MTLPixelFormat)t->format);
   if (!*bpp) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: format %lu can't be copied by Koi", what, t->format);
   return KOI_SUCCESS;
 }
@@ -28496,7 +28629,19 @@ static koi_result koim__texture_rect(const koim_texture *t, uint32_t level, uint
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the region is outside the level (%ux%u)", what, lw, lh);
   if (!*w) *w = lw - x;
   if (!*h) *h = lh - y;
+  uint32_t bw, bh;
+  if (koim__block((MTLPixelFormat)t->format, &bw, &bh) &&
+      (x % bw || y % bh || ((x + *w) % bw && x + *w != lw) || ((y + *h) % bh && y + *h != lh)))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: a compressed texture's region is whole %ux%u blocks (or ends at the "
+                     "level's edge)", what, bw, bh);
   return KOI_SUCCESS;
+}
+/* A rectangle's rows (of blocks for compressed formats) and their bytes. */
+static uint32_t koim__rows(const koim_texture *t, uint32_t w, uint32_t h, unsigned bpp, size_t *row) {
+  uint32_t bw, bh;
+  if (!koim__block((MTLPixelFormat)t->format, &bw, &bh)) bw = bh = 1;
+  *row = (size_t)((w + bw - 1) / bw) * bpp;
+  return (h + bh - 1) / bh;
 }
 
 static koi_result koim__texture_write(const koim_texture *t, uint32_t level, uint32_t layer, uint32_t x, uint32_t y,
@@ -28508,16 +28653,19 @@ static koi_result koim__texture_write(const koim_texture *t, uint32_t level, uin
   if ((r = koim__texture_check(t, level, layer, what, &bpp)) != KOI_SUCCESS) return r;
   if ((r = koim__texture_rect(t, level, x, y, &w, &h, what)) != KOI_SUCCESS) return r;
   struct koim__ctx *m = c->mt;
-  size_t row = (size_t)w * bpp, pitch = bytes_per_row ? bytes_per_row : row;
+  size_t row;
+  uint32_t rows = koim__rows(t, w, h, bpp, &row);
+  size_t pitch = bytes_per_row ? bytes_per_row : row;
   if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
   pthread_mutex_lock(&c->lock);
-  id<MTLBuffer> s = [m->dev newBufferWithLength:row * h options:MTLResourceStorageModeShared];
+  id<MTLBuffer> s = [m->dev newBufferWithLength:row * rows options:MTLResourceStorageModeShared];
   if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture upload");
   else {
-    for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)[s contents] + i * row, (const unsigned char *)src + i * pitch, row);
+    for (uint32_t i = 0; i < rows; ++i)
+      memcpy((unsigned char *)[s contents] + i * row, (const unsigned char *)src + i * pitch, row);
     id<MTLBlitCommandEncoder> b = koim__blit(m, "texture write", KOI_PROFILE_COPY);
     MTLPixelFormat f = (MTLPixelFormat)t->format;
-    [b copyFromBuffer:s sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * h sourceSize:MTLSizeMake(w, h, 1)
+    [b copyFromBuffer:s sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * rows sourceSize:MTLSizeMake(w, h, 1)
             toTexture:(id<MTLTexture>)t->texture destinationSlice:layer destinationLevel:level
         destinationOrigin:MTLOriginMake(x, y, 0)
                   options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
@@ -28547,27 +28695,30 @@ static koi_result koim__texture_read(const koim_texture *t, uint32_t level, uint
   if ((r = koim__texture_check(t, level, layer, what, &bpp)) != KOI_SUCCESS) return r;
   if ((r = koim__texture_rect(t, level, x, y, &w, &h, what)) != KOI_SUCCESS) return r;
   struct koim__ctx *m = c->mt;
-  size_t row = (size_t)w * bpp, pitch = bytes_per_row ? bytes_per_row : row;
+  size_t row;
+  uint32_t rows = koim__rows(t, w, h, bpp, &row);
+  size_t pitch = bytes_per_row ? bytes_per_row : row;
   if (pitch < row) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row is less than a row", what);
   pthread_mutex_lock(&c->lock);
   if (koim__prog(m)) {
     pthread_mutex_unlock(&c->lock);
     return koim__idle(c); /* (the error) */
   }
-  id<MTLBuffer> s = [m->dev newBufferWithLength:row * h options:MTLResourceStorageModeShared];
+  id<MTLBuffer> s = [m->dev newBufferWithLength:row * rows options:MTLResourceStorageModeShared];
   if (!s) r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "Metal: out of memory for a texture read");
   else {
     id<MTLBlitCommandEncoder> b = koim__blit(m, "texture read", KOI_PROFILE_COPY);
     MTLPixelFormat f = (MTLPixelFormat)t->format;
     [b copyFromTexture:(id<MTLTexture>)t->texture sourceSlice:layer sourceLevel:level sourceOrigin:MTLOriginMake(x, y, 0)
             sourceSize:MTLSizeMake(w, h, 1) toBuffer:s destinationOffset:0 destinationBytesPerRow:row
-        destinationBytesPerImage:row * h
+        destinationBytesPerImage:row * rows
                   options:f == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil
                                                                     : MTLBlitOptionNone];
     koim__blit_end(m, b);
     m->ncmds++;
     if ((r = koim__idle(c)) == KOI_SUCCESS)
-      for (uint32_t i = 0; i < h; ++i) memcpy((unsigned char *)dst + i * pitch, (unsigned char *)[s contents] + i * row, row);
+      for (uint32_t i = 0; i < rows; ++i)
+        memcpy((unsigned char *)dst + i * pitch, (unsigned char *)[s contents] + i * row, row);
     [s release];
   }
   pthread_mutex_unlock(&c->lock);
@@ -30599,6 +30750,19 @@ void koid12_texture_destroy(koid12_texture *texture) {
   memset(texture, 0, sizeof *texture);
 }
 
+/* A BC format's block bytes (4x4 texels; 0: not compressed). */
+static unsigned koid12__block(DXGI_FORMAT f) {
+  switch (f) {
+  case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB: case DXGI_FORMAT_BC4_UNORM: case DXGI_FORMAT_BC4_SNORM:
+    return 8;
+  case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC2_UNORM_SRGB: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB:
+  case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_BC5_SNORM: case DXGI_FORMAT_BC6H_UF16: case DXGI_FORMAT_BC6H_SF16:
+  case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB:
+    return 16;
+  default: return 0;
+  }
+}
+
 /* Copies a box of level and layer of t (a 3D texture's slices z to z+dep)
  * from or to host memory, rows bpr apart (0: tightly packed); w 0 is the
  * whole level. Plane 0: depth formats copy their depth. */
@@ -30620,17 +30784,26 @@ static koi_result koid12__tex_copy(struct koid12__tex *t, uint32_t level, uint32
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
   KOID12__CALL(d->dev, GetCopyableFootprints, &t->rd, sub, 1, 0, &fp, &rows, &rs, &total);
   uint32_t lw = fp.Footprint.Width, lh = fp.Footprint.Height, ld = fp.Footprint.Depth;
-  size_t texel = lw ? (size_t)(rs / lw) : 0;
+  unsigned bb = koid12__block(t->format); /* compressed: 4x4 blocks (the footprint's level is whole blocks) */
+  size_t texel = bb ? 0 : lw ? (size_t)(rs / lw) : 0;
   int whole = !w;
   if (whole) x = y = z = 0, w = lw, h = lh, dep = ld;
+  if (bb) { /* (a box to the level's edge is whole blocks too) */
+    uint32_t ew = t->rd.Width >> level ? (uint32_t)(t->rd.Width >> level) : 1, eh = t->rd.Height >> level ? t->rd.Height >> level : 1;
+    if (x % 4 || y % 4 || ((x + w) % 4 && x + w != ew) || ((y + h) % 4 && y + h != eh))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: a compressed texture's box is whole 4x4 blocks (or ends at the "
+                       "level's edge)", fn);
+    w = (w + 3) & ~3u, h = (h + 3) & ~3u;
+  }
   if (x + w > lw || y + h > lh || z + dep > ld)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the box is outside level %u", fn, level);
   if (!whole) { /* a footprint of the box */
+    size_t rb = bb ? (size_t)(w / 4) * bb : (size_t)w * texel; /* a row's bytes (of blocks when compressed) */
     fp.Offset = 0;
     fp.Footprint.Width = w, fp.Footprint.Height = h, fp.Footprint.Depth = dep;
-    fp.Footprint.RowPitch = (UINT)(((size_t)w * texel + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) &
+    fp.Footprint.RowPitch = (UINT)((rb + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) &
                                    ~(size_t)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
-    rows = h, rs = (UINT64)w * texel, total = (UINT64)fp.Footprint.RowPitch * h * dep;
+    rows = bb ? h / 4 : h, rs = (UINT64)rb, total = (UINT64)fp.Footprint.RowPitch * rows * dep;
   }
   if (!bpr) bpr = (size_t)rs;
   if (bpr < rs)
@@ -31810,6 +31983,8 @@ enum {
   X(void, glClearStencil, (int))                                                                              \
   X(void, glColorMask, (unsigned char, unsigned char, unsigned char, unsigned char))                          \
   X(void, glCompileShader, (unsigned))                                                                        \
+  X(void, glCompressedTexImage2D, (unsigned, int, unsigned, int, int, int, int, const void *))                \
+  X(void, glCompressedTexSubImage2D, (unsigned, int, int, int, int, int, unsigned, int, const void *))        \
   X(unsigned, glCreateProgram, (void))                                                                        \
   X(unsigned, glCreateShader, (unsigned))                                                                     \
   X(void, glCullFace, (unsigned))                                                                             \
@@ -31917,6 +32092,8 @@ struct koigles20__fns {
   void (*glDeleteVertexArrays)(int, const unsigned *);
   void (*glTexImage3D)(unsigned, int, int, int, int, int, int, unsigned, unsigned, const void *);
   void (*glTexSubImage3D)(unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void *);
+  void (*glCompressedTexImage3D)(unsigned, int, unsigned, int, int, int, int, int, const void *);
+  void (*glCompressedTexSubImage3D)(unsigned, int, int, int, int, int, int, int, unsigned, int, const void *);
   void (*glFramebufferTextureLayer)(unsigned, unsigned, unsigned, int, int);
   void (*glClearBufferfv)(unsigned, int, const float *);
   void (*glClearBufferiv)(unsigned, int, const int *);
@@ -32180,6 +32357,8 @@ struct koigles20__ctx {
   int core;           /* desktop OpenGL 3.3 core or later (through the program's loader) */
   unsigned vao;       /* OpenGL ES 3.0: the vertex array Koi draws with */
   char exts[4096];    /* GL_EXTENSIONS */
+  unsigned cfmts[256]; /* GL_COMPRESSED_TEXTURE_FORMATS (OpenGL ES and WebGL) */
+  int ncfmts;
   int max_tex, max_attribs, max_vunits, max_units;
   int has_float, has_draw_buffers, has_uint, has_depth24, debug;
   int khr_debug; /* KHR_debug: labels and debug groups */
@@ -32199,6 +32378,62 @@ static int koigles20__ext(const struct koigles20__ctx *gl, const char *name) {
   for (const char *p = gl->exts; (p = strstr(p, name)); p += n)
     if ((p == gl->exts || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0)) return 1;
   return 0;
+}
+
+/* A compressed internal format's block: bytes, and width and height in
+ * texels (0: not a compressed format Koi knows). */
+static unsigned koigles20__cblock(unsigned f, uint32_t *bw, uint32_t *bh) {
+  static const unsigned char astc[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
+                                            {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+  *bw = *bh = 4;
+  if (f == 0x83F1 || f == 0x8C4D || f == 0x8DBB || f == 0x8DBC || f == 0x9274 || f == 0x9275 || f == 0x9276 ||
+      f == 0x9277 || f == 0x9270 || f == 0x9271)
+    return 8; /* BC1, BC4, ETC2 RGB8 and RGB8A1, EAC R11 */
+  if ((f >= 0x83F2 && f <= 0x83F3) || (f >= 0x8C4E && f <= 0x8C4F) || (f >= 0x8DBD && f <= 0x8DBE) ||
+      (f >= 0x8E8C && f <= 0x8E8F) || (f >= 0x9278 && f <= 0x9279) || (f >= 0x9272 && f <= 0x9273))
+    return 16; /* BC2, BC3, BC5, BC6H, BC7, ETC2 RGBA8, EAC RG11 */
+  if ((f >= 0x93B0 && f <= 0x93BD) || (f >= 0x93D0 && f <= 0x93DD)) {
+    unsigned i = (f & 0xF) % 14;
+    *bw = astc[i][0], *bh = astc[i][1];
+    return 16;
+  }
+  *bw = *bh = 1;
+  return 0;
+}
+/* NULL if gl has textures of compressed internal format f, else why not. */
+static const char *koigles20__compressed_why(const struct koigles20__ctx *gl, unsigned f) {
+#define KOIGLES20__HAS(a) koigles20__ext(gl, a)
+  if (!gl->core && gl->ncfmts > 0) { /* OpenGL ES lists the formats it has (ANGLE's ES 3.0 can lack ETC2) */
+    int listed = 0;
+    for (int i = 0; i < gl->ncfmts && !listed; ++i) listed = gl->cfmts[i] == f;
+    if (!listed) return "the context's GL_COMPRESSED_TEXTURE_FORMATS doesn't list them";
+  }
+  if (f >= 0x83F1 && f <= 0x83F3)
+    return KOIGLES20__HAS("GL_EXT_texture_compression_s3tc") || KOIGLES20__HAS("GL_WEBGL_compressed_texture_s3tc") ||
+                   (f == 0x83F1 && KOIGLES20__HAS("GL_EXT_texture_compression_dxt1")) ||
+                   (f == 0x83F2 && KOIGLES20__HAS("GL_ANGLE_texture_compression_dxt3")) ||
+                   (f == 0x83F3 && KOIGLES20__HAS("GL_ANGLE_texture_compression_dxt5"))
+               ? NULL : "they need EXT_texture_compression_s3tc";
+  if (f >= 0x8C4D && f <= 0x8C4F)
+    return KOIGLES20__HAS("GL_EXT_texture_compression_s3tc_srgb") ||
+                   KOIGLES20__HAS("GL_WEBGL_compressed_texture_s3tc_srgb") ||
+                   (gl->core && KOIGLES20__HAS("GL_EXT_texture_compression_s3tc") && KOIGLES20__HAS("GL_EXT_texture_sRGB"))
+               ? NULL : "they need EXT_texture_compression_s3tc_srgb";
+  if (f >= 0x8DBB && f <= 0x8DBE)
+    return gl->core || KOIGLES20__HAS("GL_EXT_texture_compression_rgtc") ? NULL
+                                                                         : "they need EXT_texture_compression_rgtc";
+  if (f >= 0x8E8C && f <= 0x8E8F)
+    return KOIGLES20__HAS("GL_EXT_texture_compression_bptc") || KOIGLES20__HAS("GL_ARB_texture_compression_bptc")
+               ? NULL : "they need EXT_texture_compression_bptc";
+  if (f >= 0x9270 && f <= 0x9279)
+    return (gl->es3 && !gl->core) || KOIGLES20__HAS("GL_ARB_ES3_compatibility") ||
+                   KOIGLES20__HAS("GL_WEBGL_compressed_texture_etc")
+               ? NULL : "ETC2 and EAC are OpenGL ES 3.0's";
+  if ((f >= 0x93B0 && f <= 0x93BD) || (f >= 0x93D0 && f <= 0x93DD))
+    return KOIGLES20__HAS("GL_KHR_texture_compression_astc_ldr") || KOIGLES20__HAS("GL_WEBGL_compressed_texture_astc")
+               ? NULL : "they need KHR_texture_compression_astc_ldr";
+#undef KOIGLES20__HAS
+  return "not a compressed format Koi knows";
 }
 
 /* Makes the context's GL context current on this thread (Koi's own), or
@@ -32342,7 +32577,12 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
   if (!gl->owned) /* the program's context: the extensions Koi uses */
     for (const char *const *x = (const char *const[]){"OES_texture_float", "ANGLE_instanced_arrays", "WEBGL_draw_buffers",
                                                         "EXT_frag_depth", "OES_element_index_uint",
-                                                        "OES_standard_derivatives", "EXT_color_buffer_float", NULL};
+                                                        "OES_standard_derivatives", "EXT_color_buffer_float",
+                                                        "WEBGL_compressed_texture_s3tc",
+                                                        "WEBGL_compressed_texture_s3tc_srgb",
+                                                        "EXT_texture_compression_rgtc", "EXT_texture_compression_bptc",
+                                                        "WEBGL_compressed_texture_etc", "WEBGL_compressed_texture_astc",
+                                                        NULL};
          *x; ++x)
       emscripten_webgl_enable_extension((EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)gl->ctx, *x);
 #endif
@@ -32375,6 +32615,7 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
     gm->glClearBufferfv = glClearBufferfv, gm->glClearBufferiv = glClearBufferiv;
     gm->glClearBufferuiv = glClearBufferuiv, gm->glReadBuffer = glReadBuffer, gm->glGetStringi = glGetStringi;
     gm->glBindSampler = glBindSampler, gm->glBlitFramebuffer = glBlitFramebuffer;
+    gm->glCompressedTexImage3D = glCompressedTexImage3D, gm->glCompressedTexSubImage3D = glCompressedTexSubImage3D;
 #elif !defined(__EMSCRIPTEN__)
 #define KOIGLES20__P3(n) *(void **)&gm->n = g->eglGetProcAddress(#n)
     KOIGLES20__P3(glVertexAttribIPointer), KOIGLES20__P3(glUniform1uiv), KOIGLES20__P3(glUniform2uiv);
@@ -32383,6 +32624,7 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
     KOIGLES20__P3(glTexSubImage3D), KOIGLES20__P3(glFramebufferTextureLayer), KOIGLES20__P3(glClearBufferfv);
     KOIGLES20__P3(glClearBufferiv), KOIGLES20__P3(glClearBufferuiv), KOIGLES20__P3(glReadBuffer);
     KOIGLES20__P3(glGetStringi), KOIGLES20__P3(glBindSampler), KOIGLES20__P3(glBlitFramebuffer);
+    KOIGLES20__P3(glCompressedTexImage3D), KOIGLES20__P3(glCompressedTexSubImage3D);
 #undef KOIGLES20__P3
 #endif
     if (!gm->glVertexAttribIPointer || !gm->glUniform4uiv || !gm->glGenVertexArrays || !gm->glTexImage3D ||
@@ -32407,6 +32649,14 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
   } else {
     const char *e = (const char *)g->glGetString(KOIGLES20__EXTENSIONS);
     snprintf(gl->exts, sizeof gl->exts, "%s", e ? e : "");
+  }
+  if (!gl->core) {
+    int nc = 0;
+    g->glGetIntegerv(0x86A2 /* GL_NUM_COMPRESSED_TEXTURE_FORMATS */, &nc);
+    if (nc > 0 && nc <= (int)(sizeof gl->cfmts / sizeof gl->cfmts[0])) {
+      g->glGetIntegerv(0x86A3 /* GL_COMPRESSED_TEXTURE_FORMATS */, (int *)gl->cfmts);
+      gl->ncfmts = nc;
+    }
   }
   int v3ctx = v3 || gl->core;
   g->glGetIntegerv(KOIGLES20__MAX_TEXTURE_SIZE, &gl->max_tex);
@@ -33710,25 +33960,48 @@ koi_result koigles20_texture_create(const koigles20_texture_desc *desc, koigles2
       out->layers = desc->layers, out->depth = desc->depth, out->cube = desc->cube;
       unsigned target = koigles20__ttarget(out);
       int internal = (int)(type == KOIGLES20__FLOAT && fmt == KOIGLES20__RGBA ? gl->float_internal : fmt);
-      g->glGenTextures(1, &out->texture);
-      g->glBindTexture(target, out->texture);
-      for (uint32_t l = 0; l < levels; ++l) {
+      uint32_t cbw, cbh;
+      unsigned cb = koigles20__cblock(fmt, &cbw, &cbh); /* a compressed format: zeroed blocks */
+      unsigned char *zeros = NULL;
+      if (cb && (desc->depth || (desc->layers && !g->glCompressedTexImage3D)))
+        r = koi__fail(KOI_ERROR_UNSUPPORTED, "koigles20_texture_create: compressed textures are 2D, 2D arrays (OpenGL "
+                      "ES 3.0) or cubes");
+      else if (cb && !(zeros = calloc((size_t)((desc->width + cbw - 1) / cbw) * ((desc->height + cbh - 1) / cbh) * cb *
+                                          (desc->layers ? desc->layers : 1), 1)))
+        r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      if (r == KOI_SUCCESS) {
+        g->glGenTextures(1, &out->texture);
+        g->glBindTexture(target, out->texture);
+      }
+      for (uint32_t l = 0; l < levels && r == KOI_SUCCESS; ++l) {
         uint32_t w = desc->width >> l ? desc->width >> l : 1, h = desc->height >> l ? desc->height >> l : 1;
-        if (desc->layers || desc->depth)
+        int n = (int)(((w + cbw - 1) / cbw) * ((h + cbh - 1) / cbh) * cb);
+        if (cb && desc->layers)
+          g->glCompressedTexImage3D(target, (int)l, fmt, (int)w, (int)h, (int)desc->layers, 0, n * (int)desc->layers,
+                                    zeros);
+        else if (cb)
+          for (int f = 0; f < (desc->cube ? 6 : 1); ++f)
+            g->glCompressedTexImage2D(desc->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + (unsigned)f
+                                                 : KOIGLES20__TEXTURE_2D,
+                                      (int)l, fmt, (int)w, (int)h, 0, n, zeros);
+        else if (desc->layers || desc->depth)
           g->glTexImage3D(target, (int)l, internal, (int)w, (int)h, (int)koigles20__tfaces(out, l), 0, xfmt, type, NULL);
         else
           for (int f = 0; f < (desc->cube ? 6 : 1); ++f)
             g->glTexImage2D(desc->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + (unsigned)f : KOIGLES20__TEXTURE_2D,
                             (int)l, internal, (int)w, (int)h, 0, xfmt, type, NULL);
       }
-      g->glTexParameteri(target, KOIGLES20__TEXTURE_MIN_FILTER, KOIGLES20__NEAREST);
-      g->glTexParameteri(target, KOIGLES20__TEXTURE_MAG_FILTER, KOIGLES20__NEAREST);
-      g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_S, KOIGLES20__CLAMP_TO_EDGE);
-      g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_T, KOIGLES20__CLAMP_TO_EDGE);
-      if (gl->es3) /* (the levels it has: levels past the base are then framebuffer attachments) */
-        g->glTexParameteri(target, 0x813D /* GL_TEXTURE_MAX_LEVEL */, (int)levels - 1);
-      ti.name = out->texture;
-      if (desc->cube) ti.rb = ~0u;
+      free(zeros);
+      if (r == KOI_SUCCESS) {
+        g->glTexParameteri(target, KOIGLES20__TEXTURE_MIN_FILTER, KOIGLES20__NEAREST);
+        g->glTexParameteri(target, KOIGLES20__TEXTURE_MAG_FILTER, KOIGLES20__NEAREST);
+        g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_S, KOIGLES20__CLAMP_TO_EDGE);
+        g->glTexParameteri(target, KOIGLES20__TEXTURE_WRAP_T, KOIGLES20__CLAMP_TO_EDGE);
+        if (gl->es3) /* (the levels it has: levels past the base are then framebuffer attachments) */
+          g->glTexParameteri(target, 0x813D /* GL_TEXTURE_MAX_LEVEL */, (int)levels - 1);
+        ti.name = out->texture;
+        if (desc->cube) ti.rb = ~0u;
+      }
     }
   }
   unsigned e = r == KOI_SUCCESS ? g->glGetError() : 0;
@@ -33805,7 +34078,15 @@ static koi_result koigles20__texture_write(const koigles20_texture *t, uint32_t 
   koigles20__sfmt hf = koigles20__host_fmt(t->format, t->type);
   g->glBindTexture(target, t->texture);
   g->glPixelStorei(KOIGLES20__UNPACK_ALIGNMENT, 1);
-  if (t->layers || t->depth)
+  uint32_t bw, bh;
+  unsigned cb = koigles20__cblock(t->format, &bw, &bh);
+  int n = (int)(((w + bw - 1) / bw) * ((h + bh - 1) / bh) * cb); /* compressed: src is w by h texels' blocks */
+  if (cb && t->layers)
+    g->glCompressedTexSubImage3D(target, (int)level, (int)x, (int)y, (int)face, (int)w, (int)h, 1, t->format, n, src);
+  else if (cb)
+    g->glCompressedTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D,
+                                 (int)level, (int)x, (int)y, (int)w, (int)h, t->format, n, src);
+  else if (t->layers || t->depth)
     g->glTexSubImage3D(target, (int)level, (int)x, (int)y, (int)face, (int)w, (int)h, 1, hf.format, hf.type, src);
   else
     g->glTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D, (int)level,
@@ -34082,7 +34363,15 @@ typedef struct {
   unsigned long m;
   unsigned gl_format, gl_type;
   unsigned dx; /* DXGI_FORMAT */
+  /* Compressed formats (bw nonzero): OpenGL's internal format, the bytes of
+   * a block, and its width and height in texels. Their size is 0 (no texel
+   * size of their own: never in host memory). */
+  unsigned glc;
+  unsigned char bb, bw, bh;
 } koi__gfmt;
+/* A compressed format: name, WebGPU, Vulkan, Metal, DXGI (or 0), OpenGL,
+ * block bytes, width, height. */
+#define KOI__CFMT(n, w, v, m, dx, gl, b, bw, bh) {n, 0, 'f', w, v, m, 0, 0, dx, gl, b, bw, bh}
 #define KOI__GL_RGBA 0x1908u
 #define KOI__GL_LUM 0x1909u
 #define KOI__GL_UBYTE 0x1401u
@@ -34092,51 +34381,113 @@ typedef struct {
 #define KOI__GL_D24S8 0x88F0u
 #define KOI__GL_S8 0x8D48u
 static const koi__gfmt koi__gfmts[KOI_FORMAT_COUNT] = {
-    [KOI_FORMAT_RGBA8_UNORM] = {"rgba8unorm", 4, 'f', KOI__WGF(RGBA8Unorm), KOI__VKF(R8G8B8A8_UNORM), KOI__MTF(RGBA8Unorm), KOI__GL_RGBA, KOI__GL_UBYTE, KOI__DXF(R8G8B8A8_UNORM)},
-    [KOI_FORMAT_RGBA8_UNORM_SRGB] = {"rgba8unorm-srgb", 4, 'f', KOI__WGF(RGBA8UnormSrgb), KOI__VKF(R8G8B8A8_SRGB), KOI__MTF(RGBA8Unorm_sRGB), 0, 0, KOI__DXF(R8G8B8A8_UNORM_SRGB)},
-    [KOI_FORMAT_RGBA8_SNORM] = {"rgba8snorm", 4, 'f', KOI__WGF(RGBA8Snorm), KOI__VKF(R8G8B8A8_SNORM), KOI__MTF(RGBA8Snorm), 0, 0, KOI__DXF(R8G8B8A8_SNORM)},
-    [KOI_FORMAT_RGBA8_UINT] = {"rgba8uint", 4, 'u', KOI__WGF(RGBA8Uint), KOI__VKF(R8G8B8A8_UINT), KOI__MTF(RGBA8Uint), 0, 0, KOI__DXF(R8G8B8A8_UINT)},
-    [KOI_FORMAT_RGBA8_SINT] = {"rgba8sint", 4, 's', KOI__WGF(RGBA8Sint), KOI__VKF(R8G8B8A8_SINT), KOI__MTF(RGBA8Sint), 0, 0, KOI__DXF(R8G8B8A8_SINT)},
-    [KOI_FORMAT_BGRA8_UNORM] = {"bgra8unorm", 4, 'f', KOI__WGF(BGRA8Unorm), KOI__VKF(B8G8R8A8_UNORM), KOI__MTF(BGRA8Unorm), 0, 0, KOI__DXF(B8G8R8A8_UNORM)},
-    [KOI_FORMAT_BGRA8_UNORM_SRGB] = {"bgra8unorm-srgb", 4, 'f', KOI__WGF(BGRA8UnormSrgb), KOI__VKF(B8G8R8A8_SRGB), KOI__MTF(BGRA8Unorm_sRGB), 0, 0, KOI__DXF(B8G8R8A8_UNORM_SRGB)},
-    [KOI_FORMAT_R8_UNORM] = {"r8unorm", 1, 'f', KOI__WGF(R8Unorm), KOI__VKF(R8_UNORM), KOI__MTF(R8Unorm), KOI__GL_LUM, KOI__GL_UBYTE, KOI__DXF(R8_UNORM)},
-    [KOI_FORMAT_R8_SNORM] = {"r8snorm", 1, 'f', KOI__WGF(R8Snorm), KOI__VKF(R8_SNORM), KOI__MTF(R8Snorm), 0, 0, KOI__DXF(R8_SNORM)},
-    [KOI_FORMAT_R8_UINT] = {"r8uint", 1, 'u', KOI__WGF(R8Uint), KOI__VKF(R8_UINT), KOI__MTF(R8Uint), 0, 0, KOI__DXF(R8_UINT)},
-    [KOI_FORMAT_R8_SINT] = {"r8sint", 1, 's', KOI__WGF(R8Sint), KOI__VKF(R8_SINT), KOI__MTF(R8Sint), 0, 0, KOI__DXF(R8_SINT)},
-    [KOI_FORMAT_RG8_UNORM] = {"rg8unorm", 2, 'f', KOI__WGF(RG8Unorm), KOI__VKF(R8G8_UNORM), KOI__MTF(RG8Unorm), 0, 0, KOI__DXF(R8G8_UNORM)},
-    [KOI_FORMAT_RG8_SNORM] = {"rg8snorm", 2, 'f', KOI__WGF(RG8Snorm), KOI__VKF(R8G8_SNORM), KOI__MTF(RG8Snorm), 0, 0, KOI__DXF(R8G8_SNORM)},
-    [KOI_FORMAT_RG8_UINT] = {"rg8uint", 2, 'u', KOI__WGF(RG8Uint), KOI__VKF(R8G8_UINT), KOI__MTF(RG8Uint), 0, 0, KOI__DXF(R8G8_UINT)},
-    [KOI_FORMAT_RG8_SINT] = {"rg8sint", 2, 's', KOI__WGF(RG8Sint), KOI__VKF(R8G8_SINT), KOI__MTF(RG8Sint), 0, 0, KOI__DXF(R8G8_SINT)},
-    [KOI_FORMAT_R16_UINT] = {"r16uint", 2, 'u', KOI__WGF(R16Uint), KOI__VKF(R16_UINT), KOI__MTF(R16Uint), 0, 0, KOI__DXF(R16_UINT)},
-    [KOI_FORMAT_R16_SINT] = {"r16sint", 2, 's', KOI__WGF(R16Sint), KOI__VKF(R16_SINT), KOI__MTF(R16Sint), 0, 0, KOI__DXF(R16_SINT)},
-    [KOI_FORMAT_R16_FLOAT] = {"r16float", 2, 'f', KOI__WGF(R16Float), KOI__VKF(R16_SFLOAT), KOI__MTF(R16Float), KOI__GL_LUM, KOI__GL_HALF, KOI__DXF(R16_FLOAT)},
-    [KOI_FORMAT_RG16_UINT] = {"rg16uint", 4, 'u', KOI__WGF(RG16Uint), KOI__VKF(R16G16_UINT), KOI__MTF(RG16Uint), 0, 0, KOI__DXF(R16G16_UINT)},
-    [KOI_FORMAT_RG16_SINT] = {"rg16sint", 4, 's', KOI__WGF(RG16Sint), KOI__VKF(R16G16_SINT), KOI__MTF(RG16Sint), 0, 0, KOI__DXF(R16G16_SINT)},
-    [KOI_FORMAT_RG16_FLOAT] = {"rg16float", 4, 'f', KOI__WGF(RG16Float), KOI__VKF(R16G16_SFLOAT), KOI__MTF(RG16Float), 0, 0, KOI__DXF(R16G16_FLOAT)},
-    [KOI_FORMAT_RGBA16_UINT] = {"rgba16uint", 8, 'u', KOI__WGF(RGBA16Uint), KOI__VKF(R16G16B16A16_UINT), KOI__MTF(RGBA16Uint), 0, 0, KOI__DXF(R16G16B16A16_UINT)},
-    [KOI_FORMAT_RGBA16_SINT] = {"rgba16sint", 8, 's', KOI__WGF(RGBA16Sint), KOI__VKF(R16G16B16A16_SINT), KOI__MTF(RGBA16Sint), 0, 0, KOI__DXF(R16G16B16A16_SINT)},
-    [KOI_FORMAT_RGBA16_FLOAT] = {"rgba16float", 8, 'f', KOI__WGF(RGBA16Float), KOI__VKF(R16G16B16A16_SFLOAT), KOI__MTF(RGBA16Float), KOI__GL_RGBA, KOI__GL_HALF, KOI__DXF(R16G16B16A16_FLOAT)},
-    [KOI_FORMAT_R32_UINT] = {"r32uint", 4, 'u', KOI__WGF(R32Uint), KOI__VKF(R32_UINT), KOI__MTF(R32Uint), 0, 0, KOI__DXF(R32_UINT)},
-    [KOI_FORMAT_R32_SINT] = {"r32sint", 4, 's', KOI__WGF(R32Sint), KOI__VKF(R32_SINT), KOI__MTF(R32Sint), 0, 0, KOI__DXF(R32_SINT)},
-    [KOI_FORMAT_R32_FLOAT] = {"r32float", 4, 'f', KOI__WGF(R32Float), KOI__VKF(R32_SFLOAT), KOI__MTF(R32Float), KOI__GL_LUM, KOI__GL_FLOAT, KOI__DXF(R32_FLOAT)},
-    [KOI_FORMAT_RG32_UINT] = {"rg32uint", 8, 'u', KOI__WGF(RG32Uint), KOI__VKF(R32G32_UINT), KOI__MTF(RG32Uint), 0, 0, KOI__DXF(R32G32_UINT)},
-    [KOI_FORMAT_RG32_SINT] = {"rg32sint", 8, 's', KOI__WGF(RG32Sint), KOI__VKF(R32G32_SINT), KOI__MTF(RG32Sint), 0, 0, KOI__DXF(R32G32_SINT)},
-    [KOI_FORMAT_RG32_FLOAT] = {"rg32float", 8, 'f', KOI__WGF(RG32Float), KOI__VKF(R32G32_SFLOAT), KOI__MTF(RG32Float), 0, 0, KOI__DXF(R32G32_FLOAT)},
-    [KOI_FORMAT_RGBA32_UINT] = {"rgba32uint", 16, 'u', KOI__WGF(RGBA32Uint), KOI__VKF(R32G32B32A32_UINT), KOI__MTF(RGBA32Uint), 0, 0, KOI__DXF(R32G32B32A32_UINT)},
-    [KOI_FORMAT_RGBA32_SINT] = {"rgba32sint", 16, 's', KOI__WGF(RGBA32Sint), KOI__VKF(R32G32B32A32_SINT), KOI__MTF(RGBA32Sint), 0, 0, KOI__DXF(R32G32B32A32_SINT)},
-    [KOI_FORMAT_RGBA32_FLOAT] = {"rgba32float", 16, 'f', KOI__WGF(RGBA32Float), KOI__VKF(R32G32B32A32_SFLOAT), KOI__MTF(RGBA32Float), KOI__GL_RGBA, KOI__GL_FLOAT, KOI__DXF(R32G32B32A32_FLOAT)},
-    [KOI_FORMAT_RGB10A2_UNORM] = {"rgb10a2unorm", 4, 'f', KOI__WGF(RGB10A2Unorm), KOI__VKF(A2B10G10R10_UNORM_PACK32), KOI__MTF(RGB10A2Unorm), 0, 0, KOI__DXF(R10G10B10A2_UNORM)},
-    [KOI_FORMAT_RG11B10_UFLOAT] = {"rg11b10ufloat", 4, 'f', KOI__WGF(RG11B10Ufloat), KOI__VKF(B10G11R11_UFLOAT_PACK32), KOI__MTF(RG11B10Float), 0, 0, KOI__DXF(R11G11B10_FLOAT)},
-    [KOI_FORMAT_STENCIL8] = {"stencil8", 1, 't', KOI__WGF(Stencil8), KOI__VKF(S8_UINT), KOI__MTF(Stencil8), KOI__GL_S8, 0, KOI__DXF(D24_UNORM_S8_UINT)},
-    [KOI_FORMAT_DEPTH16_UNORM] = {"depth16unorm", 2, 'd', KOI__WGF(Depth16Unorm), KOI__VKF(D16_UNORM), KOI__MTF(Depth16Unorm), KOI__GL_D16, 0, KOI__DXF(D16_UNORM)},
-    [KOI_FORMAT_DEPTH24_PLUS] = {"depth24plus", 0, 'd', KOI__WGF(Depth24Plus), KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), KOI__GL_D24S8, 0, KOI__DXF(D32_FLOAT)},
-    [KOI_FORMAT_DEPTH24_PLUS_STENCIL8] = {"depth24plus-stencil8", 0, 'x', KOI__WGF(Depth24PlusStencil8), KOI__VKF(D24_UNORM_S8_UINT), KOI__MTF(Depth32Float_Stencil8), KOI__GL_D24S8, 0, KOI__DXF(D24_UNORM_S8_UINT)},
-    [KOI_FORMAT_DEPTH32_FLOAT] = {"depth32float", 4, 'd', KOI__WGF(Depth32Float), KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), 0, 0, KOI__DXF(D32_FLOAT)},
-    [KOI_FORMAT_DEPTH32_FLOAT_STENCIL8] = {"depth32float-stencil8", 0, 'x', KOI__WGF(Depth32FloatStencil8), KOI__VKF(D32_SFLOAT_S8_UINT), KOI__MTF(Depth32Float_Stencil8), 0, 0, KOI__DXF(D32_FLOAT_S8X24_UINT)},
+    [KOI_FORMAT_RGBA8_UNORM] = {"rgba8unorm", 4, 'f', KOI__WGF(RGBA8Unorm), KOI__VKF(R8G8B8A8_UNORM), KOI__MTF(RGBA8Unorm), KOI__GL_RGBA, KOI__GL_UBYTE, KOI__DXF(R8G8B8A8_UNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA8_UNORM_SRGB] = {"rgba8unorm-srgb", 4, 'f', KOI__WGF(RGBA8UnormSrgb), KOI__VKF(R8G8B8A8_SRGB), KOI__MTF(RGBA8Unorm_sRGB), 0, 0, KOI__DXF(R8G8B8A8_UNORM_SRGB), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA8_SNORM] = {"rgba8snorm", 4, 'f', KOI__WGF(RGBA8Snorm), KOI__VKF(R8G8B8A8_SNORM), KOI__MTF(RGBA8Snorm), 0, 0, KOI__DXF(R8G8B8A8_SNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA8_UINT] = {"rgba8uint", 4, 'u', KOI__WGF(RGBA8Uint), KOI__VKF(R8G8B8A8_UINT), KOI__MTF(RGBA8Uint), 0, 0, KOI__DXF(R8G8B8A8_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA8_SINT] = {"rgba8sint", 4, 's', KOI__WGF(RGBA8Sint), KOI__VKF(R8G8B8A8_SINT), KOI__MTF(RGBA8Sint), 0, 0, KOI__DXF(R8G8B8A8_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_BGRA8_UNORM] = {"bgra8unorm", 4, 'f', KOI__WGF(BGRA8Unorm), KOI__VKF(B8G8R8A8_UNORM), KOI__MTF(BGRA8Unorm), 0, 0, KOI__DXF(B8G8R8A8_UNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_BGRA8_UNORM_SRGB] = {"bgra8unorm-srgb", 4, 'f', KOI__WGF(BGRA8UnormSrgb), KOI__VKF(B8G8R8A8_SRGB), KOI__MTF(BGRA8Unorm_sRGB), 0, 0, KOI__DXF(B8G8R8A8_UNORM_SRGB), 0, 0, 0, 0},
+    [KOI_FORMAT_R8_UNORM] = {"r8unorm", 1, 'f', KOI__WGF(R8Unorm), KOI__VKF(R8_UNORM), KOI__MTF(R8Unorm), KOI__GL_LUM, KOI__GL_UBYTE, KOI__DXF(R8_UNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_R8_SNORM] = {"r8snorm", 1, 'f', KOI__WGF(R8Snorm), KOI__VKF(R8_SNORM), KOI__MTF(R8Snorm), 0, 0, KOI__DXF(R8_SNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_R8_UINT] = {"r8uint", 1, 'u', KOI__WGF(R8Uint), KOI__VKF(R8_UINT), KOI__MTF(R8Uint), 0, 0, KOI__DXF(R8_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_R8_SINT] = {"r8sint", 1, 's', KOI__WGF(R8Sint), KOI__VKF(R8_SINT), KOI__MTF(R8Sint), 0, 0, KOI__DXF(R8_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG8_UNORM] = {"rg8unorm", 2, 'f', KOI__WGF(RG8Unorm), KOI__VKF(R8G8_UNORM), KOI__MTF(RG8Unorm), 0, 0, KOI__DXF(R8G8_UNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_RG8_SNORM] = {"rg8snorm", 2, 'f', KOI__WGF(RG8Snorm), KOI__VKF(R8G8_SNORM), KOI__MTF(RG8Snorm), 0, 0, KOI__DXF(R8G8_SNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_RG8_UINT] = {"rg8uint", 2, 'u', KOI__WGF(RG8Uint), KOI__VKF(R8G8_UINT), KOI__MTF(RG8Uint), 0, 0, KOI__DXF(R8G8_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG8_SINT] = {"rg8sint", 2, 's', KOI__WGF(RG8Sint), KOI__VKF(R8G8_SINT), KOI__MTF(RG8Sint), 0, 0, KOI__DXF(R8G8_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_R16_UINT] = {"r16uint", 2, 'u', KOI__WGF(R16Uint), KOI__VKF(R16_UINT), KOI__MTF(R16Uint), 0, 0, KOI__DXF(R16_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_R16_SINT] = {"r16sint", 2, 's', KOI__WGF(R16Sint), KOI__VKF(R16_SINT), KOI__MTF(R16Sint), 0, 0, KOI__DXF(R16_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_R16_FLOAT] = {"r16float", 2, 'f', KOI__WGF(R16Float), KOI__VKF(R16_SFLOAT), KOI__MTF(R16Float), KOI__GL_LUM, KOI__GL_HALF, KOI__DXF(R16_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG16_UINT] = {"rg16uint", 4, 'u', KOI__WGF(RG16Uint), KOI__VKF(R16G16_UINT), KOI__MTF(RG16Uint), 0, 0, KOI__DXF(R16G16_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG16_SINT] = {"rg16sint", 4, 's', KOI__WGF(RG16Sint), KOI__VKF(R16G16_SINT), KOI__MTF(RG16Sint), 0, 0, KOI__DXF(R16G16_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG16_FLOAT] = {"rg16float", 4, 'f', KOI__WGF(RG16Float), KOI__VKF(R16G16_SFLOAT), KOI__MTF(RG16Float), 0, 0, KOI__DXF(R16G16_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA16_UINT] = {"rgba16uint", 8, 'u', KOI__WGF(RGBA16Uint), KOI__VKF(R16G16B16A16_UINT), KOI__MTF(RGBA16Uint), 0, 0, KOI__DXF(R16G16B16A16_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA16_SINT] = {"rgba16sint", 8, 's', KOI__WGF(RGBA16Sint), KOI__VKF(R16G16B16A16_SINT), KOI__MTF(RGBA16Sint), 0, 0, KOI__DXF(R16G16B16A16_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA16_FLOAT] = {"rgba16float", 8, 'f', KOI__WGF(RGBA16Float), KOI__VKF(R16G16B16A16_SFLOAT), KOI__MTF(RGBA16Float), KOI__GL_RGBA, KOI__GL_HALF, KOI__DXF(R16G16B16A16_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_R32_UINT] = {"r32uint", 4, 'u', KOI__WGF(R32Uint), KOI__VKF(R32_UINT), KOI__MTF(R32Uint), 0, 0, KOI__DXF(R32_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_R32_SINT] = {"r32sint", 4, 's', KOI__WGF(R32Sint), KOI__VKF(R32_SINT), KOI__MTF(R32Sint), 0, 0, KOI__DXF(R32_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_R32_FLOAT] = {"r32float", 4, 'f', KOI__WGF(R32Float), KOI__VKF(R32_SFLOAT), KOI__MTF(R32Float), KOI__GL_LUM, KOI__GL_FLOAT, KOI__DXF(R32_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG32_UINT] = {"rg32uint", 8, 'u', KOI__WGF(RG32Uint), KOI__VKF(R32G32_UINT), KOI__MTF(RG32Uint), 0, 0, KOI__DXF(R32G32_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG32_SINT] = {"rg32sint", 8, 's', KOI__WGF(RG32Sint), KOI__VKF(R32G32_SINT), KOI__MTF(RG32Sint), 0, 0, KOI__DXF(R32G32_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RG32_FLOAT] = {"rg32float", 8, 'f', KOI__WGF(RG32Float), KOI__VKF(R32G32_SFLOAT), KOI__MTF(RG32Float), 0, 0, KOI__DXF(R32G32_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA32_UINT] = {"rgba32uint", 16, 'u', KOI__WGF(RGBA32Uint), KOI__VKF(R32G32B32A32_UINT), KOI__MTF(RGBA32Uint), 0, 0, KOI__DXF(R32G32B32A32_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA32_SINT] = {"rgba32sint", 16, 's', KOI__WGF(RGBA32Sint), KOI__VKF(R32G32B32A32_SINT), KOI__MTF(RGBA32Sint), 0, 0, KOI__DXF(R32G32B32A32_SINT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGBA32_FLOAT] = {"rgba32float", 16, 'f', KOI__WGF(RGBA32Float), KOI__VKF(R32G32B32A32_SFLOAT), KOI__MTF(RGBA32Float), KOI__GL_RGBA, KOI__GL_FLOAT, KOI__DXF(R32G32B32A32_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_RGB10A2_UNORM] = {"rgb10a2unorm", 4, 'f', KOI__WGF(RGB10A2Unorm), KOI__VKF(A2B10G10R10_UNORM_PACK32), KOI__MTF(RGB10A2Unorm), 0, 0, KOI__DXF(R10G10B10A2_UNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_RG11B10_UFLOAT] = {"rg11b10ufloat", 4, 'f', KOI__WGF(RG11B10Ufloat), KOI__VKF(B10G11R11_UFLOAT_PACK32), KOI__MTF(RG11B10Float), 0, 0, KOI__DXF(R11G11B10_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_STENCIL8] = {"stencil8", 1, 't', KOI__WGF(Stencil8), KOI__VKF(S8_UINT), KOI__MTF(Stencil8), KOI__GL_S8, 0, KOI__DXF(D24_UNORM_S8_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_DEPTH16_UNORM] = {"depth16unorm", 2, 'd', KOI__WGF(Depth16Unorm), KOI__VKF(D16_UNORM), KOI__MTF(Depth16Unorm), KOI__GL_D16, 0, KOI__DXF(D16_UNORM), 0, 0, 0, 0},
+    [KOI_FORMAT_DEPTH24_PLUS] = {"depth24plus", 0, 'd', KOI__WGF(Depth24Plus), KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), KOI__GL_D24S8, 0, KOI__DXF(D32_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_DEPTH24_PLUS_STENCIL8] = {"depth24plus-stencil8", 0, 'x', KOI__WGF(Depth24PlusStencil8), KOI__VKF(D24_UNORM_S8_UINT), KOI__MTF(Depth32Float_Stencil8), KOI__GL_D24S8, 0, KOI__DXF(D24_UNORM_S8_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_DEPTH32_FLOAT] = {"depth32float", 4, 'd', KOI__WGF(Depth32Float), KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), 0, 0, KOI__DXF(D32_FLOAT), 0, 0, 0, 0},
+    [KOI_FORMAT_DEPTH32_FLOAT_STENCIL8] = {"depth32float-stencil8", 0, 'x', KOI__WGF(Depth32FloatStencil8), KOI__VKF(D32_SFLOAT_S8_UINT), KOI__MTF(Depth32Float_Stencil8), 0, 0, KOI__DXF(D32_FLOAT_S8X24_UINT), 0, 0, 0, 0},
+    [KOI_FORMAT_BC1_RGBA_UNORM] = KOI__CFMT("bc1-rgba-unorm", KOI__WGF(BC1RGBAUnorm), KOI__VKF(BC1_RGBA_UNORM_BLOCK), KOI__MTF(BC1_RGBA), KOI__DXF(BC1_UNORM), 0x83F1u, 8, 4, 4),
+    [KOI_FORMAT_BC1_RGBA_UNORM_SRGB] = KOI__CFMT("bc1-rgba-unorm-srgb", KOI__WGF(BC1RGBAUnormSrgb), KOI__VKF(BC1_RGBA_SRGB_BLOCK), KOI__MTF(BC1_RGBA_sRGB), KOI__DXF(BC1_UNORM_SRGB), 0x8C4Du, 8, 4, 4),
+    [KOI_FORMAT_BC2_RGBA_UNORM] = KOI__CFMT("bc2-rgba-unorm", KOI__WGF(BC2RGBAUnorm), KOI__VKF(BC2_UNORM_BLOCK), KOI__MTF(BC2_RGBA), KOI__DXF(BC2_UNORM), 0x83F2u, 16, 4, 4),
+    [KOI_FORMAT_BC2_RGBA_UNORM_SRGB] = KOI__CFMT("bc2-rgba-unorm-srgb", KOI__WGF(BC2RGBAUnormSrgb), KOI__VKF(BC2_SRGB_BLOCK), KOI__MTF(BC2_RGBA_sRGB), KOI__DXF(BC2_UNORM_SRGB), 0x8C4Eu, 16, 4, 4),
+    [KOI_FORMAT_BC3_RGBA_UNORM] = KOI__CFMT("bc3-rgba-unorm", KOI__WGF(BC3RGBAUnorm), KOI__VKF(BC3_UNORM_BLOCK), KOI__MTF(BC3_RGBA), KOI__DXF(BC3_UNORM), 0x83F3u, 16, 4, 4),
+    [KOI_FORMAT_BC3_RGBA_UNORM_SRGB] = KOI__CFMT("bc3-rgba-unorm-srgb", KOI__WGF(BC3RGBAUnormSrgb), KOI__VKF(BC3_SRGB_BLOCK), KOI__MTF(BC3_RGBA_sRGB), KOI__DXF(BC3_UNORM_SRGB), 0x8C4Fu, 16, 4, 4),
+    [KOI_FORMAT_BC4_R_UNORM] = KOI__CFMT("bc4-r-unorm", KOI__WGF(BC4RUnorm), KOI__VKF(BC4_UNORM_BLOCK), KOI__MTF(BC4_RUnorm), KOI__DXF(BC4_UNORM), 0x8DBBu, 8, 4, 4),
+    [KOI_FORMAT_BC4_R_SNORM] = KOI__CFMT("bc4-r-snorm", KOI__WGF(BC4RSnorm), KOI__VKF(BC4_SNORM_BLOCK), KOI__MTF(BC4_RSnorm), KOI__DXF(BC4_SNORM), 0x8DBCu, 8, 4, 4),
+    [KOI_FORMAT_BC5_RG_UNORM] = KOI__CFMT("bc5-rg-unorm", KOI__WGF(BC5RGUnorm), KOI__VKF(BC5_UNORM_BLOCK), KOI__MTF(BC5_RGUnorm), KOI__DXF(BC5_UNORM), 0x8DBDu, 16, 4, 4),
+    [KOI_FORMAT_BC5_RG_SNORM] = KOI__CFMT("bc5-rg-snorm", KOI__WGF(BC5RGSnorm), KOI__VKF(BC5_SNORM_BLOCK), KOI__MTF(BC5_RGSnorm), KOI__DXF(BC5_SNORM), 0x8DBEu, 16, 4, 4),
+    [KOI_FORMAT_BC6H_RGB_UFLOAT] = KOI__CFMT("bc6h-rgb-ufloat", KOI__WGF(BC6HRGBUfloat), KOI__VKF(BC6H_UFLOAT_BLOCK), KOI__MTF(BC6H_RGBUfloat), KOI__DXF(BC6H_UF16), 0x8E8Fu, 16, 4, 4),
+    [KOI_FORMAT_BC6H_RGB_FLOAT] = KOI__CFMT("bc6h-rgb-float", KOI__WGF(BC6HRGBFloat), KOI__VKF(BC6H_SFLOAT_BLOCK), KOI__MTF(BC6H_RGBFloat), KOI__DXF(BC6H_SF16), 0x8E8Eu, 16, 4, 4),
+    [KOI_FORMAT_BC7_RGBA_UNORM] = KOI__CFMT("bc7-rgba-unorm", KOI__WGF(BC7RGBAUnorm), KOI__VKF(BC7_UNORM_BLOCK), KOI__MTF(BC7_RGBAUnorm), KOI__DXF(BC7_UNORM), 0x8E8Cu, 16, 4, 4),
+    [KOI_FORMAT_BC7_RGBA_UNORM_SRGB] = KOI__CFMT("bc7-rgba-unorm-srgb", KOI__WGF(BC7RGBAUnormSrgb), KOI__VKF(BC7_SRGB_BLOCK), KOI__MTF(BC7_RGBAUnorm_sRGB), KOI__DXF(BC7_UNORM_SRGB), 0x8E8Du, 16, 4, 4),
+    [KOI_FORMAT_ETC2_RGB8_UNORM] = KOI__CFMT("etc2-rgb8unorm", KOI__WGF(ETC2RGB8Unorm), KOI__VKF(ETC2_R8G8B8_UNORM_BLOCK), KOI__MTF(ETC2_RGB8), 0, 0x9274u, 8, 4, 4),
+    [KOI_FORMAT_ETC2_RGB8_UNORM_SRGB] = KOI__CFMT("etc2-rgb8unorm-srgb", KOI__WGF(ETC2RGB8UnormSrgb), KOI__VKF(ETC2_R8G8B8_SRGB_BLOCK), KOI__MTF(ETC2_RGB8_sRGB), 0, 0x9275u, 8, 4, 4),
+    [KOI_FORMAT_ETC2_RGB8A1_UNORM] = KOI__CFMT("etc2-rgb8a1unorm", KOI__WGF(ETC2RGB8A1Unorm), KOI__VKF(ETC2_R8G8B8A1_UNORM_BLOCK), KOI__MTF(ETC2_RGB8A1), 0, 0x9276u, 8, 4, 4),
+    [KOI_FORMAT_ETC2_RGB8A1_UNORM_SRGB] = KOI__CFMT("etc2-rgb8a1unorm-srgb", KOI__WGF(ETC2RGB8A1UnormSrgb), KOI__VKF(ETC2_R8G8B8A1_SRGB_BLOCK), KOI__MTF(ETC2_RGB8A1_sRGB), 0, 0x9277u, 8, 4, 4),
+    [KOI_FORMAT_ETC2_RGBA8_UNORM] = KOI__CFMT("etc2-rgba8unorm", KOI__WGF(ETC2RGBA8Unorm), KOI__VKF(ETC2_R8G8B8A8_UNORM_BLOCK), KOI__MTF(EAC_RGBA8), 0, 0x9278u, 16, 4, 4),
+    [KOI_FORMAT_ETC2_RGBA8_UNORM_SRGB] = KOI__CFMT("etc2-rgba8unorm-srgb", KOI__WGF(ETC2RGBA8UnormSrgb), KOI__VKF(ETC2_R8G8B8A8_SRGB_BLOCK), KOI__MTF(EAC_RGBA8_sRGB), 0, 0x9279u, 16, 4, 4),
+    [KOI_FORMAT_EAC_R11_UNORM] = KOI__CFMT("eac-r11unorm", KOI__WGF(EACR11Unorm), KOI__VKF(EAC_R11_UNORM_BLOCK), KOI__MTF(EAC_R11Unorm), 0, 0x9270u, 8, 4, 4),
+    [KOI_FORMAT_EAC_R11_SNORM] = KOI__CFMT("eac-r11snorm", KOI__WGF(EACR11Snorm), KOI__VKF(EAC_R11_SNORM_BLOCK), KOI__MTF(EAC_R11Snorm), 0, 0x9271u, 8, 4, 4),
+    [KOI_FORMAT_EAC_RG11_UNORM] = KOI__CFMT("eac-rg11unorm", KOI__WGF(EACRG11Unorm), KOI__VKF(EAC_R11G11_UNORM_BLOCK), KOI__MTF(EAC_RG11Unorm), 0, 0x9272u, 16, 4, 4),
+    [KOI_FORMAT_EAC_RG11_SNORM] = KOI__CFMT("eac-rg11snorm", KOI__WGF(EACRG11Snorm), KOI__VKF(EAC_R11G11_SNORM_BLOCK), KOI__MTF(EAC_RG11Snorm), 0, 0x9273u, 16, 4, 4),
+    [KOI_FORMAT_ASTC_4X4_UNORM] = KOI__CFMT("astc-4x4-unorm", KOI__WGF(ASTC4x4Unorm), KOI__VKF(ASTC_4x4_UNORM_BLOCK), KOI__MTF(ASTC_4x4_LDR), 0, 0x93B0u, 16, 4, 4),
+    [KOI_FORMAT_ASTC_4X4_UNORM_SRGB] = KOI__CFMT("astc-4x4-unorm-srgb", KOI__WGF(ASTC4x4UnormSrgb), KOI__VKF(ASTC_4x4_SRGB_BLOCK), KOI__MTF(ASTC_4x4_sRGB), 0, 0x93D0u, 16, 4, 4),
+    [KOI_FORMAT_ASTC_5X4_UNORM] = KOI__CFMT("astc-5x4-unorm", KOI__WGF(ASTC5x4Unorm), KOI__VKF(ASTC_5x4_UNORM_BLOCK), KOI__MTF(ASTC_5x4_LDR), 0, 0x93B1u, 16, 5, 4),
+    [KOI_FORMAT_ASTC_5X4_UNORM_SRGB] = KOI__CFMT("astc-5x4-unorm-srgb", KOI__WGF(ASTC5x4UnormSrgb), KOI__VKF(ASTC_5x4_SRGB_BLOCK), KOI__MTF(ASTC_5x4_sRGB), 0, 0x93D1u, 16, 5, 4),
+    [KOI_FORMAT_ASTC_5X5_UNORM] = KOI__CFMT("astc-5x5-unorm", KOI__WGF(ASTC5x5Unorm), KOI__VKF(ASTC_5x5_UNORM_BLOCK), KOI__MTF(ASTC_5x5_LDR), 0, 0x93B2u, 16, 5, 5),
+    [KOI_FORMAT_ASTC_5X5_UNORM_SRGB] = KOI__CFMT("astc-5x5-unorm-srgb", KOI__WGF(ASTC5x5UnormSrgb), KOI__VKF(ASTC_5x5_SRGB_BLOCK), KOI__MTF(ASTC_5x5_sRGB), 0, 0x93D2u, 16, 5, 5),
+    [KOI_FORMAT_ASTC_6X5_UNORM] = KOI__CFMT("astc-6x5-unorm", KOI__WGF(ASTC6x5Unorm), KOI__VKF(ASTC_6x5_UNORM_BLOCK), KOI__MTF(ASTC_6x5_LDR), 0, 0x93B3u, 16, 6, 5),
+    [KOI_FORMAT_ASTC_6X5_UNORM_SRGB] = KOI__CFMT("astc-6x5-unorm-srgb", KOI__WGF(ASTC6x5UnormSrgb), KOI__VKF(ASTC_6x5_SRGB_BLOCK), KOI__MTF(ASTC_6x5_sRGB), 0, 0x93D3u, 16, 6, 5),
+    [KOI_FORMAT_ASTC_6X6_UNORM] = KOI__CFMT("astc-6x6-unorm", KOI__WGF(ASTC6x6Unorm), KOI__VKF(ASTC_6x6_UNORM_BLOCK), KOI__MTF(ASTC_6x6_LDR), 0, 0x93B4u, 16, 6, 6),
+    [KOI_FORMAT_ASTC_6X6_UNORM_SRGB] = KOI__CFMT("astc-6x6-unorm-srgb", KOI__WGF(ASTC6x6UnormSrgb), KOI__VKF(ASTC_6x6_SRGB_BLOCK), KOI__MTF(ASTC_6x6_sRGB), 0, 0x93D4u, 16, 6, 6),
+    [KOI_FORMAT_ASTC_8X5_UNORM] = KOI__CFMT("astc-8x5-unorm", KOI__WGF(ASTC8x5Unorm), KOI__VKF(ASTC_8x5_UNORM_BLOCK), KOI__MTF(ASTC_8x5_LDR), 0, 0x93B5u, 16, 8, 5),
+    [KOI_FORMAT_ASTC_8X5_UNORM_SRGB] = KOI__CFMT("astc-8x5-unorm-srgb", KOI__WGF(ASTC8x5UnormSrgb), KOI__VKF(ASTC_8x5_SRGB_BLOCK), KOI__MTF(ASTC_8x5_sRGB), 0, 0x93D5u, 16, 8, 5),
+    [KOI_FORMAT_ASTC_8X6_UNORM] = KOI__CFMT("astc-8x6-unorm", KOI__WGF(ASTC8x6Unorm), KOI__VKF(ASTC_8x6_UNORM_BLOCK), KOI__MTF(ASTC_8x6_LDR), 0, 0x93B6u, 16, 8, 6),
+    [KOI_FORMAT_ASTC_8X6_UNORM_SRGB] = KOI__CFMT("astc-8x6-unorm-srgb", KOI__WGF(ASTC8x6UnormSrgb), KOI__VKF(ASTC_8x6_SRGB_BLOCK), KOI__MTF(ASTC_8x6_sRGB), 0, 0x93D6u, 16, 8, 6),
+    [KOI_FORMAT_ASTC_8X8_UNORM] = KOI__CFMT("astc-8x8-unorm", KOI__WGF(ASTC8x8Unorm), KOI__VKF(ASTC_8x8_UNORM_BLOCK), KOI__MTF(ASTC_8x8_LDR), 0, 0x93B7u, 16, 8, 8),
+    [KOI_FORMAT_ASTC_8X8_UNORM_SRGB] = KOI__CFMT("astc-8x8-unorm-srgb", KOI__WGF(ASTC8x8UnormSrgb), KOI__VKF(ASTC_8x8_SRGB_BLOCK), KOI__MTF(ASTC_8x8_sRGB), 0, 0x93D7u, 16, 8, 8),
+    [KOI_FORMAT_ASTC_10X5_UNORM] = KOI__CFMT("astc-10x5-unorm", KOI__WGF(ASTC10x5Unorm), KOI__VKF(ASTC_10x5_UNORM_BLOCK), KOI__MTF(ASTC_10x5_LDR), 0, 0x93B8u, 16, 10, 5),
+    [KOI_FORMAT_ASTC_10X5_UNORM_SRGB] = KOI__CFMT("astc-10x5-unorm-srgb", KOI__WGF(ASTC10x5UnormSrgb), KOI__VKF(ASTC_10x5_SRGB_BLOCK), KOI__MTF(ASTC_10x5_sRGB), 0, 0x93D8u, 16, 10, 5),
+    [KOI_FORMAT_ASTC_10X6_UNORM] = KOI__CFMT("astc-10x6-unorm", KOI__WGF(ASTC10x6Unorm), KOI__VKF(ASTC_10x6_UNORM_BLOCK), KOI__MTF(ASTC_10x6_LDR), 0, 0x93B9u, 16, 10, 6),
+    [KOI_FORMAT_ASTC_10X6_UNORM_SRGB] = KOI__CFMT("astc-10x6-unorm-srgb", KOI__WGF(ASTC10x6UnormSrgb), KOI__VKF(ASTC_10x6_SRGB_BLOCK), KOI__MTF(ASTC_10x6_sRGB), 0, 0x93D9u, 16, 10, 6),
+    [KOI_FORMAT_ASTC_10X8_UNORM] = KOI__CFMT("astc-10x8-unorm", KOI__WGF(ASTC10x8Unorm), KOI__VKF(ASTC_10x8_UNORM_BLOCK), KOI__MTF(ASTC_10x8_LDR), 0, 0x93BAu, 16, 10, 8),
+    [KOI_FORMAT_ASTC_10X8_UNORM_SRGB] = KOI__CFMT("astc-10x8-unorm-srgb", KOI__WGF(ASTC10x8UnormSrgb), KOI__VKF(ASTC_10x8_SRGB_BLOCK), KOI__MTF(ASTC_10x8_sRGB), 0, 0x93DAu, 16, 10, 8),
+    [KOI_FORMAT_ASTC_10X10_UNORM] = KOI__CFMT("astc-10x10-unorm", KOI__WGF(ASTC10x10Unorm), KOI__VKF(ASTC_10x10_UNORM_BLOCK), KOI__MTF(ASTC_10x10_LDR), 0, 0x93BBu, 16, 10, 10),
+    [KOI_FORMAT_ASTC_10X10_UNORM_SRGB] = KOI__CFMT("astc-10x10-unorm-srgb", KOI__WGF(ASTC10x10UnormSrgb), KOI__VKF(ASTC_10x10_SRGB_BLOCK), KOI__MTF(ASTC_10x10_sRGB), 0, 0x93DBu, 16, 10, 10),
+    [KOI_FORMAT_ASTC_12X10_UNORM] = KOI__CFMT("astc-12x10-unorm", KOI__WGF(ASTC12x10Unorm), KOI__VKF(ASTC_12x10_UNORM_BLOCK), KOI__MTF(ASTC_12x10_LDR), 0, 0x93BCu, 16, 12, 10),
+    [KOI_FORMAT_ASTC_12X10_UNORM_SRGB] = KOI__CFMT("astc-12x10-unorm-srgb", KOI__WGF(ASTC12x10UnormSrgb), KOI__VKF(ASTC_12x10_SRGB_BLOCK), KOI__MTF(ASTC_12x10_sRGB), 0, 0x93DCu, 16, 12, 10),
+    [KOI_FORMAT_ASTC_12X12_UNORM] = KOI__CFMT("astc-12x12-unorm", KOI__WGF(ASTC12x12Unorm), KOI__VKF(ASTC_12x12_UNORM_BLOCK), KOI__MTF(ASTC_12x12_LDR), 0, 0x93BDu, 16, 12, 12),
+    [KOI_FORMAT_ASTC_12X12_UNORM_SRGB] = KOI__CFMT("astc-12x12-unorm-srgb", KOI__WGF(ASTC12x12UnormSrgb), KOI__VKF(ASTC_12x12_SRGB_BLOCK), KOI__MTF(ASTC_12x12_sRGB), 0, 0x93DDu, 16, 12, 12),
 };
 
 const char *koi_format_name(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT ? koi__gfmts[f].name : NULL; }
-unsigned koi_format_size(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT ? koi__gfmts[f].size : 0; }
+unsigned koi_format_size(koi_format f) {
+  return (unsigned)f >= KOI_FORMAT_COUNT ? 0 : koi__gfmts[f].bw ? koi__gfmts[f].bb : koi__gfmts[f].size;
+}
+unsigned koi_format_block(koi_format f, uint32_t *block_width, uint32_t *block_height) {
+  int c = (unsigned)f < KOI_FORMAT_COUNT && koi__gfmts[f].bw;
+  if (block_width) *block_width = c ? koi__gfmts[f].bw : 1;
+  if (block_height) *block_height = c ? koi__gfmts[f].bh : 1;
+  return c ? koi__gfmts[f].bb : 0;
+}
+/* Whether f is a compressed format. */
+static int koi__fmt_compressed(koi_format f) { return (unsigned)f < KOI_FORMAT_COUNT && koi__gfmts[f].bw; }
 
 /* The objects. Both start with the header the hash set's users read
  * (koi__gobj, in the header), and then what kernels on the host read
@@ -34465,6 +34816,10 @@ static koi_result koi__native_handle(koi_context *c, void **h, const koi__param 
     if (r != KOI_SUCCESS) return r;
   }
 #endif
+  if (o->kind == KOI__GOBJ_TEXTURE && p->kind == KOI__PARAM_STORAGE_TEXTURE &&
+      koi__fmt_compressed(((koi_texture *)o)->desc.format))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a %s texture: compressed textures are sampled "
+                     "only, never storage textures", what, kname, pname, koi__gfmts[((koi_texture *)o)->desc.format].name);
   if (o->kind == KOI__GOBJ_TEXTURE && (((koi_texture *)o)->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT))
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s %s: argument '%s' is a transient texture (draws read it only with "
                      "koi_color_attachment_read)", what, kname, pname);
@@ -34551,6 +34906,7 @@ static const unsigned short koi__gl3[KOI_FORMAT_COUNT] = {
 static const char *koi__gl_format(koi_context *c, koi_format f) {
   const koi__gfmt *m = &koi__gfmts[f];
   struct koigles20__ctx *gl = c->gl;
+  if (m->bw) return koigles20__compressed_why(gl, m->glc);
   if (gl->es3) return koi__gl3[f] ? NULL : "it has no bgra formats";
   if (!m->gl_format)
     return "it has rgba8unorm, r8unorm, r16float, rgba16float, r32float, rgba32float, depth16unorm, depth24plus, "
@@ -34583,6 +34939,15 @@ static koi_result koi__format_check(koi_context *c, koi_format f, const char *wh
 #ifdef KOI_VULKAN
   case KOI__BK_VULKAN: {
     VkFormatProperties fp;
+    if (m->bw) { /* compressed: the device's feature, enabled, and sampling */
+      unsigned need = f <= KOI_FORMAT_BC7_RGBA_UNORM_SRGB ? 1u : f <= KOI_FORMAT_EAC_RG11_SNORM ? 2u : 4u;
+      c->vk->f.vkGetPhysicalDeviceFormatProperties(c->vk->pd, (VkFormat)m->v, &fp);
+      if ((c->vk->tex_compression & need) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+        return KOI_SUCCESS;
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the Vulkan device doesn't support %s (it needs %s)", what, m->name,
+                       need == 1 ? "textureCompressionBC" : need == 2 ? "textureCompressionETC2"
+                                                          : "textureCompressionASTC_LDR");
+    }
     c->vk->f.vkGetPhysicalDeviceFormatProperties(c->vk->pd, (VkFormat)m->v, &fp);
     if (!fp.optimalTilingFeatures && f == KOI_FORMAT_DEPTH24_PLUS_STENCIL8) {
       c->vk->f.vkGetPhysicalDeviceFormatProperties(c->vk->pd, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
@@ -34592,11 +34957,18 @@ static koi_result koi__format_check(koi_context *c, koi_format f, const char *wh
   }
 #endif
 #ifdef KOI_METAL
-  case KOI__BK_METAL:
-    return KOI_SUCCESS; /* Metal has every format in the table on the devices Koi supports */
+  case KOI__BK_METAL: {
+    if (!m->bw) return KOI_SUCCESS; /* Metal has every other format in the table on the devices Koi supports */
+    const char *why = koim__compressed_why(c, f);
+    return why ? koi__fail(KOI_ERROR_UNSUPPORTED, "%s: the Metal device has no %s textures (%s)", what, m->name, why)
+               : KOI_SUCCESS;
+  }
 #endif
 #ifdef KOI_D3D12
   case KOI__BK_D3D12: {
+    if (!m->dx)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: Direct3D 12 has no %s textures (its compressed formats are BC's)", what,
+                       m->name);
     D3D12_FEATURE_DATA_FORMAT_SUPPORT fs = {(DXGI_FORMAT)m->dx, D3D12_FORMAT_SUPPORT1_NONE, D3D12_FORMAT_SUPPORT2_NONE};
     pthread_mutex_lock(&c->lock);
     HRESULT hr = KOID12__CALL(c->dx->dev, CheckFeatureSupport, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof fs);
@@ -34611,14 +34983,18 @@ static koi_result koi__format_check(koi_context *c, koi_format f, const char *wh
     /* What GL lacks is kept in host memory, for kernels (koi__gl_format). */
     const char *why = koi__gl_format(c, f);
     if (!why || m->size) return KOI_SUCCESS;
+    if (m->bw)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s has no %s textures (%s)", what,
+                       koi__backend_name(koi__context_backend(c)), m->name, why);
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s has no %s textures (%s), and %s can't be kept in host memory",
                      what, koi__backend_name(koi__context_backend(c)), m->name, why, m->name);
   }
 #endif
   case KOI__BK_CPU:
     if (m->size) return KOI_SUCCESS;
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: a CPU context has no %s textures (its texels have no size of their own)",
-                     what, m->name);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: a CPU context has no %s textures (%s)", what, m->name,
+                     m->bw ? "compressed textures are a GPU's: it decodes them as it reads them"
+                           : "its texels have no size of their own");
   default:
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures are not supported on a %s context", what,
                      koi__backend_name(koi__context_backend(c)));
@@ -34665,7 +35041,8 @@ static koi_result koi__htex_alloc(koi_texture *t, int track, const char *what) {
   koi__htex *x = &t->x;
   const koi__gfmt *m = &koi__gfmts[d->format];
   if (!m->size)
-    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures can't be kept in host memory", what, m->name);
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures can't be kept in host memory%s", what, m->name,
+                     m->bw ? " (kernels that run on the host can't read compressed textures: the GPU decodes them)" : "");
   if (d->sample_count > 1)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: textures in host memory aren't multisampled", what);
   if (d->width > 16384 || d->height > 16384 || d->depth_or_layers > 2048 || d->mip_levels > KOI__HTEX_MAX_LEVELS)
@@ -34846,6 +35223,20 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   const koi__gfmt *m = &koi__gfmts[d.format];
   (void)m; /* not on every backend */
   unsigned bk = koi__context_backend(c);
+  if (m->bw) { /* compressed: sampled only, 2D (arrays and cubes too) */
+    if (!d.usage) d.usage = KOI_TEXTURE_USAGE_SAMPLED;
+    if (d.usage != KOI_TEXTURE_USAGE_SAMPLED)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %s textures are sampled only (usage KOI_TEXTURE_USAGE_SAMPLED): "
+                       "they can't be render targets or storage textures", what, m->name);
+    if (d.dimension == KOI_TEXTURE_3D || d.dimension == KOI_TEXTURE_1D)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: compressed textures are 2D (2D arrays and cubes too), not %s", what,
+                       d.dimension == KOI_TEXTURE_3D ? "3D" : "1D");
+    if (d.sample_count > 1)
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: compressed textures aren't multisampled", what);
+    if ((bk == KOI__BK_WEBGPU || bk == KOI__BK_D3D12) && (d.width % m->bw || d.height % m->bh))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %s needs a compressed texture's width and height (%ux%u) to be "
+                       "whole %ux%u blocks", what, koi__backend_name(bk), d.width, d.height, m->bw, m->bh);
+  }
   if ((bk == KOI__BK_VULKAN || bk == KOI__BK_METAL) && d.dimension != KOI_TEXTURE_2D)
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s textures are 2D (and 2D arrays) for now", what, koi__backend_name(bk));
   /* OpenGL ES 2.0 has 2D and cube textures (one layer or cube) of some
@@ -34859,6 +35250,10 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
     host_only = (d.dimension == KOI_TEXTURE_3D && !es3) || d.dimension == KOI_TEXTURE_1D ||
                 (d.dimension == KOI_TEXTURE_2D && d.depth_or_layers > 1 && !es3) ||
                 (d.dimension == KOI_TEXTURE_CUBE && d.depth_or_layers > 6) || koi__gl_format(c, d.format);
+    if (host_only && m->bw)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s keeps a texture like this one (%s) in host memory, and "
+                       "compressed textures can't be: the GPU decodes them", what, koi__backend_name(bk),
+                       d.dimension == KOI_TEXTURE_CUBE ? "a cube array" : "a 2D array");
   }
 #endif
   koi_texture *t = koi__gtex_new(c, &d);
@@ -34944,8 +35339,9 @@ koi_result koi_texture_create(const koi_texture_desc *desc, koi_texture **out) {
   case KOI__BK_GLES20: case KOI__BK_GLES30: {
     koigles20_texture_desc gd = {m->gl_format, m->gl_type, d.width, d.height, d.mip_levels,
                                  d.dimension == KOI_TEXTURE_CUBE, 0, 0};
+    if (m->bw) gd.format = m->glc, gd.type = 0; /* (compressed: glCompressedTexImage) */
     if (c->gl->es3) {
-      gd.format = koi__gl3[d.format], gd.type = 0;
+      if (!m->bw) gd.format = koi__gl3[d.format], gd.type = 0;
       if (d.dimension == KOI_TEXTURE_2D && (d.depth_or_layers > 1 || array)) gd.layers = d.depth_or_layers;
       if (d.dimension == KOI_TEXTURE_3D) gd.depth = d.depth_or_layers;
     }
@@ -35152,6 +35548,13 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   if (!e.height) e.height = lh - e.y;
   if (!e.depth) e.depth = ld - e.z;
   (void)e;
+  /* Compressed: whole blocks (or to the level's edge); rows of blocks. */
+  const koi__gfmt *cf = koi__fmt_compressed(d->format) ? &koi__gfmts[d->format] : NULL;
+  if (cf && (e.x % cf->bw || e.y % cf->bh || ((e.x + e.width) % cf->bw && e.x + e.width != lw) ||
+             ((e.y + e.height) % cf->bh && e.y + e.height != lh)))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %s copies whole %ux%u blocks: the extent (%u, %u) %ux%u starts on a "
+                     "block's corner and ends on one or at level %u's edge (%ux%u)", what, cf->name, cf->bw, cf->bh, e.x,
+                     e.y, e.width, e.height, level, lw, lh);
   /* Texels in host memory: a CPU context's, OpenGL ES 2.0's without a GL
    * texture, and OpenGL ES 2.0's host copy unless draws changed the GL
    * texture since (stale), which writes also go to. */
@@ -35167,6 +35570,8 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
   case KOI__BK_WEBGPU: {
     koiw_texture_region rg = {level, e.x, e.y, is3d ? e.z : layer, e.width, e.height, is3d ? e.depth : 1,
                               WGPUTextureAspect_All};
+    if (cf) /* (WebGPU copies whole blocks, past the level's edge) */
+      rg.width = KOI__ROUND_UP(rg.width, cf->bw), rg.height = KOI__ROUND_UP(rg.height, cf->bh);
     return koi__gtex_wcopy(t, &rg, host, bpr, write);
   }
 #endif
@@ -35194,17 +35599,22 @@ static koi_result koi__gtex_copy(koi_texture *texture, uint32_t level, uint32_t 
     const char *why = write ? NULL : koigles20__unreadable(t->h.ctx, &t->g, level);
     if (why) return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s", what, why);
     uint32_t w = e.width, h = e.height;
-    size_t row = (size_t)w * koi__gfmts[d->format].size;
+    if (cf && !write)
+      return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: %s can't read compressed textures back", what,
+                       koi__backend_name(t->h.bk));
+    /* (rows: of texels, or of blocks) */
+    size_t row = cf ? (size_t)((w + cf->bw - 1) / cf->bw) * cf->bb : (size_t)w * koi__gfmts[d->format].size;
+    uint32_t rows = cf ? (h + cf->bh - 1) / cf->bh : h;
     if (bpr && bpr < row)
       return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: bytes_per_row %zu is less than a row (%zu)", what, bpr, row);
     if (!bpr) bpr = row;
-    void *tmp = bpr == row ? NULL : malloc(row * h);
+    void *tmp = bpr == row ? NULL : malloc(row * rows);
     if (bpr != row && !tmp) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
     for (uint32_t z = 0; z < (is3d ? e.depth : 1) && r == KOI_SUCCESS; ++z) { /* (3D: a slice at a time) */
       uint32_t f = is3d ? e.z + z : layer;
-      unsigned char *hp = (unsigned char *)host + (size_t)z * bpr * h;
+      unsigned char *hp = (unsigned char *)host + (size_t)z * bpr * rows;
       if (write) {
-        if (tmp) koi__repack(tmp, row, hp, bpr, row, h);
+        if (tmp) koi__repack(tmp, row, hp, bpr, row, rows);
         r = koigles20__texture_write(&t->g, level, f, e.x, e.y, w, h, tmp ? tmp : hp, what);
       } else if ((r = koigles20__texture_read(&t->g, level, f, e.x, e.y, w, h, tmp ? tmp : hp, what)) == KOI_SUCCESS &&
                  tmp)
@@ -35239,6 +35649,9 @@ koi_result koi_texture_clear(koi_texture *texture, const koi_clear_value *value)
   koi_result r = KOI_SUCCESS;
   koi_texture *t = koi__gtex(texture, what, &r);
   if (!t) return r;
+  if (koi__fmt_compressed(t->desc.format))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: %s textures are sampled only: write their blocks with "
+                     "koi_texture_write", what, koi__gfmts[t->desc.format].name);
   if (t->desc.usage & KOI_TEXTURE_USAGE_TRANSIENT)
     return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: the texture is transient: clear it as a draw's target (.clear = 1)",
                      what);
@@ -35666,7 +36079,8 @@ koi_result koi_texture_from_koid12(const koid12_texture *texture, koi_texture **
   struct koid12__tex *x = texture->koi_internal;
   koi_format fmt = KOI_FORMAT_COUNT;
   for (unsigned f = 0; f < KOI_FORMAT_COUNT; ++f)
-    if (koi__gfmts[f].dx == texture->format && f != KOI_FORMAT_DEPTH24_PLUS && f != KOI_FORMAT_STENCIL8) {
+    if (koi__gfmts[f].dx && koi__gfmts[f].dx == texture->format && f != KOI_FORMAT_DEPTH24_PLUS &&
+        f != KOI_FORMAT_STENCIL8) {
       fmt = (koi_format)f;
       break;
     }
@@ -35712,8 +36126,9 @@ koi_result koi_texture_from_koigles20(const koigles20_texture *texture, koi_text
                         koi__gfmt_from(3, fmt, type), texture->width, texture->height,
                         texture->cube ? 6u : texture->layers ? texture->layers : texture->depth ? texture->depth : 1u,
                         texture->mip_levels ? texture->mip_levels : 1, 1, 0, NULL};
-  for (unsigned f = 0; f < KOI_FORMAT_COUNT; ++f) /* (OpenGL ES 3.0's sized formats) */
-    if (koi__gl3[f] == fmt && f != KOI_FORMAT_DEPTH24_PLUS_STENCIL8) d.format = (koi_format)f;
+  for (unsigned f = 0; f < KOI_FORMAT_COUNT; ++f) /* (OpenGL ES 3.0's sized formats, and compressed ones) */
+    if ((koi__gl3[f] == fmt && f != KOI_FORMAT_DEPTH24_PLUS_STENCIL8) || (koi__gfmts[f].glc && koi__gfmts[f].glc == fmt))
+      d.format = (koi_format)f;
   if (fmt == KOI__GL_D24S8) d.format = KOI_FORMAT_DEPTH24_PLUS_STENCIL8;
   koi_texture *t = koi__gtex_new(c, &d);
   if (!t) return koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
@@ -35778,11 +36193,18 @@ KOI__UNUSED static koi_result koi__gdraw_targets(const koi_draw_config *d, unsig
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u's resolve target is transient (resolves are "
                        "stored)", i);
     const koi_texture_desc *td = &d->color[i].texture->desc;
+    if (koi__fmt_compressed(td->format) || (d->color[i].resolve && koi__fmt_compressed(d->color[i].resolve->desc.format)))
+      return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u is a %s texture: compressed textures are "
+                       "sampled only, never drawn to", i,
+                       koi__gfmts[koi__fmt_compressed(td->format) ? td->format : d->color[i].resolve->desc.format].name);
     if (d->color[i].level >= td->mip_levels ||
         (td->dimension != KOI_TEXTURE_3D && d->color[i].layer >= td->depth_or_layers))
       return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: color target %u's level or layer is outside the texture", i);
   }
   if (d->depth.texture && !koi__gtex(d->depth.texture, "koi_draw: depth target", &r)) return r;
+  if (d->depth.texture && koi__fmt_compressed(d->depth.texture->desc.format))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_draw: the depth target is a %s texture (compressed textures are "
+                     "sampled only)", koi__gfmts[d->depth.texture->desc.format].name);
   *n = k;
   return KOI_SUCCESS;
 }

@@ -573,11 +573,11 @@ if(BROWSER_TOOLCHAINS)
   # Firefox on Linux has no WebGL without a display server (I25.1).
   koi_unity_test(run.gles20.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles20"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles20
-                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy")
+                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_compressed")
   # OpenGL ES 3.0 contexts are WebGL 2 (Chrome only, likewise).
   koi_unity_test(run.gles30.browser-chrome web-jspi runtime "run;browser;browser-chrome;gles30"
                 --browser chrome --browser-bin ${KOI_CHROME} --env KOI_BACKEND=gles30
-                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_hooks,test_example_words")
+                --args "--filter test_glesgraphics,test_gtextures,test_gdraw,test_saxpy,test_hooks,test_example_words,test_compressed")
 endif()
 
 # No pre-M19 project name or prefix is left outside the history documents.
