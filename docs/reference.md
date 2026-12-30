@@ -630,6 +630,34 @@ every backend. On OpenGL ES 3.0 and 2.0:
   launch returns `KOI_ERROR_UNSUPPORTED`, saying so. Make such textures with
   `KOI_TEXTURE_USAGE_STORAGE`.
 
+Compressed formats (`KOI_FORMAT_BC1_RGBA_UNORM` to `BC7`, `ETC2_*` and
+`EAC_*`, and `ASTC_<w>X<h>_UNORM` from 4x4 to 12x12, each with its `_SRGB`
+form) are sampled textures: kernels and shaders load and sample them as any
+float texture, and they are never draw targets, storage textures or
+cleared. `koi_texture_create` takes them with usage `SAMPLED` (or 0), as
+2D textures, 2D arrays and cubes, and `koi_format_supported` says whether
+the device has them: WebGPU and Vulkan with the device's BC, ETC2 or ASTC
+features, Metal BC on Macs and ETC2, EAC and ASTC on Apple GPUs, Direct3D
+12 BC, OpenGL ES what its `GL_COMPRESSED_TEXTURE_FORMATS` lists (there
+only draws sample them, and they aren't read back), the CPU runtime none.
+`koi_format_block(format, &w, &h)` gives a block's bytes and size, and
+`koi_format_size` a block's bytes. `koi_texture_write` and
+`koi_texture_read` copy rows of blocks (`bytes_per_row` apart, 0 for packed,
+each the level's width in blocks across, rounded up), and an extent starts
+on a block's corner and is whole blocks or ends at the level's edge; WebGPU
+and Direct3D 12 also need level 0's width and height to be whole blocks:
+
+```c
+koi_texture *t; /* 256x256 BC7, all its levels; data: each level's blocks, packed */
+koi_texture_create(koi_texture_desc(.format = KOI_FORMAT_BC7_RGBA_UNORM, .width = 256, .height = 256,
+                                    .mip_levels = 9), &t);
+for (unsigned l = 0; l < 9; ++l) koi_texture_write(t, l, 0, level_blocks[l], 0);
+```
+
+Wrapping a backend's compressed texture (`koi_texture_from_koim` and the
+rest) gives its `koi_format`, so textures an engine loaded are sampled by
+generic code where they are.
+
 Native objects go both ways: `koi_texture_get_koiw` (`_koiv`, `_koim`,
 `_koigles30`, `_koigles20`) gives the backend's texture of a `koi_texture`, and
 `koi_texture_from_koiw` (and the rest) wraps a backend texture of the
