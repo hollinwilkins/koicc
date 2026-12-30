@@ -3784,37 +3784,7 @@ public:
     Out.Kernels.push_back(K);
   }
 
-  std::string cType(QualType QT) {
-    QualType T = QT.getCanonicalType().getUnqualifiedType();
-    if (auto *ET = T->getAs<EnumType>()) return cType(ET->getDecl()->getIntegerType());
-    if (auto *BT = T->getAs<BuiltinType>()) {
-      switch (BT->getKind()) {
-      case BuiltinType::Int: return "int";
-      case BuiltinType::UInt: return "unsigned";
-      case BuiltinType::Long: return "long";
-      case BuiltinType::ULong: return "unsigned long";
-      case BuiltinType::LongLong: return "long long";
-      case BuiltinType::ULongLong: return "unsigned long long";
-      case BuiltinType::Float: return "float";
-      case BuiltinType::Double: return "double";
-      case BuiltinType::Float16: case BuiltinType::Half: return "koi_f16";
-      case BuiltinType::Char_S: case BuiltinType::SChar: return "signed char";
-      case BuiltinType::Char_U: case BuiltinType::UChar: return "unsigned char";
-      case BuiltinType::Short: return "short";
-      case BuiltinType::UShort: return "unsigned short";
-      default: return "int";
-      }
-    }
-    if (auto *RT = T->getAs<RecordType>()) {
-      if (vecInfo(RT->getDecl())) return RT->getDecl()->getName().str();
-      std::string N = "koi__v_" + mangle(type(T, SourceLocation()));
-      if (Out.StubTypes.find("struct " + N + " ") == std::string::npos)
-        Out.StubTypes += "struct " + N + " { _Alignas(" + std::to_string(alignOf(T)) + ") unsigned char b[" +
-                         std::to_string(sizeOf(T)) + "]; };\n";
-      return "struct " + N;
-    }
-    return "int";
-  }
+  std::string cType(QualType QT) { return stubCType(Ctx, Out, QT); }
 };
 
 } // namespace
