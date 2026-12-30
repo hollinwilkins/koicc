@@ -278,6 +278,15 @@ if(KOI_D3D12 AND D3D12_TESTS)
   set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
 endif()
 
+# Direct3D 11 (Linux, through DXVK; M32): its own tests, in a binary
+# compiled for d3d11 and cpu only.
+file(GLOB D3D11_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3d11/*.c)
+if(KOI_D3D11 AND D3D11_TESTS)
+  set(TEST_BACKENDS_NATIVE --koi-backends=d3d11,cpu)
+  koi_test_binary(d3d11 TOOLCHAINS native TESTS ${D3D11_TESTS} LINK -DKOI_HOOKS)
+  set(TEST_BACKENDS_NATIVE --koi-backends=default,gles20?,d3d12?)
+endif()
+
 # koi_unity_test(<test> <toolchain> <binary> <labels> <run args...>): runs a
 # test binary through runner.py, which validates the WGSL it generated.
 function(koi_unity_test test tc binary labels)
@@ -377,6 +386,12 @@ endif()
 
 # Direct3D 12 on each adapter: the RTX 2080, lavapipe (which vkd3d-proton
 # gives shader model 6.0: I31.1), and staged memory.
+# Direct3D 11 on each adapter: the RTX 2080 and lavapipe, through DXVK.
+if(KOI_D3D11 AND D3D11_TESTS)
+  koi_unity_test(run.d3d11.gpu native d3d11 "run;d3d11" --env KOI_BACKEND=d3d11)
+  koi_unity_test(run.d3d11.cpu native d3d11 "run;d3d11" --adapter cpu --env KOI_BACKEND=d3d11)
+endif()
+
 if(KOI_D3D12 AND D3D12_TESTS)
   koi_unity_test(run.d3d12.gpu native d3d12 "run;d3d12" --env KOI_BACKEND=d3d12)
   koi_unity_test(run.d3d12.cpu native d3d12 "run;d3d12" --adapter cpu --env KOI_BACKEND=d3d12

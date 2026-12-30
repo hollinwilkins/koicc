@@ -70,7 +70,10 @@ static inline int koitest_gles20(void) {
 }
 static inline int koitest_gles30(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_GLES30; }
 static inline int koitest_d3d12(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_D3D12; }
-static inline int koitest_cpu(void) { return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal() && !koitest_d3d12(); }
+static inline int koitest_d3d11(void) { return koi_context_get_backend(NULL) == KOI_BACKEND_D3D11; }
+static inline int koitest_cpu(void) {
+  return !koitest_webgpu() && !koitest_vulkan() && !koitest_metal() && !koitest_d3d12() && !koitest_d3d11();
+}
 /* CALL, a launch, succeeds, or the test is skipped when a Direct3D 12 device
  * lacks a feature of the kernel's (vkd3d-proton on lavapipe has shader
  * model 6.0: no 16-bit types or doubles). */
