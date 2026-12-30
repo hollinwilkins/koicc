@@ -59,6 +59,8 @@ endif()
 set(NOWEBGPU_EXAMPLES vecadd reduce matmul inplace scan triangle)
 list(TRANSFORM NOWEBGPU_EXAMPLES PREPEND ${PROJECT_SOURCE_DIR}/examples/basics/)
 list(TRANSFORM NOWEBGPU_EXAMPLES APPEND .c)
+# Structs passed by value (stub signatures without WebGPU's).
+list(APPEND NOWEBGPU_EXAMPLES ${CMAKE_CURRENT_SOURCE_DIR}/nowebgpu/structargs.c)
 foreach(set ${NOWEBGPU_SETS})
   string(REPLACE "," "-" name ${set})
   add_test(NAME nowebgpu.${name}

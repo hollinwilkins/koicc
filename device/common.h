@@ -9,6 +9,8 @@ namespace koi {
 
 std::string hex8(uint64_t h);
 uint64_t roundUp(uint64_t A, uint64_t V);
+// The C type naming a parameter's type in a launch stub (emitter.cpp).
+std::string stubCType(clang::ASTContext &Ctx, TuOutput &Out, clang::QualType QT);
 
 // Names of the device built-ins (see koi.h) and their private variable names.
 const std::map<std::string, std::string> &builtinVars();

@@ -42,6 +42,88 @@ std::string hex8(uint64_t h) {
 }
 uint64_t roundUp(uint64_t A, uint64_t V) { return (V + A - 1) / A * A; }
 
+// The C type naming T in a launch stub (compiled without the user's
+// headers) for the GLSL, MSL, GLSL ES and HLSL emitters. A struct passed by
+// value is reproduced member by member, never as an array of bytes of its
+// size: the calling convention passes a struct by its members' types (a
+// koi_f32_4's floats in vector registers, bytes in integer ones), so a byte
+// array in the stub's signature would put every argument after it in the
+// wrong place. Records with bit-fields fall back to bytes (device code has
+// none in by-value arguments).
+std::string stubCType(ASTContext &Ctx, TuOutput &Out, QualType QT) {
+  QualType T = QT.getCanonicalType().getUnqualifiedType();
+  if (auto *AT = T->getAs<AtomicType>()) T = AT->getValueType().getCanonicalType().getUnqualifiedType();
+  if (auto *ET = T->getAs<EnumType>()) return stubCType(Ctx, Out, ET->getDecl()->getIntegerType());
+  if (auto *BT = T->getAs<BuiltinType>()) {
+    switch (BT->getKind()) {
+    case BuiltinType::Int: return "int";
+    case BuiltinType::UInt: return "unsigned";
+    case BuiltinType::Long: return "long";
+    case BuiltinType::ULong: return "unsigned long";
+    case BuiltinType::LongLong: return "long long";
+    case BuiltinType::ULongLong: return "unsigned long long";
+    case BuiltinType::Float: return "float";
+    case BuiltinType::Double: return "double";
+    case BuiltinType::Float16: case BuiltinType::Half: return "koi_f16";
+    case BuiltinType::Char_S: case BuiltinType::SChar: return "signed char";
+    case BuiltinType::Char_U: case BuiltinType::UChar: return "unsigned char";
+    case BuiltinType::Short: return "short";
+    case BuiltinType::UShort: return "unsigned short";
+    case BuiltinType::Bool: return "_Bool";
+    default: return "int";
+    }
+  }
+  if (T->isPointerType()) return "void *";
+  auto *RT = T->getAs<RecordType>();
+  if (!RT) return "int";
+  RecordDecl *RD = RT->getDecl();
+  if (vecInfo(RD)) return RD->getName().str();
+  if (!RD->getDefinition()) return "int";
+  RD = RD->getDefinition();
+  const ASTRecordLayout &RL = Ctx.getASTRecordLayout(RD);
+  uint64_t Size = RL.getSize().getQuantity(), Align = RL.getAlignment().getQuantity();
+  const char *Tag = RD->isUnion() ? "union" : "struct";
+  std::string Body;
+  bool Bytes = false, First = true;
+  for (FieldDecl *F : RD->fields()) {
+    if (F->isBitField() || F->getType()->isIncompleteArrayType()) {
+      Bytes = true;
+      break;
+    }
+    QualType FT = F->getType();
+    std::string Dims;
+    while (auto *AT = Ctx.getAsConstantArrayType(FT)) {
+      Dims += "[" + std::to_string(AT->getSize().getZExtValue()) + "]";
+      FT = AT->getElementType();
+    }
+    uint64_t A = Ctx.getDeclAlign(F).getQuantity();
+    if (First) A = std::max<uint64_t>(A, Align);
+    First = false;
+    std::string ET = stubCType(Ctx, Out, FT); // may define nested types first
+    Body += " _Alignas(" + std::to_string(A) + ") " + ET + " " + F->getName().str() + Dims + ";";
+  }
+  if (Bytes || Body.empty()) {
+    Tag = "struct";
+    Body = " _Alignas(" + std::to_string(Align) + ") unsigned char b[" + std::to_string(Size) + "];";
+  }
+  uint64_t H = 1469598103934665603ull; // FNV-1a of the definition, so equal layouts share a name
+  for (char ch : std::string(Tag) + Body) H = (H ^ (unsigned char)ch) * 1099511628211ull;
+  std::string Name = RD->getName().empty() && RD->getTypedefNameForAnonDecl()
+                         ? RD->getTypedefNameForAnonDecl()->getName().str()
+                         : RD->getName().str();
+  std::string N = "koi__c_" + Name + (Name.empty() ? "" : "_") + hex8(H);
+  std::string Ref = std::string(Tag) + " " + N;
+  if (Out.StubTypes.find(Ref + " {") == std::string::npos) {
+    Out.StubTypes += Ref + " {" + Body + " };\n";
+    std::string Sz = std::to_string(Size);
+    std::string Named = RD->getName().empty() && RD->getTypedefNameForAnonDecl()
+                            ? RD->getTypedefNameForAnonDecl()->getName().str()
+                            : std::string(Tag) + " " + (RD->getName().empty() ? std::string("(anonymous)") : RD->getName().str());
+    Out.Asserts["sizeof(" + Ref + ") == " + Sz] = Named + " is " + Sz + " bytes";
+  }
+  return Ref;
+}
+
 // Names of the device built-ins (see koi.h) and their WGSL private variables.
 const std::map<std::string, std::string> &builtinVars() {
   static const std::map<std::string, std::string> M = {
