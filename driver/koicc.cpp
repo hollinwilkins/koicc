@@ -1327,7 +1327,10 @@ int main(int argc, char **argv) {
       if (!cfg.dxc.empty()) link.push_back("-Wl,-rpath," + dirName(cfg.dxc));
     }
     // DXVK (Linux), which the D3D11 runtime loads.
-    if (hasBackend(backends, "d3d11")) link.push_back("-Wl,-rpath," + cfg.d3d11Dir + "/lib");
+    if (hasBackend(backends, "d3d11")) {
+      link.push_back("-Wl,-rpath," + cfg.d3d11Dir + "/lib");
+      if (!cfg.vkd3d.empty()) link.push_back("-Wl,-rpath," + dirName(cfg.vkd3d)); /* (hooks: vkd3d-shader at run time) */
+    }
     link.push_back("-L" + cfg.libdir);
     if (dawn) link.insert(link.end(), cfg.webgpuLibs.begin(), cfg.webgpuLibs.end());
     link.insert(link.end(), cfg.linkLibs.begin(), cfg.linkLibs.end());

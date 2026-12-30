@@ -15,7 +15,7 @@ Koi lets you write kernels and shaders in C11 in the same source files as your h
 | OpenGL ES 3.0 / WebGL 2 | Linux, macOS, browser | GLSL ES 3.00 (CPU for compute) |
 | OpenGL ES 2.0 / WebGL 1 | Linux, macOS, browser, SOCs | GLSL ES 1.00 (CPU for compute) |
 | Direct3D 12 | vkd3d-proton, windows needs testing | DXIL |
-| Direct3D 11 | DXVK (in development: M32), windows needs testing | DXBC |
+| Direct3D 11 | DXVK, windows needs testing | DXBC |
 | CPU | everywhere | simulated on fibers |
 
 Koi is in early development. The API still changes, and there is no release
@@ -153,7 +153,7 @@ koi_launch(scan_apply, koi_dim3_make(groups, 1, 1), in, sums, out, n);
 koi_memcpy(host_out, out, n * sizeof(unsigned));   /* waits for the kernels */
 ```
 
-The same program runs on Vulkan, Metal, WebGPU, Direct3D 12 and the CPU.
+The same program runs on Vulkan, Metal, WebGPU, Direct3D 12 and 11, and the CPU.
 OpenGL ES 2.0 (and 3.0) have no compute shaders, so there Koi falls back to
 its CPU runtime: the kernels run on the host as their compiled C, with the
 same results. The full program, with error checks, is
@@ -278,7 +278,8 @@ build-example/example --headless all --out .  # triangle.png, cube.png
 
 The generic API (`__compute__`, `koi_launch`, `koi_draw`) is a layer over one
 API per backend: `koiw_` for WebGPU, `koiv_` for Vulkan, `koim_` for Metal,
-`koid12_` for Direct3D 12 and `koigles20_`/`koigles30_` for OpenGL ES. Code
+`koid12_` and `koid11_` for Direct3D 12 and 11, and `koigles20_`/`koigles30_`
+for OpenGL ES. Code
 marked with a backend's keywords is compiled for that backend only, and can
 use everything the backend has.
 
@@ -346,6 +347,7 @@ Each backend has a complete example, built with `make CC=koicc && make run`:
 [`examples/vulkan`](examples/vulkan/vulkan.c),
 [`examples/metal`](examples/metal/metal.c),
 [`examples/d3d12`](examples/d3d12/d3d12.c),
+[`examples/d3d11`](examples/d3d11/d3d11.c),
 [`examples/gles`](examples/gles/offscreen.c) and
 [`examples/cpu`](examples/cpu/cpu.c).
 
@@ -386,7 +388,8 @@ The other backends have the same calls:
 | WebGPU | `koiw_context_create` | `koi_texture_from_koiw` | `koiw_set_command_encoder` | `koiw_set_render_pass` | `koiw_get_buffer` |
 | Vulkan | `koiv_context_create` | `koi_texture_from_koiv` | `koiv_set_command_buffer` | `koiv_set_rendering` | `koiv_get_buffer` |
 | Metal | `koim_context_create` | `koi_texture_from_koim` | `koim_set_command_buffer` | `koim_set_render_encoder` | `koim_get_buffer` |
-| Direct3D 12 | `koid12_context_create` | `koi_texture_from_koid12` | | | |
+| Direct3D 12 | `koid12_context_create` | `koi_texture_from_koid12` | `koid12_set_command_list` | `koid12_set_render_targets` | `koid12_get_buffer` |
+| Direct3D 11 | `koid11_context_create` (its immediate context, its state left as it was) | `koi_texture_from_koid11` | | | `koid11_get_buffer` |
 | OpenGL ES | the current GL context (`koigles30_init`) | `koi_texture_from_koigles20` | | `.framebuffer` in the draw config | |
 
 `koi_texture_get_koiw` (and the rest) go the other way, from a Koi texture to
@@ -440,8 +443,9 @@ Other advanced features, all in [`docs/reference.md`](docs/reference.md):
   and type-checks the arguments.
 - **`koicc`** (in [`driver/`](driver)) runs both, merges the results into
   one object file per source, and at link time resolves each kernel's device
-  functions across all the objects. For Vulkan it compiles the SPIR-V and for
-  Direct3D 12 the DXIL then, so the program doesn't link a shader compiler.
+  functions across all the objects. For Vulkan it compiles the SPIR-V, for
+  Direct3D 12 the DXIL and for Direct3D 11 the DXBC then, so the program
+  doesn't link a shader compiler.
 - **The runtime** is [`koi.h`](koi.h), a single STB-style header: the API,
   then every backend's implementation under `KOI_IMPLEMENTATION`. `koicc`
   compiles it once per configuration and caches it. Backends a program wasn't

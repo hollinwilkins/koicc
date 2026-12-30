@@ -2009,3 +2009,34 @@ koivg asked (the user approving the full request) for block-compressed texture f
   - Launches with textures and samplers. The launch's packing of arguments and views is shared with draws.
   - 42 more D3D11 methods, 15 structs and the constants they take, all checked by `abi.d3d11`.
 - Tests: `tests/d3d11/d3d11_graphics.c` (M31's `d3d12_graphics.c` without the indirect draws and the program's command list) passes on the RTX 2080 and on lavapipe. `tests/errors/d3d11.c` has the vertex shaders' and storage textures' errors. The runtime suite leaves out `test_example_words` too, until generic textures come with the fourth pull request.
+
+### Decisions (fourth pull request)
+
+- **Koi's own pipeline state on the program's device** (Claude, the plan's): `koid11_context_create` makes an `ID3DDeviceContextState` (D3D11.1's `CreateDeviceContextState`), and each launch and draw swaps it in and the program's back (`SwapDeviceContextState`). Copies, clears and reads touch no pipeline state, so they don't swap. Without D3D11.1, Koi unbinds what it bound, as before.
+- **`koi_texture_from_koid11` takes the program's resource and a `koi_format`** (Claude, the plan's), through `koid11_texture_wrap`. The wrapping is a full `koid11_texture`: Koi makes the views the format and bind flags allow (no sRGB unordered access views), holds a reference to the resource, and copies, clears and per-level targets work on it as on Koi's own. A render-target-only resource gets only its render target view.
+- **Koi has its own DXGI format numbers** (`KOI__DXGI_*`, checked by `abi.d3d11`), so the generic format table has them with Direct3D 11 alone.
+- **Indirect draws are a `DrawInstancedIndirect` or `DrawIndexedInstancedIndirect` per record**: D3D11 has no multi-draw.
+- **Hooks compile with vkd3d-shader at run time** (Claude, the plan's `D3DCompile` on Linux): devlink keeps both forms' HLSL of a kernel with hook slots; the runtime splices the hooks in and compiles each form, loading `libvkd3d-shader.so.1` by name (`KOI_VKD3D_SHADER_LIBRARY`; koicc gives programs an rpath to Koi's), cached in `~/.cache/koi/dxbc`.
+  - A hook point's textures and samplers are registers each kernel numbers: the hook point's item names `KOI_HTR_` and `KOI_HSR_` macros, which devlink moves above the items from the kernel's declarations.
+  - Hooks' buffer slots are (binding, offset) pointers, through `koi_ldw` and `koi_stw`; a vertex shader's are read-only views.
+  - `KOI__ABI_VERSION` 21 (`koi__linked`'s Direct3D 11 HLSL).
+- Fixed: `koid11_texture_destroy` used the current context, not the texture's.
+- **Contexts left at exit are destroyed then** (Finding, from the backends example): a program that exits with a Direct3D 11 context alive aborted on NVIDIA's driver, whose exit handler unloads part of it while DXVK's workers still compile pipelines. Koi registers an exit handler after the first device is made, so it runs before the driver's and DXVK's, and destroys the contexts still alive.
+
+### Investigations (fourth pull request)
+
+- **I32.3** (Finding): 2000 one-workgroup launches on the RTX 2080: 5.0 µs each on Koi's own device, 6.0 µs on the program's with the state swapped. The swap costs 0.9 µs a launch or draw. Saving and restoring what Koi binds instead wasn't measured; the swap needs no list of it, and keeps the program's state cache right.
+- **I32.6** (Finding): the same launches on Vulkan: 4.6 µs each, so DXVK's D3D11 adds about 10%.
+- **vkd3d-shader 2.2's gaps in hooks** (Finding): no store through a run-time index into a vector or matrix ("Non-constant vector addressing on store"); the hook compiler unrolls such stores on Direct3D 11 (a loop with a constant index).
+- **Lavapipe through DXVK** (Finding): drawing more than one triangle with a pixel shader that reads none of its inputs crashes lavapipe (a stack overflow in its rasterizer's thread; one triangle draws). On Direct3D 11 such a shader's first color is multiplied by a factor of `SV_Position` that is always 1, which can't be folded away. To report to Mesa.
+
+### Built (fourth pull request)
+
+- The generic API on Direct3D 11: `koi_texture` and `koi_sampler` as `koid11_` ones (views of other dimensions and per-level targets made on demand, region copies, clears, format checks), `koi_draw` through `koid11_draw`, the limits, and `koi_texture_get_koid11`, `koi_texture_from_koid11`, `koi_sampler_get_koid11` and `koi_sampler_from_koid11`.
+- `koid11_texture_wrap`, indirect draws (`.indirect`, `.draw_count`), `SwapDeviceContextState`, and hooks.
+- `examples/d3d11` (an arena list a kernel walks, a generic kernel's texture, a draw), the backends example built for `default,d3d12,d3d11` and run on each (the done check), and the README.
+- Tests: `tests/d3d11/d3d11_program.c` (the done check's draw on the program's device into a wrapped typeless `R8G8B8A8` texture, sampling a wrapped BC1 texture, its state checked after; indirect draws), and the runtime suite on Direct3D 11 with only WebGPU's own tests left out (as on Direct3D 12), on the RTX 2080 and on lavapipe.
+
+### Done
+
+M32 is built: the runtime and graphics suites pass on Direct3D 11 through DXVK on the RTX 2080 and on lavapipe, in CI; `koid11_` has its raw and high-level layers; Koi draws on the program's device into its wrapped typeless texture, sampling its BC texture, and leaves its state as it was; the triangle built for Vulkan and Direct3D 11 runs on either; generic code and hooks run on Direct3D 11. The Windows port, for Direct3D 12 and 11 together, is a later milestone.

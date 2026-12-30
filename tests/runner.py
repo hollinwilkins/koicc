@@ -529,6 +529,9 @@ def cmd_backends(a):
     runs = [("webgpu", "WebGPU"), native, ("gles30", "OpenGL ES 3.0"), ("", native[1]), ("cpu", None)]
     if a.koi_backends and "d3d12" in a.koi_backends.split(","):
         runs.insert(2, ("d3d12", "Direct3D 12"))
+    # (and M32's: Direct3D 11, likewise)
+    if a.koi_backends and "d3d11" in a.koi_backends.split(","):
+        runs.insert(2, ("d3d11", "Direct3D 11"))
     for backend, name in runs:
         env = adapter_env(dict(os.environ), a.adapter)
         if backend == "d3d12" and a.adapter == "cpu":

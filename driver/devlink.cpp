@@ -1018,6 +1018,14 @@ std::string assembleD11(const Kernel &K, const Resolved &R, bool Dyn) {
   // are the render targets' slots and u8 printf's)
   const unsigned UB = K.Stage ? 9 : 1;
   S += "#define KOI_PRINT_REG u" + std::to_string(UB - 1) + "\n";
+  if (K.Stage == 2) S += "#define KOI_PS 1\n";
+  // (the registers of the hook points' textures and samplers, which their
+  // items, below, name)
+  for (size_t At = 0; (At = K.XDecls.find("//koi-hoist ", At)) != std::string::npos;) {
+    size_t E = K.XDecls.find('\n', At);
+    S += K.XDecls.substr(At + 12, E - At - 12) + "\n";
+    At = E;
+  }
   for (unsigned n = 0; n < N; ++n)
     S += srv(n) ? "Buffer<uint> koi_b" + std::to_string(n) + " : register(t" + std::to_string(n) + ");\n"
                 : "RWBuffer<uint> koi_b" + std::to_string(n) + " : register(u" + std::to_string(n + UB) + ");\n";
@@ -1203,6 +1211,7 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
     std::string XBind; // Direct3D 11: 'r' or 'w' per pointer parameter
     std::string Coop;
     std::string HSrc; // the HLSL of a kernel with hook slots, which the runtime compiles again with hooks in them
+    std::string XSrc[2]; // Direct3D 11's, both forms
   };
   std::vector<Out1> R(Ks.size());
   for (size_t k = 0; k < Ks.size(); ++k) {
@@ -1267,6 +1276,7 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
             std::ofstream D(O.DumpHlsl + "/" + K.Name + (Dyn ? ".d11dyn.hlsl" : ".d11.hlsl"), std::ios::binary);
             D << Src;
           }
+          if (Src.find("/*koi-hook ") != std::string::npos) R[k].XSrc[Dyn] = Src;
           std::string Err = compileDxbc(Src, K.Stage, O.Vkd3d, O.Cache, Dyn ? R[k].DxbcDyn : R[k].Dxbc);
           if (!Err.empty()) {
             fprintf(stderr, "%s: error: kernel %s (Direct3D 11): %s\n", K.Source.c_str(), K.Name.c_str(), Err.c_str());
@@ -1363,7 +1373,10 @@ int writeDeviceLink(const std::vector<std::string> &Inputs, const std::string &O
       << (R[k].HSrc.empty() || R[k].Dxil.empty() ? std::string("0") : "KOI__IF_D3D12(" + cstr(R[k].HSrc) + ")") << ",\n"
       << "   " << on("KOI__IF_D3D11", R[k].Dxbc.size(), Kk + "x") << ", " << on("KOI__IF_D3D11", R[k].DxbcDyn.size(), Kk + "xd")
       << ", " << (K.XFlags | R[k].X.Flags) << "u, " << why(K, R[k].X) << ", "
-      << (R[k].Dxbc.empty() ? std::string("0") : "KOI__IF_D3D11(" + cstr(R[k].XBind) + ")") << "},\n";
+      << (R[k].Dxbc.empty() ? std::string("0") : "KOI__IF_D3D11(" + cstr(R[k].XBind) + ")") << ", "
+      << (R[k].XSrc[0].empty() || R[k].Dxbc.empty() ? std::string("0") : "KOI__IF_D3D11(" + cstr(R[k].XSrc[0]) + ")")
+      << ", " << (R[k].XSrc[1].empty() || R[k].DxbcDyn.empty() ? std::string("0")
+                                                              : "KOI__IF_D3D11(" + cstr(R[k].XSrc[1]) + ")") << "},\n";
   }
   if (Ks.empty()) S << "  {0},\n";
   S << "};\n"

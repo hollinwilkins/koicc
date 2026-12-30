@@ -3125,9 +3125,17 @@ public:
         const HookPoint &H = It->second;
         if (H.UBytes) D += "static float4 koi_hu_" + PN + "[" + std::to_string(H.UBytes / 16) + "];\n";
         if (!H.Buffers.empty()) D += "static float4 koi_hn_" + PN + "[2];\n"; // (buffer slots' lengths, in words)
-        for (auto &S : H.Buffers) D += "static uint64_t koi_hb_" + PN + "_" + S + ";\n"; // (their addresses)
+        for (auto &S : H.Buffers) D += "static " + PT() + " koi_hb_" + PN + "_" + S + ";\n"; // (their addresses)
         for (auto &S : H.Slots) {
           std::string X = PN + "_" + S;
+          if (D11) {
+            // (registers: each kernel's, which it defines before the items, KOI_HTR_ and KOI_HSR_)
+            D += "Texture2D<float4> koi_ht_" + X + " : register(KOI_HTR_" + X + ");\nSamplerState koi_hs_" + X +
+                 " : register(KOI_HSR_" + X + ");\n#ifdef KOI_PS\nfloat4 koi_hsample_" + X + "(float2 c) { return koi_ht_" +
+                 X + ".Sample(koi_hs_" + X + ", c); }\n#endif\nfloat4 koi_hsamplel_" + X +
+                 "(float2 c, float l) { return koi_ht_" + X + ".SampleLevel(koi_hs_" + X + ", c, l); }\n";
+            continue;
+          }
           D += "static uint koi_ht_" + X + ", koi_hs_" + X + ";\n";
           D += "#if __SHADER_TARGET_STAGE == __SHADER_STAGE_PIXEL\nfloat4 koi_hsample_" + X +
                "(float2 c) {\n  Texture2D<float4> t = ResourceDescriptorHeap[koi_ht_" + X +
@@ -3280,10 +3288,6 @@ public:
       return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 12 yet");
     if (D11 && Stage != StageCompute && Stage != StageVertex && Stage != StageFragment)
       return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 11");
-    if (D11)
-      for (auto &N : hooksReached(FD))
-        if (Out.Hooks.count(N))
-          return unsupported(FD, "hook points are not supported on Direct3D 11 yet (M32's fourth pull request)");
     beginFn(FD);
     CurKernel = FD->getName().str();
     KernelInfo K;
@@ -3708,7 +3712,7 @@ public:
         End = O + 8;
         MaxA = std::max<uint64_t>(MaxA, 8);
         Prologue += "  " + P.Name + " = $A" + std::to_string(O) + ":" + std::to_string(NPtr++) + "$;\n";
-        ConstMask += 'w';
+        ConstMask += D11 && (P.Flags & PFConst) ? 'r' : 'w';
       } else if (P.Kind == PScalar) {
         uint64_t O = roundUp(16, End);
         KC.Push.push_back({P.Name, (unsigned)O});
@@ -3720,6 +3724,10 @@ public:
             Prologue += (c ? ", " : "") + std::string("$H") + std::to_string(O + 16 * v + 4 * c) + "$";
           Prologue += "));\n";
         }
+      } else if (D11) { // (a register, after the kernel's own: the hook point's item names it)
+        std::string X = P.Name.substr(7);
+        Globals += P.Kind == PSampler ? "//koi-hoist #define KOI_HSR_" + X + " s" + std::to_string(NSamp++) + "\n"
+                                      : "//koi-hoist #define KOI_HTR_" + X + " t" + std::to_string(64 + NTex++) + "\n";
       } else {
         uint64_t O = roundUp(4, End);
         KC.Push.push_back({P.Name, (unsigned)O});
@@ -3946,6 +3954,7 @@ public:
       std::string GT = RT->isVoidType() ? "void" : type(RT, FD->getLocation()), Writes, OutT = "void";
       K.RetCType = RT->isVoidType() ? "" : cType(RT);
       unsigned NT = 0;
+      int KeepAt = -1; // (a pixel shader's first color output)
       if (!RT->isVoidType()) {
         auto OV = ioVars(RT, Stage == StageFragment, FD->getLocation());
         OutT = Stage == StageFragment ? "koi_fout" : "koi_vout";
@@ -3954,6 +3963,7 @@ public:
         for (size_t j = 0; j < OV.size(); ++j) {
           std::string Src = OV[j].F ? member("r", RT, OV[j].F) : "r";
           Writes += "  o.f" + std::to_string(j) + " = " + (OV[j].Sem == "SV_Coverage" ? "(uint)" : "") + Src + ";\n";
+          if (OV[j].Sem.empty() && KeepAt < 0) KeepAt = (int)j;
           if (OV[j].Sem.empty()) ++NT;
         }
         Writes += "  return o;\n";
@@ -3980,6 +3990,20 @@ public:
         // (the input struct's own SV_Position is the same value)
         size_t At = MainIn.find(", koi_fin koi_in0");
         if (At != std::string::npos) MainIn.erase(At, 17), Sys = "koi_fin koi_in0, " + Sys;
+        // Direct3D 11: a pixel shader that reads none of its inputs has its
+        // first color depend on SV_Position, which can't be folded away and
+        // never changes it (through DXVK, lavapipe crashed drawing more than
+        // one triangle with a pixel shader that read nothing).
+        Seen.clear();
+        bool Fc = usesBuiltin(FD->getBody(), "__koi_builtin_frag_coord", Seen);
+        Seen.clear();
+        bool Ff = usesBuiltin(FD->getBody(), "__koi_builtin_front_facing", Seen);
+        Seen.clear();
+        bool Pid = usesBuiltin(FD->getBody(), "__koi_builtin_primitive_id", Seen);
+        const ParmVarDecl *In0 = FD->getNumParams() ? FD->getParamDecl(0) : nullptr;
+        if (D11 && !Fc && !Ff && !Pid && !Sid && !Smi && (!In0 || !In0->isReferenced()) && KeepAt >= 0)
+          Writes.insert(Writes.rfind("  return o;"), "  o.f" + std::to_string(KeepAt) +
+                                                       " *= koi_fc.x == koi_fc.x ? 1 : 0; /* (always 1) */\n");
       }
       std::string Ret;
       if (GT != "void" && !endsInReturn(FD->getBody())) Ret = "  return " + zero(RT, FD->getLocation()) + ";\n";
