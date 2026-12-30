@@ -1978,3 +1978,34 @@ koivg asked (the user approving the full request) for block-compressed texture f
 - Found by the runtime suite: unguarded WebGPU paths (`koiw_get_command_encoder` and others) ran on a D3D11 context, and one hung. They now check for D3D11 too.
 - Found by `run.threads.d3d11-gpu`: with four threads each making and destroying its own context, NVIDIA's driver (620.73) deadlocked inside DXVK's device destruction. D3D11 devices are now made and released under `koi__device_lock`, as Vulkan's are.
 - Fixed: `koi__alloc`'s initializers missed the new view fields (`driver.header`'s `-Wextra`).
+
+### Decisions (third pull request)
+
+- **Texture and sampler parameters are registers** (Claude): SM 5.0 has no descriptor heaps. Textures are `t64` on (`t0`-`t63` are the static form's pointer views), samplers `s0` on, and storage textures unordered access views after the pointers'. A launch or draw binds the views it is given, in parameter order per kind.
+- **Shaders' unordered access views start at `u8`** (Claude): a pixel shader's UAVs share `OMSetRenderTargetsAndUnorderedAccessViews` with the render targets, so printf's buffer is `u8` and pointers `u9` on. That needs feature level 11_1's 64 slots; at 11_0 a shader that writes memory or prints returns `KOI_ERROR_LIMIT_EXCEEDED`.
+  - Vertex shaders' pointers are read-only views, and their storage textures are device-pass errors: at 11_1 a vertex shader's UAVs would share the pixel shader's slots. printf works in both, through the one buffer at `u8`.
+  - A vertex shader has the static form only.
+- **Each stage has its own constant buffer at `b0`** (Claude), so the pixel shader's arguments start at 0, not at Direct3D 12's root-constant offset 128.
+- **`koid11_draw` reads its targets' formats, sample counts and extents from their views** (Claude), so the attachments take only views, unlike `koid12_draw`'s, which need a resource, format and state for targets that aren't `koid12_texture`s. Blend, depth-stencil and rasterizer states are cached by their descriptions, and input layouts per vertex shader.
+- **After each draw Koi unbinds its targets and views, and before each draw the compute stage's outputs** (Claude): D3D11 drops an input binding of a resource that is bound as an output, so a texture drawn into and then sampled, or a buffer written by a kernel and then read by a draw, would otherwise read nothing.
+- **Depth textures are written through a staging texture** (Claude): `UpdateSubresource` can't write depth-stencil resources.
+- **Indirect draws and the program's device come with the fourth pull request**, as planned.
+
+### Investigations (third pull request)
+
+- **I32.4** (Finding): through DXVK, `SV_VertexID` leaves out the draw's first vertex and an indexed draw's base vertex, and `SV_InstanceID` the first instance. Koi adds all three, from the vertex shader's constant buffer. To check on Windows.
+- **vkd3d-shader 2.2's gaps in graphics** (Finding):
+  - No templates: the texture-size queries are `GetDimensions` into temporaries.
+  - No macro with an empty parameter list: `koi_discard` is a function.
+  - A store to a storage texture through a local copy or a function parameter fails an assertion (`copy_propagation_transform_resource_store`): it lowers stores only on the global resource. Kernels' and shaders' storage-texture parameters are `#define`s of their globals, and passing a storage texture to a device function is a device-pass error on Direct3D 11. To report upstream.
+
+### Built (third pull request)
+
+- `device/hlsl.cpp`: vertex and pixel shaders on Direct3D 11 (`vs_5_0`, `ps_5_0`), texture and sampler parameters as registers, and the errors above. `__koid11_vertex__` and `__koid11_fragment__`.
+- `driver/devlink.cpp`: shaders' DXBC (a vertex shader's static form only), printf at `u8` and pointers at `u9` in shaders, and the shader builtins in the SM 5.0 prelude.
+- `koi.h`:
+  - `koid11_texture` (create, destroy, write, read, clear) and `koid11_sampler_create`, over 1D, 2D, 3D, array, cube and multisampled textures and depth formats.
+  - `koid11_draw`, `koid11_draw_prepare` and `koid11_draw_depth_only`, with clears, resolves, blending and the blend constant, depth, stencil, culling, viewports and scissors, indices, instancing and vertex attributes.
+  - Launches with textures and samplers. The launch's packing of arguments and views is shared with draws.
+  - 42 more D3D11 methods, 15 structs and the constants they take, all checked by `abi.d3d11`.
+- Tests: `tests/d3d11/d3d11_graphics.c` (M31's `d3d12_graphics.c` without the indirect draws and the program's command list) passes on the RTX 2080 and on lavapipe. `tests/errors/d3d11.c` has the vertex shaders' and storage textures' errors. The runtime suite leaves out `test_example_words` too, until generic textures come with the fourth pull request.

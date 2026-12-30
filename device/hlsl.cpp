@@ -1880,6 +1880,31 @@ public:
     (void)Fc;
     // sizes: koi_dims_<dim>(t, level) (the prelude)
     std::string DimFn = std::string("koi_dims_") + (Storage ? "rw" : "") + D;
+    if (D11 && (Op == "dimensions" || Op == "dimensions_level" || Op == "num_levels" || Op == "num_layers" ||
+                Op == "num_samples")) {
+      // (shader model 5.0 has no templates: GetDimensions into temporaries)
+      std::string Outs = Storage ? (D == "1D" ? "w" : D == "3D" ? "whd" : D == "2DArray" ? "whe" : "wh")
+                         : D == "2DMS" ? "whn" : D == "1D" ? "wn" : D == "3D" ? "whdn"
+                         : D == "2DArray" || D == "CubeArray" ? "when" : "whn";
+      std::string X = tmp(), Args;
+      bool Level = !Storage && D != "2DMS";
+      if (Level) Args = Op == "dimensions_level" ? "uint" + a(1) : std::string("0u");
+      std::string Decl = "uint";
+      for (size_t i = 0; i < Outs.size(); ++i) {
+        std::string V = X + "_" + Outs[i];
+        Decl += std::string(i ? ", " : " ") + V;
+        Args += (Args.empty() ? "" : ", ") + V;
+      }
+      pre(Decl + ";");
+      pre(t + ".GetDimensions(" + Args + ");");
+      auto v = [&](char C) { return X + "_" + C; };
+      if (Op == "num_levels" || Op == "num_samples") R = v('n');
+      else if (Op == "num_layers") R = v('e');
+      else if (D == "1D") R = v('w');
+      else if (D == "3D") R = "uint3(" + v('w') + ", " + v('h') + ", " + v('d') + ")";
+      else R = "uint2(" + v('w') + ", " + v('h') + ")";
+      return true;
+    }
     if (Storage) {
       if (Op == "load") R = t + "[" + Ic + "]";
       else if (Op == "store") R = "(" + t + "[" + Ic + "] = " + a(KL) + ")";
@@ -3037,6 +3062,11 @@ public:
       std::string PN = name(P);
       QualType T = P->getType();
       if (isHandleType(T)) {
+        // (vkd3d-shader 2.2 lowers a storage texture's stores only on the
+        // global itself: through a copy or a parameter it fails)
+        if (D11 && handleHlsl(P).compare(0, 2, "RW") == 0)
+          err(P->getLocation(), "storage textures can't be passed to device functions on Direct3D 11 (use them in "
+                                "the kernel or shader that takes them)");
         Params += (Params.empty() ? "" : ", ") + handleHlsl(P) + " " + PN;
         continue;
       }
@@ -3248,12 +3278,8 @@ public:
     const unsigned TabIdx = Amp ? 3 : Stage - StageTessControl;
     if (Stage != StageCompute && Stage != StageVertex && Stage != StageFragment && !Mid && !Amp && !Mesh)
       return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 12 yet");
-    if (D11 && Stage != StageCompute)
-      return unsupported(FD, "shaders are not supported on Direct3D 11 yet (M32's third pull request)");
-    if (D11)
-      for (auto *P : FD->parameters())
-        if (isHandleType(P->getType()))
-          return unsupported(FD, "textures and samplers are not supported on Direct3D 11 yet (M32's third pull request)");
+    if (D11 && Stage != StageCompute && Stage != StageVertex && Stage != StageFragment)
+      return unsupported(FD, std::string(stageName(Stage)) + " shaders are not supported on Direct3D 11");
     if (D11)
       for (auto &N : hooksReached(FD))
         if (Out.Hooks.count(N))
@@ -3280,13 +3306,14 @@ public:
     std::vector<Arg> Args;
     std::string Prologue, Globals, MainIn, MainSet;
     // (Direct3D 11: a constant buffer, 64 KiB)
-    const unsigned Base = Stage == StageFragment ? 128 : 0,
+    const unsigned Base = Stage == StageFragment && !D11 ? 128 : 0,
                    Limit = D11 ? 65536 : Stage == StageCompute ? RootBytes : Stage == StageVertex || Mesh ? 120 : Base + 128;
     unsigned NPtr = 0;       // Direct3D 11: pointer parameters so far (their bindings, in a launch's static form)
     std::string ConstMask;   // ... and for each, 'r' if const (bound as a shader resource view there) or 'w'
 
     uint64_t End = Base, ArgsEnd = 0, MaxA = 4;
     unsigned NSlot = 0, NLoc = 0, NHandle = 0, First = 0;
+    unsigned NTex = 0, NSamp = 0, NStor = 0; // Direct3D 11: textures, samplers and storage textures so far
     int PosIn = -1; // a fragment shader's input's SV_Position field
     KernelCode KC;
     if (Stage == StageFragment && FD->getNumParams() > 0) {
@@ -3518,6 +3545,45 @@ public:
         K.Params.push_back(PI);
         continue;
       }
+      if (isHandleType(T) && D11) {
+        // A register, in the parameters' order per kind: a texture t64 on
+        // (t0-t63 are pointers' views), a sampler s0 on, and a storage
+        // texture an unordered access view after the pointers' (its number
+        // set below, when they are all known).
+        if (std::string X = foreignHandle(P, bk()); !X.empty()) err(PL, X);
+        const HandleInfo *H = declHandle(P);
+        std::string HT = handleHlsl(P);
+        if (!H || !H->Kind) continue;
+        PI.Kind = H->Kind;
+        PI.CType = "void *";
+        PI.Dim = H->Dim;
+        PI.Sample = H->Sample;
+        PI.Flags = H->Flags;
+        std::string G;
+        if (H->Kind == PSampler) {
+          PI.Offset = NSamp++;
+          G = "koi_s" + std::to_string(PI.Offset);
+          Globals += HT + " " + G + " : register(s" + std::to_string(PI.Offset) + ");\n";
+        } else if (H->Kind == PStorageTexture) {
+          PI.Format = H->Format.empty() ? handleFormat(P) : H->Format;
+          PI.Offset = NStor++;
+          G = "koi_u" + std::to_string(PI.Offset);
+          Globals += HT + " " + G + " : register(u@KOIU" + std::to_string(PI.Offset) + "@);\n";
+          if (Stage == StageVertex)
+            err(PL, "storage textures in vertex shaders are not supported on Direct3D 11 (use a fragment or compute "
+                    "shader)");
+        } else {
+          PI.Offset = NTex++;
+          G = "koi_t" + std::to_string(PI.Offset);
+          Globals += HT + " " + G + " : register(t" + std::to_string(64 + PI.Offset) + ");\n";
+        }
+        if (H->Kind == PStorageTexture) // (the global itself: see instance)
+          Globals += "#define " + PN + " " + G + "\n";
+        else
+          Prologue += "  " + HT + " " + PN + " = " + G + ";\n";
+        K.Params.push_back(PI);
+        continue;
+      }
       if (isHandleType(T)) {
         // A heap index: the runtime copies the handle's descriptor into the
         // shader-visible heap for the launch or draw.
@@ -3597,6 +3663,9 @@ public:
         PtrVars[P] = G;
         Prologue += "  " + PT() + " " + PN + " = $A" + std::to_string(O) + ":" + std::to_string(NPtr++) + "$;\n";
         ConstMask += E.isConstQualified() ? 'r' : 'w';
+        if (D11 && Stage == StageVertex && !E.isConstQualified())
+          err(PL, "a vertex shader's pointers are read-only on Direct3D 11 (make it const, or write from a fragment or "
+                  "compute shader)");
         K.Params.push_back(PI);
         continue;
       }
@@ -3890,7 +3959,7 @@ public:
         Writes += "  return o;\n";
       }
       if (Stage == StageFragment) K.NTargets = NT;
-      std::string Sys, SysSet = "  koi_print_addr = koi_c64(" + std::to_string(PrintOff) + "u);\n";
+      std::string Sys, SysSet = D11 ? "" : "  koi_print_addr = koi_c64(" + std::to_string(PrintOff) + "u);\n";
       if (Stage == StageVertex) {
         Sys = "uint koi_vid0 : SV_VertexID, uint koi_iid0 : SV_InstanceID";
         SysSet += "  koi_vid = koi_vid0 + koi_c32(" + std::to_string(NwgOff) + "u);\n  koi_iid = koi_iid0 + koi_c32(" +
@@ -3914,18 +3983,17 @@ public:
       }
       std::string Ret;
       if (GT != "void" && !endsInReturn(FD->getBody())) Ret = "  return " + zero(RT, FD->getLocation()) + ";\n";
-      KC.Decls = Globals + (Stage == StageFragment ? "#define koi_discard() discard\n" : "");
-      KC.Body = GT + " koi_entry() {\n" + Pro + join(B) + Ret + "}\n[RootSignature(KOI_ROOT_SIGNATURE)]\n" + OutT +
+      KC.Decls = (D11 ? d11Header(KC, ConstMask) : "") + Globals +
+                 (Stage != StageFragment ? ""
+                  : D11 ? "void koi_discard() { discard; }\n" // (vkd3d-shader takes no empty macro parameter list)
+                        : "#define koi_discard() discard\n");
+      KC.Body = GT + " koi_entry() {\n" + Pro + join(B) + Ret + "}\n" +
+                (D11 ? "" : "[RootSignature(KOI_ROOT_SIGNATURE)]\n") + OutT +
                 " main(" + Sys + MainIn + ") {\n" + SysSet +
                 MainSet + (GT == "void" ? "  koi_entry();\n" : "  " + GT + " r = koi_entry();\n" + Writes) + "}\n";
     } else if (D11) {
-      // The first line tells devlink the kernel's bindings: its constant
-      // buffer's size in 16-byte rows, then 'r' or 'w' for each pointer
-      // parameter (a shader resource view, or an unordered access view, in
-      // a launch's static form).
-      KC.Decls = "// koi-d11: " + std::to_string((KC.PushSize + 15) / 16) + " " + (ConstMask.empty() ? "-" : ConstMask) +
-                 "\n[numthreads(" + std::to_string(K.Wg[0]) + ", " + std::to_string(K.Wg[1]) + ", " +
-                 std::to_string(K.Wg[2]) + ")]\n";
+      KC.Decls = d11Header(KC, ConstMask) + Globals + "[numthreads(" + std::to_string(K.Wg[0]) + ", " +
+                 std::to_string(K.Wg[1]) + ", " + std::to_string(K.Wg[2]) + ")]\n";
       KC.Body = "void main(uint3 koi_gid0 : SV_DispatchThreadID, uint3 koi_lid0 : SV_GroupThreadID, uint3 koi_wid0 : "
                 "SV_GroupID, uint koi_li0 : SV_GroupIndex) {\n"
                 "  koi_gid = koi_gid0;\n  koi_lid = koi_lid0;\n  koi_wid = koi_wid0;\n  koi_li = koi_li0;\n"
@@ -3944,6 +4012,13 @@ public:
               "u), koi_c32(" + std::to_string(NwgOff + 8) + "u));\n"
               "  KOI_WG_ZERO(koi_li0, " + std::to_string(K.Wg[0] * K.Wg[1] * K.Wg[2]) + "u)\n" +
               Pro + join(B) + "}\n";
+    }
+    if (D11) { // (storage textures' registers: after the pointers' views, u1 on, or u9 on in shaders, past the targets)
+      for (size_t At; (At = KC.Decls.find("@KOIU")) != std::string::npos;) {
+        size_t E = KC.Decls.find('@', At + 5);
+        unsigned J = (unsigned)atoi(KC.Decls.c_str() + At + 5);
+        KC.Decls.replace(At, E + 1 - At, std::to_string((Stage == StageCompute ? 1 : 9) + NPtr + J));
+      }
     }
     KC.Deps = joinDeps();
     KC.Flags = CurFlags;
@@ -3964,6 +4039,13 @@ public:
   }
 
   std::string cType(QualType QT) { return stubCType(Ctx, Out, QT); }
+  // The first line of a Direct3D 11 entry's declarations, which tells
+  // devlink its bindings: its constant buffer's size in 16-byte rows, then
+  // 'r' or 'w' for each pointer parameter (a shader resource view, or an
+  // unordered access view, in a launch's static form).
+  static std::string d11Header(const KernelCode &KC, const std::string &Mask) {
+    return "// koi-d11: " + std::to_string((KC.PushSize + 15) / 16) + " " + (Mask.empty() ? "-" : Mask) + "\n";
+  }
 };
 
 } // namespace

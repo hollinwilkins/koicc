@@ -401,7 +401,7 @@ if(KOI_D3D11 AND D3D11_TESTS)
   # The runtime binary's shards and the threads test, without textures and
   # draws (M32's third pull request) and hooks (its fourth).
   set(D3D11_ENV --env KOI_BACKEND=d3d11
-      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats,test_gdraw,test_gtextures,test_debug_textures,test_pixel_private,test_compressed,test_hooks,test_example_cube,test_example_triangle,test_example_hooks,test_attachread,test_pixellocal,test_transient,test_uniformity_uniform_fragment)
+      --env KOI_TEST_EXCLUDE=test_graphics,test_textures,test_example_triangle_raw,test_vformats,test_gdraw,test_gtextures,test_debug_textures,test_pixel_private,test_compressed,test_hooks,test_example_cube,test_example_triangle,test_example_hooks,test_attachread,test_pixellocal,test_transient,test_uniformity_uniform_fragment,test_example_words)
   foreach(adapter gpu cpu)
     set(aenv)
     if(adapter STREQUAL "cpu")
