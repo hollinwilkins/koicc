@@ -1,0 +1,12 @@
+--- a/include/private/vkd3d_common.h	2026-12-30 10:50:21.505355934 -0800
++++ b/include/private/vkd3d_common.h	2026-12-30 10:50:21.506474017 -0800
+@@ -129,7 +129,8 @@
+ 
+ #ifdef VKD3D_NO_TRACE_MESSAGES
+ #define TRACE(args...) do { } while (0)
+-#define TRACE_(ch, args...) do { } while (0)
++#define TRACE_(ch) VKD3D_NO_TRACE_ /* (as the traced TRACE_(ch)(args): a call of its own) */
++#define VKD3D_NO_TRACE_(args...) do { } while (0)
+ #define TRACE_ON() (false)
+ #define TRACE_ON_(ch) (false)
+ #define TRACE_TEXT(text, size) do { } while (0)

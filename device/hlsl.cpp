@@ -76,6 +76,14 @@ public:
   unsigned bk() const { return D11 ? BkD3d11 : BkD3d12; }
   const char *bkName() const { return D11 ? "Direct3D 11" : "Direct3D 12"; }
   std::string PT() const { return D11 ? "uint2" : "uint64_t"; }
+  // A loop's attribute: Direct3D 11's are [loop], kept rolled (vkd3d-shader
+  // 2.2's tries at unrolling took minutes on big kernels: Wine bug 58622;
+  // drivers unroll what pays)
+  std::string Lp() const { return D11 ? "[loop] " : ""; }
+  // ... and an if's: [branch], kept a branch (vkd3d-shader 2.2 makes ifs
+  // selects, and simplifying a chain of them took it exponential time: 36
+  // in a row, minutes; drivers make selects of what pays)
+  std::string Bp() const { return D11 ? "[branch] " : ""; }
   std::string nullP() const { return D11 ? "koi_nullp" : "0ull"; }
   // A byte offset added to a global address.
   std::string goff(uint64_t O) const { return D11 ? "uint2(0u, " + std::to_string(O) + "u)" : std::to_string(O) + "ull"; }
@@ -713,7 +721,7 @@ public:
       return "(" + A + (And ? " && " : " || ") + B + ")";
     std::string T = tmp();
     pre("bool " + T + " = " + A + ";");
-    pre(std::string("if (") + (And ? "" : "!") + T + ") {");
+    pre(Bp() + "if (" + (And ? "" : "!") + T + ") {");
     for (auto &S : Saved) pre("  " + S);
     pre("  " + T + " = " + B + ";");
     pre("}");
@@ -1263,7 +1271,7 @@ public:
       if (Value && SA.empty() && SB.empty() && !Eff) return "(" + C + " ? " + A + " : " + B + ")";
       std::string Tm = tmp();
       pre(decl(T, Tm, E->getExprLoc()) + ";");
-      pre("if (" + C + ") {");
+      pre(Bp() + "if (" + C + ") {");
       for (auto &S : SA) pre("  " + S);
       pre("  " + Tm + " = " + A + ";");
       pre("} else {");
@@ -2792,7 +2800,7 @@ public:
     if (auto *If = dyn_cast<IfStmt>(S)) {
       std::string C = cond(If->getCond());
       flushPre(O, D);
-      line(O, D, "if (" + C + ")");
+      line(O, D, Bp() + "if (" + C + ")");
       block(If->getThen(), D, O);
       if (If->getElse()) {
         line(O, D, "else");
@@ -2805,10 +2813,10 @@ public:
       std::string C;
       { Lines Saved; Saved.swap(Pre); C = cond(W->getCond()); Saved.swap(Pre); CP = Saved; }
       if (CP.empty()) {
-        line(O, D, "while (" + C + ")");
+        line(O, D, Lp() + "while (" + C + ")");
         block(W->getBody(), D, O);
       } else {
-        line(O, D, "while (true) {");
+        line(O, D, Lp() + "while (true) {");
         for (auto &L : CP) line(O, D + 1, L);
         line(O, D + 1, "if (!" + C + ") break;");
         block(W->getBody(), D + 1, O);
@@ -2821,14 +2829,14 @@ public:
       std::string C;
       { Lines Saved; Saved.swap(Pre); C = cond(DW->getCond()); Saved.swap(Pre); CP = Saved; }
       if (CP.empty()) {
-        line(O, D, "do");
+        line(O, D, Lp() + "do");
         block(DW->getBody(), D, O);
         line(O, D, "while (" + C + ");");
       } else {
         // (a continue in the body must still test the condition)
         std::string First = "t_first" + std::to_string(TmpN++);
         line(O, D, "bool " + First + " = true;");
-        line(O, D, "while (true) {");
+        line(O, D, Lp() + "while (true) {");
         line(O, D + 1, "if (!" + First + ") {");
         for (auto &L : CP) line(O, D + 2, L);
         line(O, D + 2, "if (!" + C + ") break;");
@@ -2855,7 +2863,7 @@ public:
       if (CP.empty() && IP.size() <= 1) {
         std::string Inc = IP.empty() ? "" : IP[0].substr(0, IP[0].size() - 1);
         if (Inc.find(';') == std::string::npos) {
-          line(O, D + 1, "for (; " + C + "; " + Inc + ")");
+          line(O, D + 1, Lp() + "for (; " + C + "; " + Inc + ")");
           block(F->getBody(), D + 1, O);
           line(O, D, "}");
           return;
@@ -2863,7 +2871,7 @@ public:
       }
       std::string First = "t_first" + std::to_string(TmpN++);
       line(O, D + 1, "bool " + First + " = true;");
-      line(O, D + 1, "while (true) {");
+      line(O, D + 1, Lp() + "while (true) {");
       line(O, D + 2, "if (!" + First + ") {");
       for (auto &L : IP) line(O, D + 3, L);
       line(O, D + 2, "}");

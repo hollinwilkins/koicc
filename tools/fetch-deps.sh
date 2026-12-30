@@ -21,7 +21,7 @@
 #   after `vulkan`) builds DXVK (D3D11 on Vulkan, tools/dxvk) with SDL3
 #   beside it into dxvk-<version>/, and vkd3d's libvkd3d-shader (HLSL to
 #   DXBC, tools/vkd3d-shader, with its patches) into
-#   vkd3d-shader-<version>-p1/, with bison and flex from conda-forge for its
+#   vkd3d-shader-<version>-p2/, with bison and flex from conda-forge for its
 #   parsers. Linux x86_64
 #   and macOS arm64 get their own builds of LLVM, Dawn and CMake. `cmake`
 #   fetches a pinned CMake (macOS has no package manager by default) into
@@ -201,7 +201,7 @@ for w in "${what[@]}"; do
     [ -x "$glslang" ] && [ -d "$vkh" ] || { echo "d3d11: needs glslang and the Vulkan headers (tools/fetch-deps.sh vulkan)" >&2; exit 1; }
     gen=; command -v ninja >/dev/null && gen="-G Ninja"
     d="$DEPS/dxvk-$DXVK_VERSION"
-    v="$DEPS/vkd3d-shader-$VKD3D_VERSION-p1" # (-p1: with tools/vkd3d-shader's patches)
+    v="$DEPS/vkd3d-shader-$VKD3D_VERSION-p2" # (-p2: with tools/vkd3d-shader's patches, and no traces)
     if ! have "$d" || ! have "$v"; then
       work="$DEPS/d3d11.tmp"; rm -rf "$work"; mkdir -p "$work"
       echo "building SDL3 $SDL3_VERSION (headers, and the library DXVK loads)"
