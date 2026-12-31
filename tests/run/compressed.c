@@ -27,6 +27,10 @@ __vertex__ CxVaryings cx_vs(void) {
 __fragment__ koi_f32_4 cx_fs(CxVaryings in, koi_texture2d t, koi_sampler s, float w, float h) {
   return koi_texture2d_sample(t, s, koi_f32_2_make(in.pos.x / w, in.pos.y / h));
 }
+/* ... through a 2D array parameter (a 2D texture's layer 0) */
+__fragment__ koi_f32_4 cx_afs(CxVaryings in, koi_texture2d_array t, koi_sampler s, float w, float h) {
+  return koi_texture2d_array_sample(t, s, koi_f32_2_make(in.pos.x / w, in.pos.y / h), 0);
+}
 __compute__ koi_workgroup_size(8, 8, 1) void cx_load(koi_texture2d t, float *out, int w, int h, int level) {
   int x = (int)koi_global_id.x, y = (int)koi_global_id.y;
   if (x >= w || y >= h) return;
@@ -269,12 +273,17 @@ static koi_result cx_wrap(koi_texture *t, koi_texture **out) {
   }
 }
 
-/* Draws t into an rgba8unorm target and compares it with k's colors (to 1). */
-static void cx_draw_check(const CxCase *k, koi_texture *t, koi_sampler s, const char *what) {
+/* Draws t into an rgba8unorm target and compares it with k's colors (to 1);
+ * array: through a 2D array parameter. */
+static void cx_draw_check2(const CxCase *k, koi_texture *t, koi_sampler s, const char *what, int array) {
   koi_texture *rt;
   OK(koi_texture_create(koi_texture_desc(.width = k->w, .height = k->h), &rt));
-  OK(koi_draw(cx_vs, cx_fs, koi_draw_config(.color = {{rt}}, .vertex_count = 3), (),
-              (t, s, (float)k->w, (float)k->h)));
+  if (array)
+    OK(koi_draw(cx_vs, cx_afs, koi_draw_config(.color = {{rt}}, .vertex_count = 3), (),
+                (t, s, (float)k->w, (float)k->h)));
+  else
+    OK(koi_draw(cx_vs, cx_fs, koi_draw_config(.color = {{rt}}, .vertex_count = 3), (),
+                (t, s, (float)k->w, (float)k->h)));
   unsigned char *img = malloc((size_t)k->w * k->h * 4);
   OK(koi_texture_read(rt, 0, 0, img, 0));
   for (uint32_t i = 0; i < k->w * k->h * 4; ++i)
@@ -289,6 +298,9 @@ static void cx_draw_check(const CxCase *k, koi_texture *t, koi_sampler s, const 
     }
   free(img);
   koi_texture_destroy(rt);
+}
+static void cx_draw_check(const CxCase *k, koi_texture *t, koi_sampler s, const char *what) {
+  cx_draw_check2(k, t, s, what, 0);
 }
 
 /* ------------------------------------------------------------- tests */
@@ -376,6 +388,16 @@ void test_compressed_sample(void) {
     OK(cx_wrap(t, &w));
     CHECK(koi_texture_get_desc(w).format == f);
     cx_draw_check(&k, w, s, "wrapped");
+    /* Through a 2D array parameter: the texture's copy or view of the other
+     * kind (OpenGL ES: copied block for block, which WebGL 2 can't) */
+    int arrays = koi_context_get_backend(NULL) != KOI_BACKEND_GLES20; /* (OpenGL ES 2.0 has none) */
+#ifdef __EMSCRIPTEN__
+    arrays = arrays && !cx_gl();
+#endif
+    if (arrays) {
+      cx_draw_check2(&k, t, s, "through a 2D array parameter", 1);
+      cx_draw_check2(&k, w, s, "wrapped, through a 2D array parameter", 1);
+    }
     koi_texture_destroy(w);
     koi_texture_destroy(t);
     cx_free(&k);

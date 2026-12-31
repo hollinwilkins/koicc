@@ -35306,6 +35306,12 @@ struct koigles20__fns {
   const unsigned char *(*glGetStringi)(unsigned, unsigned);
   void (*glBindSampler)(unsigned, unsigned);
   void (*glBlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned);
+  /* compressed textures copied between the 2D and 2D array kinds (a blit
+   * can't: they aren't color-renderable): OpenGL 4.3, OpenGL ES 3.2 and
+   * EXT_copy_image's copy, else desktop OpenGL's read back */
+  void (*glCopyImageSubData)(unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int,
+                             int);
+  void (*glGetCompressedTexImage)(unsigned, int, void *);
   /* KHR_debug (the debug section) */
   void (*glObjectLabelKHR)(unsigned, unsigned, int, const char *);
   void (*glGetObjectLabelKHR)(unsigned, unsigned, int, int *, char *);
@@ -35829,6 +35835,9 @@ static koi_result koigles20__init(int es3, koigles20__get_proc get_proc, koi_con
     KOIGLES20__P3(glClearBufferiv), KOIGLES20__P3(glClearBufferuiv), KOIGLES20__P3(glReadBuffer);
     KOIGLES20__P3(glGetStringi), KOIGLES20__P3(glBindSampler), KOIGLES20__P3(glBlitFramebuffer);
     KOIGLES20__P3(glCompressedTexImage3D), KOIGLES20__P3(glCompressedTexSubImage3D);
+    KOIGLES20__P3(glCopyImageSubData), KOIGLES20__P3(glGetCompressedTexImage);
+    if (!gm->glCopyImageSubData) *(void **)&gm->glCopyImageSubData = g->eglGetProcAddress("glCopyImageSubDataEXT");
+    if (!gm->glCopyImageSubData) *(void **)&gm->glCopyImageSubData = g->eglGetProcAddress("glCopyImageSubDataOES");
 #undef KOIGLES20__P3
 #endif
     if (!gm->glVertexAttribIPointer || !gm->glUniform4uiv || !gm->glGenVertexArrays || !gm->glTexImage3D ||
@@ -37322,6 +37331,66 @@ static unsigned koigles20__temp_fbo(const koigles20_texture *t, uint32_t level, 
   }
   return fbo;
 }
+/* A compressed texture's levels into one of the other kind (2D, 2D array of
+ * one layer), block for block: copied where the context copies images,
+ * else read back and written (desktop OpenGL; OpenGL ES and WebGL 2 have
+ * no compressed read back). The context's lock held. */
+static koi_result koigles20__copy_compressed(koi_context *c, const koigles20_texture *src, const koigles20_texture *dst,
+                                             unsigned cb, uint32_t bw, uint32_t bh, const char *what) {
+  const struct koigles20__fns *g = &koigles20__gl;
+  const unsigned st = src->layers ? 0x8C1A /* GL_TEXTURE_2D_ARRAY */ : KOIGLES20__TEXTURE_2D;
+  const unsigned dt = dst->layers ? 0x8C1A /* GL_TEXTURE_2D_ARRAY */ : KOIGLES20__TEXTURE_2D;
+  /* (OpenGL 4.3 and OpenGL ES 3.2 have it; else one of the extensions:
+   * eglGetProcAddress can give a function the context lacks) */
+  const char *ver = (const char *)g->glGetString(KOIGLES20__VERSION);
+  const char *v = ver && !strncmp(ver, "OpenGL ES ", 10) ? ver + 10 : ver;
+  int maj = v ? atoi(v) : 0, min = v && strchr(v, '.') ? atoi(strchr(v, '.') + 1) : 0;
+  int core_copy = c->gl->core ? maj > 4 || (maj == 4 && min >= 3) : maj > 3 || (maj == 3 && min >= 2);
+  const int copies = g->glCopyImageSubData &&
+                     (core_copy || koigles20__ext(c->gl, "GL_ARB_copy_image") ||
+                      koigles20__ext(c->gl, "GL_EXT_copy_image") || koigles20__ext(c->gl, "GL_OES_copy_image"));
+  if (copies) {
+    for (uint32_t l = 0; l < src->mip_levels; ++l) {
+      int w = (int)(src->width >> l ? src->width >> l : 1), h = (int)(src->height >> l ? src->height >> l : 1);
+      g->glCopyImageSubData(src->texture, st, (int)l, 0, 0, 0, dst->texture, dt, (int)l, 0, 0, 0, w, h, 1);
+    }
+    return KOI_SUCCESS;
+  }
+  if (!c->gl->core || !g->glGetCompressedTexImage)
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: a compressed 2D texture given to a 2D array parameter (or the reverse) "
+                     "needs glCopyImageSubData (OpenGL 4.3, OpenGL ES 3.2, EXT_copy_image) or desktop OpenGL's "
+                     "glGetCompressedTexImage: make it the parameter's kind", what);
+  koi_result r = KOI_SUCCESS;
+  int b2 = 0, ba = 0, pack = 0, unpack = 0;
+  g->glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */, &b2);
+  g->glGetIntegerv(0x8C1D /* GL_TEXTURE_BINDING_2D_ARRAY */, &ba);
+  g->glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack);
+  g->glGetIntegerv(0x88EF /* GL_PIXEL_UNPACK_BUFFER_BINDING */, &unpack);
+  g->glBindBuffer(0x88EB /* GL_PIXEL_PACK_BUFFER */, 0);
+  g->glBindBuffer(0x88EC /* GL_PIXEL_UNPACK_BUFFER */, 0);
+  for (uint32_t l = 0; l < src->mip_levels && r == KOI_SUCCESS; ++l) {
+    int w = (int)(src->width >> l ? src->width >> l : 1), h = (int)(src->height >> l ? src->height >> l : 1);
+    size_t n = (size_t)((w + (int)bw - 1) / (int)bw) * (size_t)((h + (int)bh - 1) / (int)bh) * cb;
+    unsigned char *blocks = malloc(n);
+    if (!blocks) {
+      r = koi__fail(KOI_ERROR_OUT_OF_MEMORY, "out of host memory");
+      break;
+    }
+    g->glBindTexture(st, src->texture);
+    g->glGetCompressedTexImage(st, (int)l, blocks);
+    g->glBindTexture(dt, dst->texture);
+    if (dst->layers)
+      g->glCompressedTexSubImage3D(dt, (int)l, 0, 0, 0, w, h, 1, dst->format, (int)n, blocks);
+    else
+      g->glCompressedTexSubImage2D(dt, (int)l, 0, 0, w, h, dst->format, (int)n, blocks);
+    free(blocks);
+  }
+  g->glBindBuffer(0x88EB, (unsigned)pack);
+  g->glBindBuffer(0x88EC, (unsigned)unpack);
+  g->glBindTexture(KOIGLES20__TEXTURE_2D, (unsigned)b2);
+  g->glBindTexture(0x8C1A, (unsigned)ba);
+  return r;
+}
 /* Copies layer 0 of every level of src into dst (2D or 2D array textures of
  * one format, size and number of levels): the copy of the other kind for
  * parameters (koi__gtex_param_view). OpenGL ES 3.0. */
@@ -37330,6 +37399,17 @@ static koi_result koigles20__copy_layer0(const koigles20_texture *src, const koi
   koi_context *c = koigles20__enter(what, &r);
   if (!c) return r;
   const struct koigles20__fns *g = &koigles20__gl;
+  uint32_t cbw, cbh;
+  const unsigned cb = koigles20__cblock(src->format, &cbw, &cbh);
+  if (cb) { /* (compressed: not color-renderable, so not blitted) */
+    r = koigles20__copy_compressed(c, src, dst, cb, cbw, cbh, what);
+    if (r == KOI_SUCCESS && c->gl->debug) {
+      unsigned e = g->glGetError();
+      if (e) r = koi__fail(KOI_ERROR_INTERNAL, "%s: GL error 0x%x copying a compressed texture into one of the other kind", what, e);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return r;
+  }
   if (!g->glBlitFramebuffer) {
     pthread_mutex_unlock(&c->lock);
     return koi__fail(KOI_ERROR_UNSUPPORTED, "%s: a 2D texture given to a 2D array parameter (or the reverse) needs "
