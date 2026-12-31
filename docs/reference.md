@@ -343,6 +343,17 @@ generated file as plain C, and warns when its source changed after it was
 generated. Build a library's sources with the C compiler when you use its
 generated files: `koicc` would compile their kernels a second time.
 
+For the web, generate the files with Emscripten (`KOI_HOSTCC=emcc koicc
+--koi-emit=...`), which fixes wasm32's sizes; another Emscripten (4.0.20,
+for one) then builds them and `runtime/koi.c` with the same `KOI_NO_<NAME>`
+defines (`-DKOI_NO_WEBGPU -DKOI_NO_GLES20` for `gles30,cpu`), linked with
+`-lGL -sMAX_WEBGL_VERSION=2`. Kernels with barriers need `-sASYNCIFY` (with
+`-sASYNCIFY_STACK_SIZE=65536`) or `-sJSPI` (with `koi_jspi.js` as
+`--post-js` and `-sJSPI_EXPORTS=koi__jspi_invocation`, as `koicc` links):
+a launch of one suspends to the browser's event loop, and without either
+it fails with `KOI_ERROR_UNSUPPORTED`. Other kernels, draws and copies
+don't block on WebGL.
+
 One runtime serves every library in a program. Each library's link file
 keeps its kernels' device code apart, so libraries may reuse file and
 kernel names (a hidden kernel, or one in another shared library). A library
@@ -1122,7 +1133,10 @@ issued.
 
 An OpenGL ES 3.0 context (`koigles30_init`, or `KOI_BACKEND=gles30`) works
 like OpenGL ES 2.0's: kernels run on the CPU, device memory is host memory
-uploaded when a draw uses it, and draws use GL. It runs on the system's EGL
+uploaded when a draw uses it, and draws use GL. Its kernels are the CPU
+backend's code, so a program that launches kernels on it lists `cpu` too
+(`--koi-backends=gles30,cpu`: with `gles30` alone they aren't compiled for
+the host, and the link fails on their `__koi_stub_` symbols). It runs on the system's EGL
 and GLES on Linux, ANGLE on macOS, and WebGL 2 on the web, and it is in
 koicc's defaults. Shaders are compiled to GLSL ES 3.00, which takes much
 more device code than GLSL ES 1.00:
