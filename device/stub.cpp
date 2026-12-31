@@ -169,7 +169,8 @@ bool writeStub(const TuOutput &T, const std::string &Path, std::string &Err) {
     for (auto &S : H.Buffers) Bufs += (Bufs.empty() ? "" : ",") + S;
     OS << "0};\nconst koi__hookpoint __koi_hpt_" << N << " = {" << cstr(N) << ", " << H.Ret << "u, " << H.Params.size()
        << ", koi__hpp_" << N << ", " << cstr(Slots) << ", " << cstr(Children) << ", koi__hpc_" << N << ", "
-       << (H.Many ? H.ManyBytes : H.UBytes) << ", " << cstr(H.Source) << ", " << cstr(Bufs) << ", " << H.Many << "};\n";
+       << (H.Many ? H.ManyBytes : H.UBytes) << ", " << cstr(H.Source) << ", " << cstr(Bufs) << ", " << H.Many << ", "
+       << (H.ParamSlot.empty() ? std::string("0") : cstr(H.ParamSlot)) << ", " << H.ParamAt << "};\n";
     if (T.Backends & BkCpu) {
       // The source's head is "<type> <name>(<params>) ".
       size_t Open = H.Source.find(" " + N + "(");

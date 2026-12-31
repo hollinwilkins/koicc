@@ -175,6 +175,31 @@ void collectHooks(ASTContext &Ctx, DiagnosticsEngine &Diags, TuOutput &T) {
       H.UBytes = 0;
       if (H.ManyBytes) H.Buffers.push_back("koi_hu");
     }
+    // koi_hook_params(slot, at): hooks may declare named per-call params
+    // (koi_hook_param), read from buffer slot `slot` from word `at`, an int
+    // or unsigned parameter.
+    if (hasAnnotation(FD, NHookParams, &A)) {
+      std::vector<std::string> PA = splitList(StringRef(A).drop_front(strlen(NHookParams) + 1));
+      if (PA.size() != 2) {
+        err(L, "koi_hook_params takes a buffer slot and the parameter with the params' first word index");
+        Ok = false;
+      } else {
+        H.ParamSlot = PA[0];
+        if (!std::count(H.Buffers.begin(), H.Buffers.end(), PA[0]) || PA[0] == "koi_hu") {
+          err(L, "koi_hook_params: '" + PA[0] + "' isn't one of the point's buffer slots (koi_hook_buffers)");
+          Ok = false;
+        }
+        for (unsigned i = 0; i < FD->getNumParams(); ++i)
+          if (FD->getParamDecl(i)->getName() == PA[1]) H.ParamAt = i + 1;
+        if (!H.ParamAt) {
+          err(L, "koi_hook_params: '" + PA[1] + "' isn't one of the hook point's parameters");
+          Ok = false;
+        } else if (H.Params[H.ParamAt - 1] != ht(HI, 1, false) && H.Params[H.ParamAt - 1] != ht(HU, 1, false)) {
+          err(FD->getParamDecl(H.ParamAt - 1)->getLocation(), "koi_hook_params' base is an int or unsigned parameter");
+          Ok = false;
+        }
+      }
+    }
     // The default body, as hook source: checked by the hook compiler.
     if (Ok && FD->doesThisDeclarationHaveABody()) {
       const Stmt *B = FD->getBody();

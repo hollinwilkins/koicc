@@ -1339,6 +1339,44 @@ koi_hook_bind(surface, NULL); /* the default again */
   buffer takes the eighth buffer slot). The list's hooks share each buffer
   slot's binding (one hook binds it, or all bind the same memory). Texture
   slots and children aren't supported on such a point yet.
+- **Per-call params**: a hook point marked `koi_hook_params(slot, at)`,
+  `slot` one of its buffer slots and `at` one of its `int` or `unsigned`
+  parameters, lets hooks declare named, read-only params at file scope:
+
+  ```c
+  __hook__ koi_hook_buffers(args) koi_hook_params(args, at)
+  koi_f32_4 brush(koi_f32_2 p, int at) { return koi_f32_4_splat(0.0f); }
+
+  // a hook
+  koi_hook_param float width = 10.0f;
+  koi_hook_param koi_f32_2 offset;
+  koi_hook_param koi_f32_4 tint = koi_f32_4_make(1.0f, 0.5f, 0.0f, 1.0f);
+  ```
+
+  Each is a `float`, `koi_f32_2`, `koi_f32_3` or `koi_f32_4`, laid out in
+  order as float words with no padding (`width` at 0, `offset` at 1 and 2,
+  `tint` at 3 to 6). Component `c` of a param at offset `k` reads
+  `koi_hook_load(slot, at + k + c)`, so each call reads its own block,
+  wherever the program puts it in the slot; the hook function and its
+  helpers read them alike. The host writes the words: Koi doesn't. It
+  reports each param, with its default (constant numbers, negated or not,
+  or `koi_f32_N_make` or `{...}` of them; zeros if none), without a
+  context. (Compiling a hook as plain C, write a vector's default as
+  `{...}`: C wants a constant.)
+
+  ```c
+  for (unsigned i = 0; i < koi_hook_param_count(hook); ++i) {
+    koi_hook_param_info p;
+    koi_hook_param_get(hook, i, &p); // p.name, p.type, p.offset, p.components, p.defaults
+  }
+  unsigned words = koi_hook_param_words(hook); // the block's size
+  ```
+
+  Assigning a param, a default that isn't constant, or a param on a point
+  without `koi_hook_params` fails to compile, with the place. Params share
+  one namespace with uniforms, slots, children and functions. Raw
+  `koi_hook_load` of the slot still works, and in a hook list each hook has
+  its own params, or none.
 
 ## WebAssembly
 
