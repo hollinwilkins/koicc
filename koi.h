@@ -22588,6 +22588,9 @@ EM_JS_DEPS(koi__cpu_deps, "$stackSave,$stackRestore,$runtimeKeepaliveCounter,$ru
 /* Asyncify builds have Asyncify.State; JSPI builds do not. (koi_jspi.js's
  * koiPromisingDepth is not set yet while main runs.) */
 EM_JS(int, koi__js_is_jspi, (void), { return typeof Asyncify === 'undefined' || !Asyncify.State ? 1 : 0; });
+/* Builds with neither (no -sASYNCIFY or -sJSPI, as an engine's own
+ * emcc may link the generated files) have no Asyncify at all. */
+EM_JS(int, koi__js_no_async, (void), { return typeof Asyncify === 'undefined' ? 1 : 0; });
 
 static const koi__job *koi__jspi_job; /* while a workgroup runs under JSPI */
 static unsigned koi__jspi_wid[3];
@@ -22907,6 +22910,9 @@ static koi_result koi__host_run(koi_context *c, const koi__kernel *k, const void
   j.total = (unsigned)total;
   koi_result r = KOI_SUCCESS;
 #ifdef __EMSCRIPTEN__
+  if ((k->flags & KOI__BARRIER) && koi__js_no_async())
+    return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has barriers, which a CPU context on the web runs only in a "
+                                         "build linked with -sASYNCIFY or -sJSPI (koicc links with JSPI)", k->name);
   if ((k->flags & KOI__BARRIER) && koi__js_is_jspi() && !koi__js_can_block())
     return koi__fail(KOI_ERROR_UNSUPPORTED, "kernel %s has barriers, which a CPU context under JSPI runs only below "
                                          "main (build with -sASYNCIFY to launch it elsewhere)", k->name);
@@ -37279,8 +37285,20 @@ static koi_result koigles20__texture_write(const koigles20_texture *t, uint32_t 
   uint32_t bw, bh;
   unsigned cb = koigles20__cblock(t->format, &bw, &bh);
   int n = (int)(((w + bw - 1) / bw) * ((h + bh - 1) / bh) * cb); /* compressed: src is w by h texels' blocks */
+  uint32_t lw = t->width >> level ? t->width >> level : 1, lh = t->height >> level ? t->height >> level : 1;
+  int whole = !x && !y && w == lw && h == lh;
+  (void)whole;
   if (cb && t->layers)
     g->glCompressedTexSubImage3D(target, (int)level, (int)x, (int)y, (int)face, (int)w, (int)h, 1, t->format, n, src);
+#ifdef __APPLE__
+  /* macOS's OpenGL: a whole level's blocks are given again, not updated
+   * (after glCompressedTexSubImage2D, a BC1 texture sampled as it was made;
+   * Mozilla found that call broken on OS X drivers too, bug 1024256). Its
+   * OpenGL 4.1 has no immutable textures, so this always works. */
+  else if (cb && whole && c->gl->core)
+    g->glCompressedTexImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D,
+                              (int)level, t->format, (int)w, (int)h, 0, n, src);
+#endif
   else if (cb)
     g->glCompressedTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D,
                                  (int)level, (int)x, (int)y, (int)w, (int)h, t->format, n, src);
