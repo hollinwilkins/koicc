@@ -120,6 +120,10 @@ static void *hg_get_proc(const char *name) {
   X(unsigned char, glIsEnabled, (unsigned))                                                                            \
   X(void, glReadPixels, (int, int, int, int, unsigned, unsigned, void *))                                              \
   X(void, glDrawArrays, (unsigned, int, int))                                                                          \
+  X(void, glGenRenderbuffers, (int, unsigned *))                                                                      \
+  X(void, glBindRenderbuffer, (unsigned, unsigned))                                                                    \
+  X(void, glGenSamplers, (int, unsigned *))                                                                            \
+  X(void, glBindSampler, (unsigned, unsigned))                                                                         \
   X(unsigned, glGetError, (void))
 #define DECL(rt, n, a) static rt(*n) a;
 GLFNS(DECL)
@@ -159,6 +163,34 @@ static void same(const State *a, const State *b) {
     if (memcmp(a->f[k], b->f[k], sizeof a->f[k])) FAIL("state 0x%x changed", qf[k]);
   for (unsigned k = 0; k < sizeof qe / sizeof *qe; ++k)
     if (a->e[k] != b->e[k]) FAIL("enable 0x%x changed", qe[k]);
+}
+
+/* What koigles30_state_save keeps besides: units 0-3's 2D, cube, 2D
+ * array and 3D bindings and samplers, the read framebuffer and
+ * renderbuffer bindings and the pack alignment. */
+typedef struct {
+  int unit[4][5], rfb, rb, pack, active;
+} Frame;
+static void frame_snapshot(Frame *f) {
+  static const unsigned tq[5] = {0x8069, 0x8514, 0x8C1D, 0x806A, 0x8919};
+  memset(f, 0, sizeof *f);
+  glGetIntegerv(0x84E0, &f->active);
+  for (unsigned u = 0; u < 4; ++u) {
+    glActiveTexture(0x84C0 + u);
+    for (int i = 0; i < 5; ++i) glGetIntegerv(tq[i], &f->unit[u][i]);
+  }
+  glActiveTexture((unsigned)f->active);
+  glGetIntegerv(0x8CAA, &f->rfb);
+  glGetIntegerv(0x8CA7, &f->rb);
+  glGetIntegerv(0x0D05, &f->pack);
+}
+static void frame_same(const Frame *a, const Frame *b) {
+  for (unsigned u = 0; u < 4; ++u)
+    for (int i = 0; i < 5; ++i)
+      if (a->unit[u][i] != b->unit[u][i]) FAIL("unit %u's binding %d is %d, was %d", u, i, b->unit[u][i], a->unit[u][i]);
+  if (a->rfb != b->rfb || a->rb != b->rb || a->pack != b->pack || a->active != b->active)
+    FAIL("read framebuffer %d, renderbuffer %d, pack alignment %d, active texture 0x%x; were %d, %d, %d, 0x%x", b->rfb,
+         b->rb, b->pack, b->active, a->rfb, a->rb, a->pack, a->active);
 }
 
 /* A draw through the packs into a texture of Koi's, against the host. */
@@ -305,6 +337,59 @@ int main(void) {
   glDrawArrays(0, 0, 1);
   unsigned e = glGetError();
   if (e) FAIL("GL error 0x%x after Koi's draws", e);
+
+  /* a frame of generic draws, uploads and reads between
+   * koigles30_state_save and koigles30_state_restore: all as the program
+   * left it */
+  {
+    unsigned t2[4], rb, smp2, rfb;
+    glGenTextures(4, t2);
+    for (unsigned u = 0; u < 4; ++u) {
+      glActiveTexture(0x84C0 + u);
+      glBindTexture(0x0DE1, t2[u]);
+    }
+    glGenSamplers(1, &smp2);
+    glBindSampler(1, smp2);
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(0x8D41, rb);
+    glGenFramebuffers(1, &rfb);
+    glBindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, rfb);
+    glPixelStorei(0x0D05, 8);
+    glActiveTexture(0x84C2);
+    State before2, after2;
+    Frame fbefore, fafter;
+    snapshot(&before2);
+    frame_snapshot(&fbefore);
+    koigles30_state st;
+    KOI_OK(koigles30_state_save(&st));
+    koi_texture *dst, *src2;
+    KOI_OK(koi_texture_create(koi_texture_desc(.width = W, .height = W, .usage = KOI_TEXTURE_USAGE_RENDER_TARGET), &dst));
+    KOI_OK(koi_texture_create(koi_texture_desc(.width = 1, .height = 1), &src2));
+    KOI_OK(koi_texture_write(src2, 0, 0, g, 0));
+    for (int i = 0; i < 3; ++i)
+      KOI_OK(koi_draw(hg_vs, hg_fs, koi_draw_config(.color = {{dst, .clear = i == 0}}, .vertex_count = 3), (),
+                      (i == 1 ? src2 : green, smp)));
+    static unsigned char back[W * W * 4];
+    KOI_OK(koi_texture_read(dst, 0, 0, back, 0));
+    if (back[1] != 255) FAIL("the frame's draws gave %u %u %u, expected green", back[0], back[1], back[2]);
+    koi_dptr(unsigned char) buf2;
+    KOI_OK(koi_malloc(&buf2, sizeof back));
+    KOI_OK(koi_memcpy(buf2, back, sizeof back));
+    KOI_OK(koi_memcpy(back, buf2, sizeof back));
+    KOI_OK(koi_free(buf2));
+    KOI_OK(koigles30_state_restore(&st));
+    snapshot(&after2);
+    frame_snapshot(&fafter);
+    same(&before2, &after2);
+    frame_same(&fbefore, &fafter);
+    e = glGetError();
+    if (e) FAIL("GL error 0x%x after the frame", e);
+    koi_texture_destroy(src2);
+    koi_texture_destroy(dst);
+    koigles30_state junk;
+    memset(&junk, 0, sizeof junk);
+    if (koigles30_state_restore(&junk) != KOI_ERROR_INVALID_VALUE) FAIL("a state never kept was restored");
+  }
 
   packs("ARB_shading_language_packing");
   koi_sampler_destroy(smp);

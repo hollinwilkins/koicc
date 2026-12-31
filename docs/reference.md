@@ -1215,6 +1215,13 @@ lists what a draw changes; `.restore_state = 1` puts it back (at the cost
 of reading it first), and without it a draw leaves vertex array 0 and no
 buffers bound and the framebuffer binding as it was. Programs that cache GL
 state (Raylib's `rlgl`) reset their cache after Koi's draws, or restore.
+For a frame of Koi's work (many generic `koi_draw`s, uploads, reads),
+`koigles30_state_save(&st)` before it and `koigles30_state_restore(&st)`
+after put back `restore_state`'s list for every texture unit up to 32,
+with the read framebuffer and renderbuffer bindings and the pack
+alignment, once (`koigles30_state` is opaque, on the stack). The filter
+and wrap parameters Koi's draws give the textures they sample aren't in
+it: they are the textures' own.
 
 ```c
 koi_context *kc;

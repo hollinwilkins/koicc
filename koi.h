@@ -5854,6 +5854,24 @@ void koigles20__draw_start(const koigles20_draw_config *config, int mode);
     __koi_stub_##vs vargs;                                        \
     koi__draw_finish();                                           \
   }))
+/* The program's GL state, kept around Koi's work on the program's context
+ * (koigles20_init or koigles30_init with its loader), for a frame of draws
+ * through koi_draw or koigles20_draw, copies and the rest:
+ * koigles20_state_save keeps it, and koigles20_state_restore puts it back.
+ * It is restore_state's list (see koigles20_draw_config), for every texture
+ * unit up to 32 (each one's 2D, cube, 2D array and 3D bindings, and its
+ * sampler on OpenGL ES 3.0), with the read framebuffer binding (OpenGL ES
+ * 3.0), the renderbuffer binding and the pack alignment. Not in it: the
+ * filter and wrap parameters of the textures Koi samples, which its draws
+ * set to their samplers', and the vertex attribute arrays of the program's
+ * vertex array on OpenGL ES 2.0 (Koi's draws disable the ones they enable).
+ * Each costs a few hundred glGet queries, so keep and restore once a frame.
+ * Both act on the current context, which must be an OpenGL ES one. */
+typedef struct koigles20_state {
+  uint64_t koi_internal[128];
+} koigles20_state;
+koi_result koigles20_state_save(koigles20_state *state);
+koi_result koigles20_state_restore(const koigles20_state *state);
 #endif
 
 /* ---- OpenGL ES 3.0 graphics (koigles30_): the OpenGL ES 2.0 API's
@@ -5903,6 +5921,9 @@ typedef koigles20_draw_config koigles30_draw_config;
 #define koigles30_draw koigles20_draw
 #define koigles30_draw_prepare koigles20_draw_prepare
 #define koigles30_draw_depth_only koigles20_draw_depth_only
+typedef koigles20_state koigles30_state;
+#define koigles30_state_save koigles20_state_save
+#define koigles30_state_restore koigles20_state_restore
 #endif
 
 #ifdef KOI_WEBGPU
@@ -36988,6 +37009,55 @@ static koi_result koigles20__draw(koi_context *c, int mode, const void *cfg_) {
   koigles20__restore(c->gl, sv);
   free(sv);
   return r;
+}
+
+/* koigles20_state: a draw's state (koigles20__saved), every unit's, and
+ * what Koi's other calls change. */
+static koi_context *koigles20__enter(const char *what, koi_result *r);
+#define KOIGLES20__STATE_MAGIC 0x6b6f6773 /* "kogs" */
+typedef struct koigles20__frame {
+  int magic;
+  koigles20__saved s;
+  int rfb, rb, pack;
+} koigles20__frame;
+_Static_assert(sizeof(koigles20__frame) <= sizeof(koigles20_state), "koigles20_state is too small");
+koi_result koigles20_state_save(koigles20_state *state) {
+  static const char what[] = "koigles20_state_save";
+  if (!state) return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: state must not be NULL", what);
+  koi_result r;
+  koi_context *c = koigles20__enter(what, &r);
+  if (!c) return r;
+  const struct koigles20__fns *g = &koigles20__gl;
+  struct koigles20__ctx *gl = c->gl;
+  koigles20__frame *f = (koigles20__frame *)(void *)state->koi_internal;
+  memset(f, 0, sizeof *f);
+  koigles20__save(gl, &f->s);
+  f->s.nunits = gl->max_units > 0 && gl->max_units < KOIGLES20__SAVED_UNITS ? (unsigned)gl->max_units
+                                                                             : KOIGLES20__SAVED_UNITS;
+  koigles20__save_units(gl, NULL, &f->s);
+  if (gl->es3) g->glGetIntegerv(0x8CAA /* READ_FRAMEBUFFER_BINDING */, &f->rfb);
+  g->glGetIntegerv(0x8CA7 /* RENDERBUFFER_BINDING */, &f->rb);
+  g->glGetIntegerv(0x0D05 /* PACK_ALIGNMENT */, &f->pack);
+  f->magic = KOIGLES20__STATE_MAGIC;
+  pthread_mutex_unlock(&c->lock);
+  return KOI_SUCCESS;
+}
+koi_result koigles20_state_restore(const koigles20_state *state) {
+  static const char what[] = "koigles20_state_restore";
+  const koigles20__frame *f = state ? (const koigles20__frame *)(const void *)state->koi_internal : NULL;
+  if (!f || f->magic != KOIGLES20__STATE_MAGIC)
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "%s: state is not one koigles20_state_save kept", what);
+  koi_result r;
+  koi_context *c = koigles20__enter(what, &r);
+  if (!c) return r;
+  const struct koigles20__fns *g = &koigles20__gl;
+  struct koigles20__ctx *gl = c->gl;
+  koigles20__restore(gl, &f->s); /* (binds the framebuffer for drawing and reading) */
+  if (gl->es3) g->glBindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, (unsigned)f->rfb);
+  g->glBindRenderbuffer(0x8D41 /* RENDERBUFFER */, (unsigned)f->rb);
+  g->glPixelStorei(0x0D05 /* PACK_ALIGNMENT */, f->pack);
+  pthread_mutex_unlock(&c->lock);
+  return KOI_SUCCESS;
 }
 
 void koigles20__draw_start(const koigles20_draw_config *config, int mode) {
