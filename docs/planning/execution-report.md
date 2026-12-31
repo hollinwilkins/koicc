@@ -2051,6 +2051,10 @@ koivg's link step hung compiling its kernels for Direct3D 11 (12 minutes and mor
 
 - **`koiv_context_options.queue`** (Claude, from koivg's request for Unity on Vulkan): Koi submits on the program's queue of the family it gives (an engine's graphics queue, which needn't be the family's first); `VK_NULL_HANDLE` keeps queue 0. `test_vkcontext_device_config` gives it the family's second queue where there are two.
 
+### After M32: views of the program's images
+
+- **Koi's own view of a wrapped image** (User: "Yes, fix it", from koivg's validation error): a `koi_texture_from_koiv` texture passed to a parameter of the other view type (a 1-layer image to a `koi_texture2d_array`, or a layered one to a `koi_texture2d`) gets a view Koi makes of the program's `VkImage`, once, freed by `koi_texture_destroy`; the program's own view is used where its type fits. Before, the program's 2D view went to a 2D-array binding (`VUID-vkCmdDispatch-viewType-07752`). `test_vkcontext_device_config` covers it.
+
 ### Done
 
 M32 is built: the runtime and graphics suites pass on Direct3D 11 through DXVK on the RTX 2080 and on lavapipe, in CI; `koid11_` has its raw and high-level layers; Koi draws on the program's device into its wrapped typeless texture, sampling its BC texture, and leaves its state as it was; the triangle built for Vulkan and Direct3D 11 runs on either; generic code and hooks run on Direct3D 11. The Windows port, for Direct3D 12 and 11 together, is a later milestone.
