@@ -37285,20 +37285,8 @@ static koi_result koigles20__texture_write(const koigles20_texture *t, uint32_t 
   uint32_t bw, bh;
   unsigned cb = koigles20__cblock(t->format, &bw, &bh);
   int n = (int)(((w + bw - 1) / bw) * ((h + bh - 1) / bh) * cb); /* compressed: src is w by h texels' blocks */
-  uint32_t lw = t->width >> level ? t->width >> level : 1, lh = t->height >> level ? t->height >> level : 1;
-  int whole = !x && !y && w == lw && h == lh;
-  (void)whole;
   if (cb && t->layers)
     g->glCompressedTexSubImage3D(target, (int)level, (int)x, (int)y, (int)face, (int)w, (int)h, 1, t->format, n, src);
-#ifdef __APPLE__
-  /* macOS's OpenGL: a whole level's blocks are given again, not updated
-   * (after glCompressedTexSubImage2D, a BC1 texture sampled as it was made;
-   * Mozilla found that call broken on OS X drivers too, bug 1024256). Its
-   * OpenGL 4.1 has no immutable textures, so this always works. */
-  else if (cb && whole && c->gl->core)
-    g->glCompressedTexImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D,
-                              (int)level, t->format, (int)w, (int)h, 0, n, src);
-#endif
   else if (cb)
     g->glCompressedTexSubImage2D(t->cube ? KOIGLES20__TEXTURE_CUBE_MAP_POSITIVE_X + face : KOIGLES20__TEXTURE_2D,
                                  (int)level, (int)x, (int)y, (int)w, (int)h, t->format, n, src);

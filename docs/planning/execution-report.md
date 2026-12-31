@@ -2055,11 +2055,11 @@ koivg's link step hung compiling its kernels for Direct3D 11 (12 minutes and mor
 
 - **Koi's own view of a wrapped image** (User: "Yes, fix it", from koivg's validation error): a `koi_texture_from_koiv` texture passed to a parameter of the other view type (a 1-layer image to a `koi_texture2d_array`, or a layered one to a `koi_texture2d`) gets a view Koi makes of the program's `VkImage`, once, freed by `koi_texture_destroy`; the program's own view is used where its type fits. Before, the program's 2D view went to a 2D-array binding (`VUID-vkCmdDispatch-viewType-07752`). `test_vkcontext_device_config` covers it.
 
-### After M32: compressed writes on macOS's OpenGL, and the web through another Emscripten
+### After M32: the web through another Emscripten
 
 From koivg's requests for Unity's web player (User: "Both: fix, then answer").
 
-- **Whole compressed levels through `glCompressedTexImage2D` on macOS's OpenGL** (Finding, Claude): on koivg's macOS GL 3.3 core test, a BC1 texture written with `koi_texture_write` sampled as zeros. It works on Mesa's desktop GL, with one Koi context or two. Mozilla turned off S3TC on OS X drivers whose `glCompressedTexSubImage2D` updates were broken (bug 1024256). On macOS, a write of a whole compressed level now gives the level again; macOS's OpenGL 4.1 has no immutable textures. Not yet checked on a Mac (koivg is to run its test on this branch).
+- **BC1 on macOS's OpenGL, not Koi's upload** (Finding): on koivg's macOS GL 3.3 core test, a BC1 texture written with `koi_texture_write` sampled as zeros. On Mesa's desktop GL it samples right, both sampled and through texelFetch, from one Koi context or two. koivg read the blocks back with `glGetCompressedTexImage`, and they were the ones written. So the sampling goes wrong on macOS, and koivg is looking into it there (User).
 - **Generated files built by another Emscripten** (Finding): `KOI_HOSTCC=emcc koicc --koi-emit --koi-backends=gles30,cpu` (koicc's Emscripten 7.0.4), built by Emscripten 4.0.20 with `-DKOI_NO_WEBGPU -DKOI_NO_GLES20`, runs in Chrome's WebGL 2 without JSPI: a kernel, a texture upload and a draw. `cpu` is needed, since OpenGL ES's kernels are its code. A kernel with barriers needs `-sASYNCIFY` or `-sJSPI`; without either it threw a JavaScript `ReferenceError`, and now fails with `KOI_ERROR_UNSUPPORTED` naming the flags. Documented in the reference ("Builds without koicc", "OpenGL ES 3.0 shaders").
 
 ### Done
