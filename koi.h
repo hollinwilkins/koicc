@@ -26961,7 +26961,10 @@ static koi_result koim__check_cb(koi_context *c, id<MTLCommandBuffer> cb) {
   const char *msg = e ? [[e localizedDescription] UTF8String] : "unknown error";
   long code = e ? (long)[e code] : 0;
   if (code == MTLCommandBufferErrorPageFault || code == MTLCommandBufferErrorTimeout ||
-      code == MTLCommandBufferErrorDeviceRemoved || code == MTLCommandBufferErrorAccessRevoked) {
+#if TARGET_OS_OSX /* (a removable GPU: macOS's alone) */
+      code == MTLCommandBufferErrorDeviceRemoved ||
+#endif
+      code == MTLCommandBufferErrorAccessRevoked) {
     c->lost = 1;
     snprintf(c->sticky_msg, sizeof c->sticky_msg, "Metal: %s", msg);
     return koi__fail(KOI_ERROR_DEVICE_LOST, "device lost: %s", c->sticky_msg);
@@ -27760,9 +27763,11 @@ static koim__pipe *koim__pipeline(koi_context *c, const koi__kernel *k, koi_resu
   koim__pipe *p = NULL;
   @autoreleasepool {
     MTLCompileOptions *o = [[MTLCompileOptions alloc] init];
-    o.languageVersion = (flags & KOI__MEMORY_MODEL) ? MTLLanguageVersion3_2 : MTLLanguageVersion3_0;
+    o.languageVersion = MTLLanguageVersion3_0;
+    if (flags & KOI__MEMORY_MODEL) /* (m->msl32's: no such kernel otherwise) */
+      if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) o.languageVersion = MTLLanguageVersion3_2;
     /* Fast math without the no-NaN and no-infinity assumptions. */
-    if (@available(macOS 15.0, *)) o.mathMode = MTLMathModeRelaxed;
+    if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) o.mathMode = MTLMathModeRelaxed;
     else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations" /* macOS before 15 */
@@ -29353,7 +29358,7 @@ static koi_result koim__new(id<MTLDevice> dev, id<MTLCommandQueue> queue, koi_co
   static const MTLGPUFamily fam[] = {MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7};
   for (int i = 0; i < 3 && !m->apple_family; ++i)
     if ([dev supportsFamily:fam[i]]) m->apple_family = 9 - i;
-  if (@available(macOS 15.0, *)) m->msl32 = 1;
+  if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) m->msl32 = 1;
   /* GPU timestamps: the timestamp counter set, sampled at stage boundaries
    * (Apple GPUs) or at dispatch, draw and blit boundaries (others) */
   for (id<MTLCounterSet> cs in [dev counterSets])
@@ -29393,6 +29398,7 @@ koi_result koim_init(koi_context **out) {
   koi_result r;
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+#if TARGET_OS_OSX /* (iOS has the one device) */
     if (low) {
       NSArray<id<MTLDevice>> *all = MTLCopyAllDevices();
       for (id<MTLDevice> d in all)
@@ -29403,6 +29409,7 @@ koi_result koim_init(koi_context **out) {
         }
       [all release];
     }
+#endif
     if (!dev) return koi__fail(KOI_ERROR_NO_DEVICE, "Metal: no device");
     r = koim__new(dev, nil, out);
     [dev release];
@@ -37795,6 +37802,11 @@ static const koi__gfmt koi__gfmts[KOI_FORMAT_COUNT] = {
     [KOI_FORMAT_DEPTH24_PLUS_STENCIL8] = {"depth24plus-stencil8", 0, 'x', KOI__WGF(Depth24PlusStencil8), KOI__VKF(D24_UNORM_S8_UINT), KOI__MTF(Depth32Float_Stencil8), KOI__GL_D24S8, 0, KOI__DXF(D24_UNORM_S8_UINT), 0, 0, 0, 0},
     [KOI_FORMAT_DEPTH32_FLOAT] = {"depth32float", 4, 'd', KOI__WGF(Depth32Float), KOI__VKF(D32_SFLOAT), KOI__MTF(Depth32Float), 0, 0, KOI__DXF(D32_FLOAT), 0, 0, 0, 0},
     [KOI_FORMAT_DEPTH32_FLOAT_STENCIL8] = {"depth32float-stencil8", 0, 'x', KOI__WGF(Depth32FloatStencil8), KOI__VKF(D32_SFLOAT_S8_UINT), KOI__MTF(Depth32Float_Stencil8), 0, 0, KOI__DXF(D32_FLOAT_S8X24_UINT), 0, 0, 0, 0},
+/* (BC on iOS from 16.4: the formats used where the device says it has them) */
+#if defined(__clang__)
+#  pragma clang diagnostic push
+#  pragma clang diagnostic ignored "-Wunguarded-availability-new"
+#endif
     [KOI_FORMAT_BC1_RGBA_UNORM] = KOI__CFMT("bc1-rgba-unorm", KOI__WGF(BC1RGBAUnorm), KOI__VKF(BC1_RGBA_UNORM_BLOCK), KOI__MTF(BC1_RGBA), KOI__DXF(BC1_UNORM), 0x83F1u, 8, 4, 4),
     [KOI_FORMAT_BC1_RGBA_UNORM_SRGB] = KOI__CFMT("bc1-rgba-unorm-srgb", KOI__WGF(BC1RGBAUnormSrgb), KOI__VKF(BC1_RGBA_SRGB_BLOCK), KOI__MTF(BC1_RGBA_sRGB), KOI__DXF(BC1_UNORM_SRGB), 0x8C4Du, 8, 4, 4),
     [KOI_FORMAT_BC2_RGBA_UNORM] = KOI__CFMT("bc2-rgba-unorm", KOI__WGF(BC2RGBAUnorm), KOI__VKF(BC2_UNORM_BLOCK), KOI__MTF(BC2_RGBA), KOI__DXF(BC2_UNORM), 0x83F2u, 16, 4, 4),
@@ -37809,6 +37821,9 @@ static const koi__gfmt koi__gfmts[KOI_FORMAT_COUNT] = {
     [KOI_FORMAT_BC6H_RGB_FLOAT] = KOI__CFMT("bc6h-rgb-float", KOI__WGF(BC6HRGBFloat), KOI__VKF(BC6H_SFLOAT_BLOCK), KOI__MTF(BC6H_RGBFloat), KOI__DXF(BC6H_SF16), 0x8E8Eu, 16, 4, 4),
     [KOI_FORMAT_BC7_RGBA_UNORM] = KOI__CFMT("bc7-rgba-unorm", KOI__WGF(BC7RGBAUnorm), KOI__VKF(BC7_UNORM_BLOCK), KOI__MTF(BC7_RGBAUnorm), KOI__DXF(BC7_UNORM), 0x8E8Cu, 16, 4, 4),
     [KOI_FORMAT_BC7_RGBA_UNORM_SRGB] = KOI__CFMT("bc7-rgba-unorm-srgb", KOI__WGF(BC7RGBAUnormSrgb), KOI__VKF(BC7_SRGB_BLOCK), KOI__MTF(BC7_RGBAUnorm_sRGB), KOI__DXF(BC7_UNORM_SRGB), 0x8E8Du, 16, 4, 4),
+#if defined(__clang__)
+#  pragma clang diagnostic pop
+#endif
     [KOI_FORMAT_ETC2_RGB8_UNORM] = KOI__CFMT("etc2-rgb8unorm", KOI__WGF(ETC2RGB8Unorm), KOI__VKF(ETC2_R8G8B8_UNORM_BLOCK), KOI__MTF(ETC2_RGB8), 0, 0x9274u, 8, 4, 4),
     [KOI_FORMAT_ETC2_RGB8_UNORM_SRGB] = KOI__CFMT("etc2-rgb8unorm-srgb", KOI__WGF(ETC2RGB8UnormSrgb), KOI__VKF(ETC2_R8G8B8_SRGB_BLOCK), KOI__MTF(ETC2_RGB8_sRGB), 0, 0x9275u, 8, 4, 4),
     [KOI_FORMAT_ETC2_RGB8A1_UNORM] = KOI__CFMT("etc2-rgb8a1unorm", KOI__WGF(ETC2RGB8A1Unorm), KOI__VKF(ETC2_R8G8B8A1_UNORM_BLOCK), KOI__MTF(ETC2_RGB8A1), 0, 0x9276u, 8, 4, 4),
