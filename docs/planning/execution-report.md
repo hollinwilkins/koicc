@@ -2065,6 +2065,10 @@ From koivg's requests for Unity's web player (User: "Both: fix, then answer").
 ### After M32: the program's GL state around a frame
 
 - **`koigles20_state_save` and `koigles20_state_restore`** (User: "Yes, add it", from koivg's request for Unity's web player and other engines on GL): around a frame of Koi's work on the program's context, they put back `restore_state`'s list for every texture unit up to 32 (each unit's four bindings and its sampler), with the read framebuffer and renderbuffer bindings and the pack alignment. `koigles20_state` is opaque storage of 1 KiB; restoring one never kept fails. `koigles30_` names too. hostgl checks a frame of generic draws, uploads and reads leaves the program's state as it was.
+
+### After M32: Metal on iOS
+
+- **Koi's Metal runtime compiles for iOS 16** (User: "Apply, check on koi-mac", koivg's patch for its Unity plugin on iOS): `MTLCommandBufferErrorDeviceRemoved` and `MTLCopyAllDevices`/`isLowPower` are macOS's alone (`TARGET_OS_OSX`); the `@available` checks for relaxed math and MSL 3.2 name iOS and tvOS 18 (they read as always on iOS, which iOS 16 and 17 lack); the BC rows of the format table are out of `-Wunguarded-availability-new` (used only where the device has BC). The runtime compiles with no warnings for iOS 16 and 18 and for macOS on koi-mac (it had 2 errors for iOS), and the Metal suites pass there. Not run on an iOS device: none here, and the Simulator's GPU lacks the Metal 3 family.
 - **Generated files built by another Emscripten** (Finding): `KOI_HOSTCC=emcc koicc --koi-emit --koi-backends=gles30,cpu` (koicc's Emscripten 7.0.4), built by Emscripten 4.0.20 with `-DKOI_NO_WEBGPU -DKOI_NO_GLES20`, runs in Chrome's WebGL 2 without JSPI: a kernel, a texture upload and a draw. `cpu` is needed, since OpenGL ES's kernels are its code. A kernel with barriers needs `-sASYNCIFY` or `-sJSPI`; without either it threw a JavaScript `ReferenceError`, and now fails with `KOI_ERROR_UNSUPPORTED` naming the flags. Documented in the reference ("Builds without koicc", "OpenGL ES 3.0 shaders").
 
 ### Done
