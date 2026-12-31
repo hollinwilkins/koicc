@@ -2047,6 +2047,10 @@ koivg's link step hung compiling its kernels for Direct3D 11 (12 minutes and mor
 - **vkd3d-shader without trace messages** (Finding): its traces formatted their arguments even when off. `tools/vkd3d-shader/no-trace-channels.patch` fixes vkd3d 2.2's own no-trace build (its `TRACE_` took the wrong form), built as `vkd3d-shader-2.2-p2`.
 - kvg__flatten still compiles in about 70 s, cached after: copy propagation over its size once inlined (2.3 MB of DXBC). koivg's whole D3D11 engine test runs in 94 s from an empty cache, and links in 3 s.
 
+### After M32: the program's Vulkan queue
+
+- **`koiv_context_options.queue`** (Claude, from koivg's request for Unity on Vulkan): Koi submits on the program's queue of the family it gives (an engine's graphics queue, which needn't be the family's first); `VK_NULL_HANDLE` keeps queue 0. `test_vkcontext_device_config` gives it the family's second queue where there are two.
+
 ### Done
 
 M32 is built: the runtime and graphics suites pass on Direct3D 11 through DXVK on the RTX 2080 and on lavapipe, in CI; `koid11_` has its raw and high-level layers; Koi draws on the program's device into its wrapped typeless texture, sampling its BC texture, and leaves its state as it was; the triangle built for Vulkan and Direct3D 11 runs on either; generic code and hooks run on Direct3D 11. The Windows port, for Direct3D 12 and 11 together, is a later milestone.

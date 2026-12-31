@@ -3728,8 +3728,9 @@ koi_result koiw_get_buffer(koi_dptr(const void) ptr, WGPUBuffer *buffer, uint64_
  * instance VK_KHR_portability_enumeration and its device
  * VK_KHR_portability_subset; other extensions, such as surfaces and
  * swapchains, are the program's own);
- * Koi uses queue 0 of queue_family, and the program must not use that queue
- * from other threads while Koi does. Kernels run on Vulkan when they were
+ * Koi uses queue 0 of queue_family (or, with koiv_context_create2, the
+ * queue given), and the program must not use that queue from other threads
+ * while Koi does. Kernels run on Vulkan when they were
  * compiled for it (koicc --koi-backends). */
 koi_result koiv_init(koi_context **out);
 koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
@@ -3743,12 +3744,16 @@ koi_result koiv_context_create(VkInstance instance, VkPhysicalDevice physical_de
  * Vulkan 1.1, 1.2 and 1.3 structs, the extensions' feature structs): Koi
  * uses only the features in it; without a struct, or with enabled_features
  * NULL, it takes what the physical device has. debug_utils: the instance
- * enabled VK_EXT_debug_utils (names and labels for GPU tools). */
+ * enabled VK_EXT_debug_utils (names and labels for GPU tools). queue: the
+ * program's queue of queue_family that Koi submits on (an engine's
+ * graphics queue, which needn't be the family's first; VK_NULL_HANDLE:
+ * queue 0 of queue_family). */
 typedef struct koiv_context_options {
   uint32_t enabled_extension_count;
   const char *const *enabled_extensions;
   const void *enabled_features;
   int debug_utils;
+  VkQueue queue;
 } koiv_context_options;
 /* koiv_context_create, told what the device enabled (options may be NULL:
  * koiv_context_create, which assumes none of the optional extensions). */
@@ -24822,7 +24827,7 @@ static int koiv__has_ext(struct koiv__ctx *v, const char *name) {
 static koi_result koiv__finish(koi_context *c, struct koiv__ctx *v, koi_context **out) {
   v->f.vkGetPhysicalDeviceProperties(v->pd, &v->props);
   v->f.vkGetPhysicalDeviceMemoryProperties(v->pd, &v->mp);
-  v->f.vkGetDeviceQueue(v->dev, v->qf, 0, &v->queue);
+  if (!v->queue) v->f.vkGetDeviceQueue(v->dev, v->qf, 0, &v->queue);
   VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
   VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &af};
   VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
@@ -25416,6 +25421,7 @@ koi_result koiv_context_create2(VkInstance instance, VkPhysicalDevice physical_d
   if (options) {
     koiv__enabled(v, options->enabled_extension_count, options->enabled_extensions, options->enabled_features);
     v->debug_utils = options->debug_utils;
+    v->queue = options->queue; /* (VK_NULL_HANDLE: koiv__finish takes queue 0) */
   }
   if ((r = koiv__finish(c, v, out)) != KOI_SUCCESS) koiv__free_context(c);
   return r;

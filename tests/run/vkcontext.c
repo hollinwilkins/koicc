@@ -179,7 +179,8 @@ void test_vkcontext_program_device(void) {
  * (with its own swapchain), told to koiv_context_create2: texture
  * parameters work (VK_KHR_push_descriptor), and koi_draw renders into a
  * koiv_texture Koi didn't make (koi_texture_from_koiv: its format and size
- * come from the koiv_texture). */
+ * come from the koiv_texture). Koi submits on the queue it is given (the
+ * family's second where it has two, as an engine's graphics queue may be). */
 void test_vkcontext_device_config(void) {
 #ifndef KOI_VULKAN
   TEST_IGNORE_MESSAGE("no Vulkan in this build");
@@ -259,8 +260,9 @@ void test_vkcontext_device_config(void) {
   CHECK(vkEnumerateDeviceExtensionProperties(pd, NULL, &nd, de) == VK_SUCCESS);
   if (vkc_listed(de, nd, "VK_KHR_swapchain")) dexts[ndx++] = "VK_KHR_swapchain";
   free(de);
-  float prio = 1.0f;
-  VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, qf, 1, &prio};
+  float prio[2] = {1.0f, 1.0f};
+  uint32_t nqueues = qp[qf].queueCount >= 2 ? 2 : 1;
+  VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, qf, nqueues, prio};
   VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                            .pNext = &cfg->features,
                            .queueCreateInfoCount = 1,
@@ -270,8 +272,14 @@ void test_vkcontext_device_config(void) {
   VkDevice dev;
   CHECK(vkCreateDevice(pd, &di, NULL, &dev) == VK_SUCCESS);
   koi_context *shared = koi_get_context(), *c = NULL;
-  koiv_context_options o = {ndx, dexts, &cfg->features, 0};
+  VKC_I(inst, vkGetDeviceQueue);
+  VkQueue q = VK_NULL_HANDLE, got_q = VK_NULL_HANDLE;
+  vkGetDeviceQueue(dev, qf, nqueues - 1, &q);
+  koiv_context_options o = {ndx, dexts, &cfg->features, 0, q};
   OK(koiv_context_create2(inst, pd, dev, qf, &o, &c));
+  uint32_t got_qf = ~0u;
+  OK(koiv_context_get_queue(c, &got_q, &got_qf));
+  CHECK(got_q == q && got_qf == qf);
   koi_set_context(c);
 
   /* A texture parameter. */
