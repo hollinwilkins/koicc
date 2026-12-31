@@ -18,6 +18,10 @@ void vkc_scale(float *y, const float *x, float a, int n) {
 __compute__ koi_workgroup_size(1, 1, 1) void vkc_load(koi_texture2d t, float *out) {
   out[0] = koi_texture2d_load(t, koi_i32_2_make(1, 0), 0).x;
 }
+__compute__ koi_workgroup_size(1, 1, 1) void vkc_load_array(koi_texture2d_array t, float *out) {
+  out[0] = koi_texture2d_array_load(t, koi_i32_2_make(2, 0), 0, 0).x;
+  out[1] = (float)koi_texture2d_array_num_layers(t);
+}
 typedef struct VkcTarget {
   unsigned v;
 } VkcTarget;
@@ -295,6 +299,29 @@ void test_vkcontext_device_config(void) {
     TEST_ASSERT_EQUAL_FLOAT(2.5f, got);
     OK(koi_free(out));
     koi_texture_destroy(t);
+
+    /* A program's 1-layer image, wrapped with its 2D view, given to a 2D
+     * array parameter: Koi makes a 2D-array view of it (twice: the second
+     * launch reuses the view). */
+    koiv_texture img, prog;
+    OK(koiv_texture_create(koiv_texture_desc(.format = VK_FORMAT_R32_SFLOAT, .width = 4, .height = 1), &img));
+    OK(koiv_texture_write(&img, 0, 0, row, 0));
+    prog = img;
+    prog.koi_internal = NULL;
+    koi_texture *pw;
+    OK(koi_texture_from_koiv(&prog, &pw));
+    koi_dptr(float) out2;
+    float got2[2] = {0};
+    OK(koi_malloc(&out2, sizeof got2));
+    for (int i = 0; i < 2; ++i) {
+      OK(koi_launch(vkc_load_array, koi_dim3_make(1, 1, 1), pw, out2));
+      OK(koi_memcpy(got2, out2, sizeof got2));
+      TEST_ASSERT_EQUAL_FLOAT(3.0f, got2[0]);
+      TEST_ASSERT_EQUAL_FLOAT(1.0f, got2[1]);
+    }
+    OK(koi_free(out2));
+    koi_texture_destroy(pw);
+    koiv_texture_destroy(&img);
   }
 
   /* A draw into a texture Koi didn't make (the koiv_texture's view, format

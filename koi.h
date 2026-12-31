@@ -25766,6 +25766,12 @@ static koi_result koiv__param_view(const koiv_texture *texture, int array, void 
   return KOI_SUCCESS;
 }
 
+/* A program's image (koi_texture_from_koiv) given to a 2D (array 0) or 2D
+ * array parameter: its view where that is the parameter's kind (a 2D view
+ * of one layer, an array view of several), else Koi's own view of its image
+ * of the other kind, made once (under koi__gview_lock) and freed with the
+ * wrapper. */
+
 /* The view koi_draw renders to for level and layer of texture: its own
  * view where that is level 0, layer 0 and the texture has one level, else a
  * 2D view of that level and layer (made once, under koi__gview_lock, freed
@@ -37728,6 +37734,10 @@ struct koi_texture {
 #endif
 #ifdef KOI_VULKAN
   koiv_texture v;
+  /* Vulkan, a program's image (koi_texture_from_koiv): Koi's view of the
+   * other kind (2D or 2D array) for parameters whose view type its own view
+   * isn't, made when needed and freed with the wrapper */
+  VkImageView v_other;
 #endif
 #ifdef KOI_METAL
   koim_texture m;
@@ -38050,6 +38060,35 @@ static void koi__gtex_x11_free(koi_texture *t) {
 }
 #endif
 
+#ifdef KOI_VULKAN
+/* A program's image wrapped with a view of the other type (2D for a 2D-array
+ * parameter, or the reverse): Koi makes and keeps one, destroyed with the wrapper. */
+static koi_result koiv__wrapped_view(koi_texture *t, int array, void **h) {
+  uint32_t layers = t->v.layers ? t->v.layers : 1;
+  if ((layers > 1) == array) return KOI_SUCCESS;
+  struct koiv__ctx *v = t->h.ctx->vk;
+  VkResult vr = VK_SUCCESS;
+  pthread_mutex_lock(&koi__gview_lock);
+  if (!t->v_other) {
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = t->v.image;
+    vi.viewType = array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = t->v.format;
+    VkImageAspectFlags aspect = koiv__aspect(t->v.format);
+    vi.subresourceRange.aspectMask = aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : aspect;
+    vi.subresourceRange.levelCount = t->v.mip_levels ? t->v.mip_levels : 1;
+    vi.subresourceRange.layerCount = array ? layers : 1;
+    vr = v->f.vkCreateImageView(v->dev, &vi, NULL, &t->v_other);
+    if (vr != VK_SUCCESS) t->v_other = VK_NULL_HANDLE;
+  }
+  VkImageView x = t->v_other;
+  pthread_mutex_unlock(&koi__gview_lock);
+  if (vr != VK_SUCCESS) return koiv__error(vr, "making a view of the program's image");
+  *h = (void *)x;
+  return KOI_SUCCESS;
+}
+#endif
+
 static koi_result koi__gtex_param_view(koi_texture *t, const koi__param *p, void **h) {
 #ifdef KOI_D3D12
   if (t->h.bk == KOI__BK_D3D12) return koi__gtex_dx_view(t, p->dim, p->kind == KOI__PARAM_STORAGE_TEXTURE, h);
@@ -38079,7 +38118,9 @@ static koi_result koi__gtex_param_view(koi_texture *t, const koi__param *p, void
 #endif
   switch (t->h.bk) {
 #ifdef KOI_VULKAN
-  case KOI__BK_VULKAN: return koiv__param_view(&t->v, array, h);
+  case KOI__BK_VULKAN:
+    if (!t->v.koi_internal && t->v.image) return koiv__wrapped_view(t, array, h);
+    return koiv__param_view(&t->v, array, h);
 #endif
 #ifdef KOI_METAL
   case KOI__BK_METAL: {
@@ -38769,6 +38810,13 @@ void koi_texture_destroy(koi_texture *texture) {
   if (t->m_other) { /* (Vulkan's is freed with its image) */
     koim__before_release();
     [(id<MTLTexture>)t->m_other release];
+  }
+#endif
+#ifdef KOI_VULKAN
+  if (t->v_other && t->h.ctx && t->h.ctx->vk) { /* (a program's image's: Koi's view) */
+    struct koiv__ctx *v = t->h.ctx->vk;
+    v->f.vkDestroyImageView(v->dev, t->v_other, NULL); /* (after work using it: koi_texture_destroy's contract) */
+    t->v_other = VK_NULL_HANDLE;
   }
 #endif
 #ifdef KOI_D3D12
