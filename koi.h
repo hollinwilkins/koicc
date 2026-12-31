@@ -7234,6 +7234,10 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  *   koi_hook_many(sel)            the point runs one of a list of hooks per
  *                                 call, chosen by sel, one of its int or
  *                                 unsigned parameters (see "Hook lists")
+ *   koi_hook_params(slot, at)     hooks may declare named per-call params
+ *                                 (see "Per-call params"), read from buffer
+ *                                 slot `slot` from the word index in `at`,
+ *                                 one of its int or unsigned parameters
  * Its parameters and result are int, unsigned, float, or Koi's 32-bit
  * vectors and square float matrices (koi_f32_4, koi_i32_2, koi_f32_4x4); it
  * has external linkage, and its default body is itself hook source using
@@ -7265,6 +7269,31 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  * pointers, arrays, structs, recursion or bitwise operators. Uniforms are
  * float based: an int or unsigned uniform holds a float value (exact to
  * 2^24).
+ *
+ * Per-call params: on a point marked koi_hook_params(slot, at), hook source
+ * may declare named params at file scope, read-only in the hook function and
+ * its helpers:
+ *
+ *   __hook__ koi_hook_buffers(args) koi_hook_params(args, at)
+ *   koi_f32_4 brush(koi_f32_2 p, int at) { return koi_f32_4_splat(0.0f); }
+ *
+ *   koi_hook_param float width = 10.0f;
+ *   koi_hook_param koi_f32_2 offset;
+ *   koi_hook_param koi_f32_4 tint = koi_f32_4_make(1.0f, 0.5f, 0.0f, 1.0f);
+ *
+ * Each is a float, koi_f32_2, koi_f32_3 or koi_f32_4, laid out in order as
+ * 32-bit float words with no padding (width at word 0, offset at 1 and 2,
+ * tint at 3 to 6): component c of a param at offset k is koi_hook_load(slot,
+ * at + k + c), at being the hook function's parameter's value when it runs.
+ * So each call reads its own values, wherever the program puts them in the
+ * slot. A default (constant numbers, negated or not, and koi_f32_N_make or
+ * {...} of them; zeros if none, and {...} compiles as C too) is for the
+ * host, which writes the words: Koi reports
+ * the params (koi_hook_param_get) but never writes them. Their names and the
+ * uniforms', slots', children's and functions' are one namespace. Declaring
+ * one on a point without koi_hook_params is an error; raw koi_hook_load of
+ * the slot still works. On a many-hook point each hook of a list has its own
+ * params, or none.
  *
  * Hook lists: a hook point marked koi_hook_many(sel) runs one of a list of
  * hooks per call:
@@ -7314,6 +7343,7 @@ struct koi__hookpoint;
 #  define koi_hook_children(...) __attribute__((koi_hook_children(#__VA_ARGS__)))
 #  define koi_hook_buffers(...) __attribute__((koi_hook_buffers(#__VA_ARGS__)))
 #  define koi_hook_many(selector) __attribute__((koi_hook_many(#selector)))
+#  define koi_hook_params(slot, at) __attribute__((koi_hook_params(#slot "," #at)))
 #else
 #  define __hook__ __attribute__((weak, unused))
 #  define koi_hook_textures(...)
@@ -7321,10 +7351,12 @@ struct koi__hookpoint;
 #  define koi_hook_children(...)
 #  define koi_hook_buffers(...)
 #  define koi_hook_many(selector)
+#  define koi_hook_params(slot, at)
 #endif
 /* Hook source compiled as Koi C: uniforms are file-scope floats, and a slot
  * is only a name (sampling it on the host gives zero). */
 #define koi_hook_uniform static
+#define koi_hook_param static const
 #define koi_hook_sample(slot, uv) koi__hook_sample_host((uv))
 #define koi_hook_sample_level(slot, uv, lod) ((void)(lod), koi__hook_sample_host((uv)))
 #define koi_hook_load(slot, i) ((void)(i), 0.0f)
@@ -7364,6 +7396,27 @@ koi_result koi_hook_set_f32_4(koi_hook *hook, const char *name, koi_f32_4 v);
 koi_result koi_hook_set_f32_4x4(koi_hook *hook, const char *name, koi_f32_4x4 v);
 /* Any uniform from n floats: a vector's components, a matrix's columns. */
 koi_result koi_hook_set_uniform(koi_hook *hook, const char *name, const float *v, unsigned n);
+/* A hook's per-call params (koi_hook_param, see "Per-call params"), in
+ * declaration order. Reflection needs no context. */
+typedef enum koi_hook_param_type {
+  KOI_HOOK_PARAM_F32 = 1,
+  KOI_HOOK_PARAM_F32_2,
+  KOI_HOOK_PARAM_F32_3,
+  KOI_HOOK_PARAM_F32_4
+} koi_hook_param_type;
+typedef struct koi_hook_param_info {
+  const char *name;         /* valid while the hook is */
+  koi_hook_param_type type;
+  unsigned offset;          /* its first word, from the call's base */
+  unsigned components;      /* its words, 1 to 4 */
+  float defaults[4];        /* its default (zeros past components) */
+} koi_hook_param_info;
+/* The params a hook declares (0 for a list hook or NULL). */
+unsigned koi_hook_param_count(const koi_hook *hook);
+/* Param i's description; KOI_ERROR_INVALID_VALUE when i is out of range. */
+koi_result koi_hook_param_get(const koi_hook *hook, unsigned i, koi_hook_param_info *info);
+/* The words the params take: each call's block of them, from its base. */
+unsigned koi_hook_param_words(const koi_hook *hook);
 /* Binds a texture and sampler to one of the hook point's texture slots
  * (NULL: a 1x1 transparent black texture). They must outlive the launches
  * and draws that use them, and belong to the context those run on. */
@@ -7713,6 +7766,8 @@ typedef struct koi__hookpoint {
   const char *buffers;    /* koi_hook_buffers: comma-separated, or "" (NULL: none); a many-hook point's with
                            * uniforms ends with "koi_hu", its hooks' uniforms (uniform_bytes per hook) */
   unsigned many;          /* koi_hook_many: its selector's parameter index + 1, or 0 */
+  const char *param_slot; /* koi_hook_params: the buffer slot holding per-call params, or NULL */
+  unsigned param_at;      /* koi_hook_params: the parameter with their first word's index, + 1, or 0 */
 } koi__hookpoint;
 
 /* A hook point a kernel or shader reaches, and its hidden parameters: the
@@ -8073,6 +8128,8 @@ typedef struct koi__hcsig {
   unsigned uniform_max; /* bytes */
   unsigned loop_cap;    /* total loop iterations allowed */
   const char *buffers;  /* comma-separated buffer slot names, or "" (NULL: none) */
+  const char *param_slot; /* koi_hook_params: the buffer slot of per-call params, or NULL */
+  unsigned param_at;      /* the parameter holding their base word index, + 1, or 0: none */
 } koi__hcsig;
 
 /* A node of the typed syntax tree. */
@@ -8100,12 +8157,21 @@ typedef struct koi__hfn {
   char lname[256][64];
   long iters;    /* loop iterations one call runs, at most */
   int stores;    /* stores to a buffer slot (itself or what it calls) */
+  int hidden;    /* a helper's last parameter is hidden: the params' base (koi_hook_param) */
+  int pbase;     /* the local holding the params' base, or -1 */
 } koi__hfn;
 
 typedef struct koi__huni {
   char name[64];
   unsigned t, off;
 } koi__huni;
+
+/* A per-call param (koi_hook_param): float words at the base + off. */
+typedef struct koi__hpar {
+  char name[64];
+  unsigned t, off;
+  float def[4];
+} koi__hpar;
 
 /* A compiled hook. */
 typedef struct koi__hprog {
@@ -8125,6 +8191,10 @@ typedef struct koi__hprog {
   char buf[8][64];
   int nbuf;
   unsigned used;       /* KOI__HUSE_*: what the code uses */
+  koi__hpar par[64];   /* koi_hook_param, in order */
+  int npar;
+  unsigned pwords;     /* the words they take */
+  int pslot;           /* the buffer slot holding them, or -1 */
 } koi__hprog;
 enum { KOI__HUSE_SAMPLE = 1, KOI__HUSE_SAMPLE_LEVEL = 2, KOI__HUSE_INT = 4, KOI__HUSE_LOAD = 8, KOI__HUSE_STORE = 16,
        KOI__HUSE_BITS = 32 /* words loaded as integers */ };
@@ -8181,6 +8251,8 @@ typedef struct koi__hps {
   int nvars, depth;
   int curfn, loops;
   long mult; /* iterations of the loops around the current statement */
+  int lastpar; /* the node of the last per-call param read, or -1 (it can't be assigned) */
+  int lastpari;
 } koi__hps;
 enum { KOI__T_LE = 256, KOI__T_GE, KOI__T_EQ, KOI__T_NE, KOI__T_AND, KOI__T_OR, KOI__T_INC, KOI__T_DEC, KOI__T_ADDEQ,
        KOI__T_SUBEQ, KOI__T_MULEQ, KOI__T_DIVEQ, KOI__T_MODEQ };
@@ -8727,6 +8799,48 @@ static int koi__hcall_args(koi__hps *s, int *args, int max) {
   }
 }
 
+/* Reading per-call param i: koi_hook_load(slot, base + off + c) per component. */
+static int koi__hparam_read(koi__hps *s, int i, int line, int col) {
+  koi__hprog *g = s->g;
+  koi__hfn *f = &g->fn[s->curfn];
+  const koi__hpar *p = &g->par[i];
+  if (f->pbase < 0 || g->pslot < 0) {
+    koi__hfail(s, line, col, "'%s' can't be read here", p->name);
+    return -1;
+  }
+  unsigned n = KOI__HN(p->t), it = KOI__HT(KOI__HI, 1, 0);
+  int comps[4];
+  for (unsigned c = 0; c < n; ++c) {
+    int buf = koi__hnode(s, KOI__E_BUF, 0, KOI__HT(KOI__HBUF, 1, 0));
+    KOI__N(s, buf)->a = g->pslot;
+    KOI__N(s, buf)->line = line, KOI__N(s, buf)->col = col;
+    int base = koi__hnode(s, KOI__E_LOCAL, 0, f->lt[f->pbase]);
+    KOI__N(s, base)->a = f->pbase;
+    KOI__N(s, base)->line = line, KOI__N(s, base)->col = col;
+    if ((base = koi__hconv(s, base, it, "the params' base")) < 0) return -1;
+    int k = koi__hnode(s, KOI__E_NUM, 0, it);
+    KOI__N(s, k)->v = (double)(p->off + c);
+    KOI__N(s, k)->line = line, KOI__N(s, k)->col = col;
+    int idx = koi__hnode(s, KOI__E_BIN, KOI__O_ADD, it);
+    KOI__N(s, idx)->a = base;
+    KOI__N(s, idx)->b = k;
+    KOI__N(s, idx)->line = line, KOI__N(s, idx)->col = col;
+    g->used |= KOI__HUSE_INT;
+    int args[2] = {buf, idx};
+    int r = koi__hbuiltin(s, "koi_hook_load", args, 2, line, col);
+    if (r < 0) return -1;
+    KOI__N(s, r)->line = line, KOI__N(s, r)->col = col;
+    comps[c] = r;
+  }
+  if (n == 1) return comps[0];
+  char mk[32];
+  snprintf(mk, sizeof mk, "koi_f32_%u_make", n);
+  int r = koi__hbuiltin(s, mk, comps, (int)n, line, col);
+  if (r < 0) return -1;
+  KOI__N(s, r)->line = line, KOI__N(s, r)->col = col;
+  return r;
+}
+
 static int koi__hprimary(koi__hps *s) {
   int line = s->tline, col = s->tcol;
   if (s->tk == 'n') {
@@ -8770,7 +8884,7 @@ static int koi__hprimary(koi__hps *s) {
   snprintf(name, sizeof name, "%s", s->text);
   koi__hnext(s);
   if (koi__hacc(s, '(')) {
-    int args[16];
+    int args[17];
     int n = koi__hcall_args(s, args, 16);
     if (n < 0) return -1;
     int r = koi__hbuiltin(s, name, args, n, line, col);
@@ -8792,9 +8906,16 @@ static int koi__hprimary(koi__hps *s) {
           return -1;
         }
         koi__hfn *f = &g->fn[i];
-        if ((unsigned)n != f->np) {
-          koi__hfail(s, line, col, "'%s' takes %u argument%s", name, f->np, f->np == 1 ? "" : "s");
+        unsigned vis = f->np - (unsigned)f->hidden;
+        if ((unsigned)n != vis) {
+          koi__hfail(s, line, col, "'%s' takes %u argument%s", name, vis, vis == 1 ? "" : "s");
           return -1;
+        }
+        if (f->hidden) { /* the params' base, passed along */
+          int b = koi__hnode(s, KOI__E_LOCAL, 0, g->fn[s->curfn].lt[g->fn[s->curfn].pbase]);
+          KOI__N(s, b)->a = g->fn[s->curfn].pbase;
+          KOI__N(s, b)->line = line, KOI__N(s, b)->col = col;
+          args[n++] = b;
         }
         int e = koi__hnode(s, KOI__E_CALL, 0, f->ret), last = -1;
         KOI__N(s, e)->b = i;
@@ -8845,6 +8966,12 @@ static int koi__hprimary(koi__hps *s) {
     KOI__N(s, e)->line = line, KOI__N(s, e)->col = col;
     return e;
   }
+  for (int i = 0; i < s->g->npar; ++i)
+    if (!strcmp(s->g->par[i].name, name)) {
+      int e = koi__hparam_read(s, i, line, col);
+      if (e >= 0) s->lastpar = e, s->lastpari = i;
+      return e;
+    }
   for (int i = 0; i < s->g->nuni; ++i)
     if (!strcmp(s->g->uni[i].name, name)) {
       int e = koi__hnode(s, KOI__E_UNI, 0, s->g->uni[i].t);
@@ -9161,7 +9288,11 @@ static int koi__hassign(koi__hps *s, int lhs) {
 static int koi__hassign_op(koi__hps *s, int lhs, int op, int line, int col) {
   int var;
   if (!koi__hlvalue(s, lhs, &var)) {
-    koi__hfail(s, line, col, "only variables (and their components) can be assigned");
+    int r = lhs;
+    while (KOI__N(s, r)->op == KOI__E_SWZ || KOI__N(s, r)->op == KOI__E_COL) r = KOI__N(s, r)->a;
+    if (r == s->lastpar)
+      koi__hfail(s, line, col, "'%s' is a per-call param (koi_hook_param): it's read-only", s->g->par[s->lastpari].name);
+    else koi__hfail(s, line, col, "only variables (and their components) can be assigned");
     return -1;
   }
   for (int i = 0; i < s->nvars; ++i)
@@ -9443,6 +9574,40 @@ void koi__hprog_free(koi__hprog *g) {
   free(g);
 }
 
+/* A per-call param's default component: a number, perhaps negated. */
+static int koi__hpar_const(koi__hps *s, float *v) {
+  int neg = 0;
+  while (koi__hacc(s, '-')) neg = !neg;
+  if (s->tk != 'n') {
+    KOI__HFAIL(s, "a koi_hook_param's default is made of constant numbers");
+    return 0;
+  }
+  *v = (float)(neg ? -s->num : s->num);
+  koi__hnext(s);
+  return 1;
+}
+
+/* A name's first use at file scope: no other param, uniform, slot, child or function has it. */
+static int koi__hname_free(koi__hps *s, const char *name) {
+  koi__hprog *g = s->g;
+  const char *what = NULL;
+  for (int i = 0; i < g->npar && !what; ++i)
+    if (!strcmp(g->par[i].name, name)) what = "a koi_hook_param";
+  for (int i = 0; i < g->nuni && !what; ++i)
+    if (!strcmp(g->uni[i].name, name)) what = "a uniform";
+  for (int i = 0; i < g->nslot && !what; ++i)
+    if (!strcmp(g->slot[i], name)) what = "a texture slot";
+  for (int i = 0; i < g->nbuf && !what; ++i)
+    if (!strcmp(g->buf[i], name)) what = "a buffer slot";
+  for (int i = 0; i < g->nchild && !what; ++i)
+    if (!strcmp(g->child[i], name)) what = "a child hook point";
+  for (int i = 0; i < g->nfn && !what; ++i)
+    if (!strcmp(g->fn[i].name, name)) what = "a function";
+  if (!what) return 1;
+  KOI__HFAIL(s, "'%s' is already %s", name, what);
+  return 0;
+}
+
 /* Compiles src for the hook point sig. On error returns NULL with *err set
  * (line and column in src). */
 koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err) {
@@ -9460,6 +9625,10 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
   koi__hsplit(sig->slots, g->slot, 16, &g->nslot);
   koi__hsplit(sig->children, g->child, 8, &g->nchild);
   koi__hsplit(sig->buffers, g->buf, 8, &g->nbuf);
+  g->pslot = -1;
+  for (int i = 0; sig->param_slot && i < g->nbuf; ++i)
+    if (!strcmp(g->buf[i], sig->param_slot)) g->pslot = i;
+  s->lastpar = -1;
   s->src = s->p = src;
   s->line = s->col = 1;
   s->g = g;
@@ -9467,6 +9636,75 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
   koi__hnext(s);
   while (!s->failed && s->tk != 'e') {
     int line = s->tline, col = s->tcol;
+    if (koi__hword(s, "koi_hook_param")) {
+      if (!sig->param_at || g->pslot < 0) {
+        KOI__HFAIL(s, "this hook point has no per-call params (koi_hook_params)");
+        break;
+      }
+      koi__hnext(s);
+      if (koi__hword(s, "const")) koi__hnext(s);
+      unsigned t = s->tk == 'i' ? koi__htype_named(s->text) : ~0u;
+      if (t == ~0u || KOI__HM(t) || KOI__HK(t) != KOI__HF || KOI__HN(t) > 4) {
+        KOI__HFAIL(s, "a koi_hook_param is a float, koi_f32_2, koi_f32_3 or koi_f32_4");
+        break;
+      }
+      koi__hnext(s);
+      for (;;) {
+        if (s->tk != 'i') {
+          KOI__HFAIL(s, "expected a koi_hook_param's name");
+          break;
+        }
+        if (g->npar == 64) {
+          KOI__HFAIL(s, "too many koi_hook_params (at most 64)");
+          break;
+        }
+        if (!koi__hname_free(s, s->text)) break;
+        koi__hpar *p = &g->par[g->npar++];
+        memset(p, 0, sizeof *p);
+        snprintf(p->name, sizeof p->name, "%s", s->text);
+        p->t = t;
+        p->off = g->pwords;
+        g->pwords += KOI__HN(t);
+        koi__hnext(s);
+        if (koi__hacc(s, '=')) {
+          unsigned n = KOI__HN(t);
+          if (n == 1) {
+            koi__hpar_const(s, &p->def[0]);
+          } else if (koi__hacc(s, '{')) { /* {a, b, ...}, the rest zero (as in C) */
+            for (unsigned c = 0; !s->failed && !koi__his(s, '}'); ++c) {
+              if (c == n) {
+                KOI__HFAIL(s, "too many components in this koi_hook_param's default");
+                break;
+              }
+              if (!koi__hpar_const(s, &p->def[c]) || !koi__hacc(s, ',')) break;
+            }
+            koi__hexpect(s, '}', "'}'");
+          } else {
+            char mk[32];
+            snprintf(mk, sizeof mk, "koi_f32_%u_make", n);
+            if (!koi__hword(s, mk)) {
+              KOI__HFAIL(s, "this koi_hook_param's default is %s(...) or {...} of constant numbers", mk);
+              break;
+            }
+            koi__hnext(s);
+            koi__hexpect(s, '(', "'('");
+            for (unsigned c = 0; c < n && !s->failed; ++c) {
+              if (c) koi__hexpect(s, ',', "','");
+              if (!s->failed) koi__hpar_const(s, &p->def[c]);
+            }
+            koi__hexpect(s, ')', "')'");
+          }
+          if (s->failed) break;
+          if (!koi__his(s, ',') && !koi__his(s, ';')) {
+            KOI__HFAIL(s, "a koi_hook_param's default is made of constant numbers");
+            break;
+          }
+        }
+        if (!koi__hacc(s, ',')) break;
+      }
+      koi__hexpect(s, ';', "';'");
+      continue;
+    }
     if (koi__hword(s, "koi_hook_uniform")) {
       koi__hnext(s);
       unsigned t = s->tk == 'i' ? koi__htype_named(s->text) : ~0u;
@@ -9486,6 +9724,8 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
         }
         for (int i = 0; i < g->nuni; ++i)
           if (!strcmp(g->uni[i].name, s->text)) KOI__HFAIL(s, "uniform '%s' is already declared", s->text);
+        for (int i = 0; i < g->npar; ++i)
+          if (!strcmp(g->par[i].name, s->text)) KOI__HFAIL(s, "'%s' is already a koi_hook_param", s->text);
         koi__huni *u = &g->uni[g->nuni++];
         snprintf(u->name, sizeof u->name, "%s", s->text);
         u->t = t;
@@ -9523,6 +9763,8 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
       if (!strcmp(g->fn[i].name, fname)) KOI__HFAIL(s, "'%s' is already defined", fname);
     for (int i = 0; i < g->nchild; ++i)
       if (!strcmp(g->child[i], fname)) KOI__HFAIL(s, "'%s' is a child of this hook point", fname);
+    for (int i = 0; i < g->npar; ++i)
+      if (!strcmp(g->par[i].name, fname)) KOI__HFAIL(s, "'%s' is already a koi_hook_param", fname);
     koi__hnext(s);
     koi__hfn *nf = (koi__hfn *)realloc(g->fn, (size_t)(g->nfn + 1) * sizeof *g->fn);
     if (!nf) {
@@ -9535,6 +9777,7 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
     snprintf(f->name, sizeof f->name, "%s", fname);
     f->ret = rt;
     f->body = -1;
+    f->pbase = -1;
     s->curfn = g->nfn++;
     int ishook = !strcmp(fname, sig->name);
     if (ishook) g->hook = s->curfn;
@@ -9579,8 +9822,20 @@ koi__hprog *koi__hcompile(const koi__hcsig *sig, const char *src, koi__herr *err
     }
     koi__hexpect(s, '{', "'{'");
     if (s->failed) break;
+    if (ishook && sig->param_at && sig->param_at <= f->np) f->pbase = (int)sig->param_at - 1;
+    else if (!ishook && g->npar) { /* a helper gets the params' base as a hidden last parameter */
+      if (f->np == 16) {
+        koi__hfail(s, line, col, "too many parameters (with koi_hook_params, a helper has at most 15)");
+        break;
+      }
+      pn[f->np][0] = '\0'; /* not reachable by name */
+      f->pt[f->np++] = KOI__HT(KOI__HI, 1, 0);
+      f->hidden = 1;
+      f->pbase = (int)f->np - 1;
+    }
     for (unsigned i = 0; i < f->np; ++i)
-      if (koi__hdeclare(s, pn[i][0] ? pn[i] : "_", f->pt[i], 1) < 0) break;
+      if (koi__hdeclare(s, pn[i][0] || (f->hidden && i == f->np - 1) ? pn[i] : "_", f->pt[i], 1) < 0) break;
+    if (f->hidden) snprintf(f->lname[f->np - 1], sizeof f->lname[0], "koi_hook_pbase");
     s->depth = 1;
     f = &g->fn[s->curfn];
     int body = koi__hblock(s);
@@ -16823,6 +17078,8 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
     s->params = c->params;
     s->slots = "";
     s->children = "";
+    s->param_slot = c->param_slot;
+    s->param_at = c->param_at;
     h->csigp[i] = s;
   }
   h->sig.name = point->name;
@@ -16834,6 +17091,8 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
   h->sig.child_sigs = h->csigp;
   h->sig.uniform_max = point->uniform_bytes;
   h->sig.buffers = h->ubufs ? h->ubufs : point->buffers;
+  h->sig.param_slot = point->param_slot;
+  h->sig.param_at = point->param_at;
   h->sig.loop_cap = koi__tls_loop_cap ? koi__tls_loop_cap : 4096;
   koi__herr e;
   h->prog = koi__hcompile(&h->sig, source, &e);
@@ -16854,6 +17113,41 @@ koi_result koi__hook_create(const koi__hookpoint *point, const char *source, koi
   *out = h;
   return KOI_SUCCESS;
 #endif
+}
+
+unsigned koi_hook_param_count(const koi_hook *h) {
+#ifdef KOI_HOOKS
+  if (h && !h->is_list && h->prog) return (unsigned)h->prog->npar;
+#else
+  (void)h;
+#endif
+  return 0;
+}
+
+unsigned koi_hook_param_words(const koi_hook *h) {
+#ifdef KOI_HOOKS
+  if (h && !h->is_list && h->prog) return h->prog->pwords;
+#else
+  (void)h;
+#endif
+  return 0;
+}
+
+koi_result koi_hook_param_get(const koi_hook *h, unsigned i, koi_hook_param_info *info) {
+  if (!h || !info) return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_param_get: NULL argument");
+  if (i >= koi_hook_param_count(h))
+    return koi__fail(KOI_ERROR_INVALID_VALUE, "koi_hook_param_get: the hook has %u param%s, not %u",
+                     koi_hook_param_count(h), koi_hook_param_count(h) == 1 ? "" : "s", i + 1);
+#ifdef KOI_HOOKS
+  const koi__hpar *p = &h->prog->par[i];
+  memset(info, 0, sizeof *info);
+  info->name = p->name;
+  info->components = KOI__HN(p->t);
+  info->type = (koi_hook_param_type)info->components;
+  info->offset = p->off;
+  memcpy(info->defaults, p->def, sizeof info->defaults);
+#endif
+  return KOI_SUCCESS;
 }
 
 void koi_hook_destroy(koi_hook *h) {

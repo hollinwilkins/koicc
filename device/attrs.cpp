@@ -32,6 +32,7 @@ const char NDevice[] = "koi_device", NHost[] = "koi_host", NCompute[] = "koi_com
            NPixelLocal[] = "koi_pixel_local", NPixelPrivate[] = "koi_pixel_private", NHook[] = "koi_hook",
            NHookTextures[] = "koi_hook_textures", NHookUniforms[] = "koi_hook_uniforms",
            NHookChildren[] = "koi_hook_children", NHookBuffers[] = "koi_hook_buffers", NHookMany[] = "koi_hook_many",
+           NHookParams[] = "koi_hook_params",
            NUniform[] = "koi_uniform";
 
 unsigned backendBit(llvm::StringRef Name) {
@@ -244,6 +245,7 @@ ParsedAttrInfoRegistry::Add<KoiAttr<NHookUniforms, TFn, AString>> A41(NHookUnifo
 ParsedAttrInfoRegistry::Add<KoiAttr<NHookChildren, TFn, AString>> A42(NHookChildren, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NHookBuffers, TFn, AString>> A44(NHookBuffers, "");
 ParsedAttrInfoRegistry::Add<KoiAttr<NHookMany, TFn, AString>> A45(NHookMany, "");
+ParsedAttrInfoRegistry::Add<KoiAttr<NHookParams, TFn, AString>> A45p(NHookParams, "");
 // A pointer parameter bound as a uniform buffer (__uniform__ const T *p).
 ParsedAttrInfoRegistry::Add<KoiAttr<NUniform, TParam>> A43(NUniform, "");
 } // namespace

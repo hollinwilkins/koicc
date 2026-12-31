@@ -26,6 +26,11 @@ __hook__ koi_hook_many(w) koi_hook_children(h_ok) float h_many_kid(int w) { retu
 __hook__ koi_hook_children(h_many) float h_many_parent(float x) { return x; } // expected-error {{is a many-hook point}}
 __hook__ koi_hook_many(w) koi_hook_buffers(koi_hu) float h_many_hu(int w) { return 0.0f; } // expected-error {{the uniforms' slot}}
 __hook__ koi_hook_many(w) koi_hook_uniforms(16) koi_hook_buffers(a, b, c, d, e, f, g, h) float h_many_8(int w) { return 0.0f; } // expected-error {{at most 7 buffer slots}}
+// Per-call params (koi_hook_params).
+__hook__ koi_hook_buffers(a) koi_hook_params(a, at) float h_par(unsigned at, float x) { return x; }
+__hook__ koi_hook_buffers(a) koi_hook_params(b, at) float h_par_slot(int at) { return 0.0f; } // expected-error {{isn't one of the point's buffer slots}}
+__hook__ koi_hook_buffers(a) koi_hook_params(a, nope) float h_par_at(int at) { return 0.0f; } // expected-error {{isn't one of the hook point's parameters}}
+__hook__ koi_hook_buffers(a) koi_hook_params(a, at) float h_par_float(float at) { return 0.0f; } // expected-error {{base is an int or unsigned parameter}}
 __hook__ float h_body(float x) {
   float a[2];                                                   // expected-error {{default body must be hook source}}
   a[0] = x;
