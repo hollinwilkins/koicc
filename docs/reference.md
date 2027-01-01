@@ -1301,8 +1301,13 @@ koi_hook_bind(surface, NULL); /* the default again */
   hook function and in void helpers, not ordered between invocations, with
   no atomics; vertex, tessellation and geometry shaders and OpenGL ES
   shaders don't store (`KOI_ERROR_UNSUPPORTED`; on OpenGL ES a slot is read
-  from a data texture), and on OpenGL ES 2.0 words are floats. No pointers, arrays, structs,
-  recursion or bitwise operators. Uniforms are floats; an `int` uniform
+  from a data texture), and on OpenGL ES 2.0 words are floats. Integers
+  have C's bitwise operators, `& | ^ ~ << >>` and `&= |= ^= <<= >>=`, with
+  C's precedence (`(i & 1) == 0` needs its parentheses); `>>` is arithmetic
+  on `int` and logical on `unsigned`, and shifting by 32 or more isn't
+  defined. OpenGL ES 2.0 shaders lack them, so Koi uses float arithmetic
+  there, exact for magnitudes below 2^24 (and slower). No pointers, arrays,
+  structs or recursion. Uniforms are floats; an `int` uniform
   holds a float value. A hook compiles on the host too, as plain C with
   `koi.h`, to test it.
 - **Binding**: `koi_hook_bind(point, hook)` on the current context, or for
