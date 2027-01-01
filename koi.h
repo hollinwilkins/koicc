@@ -7265,8 +7265,14 @@ void koi__gdraw_start(const koi_draw_config *config, int mode);
  * race) and there are no atomics. Vertex, tessellation and geometry shaders
  * don't store, nor do OpenGL ES shaders, which read a slot from a data
  * texture filled at each draw;
- * on OpenGL ES 2.0 words are floats (koi_hook_load and _f32_4 only). No
- * pointers, arrays, structs, recursion or bitwise operators. Uniforms are
+ * on OpenGL ES 2.0 words are floats (koi_hook_load and _f32_4 only).
+ * Integers have C's bitwise operators (& | ^ ~ << >> and &= |= ^= <<= >>=,
+ * with C's precedence: (i & 1) == 0 needs its parentheses): >> is
+ * arithmetic on int and logical on unsigned, and shifts by 32 or more aren't
+ * defined. OpenGL ES 2.0 shaders have none, so they're float arithmetic
+ * there: exact for values of magnitude below 2^24 (and shifts whose result
+ * is), with ints' two's complement, and unsigned values beyond 2^24 not
+ * exact. No pointers, arrays, structs or recursion. Uniforms are
  * float based: an int or unsigned uniform holds a float value (exact to
  * 2^24).
  *
@@ -8230,8 +8236,12 @@ enum {
 /* Unary and binary operators (sub of KOI__E_UN / KOI__E_BIN / KOI__S_ASSIGN). */
 enum {
   KOI__O_NEG = 1, KOI__O_NOT, KOI__O_ADD, KOI__O_SUB, KOI__O_MUL, KOI__O_DIV, KOI__O_MOD, KOI__O_LT, KOI__O_LE,
-  KOI__O_GT, KOI__O_GE, KOI__O_EQ, KOI__O_NE, KOI__O_AND, KOI__O_OR, KOI__O_SET, KOI__O_INC, KOI__O_DEC
+  KOI__O_GT, KOI__O_GE, KOI__O_EQ, KOI__O_NE, KOI__O_AND, KOI__O_OR, KOI__O_SET, KOI__O_INC, KOI__O_DEC,
+  /* bitwise, on integers */
+  KOI__O_BAND, KOI__O_BOR, KOI__O_BXOR, KOI__O_SHL, KOI__O_SHR
 };
+#define KOI__HCMP(op) ((op) >= KOI__O_LT && (op) <= KOI__O_NE)
+#define KOI__HBITS(op) ((op) >= KOI__O_BAND && (op) <= KOI__O_SHR)
 
 /* ---- the parser's state */
 typedef struct koi__hps {
@@ -8255,7 +8265,8 @@ typedef struct koi__hps {
   int lastpari;
 } koi__hps;
 enum { KOI__T_LE = 256, KOI__T_GE, KOI__T_EQ, KOI__T_NE, KOI__T_AND, KOI__T_OR, KOI__T_INC, KOI__T_DEC, KOI__T_ADDEQ,
-       KOI__T_SUBEQ, KOI__T_MULEQ, KOI__T_DIVEQ, KOI__T_MODEQ };
+       KOI__T_SUBEQ, KOI__T_MULEQ, KOI__T_DIVEQ, KOI__T_MODEQ, KOI__T_ANDEQ, KOI__T_OREQ, KOI__T_XOREQ, KOI__T_SHLEQ,
+       KOI__T_SHREQ /* (the compound assignments: KOI__T_ADDEQ to here) */, KOI__T_SHL, KOI__T_SHR };
 
 static void koi__hfail(koi__hps *s, int line, int col, const char *fmt, ...) {
   if (s->failed) return;
@@ -8360,10 +8371,12 @@ static void koi__hnext(koi__hps *s) {
     static const struct { const char *t; int k; } ops[] = {
         {"<=", KOI__T_LE}, {">=", KOI__T_GE}, {"==", KOI__T_EQ}, {"!=", KOI__T_NE}, {"&&", KOI__T_AND},
         {"||", KOI__T_OR}, {"++", KOI__T_INC}, {"--", KOI__T_DEC}, {"+=", KOI__T_ADDEQ}, {"-=", KOI__T_SUBEQ},
-        {"*=", KOI__T_MULEQ}, {"/=", KOI__T_DIVEQ}, {"%=", KOI__T_MODEQ}};
+        {"*=", KOI__T_MULEQ}, {"/=", KOI__T_DIVEQ}, {"%=", KOI__T_MODEQ}, {"&=", KOI__T_ANDEQ},
+        {"|=", KOI__T_OREQ}, {"^=", KOI__T_XOREQ}, {"<<", KOI__T_SHL}, {">>", KOI__T_SHR}};
     s->tk = *q;
     size_t l = 1;
-    for (size_t i = 0; i < sizeof ops / sizeof *ops; ++i)
+    if ((q[0] == '<' || q[0] == '>') && q[1] == q[0] && q[2] == '=') s->tk = q[0] == '<' ? KOI__T_SHLEQ : KOI__T_SHREQ, l = 3;
+    else for (size_t i = 0; i < sizeof ops / sizeof *ops; ++i)
       if (q[0] == ops[i].t[0] && q[1] == ops[i].t[1]) {
         s->tk = ops[i].k;
         l = 2;
@@ -8775,6 +8788,11 @@ static int koi__hconst_int(koi__hps *s, int e, long *v) {
     case KOI__O_SUB: return *v = a - b, 1;
     case KOI__O_MUL: return *v = a * b, 1;
     case KOI__O_DIV: return b ? (*v = a / b, 1) : 0;
+    case KOI__O_BAND: return *v = a & b, 1;
+    case KOI__O_BOR: return *v = a | b, 1;
+    case KOI__O_BXOR: return *v = a ^ b, 1;
+    case KOI__O_SHL: return b >= 0 && b < 32 ? (*v = (long)((unsigned long)a << b), 1) : 0;
+    case KOI__O_SHR: return b >= 0 && b < 32 ? (*v = a >> b, 1) : 0;
     default: return 0;
     }
   }
@@ -9045,6 +9063,7 @@ static int koi__hpostfix(koi__hps *s) {
   return e;
 }
 
+static int koi__hmkbin(koi__hps *s, int op, int l, int r, int line, int col, const char *ot);
 static int koi__hunary(koi__hps *s) {
   int line = s->tline, col = s->tcol;
   if (koi__hacc(s, '-')) {
@@ -9074,7 +9093,22 @@ static int koi__hunary(koi__hps *s) {
     KOI__HFAIL(s, "%s is a statement in hook code, not part of an expression", s->text);
     return -1;
   }
-  if (s->tk == '&' || s->tk == '*' || s->tk == '~') {
+  if (koi__hacc(s, '~')) { /* ~x: x ^ all ones */
+    int a = koi__hunary(s);
+    if (a < 0) return -1;
+    unsigned t = KOI__N(s, a)->t;
+    if (!koi__hnumeric(t) || KOI__HK(t) == KOI__HF) {
+      char b[32];
+      koi__hfail(s, line, col, "'~' takes an integer, not %s", koi__htname(t, b, sizeof b));
+      return -1;
+    }
+    if (KOI__HK(t) == KOI__HB) t = KOI__HT(KOI__HI, 1, 0), a = koi__hconv(s, a, t, "the operand");
+    int m = koi__hnode(s, KOI__E_NUM, 0, t);
+    KOI__N(s, m)->v = KOI__HK(t) == KOI__HU ? 4294967295.0 : -1.0;
+    KOI__N(s, m)->line = line, KOI__N(s, m)->col = col;
+    return koi__hmkbin(s, KOI__O_BXOR, a, m, line, col, "~");
+  }
+  if (s->tk == '&' || s->tk == '*') {
     KOI__HFAIL(s, "'%s' isn't supported in hook code", s->text);
     return -1;
   }
@@ -9089,6 +9123,11 @@ static int koi__hprec(int tk, int *op) {
   case '%': return *op = KOI__O_MOD, 10;
   case '+': return *op = KOI__O_ADD, 9;
   case '-': return *op = KOI__O_SUB, 9;
+  case KOI__T_SHL: return *op = KOI__O_SHL, 8;
+  case KOI__T_SHR: return *op = KOI__O_SHR, 8;
+  case '&': return *op = KOI__O_BAND, 5;
+  case '^': return *op = KOI__O_BXOR, 4;
+  case '|': return *op = KOI__O_BOR, 3;
   case '<': return *op = KOI__O_LT, 7;
   case '>': return *op = KOI__O_GT, 7;
   case KOI__T_LE: return *op = KOI__O_LE, 7;
@@ -9106,6 +9145,47 @@ static unsigned koi__harith(unsigned a, unsigned b) {
   if (KOI__HK(a) == KOI__HU || KOI__HK(b) == KOI__HU) return KOI__HT(KOI__HU, 1, 0);
   return KOI__HT(KOI__HI, 1, 0);
 }
+/* Binary operator op on nodes l and r, typed (ot: its text, for errors). */
+static int koi__hmkbin(koi__hps *s, int op, int l, int r, int line, int col, const char *ot) {
+  int e;
+  if (l < 0 || r < 0) return -1;
+  if (op == KOI__O_AND || op == KOI__O_OR) {
+    l = koi__hcond(s, l);
+    r = koi__hcond(s, r);
+    if (l < 0 || r < 0) return -1;
+    e = koi__hnode(s, KOI__E_BIN, op, KOI__HT(KOI__HB, 1, 0));
+  } else {
+    unsigned lt = KOI__N(s, l)->t, rt = KOI__N(s, r)->t;
+    if (!koi__hnumeric(lt) || !koi__hnumeric(rt)) {
+      char b[32];
+      koi__hfail(s, line, col, "'%s' takes scalars, not %s (vectors use functions: koi_add, koi_mul, ...)", ot,
+                 koi__htname(koi__hnumeric(lt) ? rt : lt, b, sizeof b));
+      return -1;
+    }
+    unsigned li = KOI__HK(lt) == KOI__HB ? KOI__HT(KOI__HI, 1, 0) : lt, ri = KOI__HK(rt) == KOI__HB ? KOI__HT(KOI__HI, 1, 0) : rt;
+    unsigned t = koi__harith(li, ri);
+    if (op == KOI__O_MOD && KOI__HK(t) == KOI__HF) {
+      koi__hfail(s, line, col, "'%%' takes integers (fmodf for floats)");
+      return -1;
+    }
+    if (KOI__HBITS(op)) {
+      if (KOI__HK(t) == KOI__HF) {
+        koi__hfail(s, line, col, "'%s' takes integers, not float", ot);
+        return -1;
+      }
+      if (op == KOI__O_SHL || op == KOI__O_SHR) t = li; /* the left operand's type */
+    }
+    l = koi__hconv(s, l, t, "the operand");
+    r = koi__hconv(s, r, t, "the operand");
+    if (l < 0 || r < 0) return -1;
+    if (KOI__HK(t) != KOI__HF) s->g->used |= KOI__HUSE_INT;
+    e = koi__hnode(s, KOI__E_BIN, op, KOI__HCMP(op) ? KOI__HT(KOI__HB, 1, 0) : t);
+  }
+  KOI__N(s, e)->a = l;
+  KOI__N(s, e)->b = r;
+  KOI__N(s, e)->line = line, KOI__N(s, e)->col = col;
+  return e;
+}
 static int koi__hbinary(koi__hps *s, int minp) {
   int l = koi__hunary(s);
   for (;;) {
@@ -9117,43 +9197,14 @@ static int koi__hbinary(koi__hps *s, int minp) {
     koi__hnext(s);
     int r = koi__hbinary(s, p + 1);
     if (r < 0) return -1;
-    int e;
-    if (op == KOI__O_AND || op == KOI__O_OR) {
-      l = koi__hcond(s, l);
-      r = koi__hcond(s, r);
-      if (l < 0 || r < 0) return -1;
-      e = koi__hnode(s, KOI__E_BIN, op, KOI__HT(KOI__HB, 1, 0));
-    } else {
-      unsigned lt = KOI__N(s, l)->t, rt = KOI__N(s, r)->t;
-      if (!koi__hnumeric(lt) || !koi__hnumeric(rt)) {
-        char b[32];
-        koi__hfail(s, line, col, "'%s' takes scalars, not %s (vectors use functions: koi_add, koi_mul, ...)", ot,
-                   koi__htname(koi__hnumeric(lt) ? rt : lt, b, sizeof b));
-        return -1;
-      }
-      unsigned t = koi__harith(KOI__HK(lt) == KOI__HB ? KOI__HT(KOI__HI, 1, 0) : lt,
-                               KOI__HK(rt) == KOI__HB ? KOI__HT(KOI__HI, 1, 0) : rt);
-      if (op == KOI__O_MOD && KOI__HK(t) == KOI__HF) {
-        koi__hfail(s, line, col, "'%%' takes integers (fmodf for floats)");
-        return -1;
-      }
-      l = koi__hconv(s, l, t, "the operand");
-      r = koi__hconv(s, r, t, "the operand");
-      if (l < 0 || r < 0) return -1;
-      if (KOI__HK(t) != KOI__HF) s->g->used |= KOI__HUSE_INT;
-      e = koi__hnode(s, KOI__E_BIN, op, op >= KOI__O_LT ? KOI__HT(KOI__HB, 1, 0) : t);
-    }
-    KOI__N(s, e)->a = l;
-    KOI__N(s, e)->b = r;
-    KOI__N(s, e)->line = line, KOI__N(s, e)->col = col;
-    l = e;
+    if ((l = koi__hmkbin(s, op, l, r, line, col, ot)) < 0) return -1;
   }
 }
 
 static int koi__hexpr(koi__hps *s) {
   int c = koi__hbinary(s, 1);
   if (c < 0 || !koi__his(s, '?')) {
-    if (c >= 0 && (s->tk == '=' || (s->tk >= KOI__T_ADDEQ && s->tk <= KOI__T_MODEQ)))
+    if (c >= 0 && (s->tk == '=' || (s->tk >= KOI__T_ADDEQ && s->tk <= KOI__T_SHREQ)))
       KOI__HFAIL(s, "assignments are statements in hook code, not part of an expression");
     if (c >= 0 && (s->tk == KOI__T_INC || s->tk == KOI__T_DEC))
       KOI__HFAIL(s, "%s is a statement in hook code, not part of an expression", s->text);
@@ -9278,6 +9329,11 @@ static int koi__hassign(koi__hps *s, int lhs) {
   case KOI__T_MULEQ: op = KOI__O_MUL; break;
   case KOI__T_DIVEQ: op = KOI__O_DIV; break;
   case KOI__T_MODEQ: op = KOI__O_MOD; break;
+  case KOI__T_ANDEQ: op = KOI__O_BAND; break;
+  case KOI__T_OREQ: op = KOI__O_BOR; break;
+  case KOI__T_XOREQ: op = KOI__O_BXOR; break;
+  case KOI__T_SHLEQ: op = KOI__O_SHL; break;
+  case KOI__T_SHREQ: op = KOI__O_SHR; break;
   case KOI__T_INC: op = KOI__O_INC; break;
   case KOI__T_DEC: op = KOI__O_DEC; break;
   default: KOI__HFAIL(s, "expected an assignment"); return -1;
@@ -9309,6 +9365,16 @@ static int koi__hassign_op(koi__hps *s, int lhs, int op, int line, int col) {
     }
   } else if (op == KOI__O_SET) {
     rhs = koi__hconv(s, koi__hexpr(s), t, "the value");
+  } else if (KOI__HBITS(op)) { /* x op= y: x = x op y */
+    static const char *const ot[] = {"&=", "|=", "^=", "<<=", ">>="};
+    if (!koi__hnumeric(t) || KOI__HK(t) == KOI__HF || KOI__HK(t) == KOI__HB) {
+      koi__hfail(s, line, col, "'%s' takes an int or unsigned variable", ot[op - KOI__O_BAND]);
+      return -1;
+    }
+    rhs = koi__hexpr(s);
+    if (rhs < 0) return -1;
+    rhs = koi__hconv(s, koi__hmkbin(s, op, lhs, rhs, line, col, ot[op - KOI__O_BAND]), t, "the value");
+    op = KOI__O_SET;
   } else {
     if (!koi__hnumeric(t)) {
       koi__hfail(s, line, col, "compound assignments take scalars (vectors use functions: v = koi_add(v, w))");
@@ -10324,7 +10390,34 @@ static void koi__hex(koi__hemit *e, int i) {
     static const char *const ops[] = {[KOI__O_ADD] = "+", [KOI__O_SUB] = "-", [KOI__O_MUL] = "*", [KOI__O_DIV] = "/",
                                       [KOI__O_MOD] = "%", [KOI__O_LT] = "<",  [KOI__O_LE] = "<=", [KOI__O_GT] = ">",
                                       [KOI__O_GE] = ">=", [KOI__O_EQ] = "==", [KOI__O_NE] = "!=", [KOI__O_AND] = "&&",
-                                      [KOI__O_OR] = "||"};
+                                      [KOI__O_OR] = "||", [KOI__O_BAND] = "&", [KOI__O_BOR] = "|", [KOI__O_BXOR] = "^",
+                                      [KOI__O_SHL] = "<<", [KOI__O_SHR] = ">>"};
+    if (KOI__HBITS(n->sub) && l == 'e') { /* GLSL ES 1.00 has none: float arithmetic, exact below 2^24 */
+      if (n->sub == KOI__O_SHL || n->sub == KOI__O_SHR) {
+        koi__hput(e->o, n->sub == KOI__O_SHL ? "int(float(" : "int(floor(float(");
+        koi__hex(e, n->a);
+        koi__hput(e->o, ") %s %spow2(", n->sub == KOI__O_SHL ? "*" : "/", e->x->prefix);
+        koi__hex(e, n->b);
+        koi__hput(e->o, n->sub == KOI__O_SHL ? "))" : ")))");
+        e->helpers |= 32;
+      } else {
+        koi__hput(e->o, "%sbits(", e->x->prefix);
+        koi__hex(e, n->a);
+        koi__hput(e->o, ", ");
+        koi__hex(e, n->b);
+        koi__hput(e->o, ", %d)", n->sub - KOI__O_BAND);
+        e->helpers |= 16;
+      }
+      return;
+    }
+    if ((n->sub == KOI__O_SHL || n->sub == KOI__O_SHR) && l == 'w') { /* WGSL shifts by a u32 */
+      koi__hput(e->o, "(");
+      koi__hex(e, n->a);
+      koi__hput(e->o, " %s u32(", ops[n->sub]);
+      koi__hex(e, n->b);
+      koi__hput(e->o, "))");
+      return;
+    }
     if (n->sub == KOI__O_MOD && l == 'e') { /* no % in GLSL ES 1.00 */
       koi__hput(e->o, "((");
       koi__hex(e, n->a);
@@ -10623,6 +10716,20 @@ char *koi__hemit_text(const koi__hprog *g, const koi__hctx *x, koi__herr *err) {
     for (unsigned k = 0; k < m; ++k) koi__hput(&o, "  v.%c = u.%c;\n", "xyzw"[(mask >> (2 * k)) & 3u], "xyzw"[k]);
     koi__hput(&o, "  return v;\n}\n");
   }
+  if (e.helpers & 16) /* &, |, ^ (op 0, 1, 2) bit by bit, two's complement above the 24th */
+    koi__hput(&o, "int %sbits(int a, int b, int op) {\n"
+                  "  float x = float(a), y = float(b), r = 0.0, p = 1.0;\n"
+                  "  for (int k = 0; k < 24; k++) {\n"
+                  "    float u = mod(x, 2.0), v = mod(y, 2.0);\n"
+                  "    r += p * (op == 0 ? u * v : op == 1 ? max(u, v) : abs(u - v));\n"
+                  "    x = floor(x * 0.5); y = floor(y * 0.5); p *= 2.0;\n"
+                  "  }\n"
+                  "  float u = x < 0.0 ? 1.0 : 0.0, v = y < 0.0 ? 1.0 : 0.0;\n"
+                  "  return int(r - p * (op == 0 ? u * v : op == 1 ? max(u, v) : abs(u - v)));\n"
+                  "}\n", x->prefix);
+  if (e.helpers & 32)
+    koi__hput(&o, "float %spow2(int n) {\n  float p = 1.0;\n  for (int k = 0; k < 31; k++) if (k < n) p *= 2.0;\n"
+                  "  return p;\n}\n", x->prefix);
   if (e.helpers & 8)
     koi__hput(&o, "float %sfmod(float x, float y) { float q = x / y; return x - y * (sign(q) * floor(abs(q))); }\n",
               x->prefix);
@@ -11258,6 +11365,11 @@ static void koi__hbin(const koi__hins *in, koi__hv *d, const koi__hv *a, const k
     case KOI__O_MUL: d->u[0] = x * y; return;
     case KOI__O_DIV: d->u[0] = y ? x / y : x; return;
     case KOI__O_MOD: d->u[0] = y ? x % y : 0; return;
+    case KOI__O_BAND: d->u[0] = x & y; return;
+    case KOI__O_BOR: d->u[0] = x | y; return;
+    case KOI__O_BXOR: d->u[0] = x ^ y; return;
+    case KOI__O_SHL: d->u[0] = x << (y & 31u); return;
+    case KOI__O_SHR: d->u[0] = x >> (y & 31u); return;
     case KOI__O_LT: r = x < y; break;
     case KOI__O_LE: r = x <= y; break;
     case KOI__O_GT: r = x > y; break;
@@ -11273,6 +11385,11 @@ static void koi__hbin(const koi__hins *in, koi__hv *d, const koi__hv *a, const k
     case KOI__O_MUL: d->i[0] = (int32_t)((uint32_t)x * (uint32_t)y); return;
     case KOI__O_DIV: d->i[0] = y == 0 || (x == INT32_MIN && y == -1) ? x : x / y; return;
     case KOI__O_MOD: d->i[0] = y == 0 || (x == INT32_MIN && y == -1) ? 0 : x % y; return;
+    case KOI__O_BAND: d->i[0] = x & y; return;
+    case KOI__O_BOR: d->i[0] = x | y; return;
+    case KOI__O_BXOR: d->i[0] = x ^ y; return;
+    case KOI__O_SHL: d->i[0] = (int32_t)((uint32_t)x << ((uint32_t)y & 31u)); return;
+    case KOI__O_SHR: d->i[0] = x < 0 ? ~(~x >> ((uint32_t)y & 31u)) : x >> ((uint32_t)y & 31u); return;
     case KOI__O_LT: r = x < y; break;
     case KOI__O_LE: r = x <= y; break;
     case KOI__O_GT: r = x > y; break;
@@ -11649,6 +11766,11 @@ static uint32_t koi__hsbin(koi__hsp *s, unsigned op, unsigned t, uint32_t a, uin
   case KOI__O_NE: o = f ? 183 : k == KOI__HB ? 165 : 171, ty = bt; break;
   case KOI__O_AND: o = 167, ty = bt; break;
   case KOI__O_OR: o = 166, ty = bt; break;
+  case KOI__O_BAND: o = 199; break;
+  case KOI__O_BOR: o = 197; break;
+  case KOI__O_BXOR: o = 198; break;
+  case KOI__O_SHL: o = 196; break;
+  case KOI__O_SHR: o = u ? 194 : 195; break;
   default: koi__hsfail(s, NULL, "internal error: operator %u", op); return 0;
   }
   return koi__hsr(s, o, ty, 2, a, b);
